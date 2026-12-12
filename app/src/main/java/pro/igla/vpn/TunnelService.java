@@ -12,7 +12,7 @@ import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import go.Seq;
+
 import libv2ray.CoreCallbackHandler;
 import libv2ray.CoreController;
 import libv2ray.Libv2ray;
@@ -20,6 +20,7 @@ import libv2ray.Libv2ray;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String SWITCH = "pro.igla.vpn.SWITCH";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
     static final String DISCONNECT = "pro.igla.vpn.DISCONNECT";
     private static final String CHANNEL = "vpn";
@@ -30,6 +31,9 @@ public final class TunnelService extends VpnService {
     private IglaApp app;
     private volatile boolean stopping;
     private boolean started;
+    private volatile boolean restarting;
+    private volatile int session;
+    private String currentConfig;
     private CoreController core;
     private ParcelFileDescriptor tun;
 
@@ -41,7 +45,13 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent == null || !CONNECT.equals(intent.getAction())) {
+        if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
+            int next = app.selected;
+            int previous = app.active;
+            session++;
+            Profile target = app.profiles.get(next);
+            worker.execute(() -> switchTunnel(next, previous, target));
+        } else if (intent == null || !CONNECT.equals(intent.getAction())) {
             stopTunnel(null);
         } else if (!started && !stopping) {
             started = true;
@@ -50,8 +60,9 @@ public final class TunnelService extends VpnService {
                 if (prepare(this) != null || app.profiles.isEmpty()) {
                     stopTunnel("Нет разрешения VPN или выбранного сервера");
                 } else {
-                    Profile profile = app.profiles.get(app.selected);
-                    worker.execute(() -> startTunnel(profile));
+                    int index = app.selected;
+                    Profile profile = app.profiles.get(index);
+                    worker.execute(() -> startTunnel(index, profile));
                 }
             } catch (RuntimeException e) {
                 stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
@@ -71,16 +82,15 @@ public final class TunnelService extends VpnService {
                 .addAction(new Notification.Action.Builder(null, getString(R.string.disconnect), stop).build()).build();
     }
 
-    private void startTunnel(Profile profile) {
+    private void startTunnel(int index, Profile profile) {
         String stage = "Инициализация Xray";
         try {
             String config = XrayConfig.create(profile);
-            Seq.setContext(getApplicationContext());
-            Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
+            app.initCore();
             core = Libv2ray.newCoreController(new CoreCallbackHandler() {
                 @Override public long startup() { return 0; }
                 @Override public long shutdown() {
-                    app.main.post(() -> stopTunnel("Ядро Xray остановлено"));
+                    if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро Xray остановлено"));
                     return 0;
                 }
                 @Override public long onEmitStatus(long code, String message) {
@@ -99,36 +109,67 @@ public final class TunnelService extends VpnService {
             if (tun == null) throw new SecurityException();
             if (stopping) return;
             stage = "Запуск Xray · проверьте настройки сервера";
+            currentConfig = config;
             core.startLoop(config, tun.getFd());
             if (!core.getIsRunning()) throw new IllegalStateException();
-            app.main.post(this::onStarted);
+            app.main.post(() -> onStarted(index));
         } catch (XrayConfig.InvalidProfile e) {
-            app.main.post(() -> stopTunnel(e.getMessage()));
+            app.main.post(() -> stopTunnel(app.tag(index) + " · " + e.getMessage()));
         } catch (Exception | LinkageError e) {
-            String reason = stage + " · " + e.getClass().getSimpleName();
+            String reason = stage + " · " + Checks.reason(e);
             app.main.post(() -> stopTunnel(reason));
         }
     }
 
-    private void onStarted() {
+    // Reuse Android's TUN. Xray owns only its duplicate, so switching never opens
+    // a route outside the VPN. Restore the old config if the replacement fails.
+    private void switchTunnel(int next, int previous, Profile target) {
         if (stopping) return;
-        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён"));
-        app.update(State.ACTIVE, "VPN включён · проверка связи…");
-        CoreController running = core;
-        // stopLoop cancels outstanding probes. Keep the shutdown queue free.
-        new Thread(() -> {
+        restarting = true;
+        try {
+            String replacement = XrayConfig.create(target);
+            core.stopLoop();
+            if (stopping) return;
+            core.startLoop(replacement, tun.getFd());
+            if (!core.getIsRunning()) throw new IllegalStateException();
+            currentConfig = replacement;
+            app.main.post(() -> onStarted(next));
+        } catch (Exception | LinkageError e) {
+            String reason = Checks.reason(e);
+            app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
+            if (stopping) return;
             try {
-                long ms = running.measureDelay("https://connectivitycheck.gstatic.com/generate_204");
-                app.main.post(() -> {
-                    if (!stopping) app.update(State.ACTIVE, "Подключено · " + ms + " мс");
-                });
-            } catch (Exception e) {
+                if (!core.getIsRunning()) core.startLoop(currentConfig, tun.getFd());
+                if (!core.getIsRunning()) throw new IllegalStateException();
                 app.main.post(() -> {
                     if (stopping) return;
-                    app.error("Нет ответа при проверке связи через Xray");
-                    app.update(State.ACTIVE, "VPN включён · связь не подтверждена");
+                    app.report = "Смена не удалась · прежний сервер активен";
+                    onStarted(previous);
                 });
+            } catch (Exception | LinkageError rollback) {
+                app.main.post(() -> stopTunnel("Не удалось восстановить VPN · " + Checks.reason(rollback)));
             }
+        } finally {
+            restarting = false;
+        }
+    }
+
+    private void onStarted(int index) {
+        if (stopping) return;
+        app.active = index;
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён · " + app.tag(index)));
+        app.update(State.ACTIVE, "Проверка связи…");
+        CoreController running = core;
+        int token = ++session;
+        new Thread(() -> {
+            Checks.Result result = Checks.run(running::measureDelay, () -> stopping || token != session);
+            app.main.post(() -> {
+                if (stopping || token != session || app.state != State.ACTIVE) return;
+                if (!result.errors.isEmpty()) app.error(app.tag(index) + " · туннель Xray\n" + result.errors);
+                app.latency.put(index, result.ms);
+                app.update(State.ACTIVE, result.ms >= 0 ? "Подключено · " + result.ms + " мс"
+                        : "VPN включён · нет ответа");
+            });
         }, "vpn-check").start();
     }
 

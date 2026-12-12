@@ -5,120 +5,378 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
-import android.view.View;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.TextView;
+import android.text.*;
+import android.view.*;
+import android.widget.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
     private static final int VPN = 1, NOTIFICATIONS = 2;
+    private static final int BG = 0xff09121f, PANEL = 0xff132135, INK = 0xfff2f6ff,
+            MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
-    private EditText input;
-    private TextView status;
-    private Button load, toggle;
+    private TextView status, heroName, badge, count, summary, report;
+    private Button load, toggle, stop, auto;
     private ListView servers;
+    private ServerList adapter;
+    private Landscape landscape;
+    private EditText filter;
+    private boolean resumed, compact;
     private List<Profile> displayed;
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable shape(int color, int radius, int edge) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        if (edge != 0) bg.setStroke(dp(1), edge);
+        return bg;
+    }
+
+    private LinearLayout box(boolean vertical) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        layout.setGravity(vertical ? Gravity.START : Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    private void flex(LinearLayout parent, View child) {
+        parent.addView(child, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private TextView text(String title, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setSingleLine();
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    private Button button(String label, int color, int background) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(label);
+        b.setTextSize(14);
+        b.setTextColor(color);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(42));
+        b.setMinimumHeight(dp(42));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(12), dp(9), dp(12), dp(9));
+        b.setStateListAnimator(null);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x405588aa),
+                shape(background, 14, 0), null));
+        return b;
+    }
+
+    private EditText field(String hint) {
+        EditText edit = new EditText(this);
+        edit.setSingleLine();
+        edit.setTextSize(15);
+        edit.setHint(hint);
+        edit.setTextColor(INK);
+        edit.setHintTextColor(MUTED);
+        edit.setPadding(dp(14), dp(10), dp(14), dp(10));
+        edit.setBackground(shape(PANEL, 14, 0xff273953));
+        return edit;
+    }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         app = (IglaApp) getApplication();
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(16, 20, 30));
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        compact = getResources().getConfiguration().screenHeightDp < 640;
+        LinearLayout root = box(true);
+        root.setBackgroundColor(BG);
+        int pad = dp(16);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(pad + insets.getSystemWindowInsetLeft(), pad + insets.getSystemWindowInsetTop(),
-                    pad + insets.getSystemWindowInsetRight(), pad + insets.getSystemWindowInsetBottom());
+            v.setPadding(pad + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    pad + insets.getSystemWindowInsetRight(), dp(8) + insets.getSystemWindowInsetBottom());
             return insets;
         });
-
-        TextView title = new TextView(this);
-        title.setText(getString(R.string.title, BuildConfig.VERSION_NAME));
-        title.setTextSize(26);
-        root.addView(title);
-        input = new EditText(this);
-        input.setHint(R.string.server_hint);
-        input.setSingleLine();
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        root.addView(input);
-        load = new Button(this);
-        load.setText(R.string.import_servers);
-        load.setOnClickListener(v -> {
-            String value = input.getText().toString().trim();
-            if (value.isEmpty()) {
-                input.setError("Введите ссылку");
-                return;
-            }
-            input.setText("");
-            app.importServers(value);
-        });
-        root.addView(load);
-        status = new TextView(this);
-        status.setPadding(0, pad / 2, 0, pad / 2);
-        root.addView(status);
-        servers = new ListView(this);
-        servers.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-        servers.setOnItemClickListener((parent, view, position, id) -> app.select(position));
-        root.addView(servers, new LinearLayout.LayoutParams(-1, 0, 1));
-        toggle = new Button(this);
-        toggle.setOnClickListener(v -> {
-            if (app.state == State.IDLE) requestVpn();
-            else disconnect();
-        });
-        root.addView(toggle);
-        Button log = new Button(this);
-        log.setText(R.string.journal);
-        log.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
+        LinearLayout toolbar = box(false);
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 360;
+        TextView brand = text(narrow ? "igLA" : "igLA VPN", 20, INK, true);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla);
+        logo.setBounds(0, 0, dp(34), dp(34));
+        brand.setCompoundDrawables(logo, null, null, null);
+        brand.setCompoundDrawablePadding(dp(5));
+        flex(toolbar, brand);
+        Button journal = button("Журнал", MUTED, BG);
+        journal.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
                 .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
-        root.addView(log);
+        toolbar.addView(journal);
+        load = button("＋ Импорт", MINT, 0xff163733);
+        load.setOnClickListener(v -> showImport());
+        toolbar.addView(load);
+        root.addView(toolbar, -1, dp(compact ? 54 : 62));
+
+        servers = new ListView(this);
+        servers.setDivider(null);
+        servers.setItemsCanFocus(true);
+        servers.setVerticalScrollBarEnabled(false);
+        servers.setSelector(android.R.color.transparent);
+        servers.addHeaderView(header(), null, false);
+        adapter = new ServerList();
+        servers.setAdapter(adapter);
+        servers.setOnItemClickListener((parent, view, position, id) -> {
+            if (canChoose() && position > 0) app.select(adapter.indices.get(position - 1));
+        });
+        root.addView(servers, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout dock = box(true);
+        dock.setPadding(0, dp(10), 0, 0);
+        summary = text("", 14, INK, true);
+        report = text("", 13, MUTED, false);
+        report.setSingleLine(false);
+        report.setMaxLines(2);
+        dock.addView(summary);
+        dock.addView(report);
+        LinearLayout actions = box(false);
+        actions.setPadding(0, dp(10), 0, 0);
+        toggle = button("", BG, MINT);
+        toggle.setTextSize(16);
+        toggle.setMinHeight(dp(50));
+        toggle.setOnClickListener(v -> primaryAction());
+        flex(actions, toggle);
+        stop = button("Отключить", PEACH, PANEL);
+        stop.setOnClickListener(v -> disconnect());
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, dp(50));
+        gap.leftMargin = dp(8);
+        actions.addView(stop, gap);
+        dock.addView(actions);
+        root.addView(dock);
         setContentView(root);
     }
 
-    @Override protected void onStart() {
-        super.onStart();
+    private View header() {
+        LinearLayout header = box(true);
+        FrameLayout card = new FrameLayout(this);
+        landscape = new Landscape(this);
+        card.addView(landscape, -1, -1);
+        LinearLayout labels = box(true);
+        labels.setPadding(dp(18), dp(compact ? 10 : 16), dp(20), dp(10));
+        badge = text("", 12, BLUE, true);
+        badge.setLetterSpacing(.08f);
+        labels.addView(badge);
+        status = text("", compact ? 20 : 22, INK, true);
+        status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
+        labels.addView(status);
+        heroName = text("", 14, MUTED, false);
+        labels.addView(heroName);
+        card.addView(labels, -1, -2);
+        card.setMinimumHeight(dp(compact ? 104 : 130));
+        header.addView(card, -1, -2);
+        LinearLayout bar = box(false);
+        bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
+        count = text("", 18, INK, true);
+        flex(bar, count);
+        auto = button("Автоподбор", BLUE, PANEL);
+        auto.setOnClickListener(v -> {
+            if (app.checking) { app.cancelChecks(); app.refresh(); }
+            else app.check(true);
+        });
+        bar.addView(auto);
+        header.addView(bar);
+        filter = field("Поиск по названию или протоколу");
+        filter.setOnEditorActionListener((v, action, event) -> {
+            filter.clearFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(filter.getWindowToken(), 0);
+            return true;
+        });
+        filter.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) { adapter.rebuild(); }
+        });
+        header.addView(filter, -1, dp(44));
+        header.setPadding(0, 0, 0, dp(6));
+        return header;
+    }
+
+    private void showImport() {
+        EditText input = field(getString(R.string.server_hint));
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        LinearLayout wrap = box(true);
+        wrap.setPadding(dp(20), dp(12), dp(20), 0);
+        wrap.addView(input, -1, -2);
+        new AlertDialog.Builder(this).setTitle("Импорт серверов")
+                .setMessage("Вставьте HTTPS-ссылку, профиль или Base64. Новый список заменит текущий.")
+                .setView(wrap).setNegativeButton("Отмена", null)
+                .setPositiveButton(R.string.import_servers, (d, which) -> {
+                    String value = input.getText().toString().trim();
+                    if (!value.isEmpty() && app.state == State.IDLE) app.importServers(value);
+                }).show();
+    }
+
+    private boolean canChoose() { return app.state == State.IDLE || app.state == State.ACTIVE; }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
         app.listener = this::render;
         render();
     }
 
-    @Override protected void onStop() {
+    @Override protected void onPause() {
+        resumed = false;
         app.listener = null;
-        super.onStop();
+        super.onPause();
     }
+
+    private String name(int index) { return adapter.names.get(index); }
 
     private void render() {
         if (displayed != app.profiles) {
             displayed = app.profiles;
-            List<String> names = new ArrayList<>();
-            for (Profile p : displayed) names.add((names.size() + 1) + ". " + XrayConfig.label(p));
-            servers.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_single_choice, names));
-            if (!names.isEmpty()) {
-                servers.setItemChecked(app.selected, true);
-                servers.setSelection(app.selected);
+            adapter.names.clear();
+            for (Profile p : displayed) {
+                String full = XrayConfig.label(p);
+                int separator = full.indexOf("  ·  ");
+                adapter.names.add(separator < 0 ? full : full.substring(separator + 5));
             }
+            filter.setText("");
+            adapter.rebuild();
         }
+        boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
-        boolean canStop = app.state == State.ACTIVE || app.state == State.STARTING;
+        boolean empty = displayed.isEmpty();
+        boolean same = connected && app.selected == app.active;
+        boolean stopping = app.state == State.STOPPING;
+        boolean canStop = connected || app.state == State.STARTING;
+        landscape.setActive(connected);
+        badge.setText(connected ? "●  VPN ВКЛЮЧЁН" : "○  igLA  /  " + BuildConfig.VERSION_NAME);
+        badge.setTextColor(connected ? MINT : BLUE);
+        status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
+                ? app.detail.replace("VPN включён · ", "") : app.detail);
+        heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
         load.setEnabled(idle);
-        input.setEnabled(idle);
-        servers.setEnabled(idle);
-        status.setText(app.detail);
-        toggle.setText(canStop || app.state == State.STOPPING ? R.string.disconnect : R.string.connect);
-        toggle.setEnabled(canStop || (idle && !displayed.isEmpty()));
+        load.setAlpha(idle ? 1 : .45f);
+        servers.setEnabled(canChoose());
+        filter.setVisibility(displayed.size() < 4 ? View.GONE : View.VISIBLE);
+        auto.setEnabled(canChoose() && !empty);
+        auto.setAlpha(auto.isEnabled() ? 1 : .5f);
+        auto.setText(app.checking ? "Отменить" : "Автоподбор");
+        String prefix = same ? "Активен" : "Выбран";
+        summary.setText(empty ? "Список серверов пуст" : prefix + " #" + (app.selected + 1) + "  ·  " + name(app.selected));
+        report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
+                : connected && !same && canChoose() ? "Активен · " + name(app.active) : app.detail);
+        report.setVisibility(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")
+                ? View.GONE : View.VISIBLE);
+        report.setTextColor(app.unconfirmed ? PEACH : MUTED);
+        toggle.setText(stopping ? "Отключение…" : app.checking ? "Отменить проверку"
+                : empty ? "Добавить сервер" : same || app.state == State.STARTING ? getString(R.string.disconnect)
+                : app.unconfirmed ? (connected ? "Сменить без проверки" : "Всё равно подключить") : connected ? "Переключить" : getString(R.string.connect));
+        toggle.setEnabled(!stopping && (canChoose() || app.state == State.STARTING));
+        toggle.setAlpha(toggle.isEnabled() ? 1 : .55f);
+        stop.setVisibility(canStop && (!same || app.checking) && connected ? View.VISIBLE : View.GONE);
+        stop.setEnabled(!stopping);
+        adapter.notifyDataSetChanged();
+        if (app.ready && resumed && canChoose()) startSelected();
+    }
+
+    private void primaryAction() {
+        if (app.checking) { app.cancelChecks(); app.refresh(); }
+        else if (app.profiles.isEmpty()) showImport();
+        else if (app.state == State.STARTING || app.selected == app.active) disconnect();
+        else if (app.unconfirmed) startSelected();
+        else app.check(false);
+    }
+
+    private void startSelected() {
+        app.cancelChecks();
+        if (app.state == State.ACTIVE) {
+            app.update(State.SWITCHING, "Переключение…");
+            try {
+                startService(new Intent(this, TunnelService.class).setAction(TunnelService.SWITCH));
+            } catch (RuntimeException e) {
+                app.error("Не удалось сменить сервер");
+                app.update(State.ACTIVE, "Прежний сервер активен");
+            }
+        } else requestVpn();
+    }
+
+    private final class ServerList extends BaseAdapter {
+        final List<Integer> indices = new ArrayList<>();
+        final List<String> names = new ArrayList<>();
+
+        void rebuild() {
+            String query = filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            indices.clear();
+            for (int i = 0; i < names.size(); i++) {
+                if (names.get(i).toLowerCase(Locale.ROOT).contains(query)
+                        || displayed.get(i).protocol.contains(query)) indices.add(i);
+            }
+            count.setText(getString(R.string.count, indices.size()));
+            notifyDataSetChanged();
+        }
+
+        public int getCount() { return indices.size(); }
+        public Profile getItem(int position) { return displayed.get(indices.get(position)); }
+        public long getItemId(int position) { return indices.get(position); }
+        public View getView(int position, View recycled, ViewGroup parent) {
+            Row row = recycled == null ? new Row() : (Row) recycled.getTag();
+            int i = indices.get(position);
+            row.bind(i);
+            return row.outer;
+        }
+    }
+
+    private final class Row {
+        final LinearLayout outer = box(true), card = box(false);
+        final TextView number = text("", 13, BLUE, true), title = text("", 16, INK, true),
+                subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
+
+        Row() {
+            outer.setTag(this);
+            outer.setPadding(0, dp(4), 0, dp(4));
+            outer.addView(card, -1, -2);
+            card.setPadding(dp(12), dp(12), dp(14), dp(12));
+            number.setGravity(Gravity.CENTER);
+            card.addView(number, dp(40), dp(40));
+            LinearLayout info = box(true);
+            info.setPadding(dp(12), 0, dp(6), 0);
+            info.addView(title);
+            info.addView(subtitle);
+            flex(card, info);
+            card.addView(selection);
+        }
+
+        void bind(int index) {
+            boolean chosen = index == app.selected, active = index == app.active;
+            card.setBackground(shape(chosen ? 0xff142f35 : PANEL, 17, chosen ? MINT : 0));
+            number.setBackground(shape(active ? 0xff20534e : 0xff203451, 12, 0));
+            number.setTextColor(active ? MINT : BLUE);
+            number.setText(getString(R.string.number, index + 1));
+            title.setText(name(index));
+            Long ms = app.latency.get(index);
+            String delay = ms == null ? "" : ms < 0 ? "  ·  нет ответа" : "  ·  " + ms + " мс";
+            subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
+                    active ? "  ·  активен" : "", delay));
+            subtitle.setTextColor(active ? MINT : ms != null && ms < 0 ? PEACH : MUTED);
+            selection.setText(chosen ? "◉" : active ? "●" : "○");
+            selection.setTextColor(chosen || active ? MINT : MUTED);
+        }
     }
 
     private void requestVpn() {
@@ -167,6 +425,7 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect() {
+        app.cancelChecks();
         State previous = app.state;
         app.update(State.STOPPING, "Отключение…");
         try {

@@ -115,4 +115,32 @@ public class XrayConfigTest {
     @Test(expected = IllegalArgumentException.class) public void htmlIsNotSubscription() {
         Subscription.decode("<html>error</html>");
     }
+
+    @Test public void rawSSKeyAndUnicodeName() throws Exception {
+        String raw = "ss://aes-256-gcm:a/b+c==@example.org:443#⚡ Сервер | 50% #2";
+        Profile p = Profile.parse(raw);
+        assertEquals("SS  ·  ⚡ Сервер | 50% #2", XrayConfig.label(p));
+        assertEquals(p.raw, Profile.parse(p.raw).raw);
+        assertEquals("a/b+c==", outbound(raw).getJSONObject("settings").getString("password"));
+        String legacy = "ss://" + encode("aes-256-gcm:a/b@c#d@example.org:443");
+        assertEquals("a/b@c#d", outbound(legacy).getJSONObject("settings").getString("password"));
+    }
+
+    @Test public void vmessUrlSafeWithEmptyDefaults() throws Exception {
+        String raw = "vmess://" + encode("{\"add\":\"example.org\",\"port\":443,\"id\":\"" + ID
+                + "\",\"type\":\"auto\",\"net\":\"\",\"scy\":\"\"}").replace('+','-').replace('/','_') + "#Test node";
+        JSONObject vm = outbound(raw);
+        assertEquals("tcp", vm.getJSONObject("streamSettings").getString("network"));
+        assertEquals("auto", vm.getJSONObject("settings").getString("security"));
+    }
+
+    @Test public void vlessAliasesAndWhitelistedExtra() throws Exception {
+        String raw = "vless://" + ID + "@example.org:443?network=splithttp&security=reality"
+                + "&serverName=example.net&publicKey=" + KEY + "&shortId=abcd"
+                + "&extra=%7B%22xPaddingBytes%22%3A%22100-500%22%2C%22routing%22%3A%7B%7D%7D";
+        JSONObject stream = outbound(raw).getJSONObject("streamSettings");
+        assertEquals("abcd", stream.getJSONObject("realitySettings").getString("shortId"));
+        assertEquals("100-500", stream.getJSONObject("xhttpSettings").getString("xPaddingBytes"));
+        assertFalse(stream.has("routing"));
+    }
 }

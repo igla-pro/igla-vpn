@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">igLA VPN</string>
-    <string name="title">igLA VPN  ·  %1$s</string>
+    <string name="count">Серверы  %1$d</string>
+    <string name="number">%1$d</string>
+    <string name="description">%1$s%2$s%3$s</string>
     <string name="server_hint">HTTPS-подписка или ссылка на сервер</string>
     <string name="import_servers">Импортировать</string>
     <string name="journal">Журнал ошибок</string>

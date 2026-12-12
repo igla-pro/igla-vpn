@@ -3,7 +3,7 @@ android {
  namespace 'pro.igla.vpn'
  compileSdk 35
  buildFeatures { buildConfig true }
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 5; versionName '0.5' }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 6; versionName '0.6' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)

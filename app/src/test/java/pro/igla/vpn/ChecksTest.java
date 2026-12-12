@@ -1,0 +1,43 @@
+package pro.igla.vpn;
+
+import org.junit.Test;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.Assert.*;
+
+public class ChecksTest {
+    @Test public void fallbackUsesDifferentHostAndRecordsLatency() {
+        List<String> attempts = new ArrayList<>();
+        Checks.Result result = Checks.run(url -> {
+            attempts.add(url);
+            if (attempts.size() == 1) throw new Exception("lookup secret failed");
+            return 63;
+        }, () -> false);
+        assertEquals(2, attempts.size());
+        assertNotEquals(java.net.URI.create(attempts.get(0)).getHost(), java.net.URI.create(attempts.get(1)).getHost());
+        assertEquals(63, result.ms);
+        assertTrue(result.errors.contains("DNS"));
+        assertFalse(result.errors.contains("secret"));
+    }
+
+    @Test public void cancellationSkipsFallback() {
+        List<String> attempts = new ArrayList<>();
+        Checks.Result result = Checks.run(url -> {
+            attempts.add(url);
+            throw new Exception("context deadline exceeded");
+        }, () -> !attempts.isEmpty());
+        assertEquals(-1, result.ms);
+        assertEquals(1, attempts.size());
+        assertTrue(result.errors.contains("тайм-аут"));
+    }
+
+    @Test public void multipleFailuresNeverLogCredentials() {
+        Checks.Result result = Checks.run(url -> {
+            throw new Exception("ss://secret@host:443 connection refused");
+        }, () -> false);
+        assertEquals(-1, result.ms);
+        assertTrue(result.errors.contains("Google"));
+        assertTrue(result.errors.contains("Cloudflare"));
+        assertFalse(result.errors.contains("secret"));
+    }
+}

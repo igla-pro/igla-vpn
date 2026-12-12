@@ -20,7 +20,7 @@ public final class Subscription {
  if(!"https".equals(url.getProtocol()))throw new IOException("HTTPS required");
  for(int hop=0;hop<6;hop++){
  HttpURLConnection c=(HttpURLConnection)url.openConnection();
- c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","igLA-VPN/0.5");
+ c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","igLA-VPN/0.6");
  try{int code=c.getResponseCode();if(code>=300&&code<400){String location=c.getHeaderField("Location");if(location==null)throw new IOException("Redirect without Location");url=new URL(url,location);if(!"https".equals(url.getProtocol()))throw new IOException("Insecure redirect rejected");continue;}if(code!=200)throw new IOException("HTTP "+code);
  try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
  byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>2097152)throw new IOException("Subscription too large");out.write(b,0,n);}

@@ -30,7 +30,7 @@ final class XrayConfig {
                     .put("outbounds", new JSONArray().put(outbound(profile))).toString();
         } catch (JSONException | IllegalArgumentException e) {
             // JSON/URI errors may include an entire profile, including credentials.
-            throw new InvalidProfile("Некорректные параметры профиля");
+            throw new InvalidProfile(profile.protocol.toUpperCase(Locale.ROOT) + " · проверьте формат ссылки, Base64 и порт");
         }
     }
 
@@ -65,7 +65,8 @@ final class XrayConfig {
     }
 
     private static JSONObject vmess(URI uri) throws JSONException {
-        return new JSONObject(base64(uri.getSchemeSpecificPart().substring(2)));
+        String body = uri.getSchemeSpecificPart().substring(2).split("[?]", 2)[0];
+        return new JSONObject(base64(body));
     }
 
     private static String decode(String value) {
@@ -99,20 +100,29 @@ final class XrayConfig {
         String protocol = profile.protocol;
         JSONObject settings;
         String security = "none";
+        if (q.containsKey("network")) q.putIfAbsent("type", q.get("network"));
+        if ("splithttp".equalsIgnoreCase(q.get("type"))) q.put("type", "xhttp");
+        if (q.containsKey("serverName")) q.putIfAbsent("sni", q.get("serverName"));
+        if (q.containsKey("publicKey")) q.putIfAbsent("pbk", q.get("publicKey"));
+        if (q.containsKey("shortId")) q.putIfAbsent("sid", q.get("shortId"));
         if (protocol.equals("vmess")) {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
-                    .put("id", required(vm.getString("id"))).put("security", vm.optString("scy", "auto"));
+                    .put("id", required(vm.getString("id"))).put("security", empty(vm.optString("scy")) ? "auto" : vm.getString("scy"));
             for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
-            q.put("headerType", vm.optString("type", "none"));
-            q.put("type", vm.optString("net", "tcp"));
+            q.put("headerType", "http".equals(vm.optString("type")) ? "http" : "none");
+            q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));
             if (!empty(vm.optString("tls"))) security = vm.getString("tls");
         } else {
             if (protocol.equals("ss") && uri.getUserInfo() == null) {
                 String encoded = uri.getSchemeSpecificPart().substring(2).split("\\?", 2)[0];
-                uri = URI.create("ss://" + base64(encoded));
+                String decoded = base64(encoded);
+                int at = decoded.lastIndexOf('@');
+                if (at <= 0) throw new InvalidProfile("SS · нет адреса сервера");
+                uri = URI.create("ss://" + Base64.getUrlEncoder().withoutPadding().encodeToString(
+                        decoded.substring(0, at).getBytes(StandardCharsets.UTF_8)) + decoded.substring(at));
             }
             String auth = uri.getUserInfo();
             settings = endpoint(uri.getHost(), uri.getPort());
@@ -153,7 +163,7 @@ final class XrayConfig {
                     throw new InvalidProfile("Протокол не поддерживается");
             }
         }
-        if (q.containsKey("plugin") || q.containsKey("mport") || q.containsKey("extra")
+        if (q.containsKey("plugin") || q.containsKey("mport") || (q.containsKey("extra") && !"xhttp".equals(q.get("type")))
                 || !"none".equals(q.getOrDefault("obfs", "none")) || q.containsKey("fm")) {
             throw new InvalidProfile("Дополнительные параметры транспорта не поддерживаются");
         }
@@ -184,14 +194,22 @@ final class XrayConfig {
     }
 
     private static JSONObject stream(Map<String, String> q, String security) throws JSONException, InvalidProfile {
-        String type = q.getOrDefault("type", "tcp");
+        String type = q.getOrDefault("type", "tcp").toLowerCase(Locale.ROOT);
+        if ("websocket".equals(type)) type = "ws";
+        if ("splithttp".equals(type)) type = "xhttp";
+        security = security.toLowerCase(Locale.ROOT);
         JSONObject stream = new JSONObject().put("network", type).put("security", security);
         String host = q.get("host");
         String path = q.getOrDefault("path", "/");
         switch (type) {
             case "tcp":
             case "raw":
-                if (!"none".equals(q.getOrDefault("headerType", "none"))) {
+                if ("http".equals(q.get("headerType"))) {
+                    JSONObject request = new JSONObject().put("path", csv(path));
+                    if (!empty(host)) request.put("headers", new JSONObject().put("Host", csv(host)));
+                    stream.put("tcpSettings", new JSONObject().put("header",
+                            new JSONObject().put("type", "http").put("request", request)));
+                } else if (!"none".equals(q.getOrDefault("headerType", "none"))) {
                     throw new InvalidProfile("Заголовок TCP не поддерживается");
                 }
                 break;
@@ -199,7 +217,19 @@ final class XrayConfig {
             case "httpupgrade":
             case "xhttp":
                 JSONObject options = new JSONObject().put("path", path).put("host", host);
-                if (type.equals("xhttp")) options.put("mode", q.get("mode"));
+                if (type.equals("xhttp")) {
+                    options.put("mode", q.get("mode"));
+                    if (q.containsKey("extra")) {
+                        JSONObject extra = new JSONObject(q.get("extra"));
+                        for (String field : new String[]{"xPaddingBytes", "scMaxBufferedPosts",
+                                "scMaxEachPostBytes", "scMinPostsIntervalMs", "noGRPCHeader", "noSSEHeader"}) {
+                            if (extra.has(field)) options.put(field, extra.get(field));
+                        }
+                        JSONObject mux = extra.optJSONObject("xmux");
+                        if (mux != null && mux.has("maxConnections"))
+                            options.put("xmux", new JSONObject().put("maxConnections", mux.get("maxConnections")));
+                    }
+                }
                 stream.put(type + "Settings", options);
                 break;
             case "grpc":

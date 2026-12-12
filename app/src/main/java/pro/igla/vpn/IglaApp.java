@@ -17,20 +17,105 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.net.ssl.SSLException;
+import go.Seq;
+import libv2ray.Libv2ray;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Activity and service share a process. Only the main thread publishes state changes. */
 public final class IglaApp extends Application {
-    enum State { IDLE, IMPORTING, PERMISSION, STARTING, ACTIVE, STOPPING }
+    enum State { IDLE, IMPORTING, PERMISSION, STARTING, SWITCHING, ACTIVE, STOPPING }
 
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayDeque<String> errors = new ArrayDeque<>();
     private SharedPreferences prefs;
     List<Profile> profiles = Collections.emptyList();
-    int selected;
     State state = State.IDLE;
     String detail = "VPN отключён";
     Runnable listener;
+    int selected;
+    int active = -1;
+    final Map<Integer, Long> latency = new HashMap<>();
+    private final ExecutorService probes = Executors.newFixedThreadPool(3);
+    private boolean initialized;
+    private volatile int generation;
+    private int scheduled, finished, limit;
+    boolean checking, automatic, ready, unconfirmed;
+    String report = "";
+
+    synchronized void initCore() {
+        if (!initialized) {
+            Seq.setContext(this);
+            Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
+            initialized = true;
+        }
+    }
+
+    void cancelChecks() {
+        generation++;
+        checking = ready = unconfirmed = false;
+        report = "";
+    }
+
+    void check(boolean auto) {
+        if (profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)) return;
+        cancelChecks();
+        automatic = auto;
+        limit = auto ? Math.min(12, profiles.size()) : 1;
+        scheduled = finished = 0;
+        checking = true;
+        for (int i = 0; i < Math.min(3, limit); i++) schedule();
+        refresh();
+    }
+
+    private void schedule() {
+        int index = (selected + scheduled++) % profiles.size();
+        int token = generation;
+        Profile profile = profiles.get(index);
+        report = automatic ? "Автоподбор · " + finished + " из " + limit : "Проверка сервера…";
+        probes.execute(() -> {
+            if (generation != token) return;
+            try {
+                String config = XrayConfig.create(profile);
+                initCore();
+                Checks.Result result = Checks.run(url -> Libv2ray.measureOutboundDelay(config, url),
+                        () -> generation != token);
+                main.post(() -> checked(token, index, result));
+            } catch (Exception | LinkageError e) {
+                Checks.Result failure = new Checks.Result(-1, Checks.reason(e), false);
+                main.post(() -> checked(token, index, failure));
+            }
+        });
+    }
+
+    String tag(int index) {
+        return "#" + (index + 1) + " " + profiles.get(index).protocol.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private void checked(int token, int index, Checks.Result result) {
+        if (token != generation) return;
+        finished++;
+        latency.put(index, result.ms);
+        if (!result.errors.isEmpty()) error(tag(index) + " · проверка Xray\n" + result.errors);
+        if (result.ms >= 0) {
+            cancelChecks();
+            remember(index);
+            report = "Доступен · " + result.ms + " мс";
+            ready = index != active;
+        } else if (finished == limit) {
+            checking = false;
+            unconfirmed = !automatic && result.valid;
+            report = automatic ? "Нет ответа от серверов: " + limit : result.valid
+                    ? "Связь не подтверждена" : result.errors;
+        } else if (scheduled < limit) schedule();
+        else report = "Автоподбор · " + finished + " из " + limit;
+        refresh();
+    }
+
+    void refresh() {
+        if (listener != null) listener.run();
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -47,12 +132,19 @@ public final class IglaApp extends Application {
     }
 
     void select(int index) {
+        cancelChecks();
+        remember(index);
+        refresh();
+    }
+
+    private void remember(int index) {
         selected = index;
         prefs.edit().putInt("index", index).apply();
-        update(State.IDLE, "VPN отключён");
+
     }
 
     void importServers(String input) {
+        cancelChecks();
         update(State.IMPORTING, "Загрузка…");
         imports.execute(() -> {
             try {
@@ -62,6 +154,7 @@ public final class IglaApp extends Application {
                 for (Profile p : result) saved.append(p.raw).append('\n');
                 prefs.edit().putString("profiles", saved.toString()).putInt("index", 0).apply();
                 main.post(() -> {
+                    latency.clear();
                     profiles = result;
                     selected = 0;
                     update(State.IDLE, "Импортировано серверов: " + profiles.size());
@@ -73,6 +166,10 @@ public final class IglaApp extends Application {
     }
 
     void update(State next, String text) {
+        if (next == State.STOPPING || next == State.IDLE) {
+            cancelChecks();
+            if (next == State.IDLE) active = -1;
+        }
         state = next;
         detail = text;
         if (listener != null) listener.run();

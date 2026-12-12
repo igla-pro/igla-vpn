@@ -39,7 +39,7 @@ jobs:
             "$TOOL" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-cert.txt"
             cat "$RUNNER_TEMP/apk-cert.txt"
             REPORT=$(cat "$RUNNER_TEMP/apk-cert.txt")
-            ACTUAL=$(printf '%s\n' "$REPORT" | sed -n 's/^[[:space:]]*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr -d '[:space:]:' | tr 'A-F' 'a-f')
+            ACTUAL=$(printf '%s\n' "$REPORT" | sed -n 's/^[[:space:]]*\(Signer #1 certificate\|V2 Signer: certificate\) SHA-256 digest:[[:space:]]*//p' | tr -d '[:space:]:' | tr 'A-F' 'a-f')
             test -n "$ACTUAL"
             echo "Expected: $EXPECTED_CERT; actual: $ACTUAL"
             test "$ACTUAL" = "$EXPECTED_CERT"

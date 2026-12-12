@@ -27,18 +27,21 @@ jobs:
           keytool -exportcert -keystore "$KEY" -storepass android -alias androiddebugkey > "$RUNNER_TEMP/signing.der"
           echo "ANDROID_KEYSTORE_PATH=$KEY" >> "$GITHUB_ENV"
           echo "EXPECTED_CERT=$(sha256sum "$RUNNER_TEMP/signing.der" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      - run: gradle testDebugUnitTest assembleDebug
+      - run: gradle --no-build-cache clean testDebugUnitTest assembleDebug
       - name: Verify APK certificate
         env:
-          PINNED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+          PINNED_CERT: e51115edb7e8fb89bd2591b78ee36434396c36fac667e6aab97a93b158faf37d
         run: |
           set -eu
-          TOOL=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          TOOL=$(find -L "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -n "$TOOL"
           for APK in app/build/outputs/apk/debug/*.apk; do
-            REPORT=$("$TOOL" verify --print-certs "$APK")
-            ACTUAL=$(printf '%s\n' "$REPORT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            "$TOOL" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-cert.txt"
+            cat "$RUNNER_TEMP/apk-cert.txt"
+            REPORT=$(cat "$RUNNER_TEMP/apk-cert.txt")
+            ACTUAL=$(printf '%s\n' "$REPORT" | sed -n 's/^[[:space:]]*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr -d '[:space:]:' | tr 'A-F' 'a-f')
             test -n "$ACTUAL"
+            echo "Expected: $EXPECTED_CERT; actual: $ACTUAL"
             test "$ACTUAL" = "$EXPECTED_CERT"
             if [ -n "$PINNED_CERT" ]; then
               test "$ACTUAL" = "$(printf '%s' "$PINNED_CERT" | tr -d ':' | tr 'A-F' 'a-f')"

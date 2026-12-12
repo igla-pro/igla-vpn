@@ -1,0 +1,235 @@
+package pro.igla.vpn;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** Only structured profile fields can enter the config. No arbitrary inbounds or routing rules. */
+final class XrayConfig {
+    static final int MTU = 1500;
+
+    static final class InvalidProfile extends Exception {
+        InvalidProfile(String safeReason) { super(safeReason); }
+    }
+
+    static String create(Profile profile) throws InvalidProfile {
+        try {
+            JSONObject tun = new JSONObject().put("protocol", "tun").put("tag", "tun")
+                    .put("settings", new JSONObject().put("name", "xray0").put("mtu", MTU));
+            return new JSONObject()
+                    .put("log", new JSONObject().put("loglevel", "none"))
+                    .put("inbounds", new JSONArray().put(tun))
+                    .put("outbounds", new JSONArray().put(outbound(profile))).toString();
+        } catch (JSONException | IllegalArgumentException e) {
+            // JSON/URI errors may include an entire profile, including credentials.
+            throw new InvalidProfile("Некорректные параметры профиля");
+        }
+    }
+
+    static String label(Profile profile) {
+        String protocol = profile.protocol.toUpperCase(Locale.ROOT);
+        try {
+            URI uri = URI.create(profile.raw);
+            String name = uri.getFragment();
+            if (profile.protocol.equals("vmess")) {
+                JSONObject vm = vmess(uri);
+                if (empty(name)) name = vm.optString("ps");
+                if (empty(name)) name = vm.optString("add");
+            }
+            if (empty(name) && uri.getPort() > 0) name = uri.getHost() + ":" + uri.getPort();
+            if (!empty(name)) return protocol + "  ·  " + name.replaceAll("[\\p{Cc}\\p{Cf}]", "");
+        } catch (Exception ignored) {
+            // A malformed item should not hide other servers in a subscription.
+        }
+        return protocol;
+    }
+
+    private static boolean empty(String value) { return value == null || value.isEmpty(); }
+
+    private static String required(String value) throws InvalidProfile {
+        if (empty(value)) throw new InvalidProfile("В профиле не хватает обязательных параметров");
+        return value;
+    }
+
+    private static String base64(String value) {
+        return new String(Base64.getDecoder().decode(value.replace('-', '+').replace('_', '/')),
+                StandardCharsets.UTF_8);
+    }
+
+    private static JSONObject vmess(URI uri) throws JSONException {
+        return new JSONObject(base64(uri.getSchemeSpecificPart().substring(2)));
+    }
+
+    private static String decode(String value) {
+        try {
+            return URLDecoder.decode(value.replace("+", "%2B"), "UTF-8");
+        } catch (java.io.UnsupportedEncodingException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static Map<String, String> query(URI uri) {
+        Map<String, String> fields = new HashMap<>();
+        if (uri.getRawQuery() != null) {
+            for (String part : uri.getRawQuery().split("&")) {
+                String[] pair = part.split("=", 2);
+                if (pair.length == 2 && !pair[1].isEmpty()) fields.put(decode(pair[0]), decode(pair[1]));
+            }
+        }
+        return fields;
+    }
+
+    private static JSONObject endpoint(String host, int port) throws JSONException, InvalidProfile {
+        if (port < 1 || port > 65535) throw new InvalidProfile("Некорректный порт");
+        return new JSONObject().put("address", required(host).replace("[", "").replace("]", ""))
+                .put("port", port);
+    }
+
+    private static JSONObject outbound(Profile profile) throws JSONException, InvalidProfile {
+        URI uri = URI.create(profile.raw);
+        Map<String, String> q = query(uri);
+        String protocol = profile.protocol;
+        JSONObject settings;
+        String security = "none";
+        if (protocol.equals("vmess")) {
+            JSONObject vm = vmess(uri);
+            settings = endpoint(vm.getString("add"), vm.getInt("port"))
+                    .put("id", required(vm.getString("id"))).put("security", vm.optString("scy", "auto"));
+            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type"}) {
+                if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
+            }
+            q.put("headerType", vm.optString("type", "none"));
+            q.put("type", vm.optString("net", "tcp"));
+            if (!empty(vm.optString("tls"))) security = vm.getString("tls");
+        } else {
+            if (protocol.equals("ss") && uri.getUserInfo() == null) {
+                String encoded = uri.getSchemeSpecificPart().substring(2).split("\\?", 2)[0];
+                uri = URI.create("ss://" + base64(encoded));
+            }
+            String auth = uri.getUserInfo();
+            settings = endpoint(uri.getHost(), uri.getPort());
+            switch (protocol) {
+                case "vless":
+                    settings.put("id", required(auth)).put("encryption", q.getOrDefault("encryption", "none"))
+                            .put("flow", q.get("flow")).put("seed", q.get("seed"));
+                    break;
+                case "trojan":
+                    settings.put("password", required(auth));
+                    security = "tls";
+                    break;
+                case "ss":
+                case "socks":
+                    if (protocol.equals("ss")) {
+                        protocol = "shadowsocks";
+                        required(auth);
+                    }
+                    if (!empty(auth)) {
+                        String[] pair = (auth.contains(":") ? auth : base64(auth)).split(":", 2);
+                        if (pair.length != 2) throw new InvalidProfile("Проверьте данные авторизации");
+                        if (protocol.equals("socks")) settings.put("user", pair[0]).put("pass", pair[1]);
+                        else settings.put("method", pair[0]).put("password", required(pair[1]));
+                    }
+                    break;
+                case "hy2":
+                case "hysteria2":
+                    protocol = "hysteria";
+                    settings.put("version", 2);
+                    q.put("type", "hysteria");
+                    q.put("auth", required(auth));
+                    security = "tls";
+                    break;
+                case "wireguard":
+                    settings = wireguard(uri, q);
+                    break;
+                default:
+                    throw new InvalidProfile("Протокол не поддерживается");
+            }
+        }
+        if (q.containsKey("plugin") || q.containsKey("mport") || q.containsKey("extra")
+                || !"none".equals(q.getOrDefault("obfs", "none")) || q.containsKey("fm")) {
+            throw new InvalidProfile("Дополнительные параметры транспорта не поддерживаются");
+        }
+        return new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)
+                .put("streamSettings", stream(q, q.getOrDefault("security", security)));
+    }
+
+    private static JSONObject wireguard(URI uri, Map<String, String> q) throws JSONException, InvalidProfile {
+        JSONObject peer = new JSONObject().put("publicKey", required(q.get("publickey")))
+                .put("preSharedKey", q.get("presharedkey")).put("endpoint", uri.getHost() + ":" + uri.getPort());
+        JSONObject settings = new JSONObject().put("secretKey", required(uri.getUserInfo()))
+                .put("noKernelTun", true).put("peers", new JSONArray().put(peer))
+                .put("address", csv(required(q.get("address"))))
+                .put("mtu", Integer.parseInt(q.getOrDefault("mtu", "1420")));
+        if (q.containsKey("dns")) settings.put("remoteDNS", csv(q.get("dns")));
+        if (q.containsKey("reserved")) {
+            JSONArray reserved = new JSONArray();
+            for (String n : q.get("reserved").split(",")) reserved.put(Integer.parseInt(n));
+            settings.put("reserved", reserved);
+        }
+        return settings;
+    }
+
+    private static JSONArray csv(String values) {
+        JSONArray result = new JSONArray();
+        for (String v : values.split(",")) result.put(v.trim());
+        return result;
+    }
+
+    private static JSONObject stream(Map<String, String> q, String security) throws JSONException, InvalidProfile {
+        String type = q.getOrDefault("type", "tcp");
+        JSONObject stream = new JSONObject().put("network", type).put("security", security);
+        String host = q.get("host");
+        String path = q.getOrDefault("path", "/");
+        switch (type) {
+            case "tcp":
+            case "raw":
+                if (!"none".equals(q.getOrDefault("headerType", "none"))) {
+                    throw new InvalidProfile("Заголовок TCP не поддерживается");
+                }
+                break;
+            case "ws":
+            case "httpupgrade":
+            case "xhttp":
+                JSONObject options = new JSONObject().put("path", path).put("host", host);
+                if (type.equals("xhttp")) options.put("mode", q.get("mode"));
+                stream.put(type + "Settings", options);
+                break;
+            case "grpc":
+                stream.put("grpcSettings", new JSONObject().put("authority", q.getOrDefault("authority", host))
+                        .put("serviceName", q.getOrDefault("serviceName", q.get("path")))
+                        .put("multiMode", "multi".equals(q.get("mode"))));
+                break;
+            case "hysteria":
+                stream.put("hysteriaSettings", new JSONObject().put("version", 2).put("auth", required(q.get("auth"))));
+                break;
+            default:
+                throw new InvalidProfile("Транспорт не поддерживается");
+        }
+        JSONObject tls = new JSONObject().put("serverName", q.getOrDefault("sni", host));
+        switch (security) {
+            case "none": break;
+            case "tls":
+                tls.put("fingerprint", q.get("fp")).put("pinnedPeerCertSha256", q.getOrDefault("pcs", q.get("pinSHA256")))
+                        .put("verifyPeerCertByName", q.get("vcn"));
+                if (q.containsKey("alpn")) tls.put("alpn", csv(q.get("alpn")));
+                stream.put("tlsSettings", tls);
+                break;
+            case "reality":
+                stream.put("realitySettings", tls.put("fingerprint", q.getOrDefault("fp", "chrome"))
+                        .put("password", required(q.get("pbk"))).put("shortId", q.get("sid"))
+                        .put("spiderX", q.get("spx")).put("mldsa65Verify", q.get("pqv")));
+                break;
+            default:
+                throw new InvalidProfile("Режим защиты не поддерживается");
+        }
+        return stream;
+    }
+}

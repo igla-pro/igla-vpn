@@ -1,0 +1,118 @@
+package pro.igla.vpn;
+
+import org.json.JSONObject;
+import org.junit.Test;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import static org.junit.Assert.*;
+
+public class XrayConfigTest {
+    private static final String ID = "c05badbe-df6d-4bd9-841d-71bbf05db5ad";
+    private static final String KEY = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+    private static final String REALITY = "vless://" + ID + "@example.org:443?security=reality"
+            + "&sni=example.net&fp=chrome&sid=deadbeef&pbk=" + KEY + "&flow=xtls-rprx-vision#Test%201";
+    private static final String TROJAN = "trojan://p%40ss%2B%3Aword@[2001:db8::1]:443"
+            + "?type=ws&host=example.org&path=%2Fws%3Fed%3D2048&alpn=http%2F1.1#Test%202";
+
+    private static String encode(String s) {
+        return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static JSONObject outbound(String raw) throws Exception {
+        String config = XrayConfig.create(Profile.parse(raw));
+        JSONObject root = new JSONObject(config);
+        assertEquals(1, root.getJSONArray("inbounds").length());
+        JSONObject tun = root.getJSONArray("inbounds").getJSONObject(0);
+        assertEquals("tun", tun.getString("protocol"));
+        assertEquals(XrayConfig.MTU, tun.getJSONObject("settings").getInt("mtu"));
+        assertEquals(1, root.getJSONArray("outbounds").length());
+        // Optional validation against the same Xray-core revision as the Android AAR.
+        String binary = System.getenv("XRAY_BIN");
+        if (binary != null) {
+            Process xray = new ProcessBuilder(binary, "run", "-test", "-config", "stdin:")
+                    .redirectErrorStream(true).start();
+            try (java.io.OutputStream input = xray.getOutputStream()) {
+                input.write(config.getBytes(StandardCharsets.UTF_8));
+            }
+            assertTrue(xray.waitFor(15, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(new String(xray.getInputStream().readAllBytes(), StandardCharsets.UTF_8), 0, xray.exitValue());
+        }
+        return root.getJSONArray("outbounds").getJSONObject(0);
+    }
+
+    @Test public void subscriptionOrderAndSelection() throws Exception {
+        List<Profile> profiles = Subscription.decode("\uFEFF" + encode(REALITY + "\r\ninvalid\n" + TROJAN));
+        assertEquals(2, profiles.size());
+        assertEquals("VLESS  ·  Test 1", XrayConfig.label(profiles.get(0)));
+        assertFalse(XrayConfig.label(profiles.get(1)).contains("word"));
+        JSONObject selected = outbound(profiles.get(1).raw);
+        assertFalse(selected.toString().contains(ID));
+        assertEquals("trojan", selected.getString("protocol"));
+        JSONObject settings = selected.getJSONObject("settings");
+        assertEquals("2001:db8::1", settings.getString("address"));
+        assertEquals("p@ss+:word", settings.getString("password"));
+        JSONObject stream = selected.getJSONObject("streamSettings");
+        assertEquals("tls", stream.getString("security"));
+        assertEquals("/ws?ed=2048", stream.getJSONObject("wsSettings").getString("path"));
+    }
+
+    @Test public void reality() throws Exception {
+        JSONObject out = outbound(REALITY);
+        assertEquals(ID, out.getJSONObject("settings").getString("id"));
+        assertEquals("xtls-rprx-vision", out.getJSONObject("settings").getString("flow"));
+        JSONObject settings = out.getJSONObject("streamSettings").getJSONObject("realitySettings");
+        assertEquals("example.net", settings.getString("serverName"));
+        assertEquals(KEY, settings.getString("password"));
+        assertEquals("deadbeef", settings.getString("shortId"));
+    }
+
+    @Test public void vmessGrpc() throws Exception {
+        String vm = "vmess://" + encode("{\"add\":\"example.org\",\"port\":\"443\",\"id\":\"" + ID
+                + "\",\"ps\":\"Test\",\"net\":\"grpc\",\"path\":\"service\",\"tls\":\"tls\"}");
+        assertEquals("VMESS  ·  Test", XrayConfig.label(Profile.parse(vm)));
+        assertEquals("service", outbound(vm).getJSONObject("streamSettings")
+                .getJSONObject("grpcSettings").getString("serviceName"));
+    }
+
+    @Test public void shadowsocksFormats() throws Exception {
+        String auth = "aes-256-gcm:pass:word";
+        String host = "@example.org:8443";
+        for (String raw : new String[]{encode(auth) + host, encode(auth + host)}) {
+            JSONObject out = outbound("ss://" + raw);
+            assertEquals("shadowsocks", out.getString("protocol"));
+            assertEquals("pass:word", out.getJSONObject("settings").getString("password"));
+        }
+    }
+
+    @Test public void otherProtocols() throws Exception {
+        assertEquals("auth", outbound("hy2://auth@example.org:443?sni=test.example.org")
+                .getJSONObject("streamSettings").getJSONObject("hysteriaSettings").getString("auth"));
+        assertEquals("login", outbound("socks://login:pass@example.org:1080")
+                .getJSONObject("settings").getString("user"));
+        assertEquals("wireguard", outbound("wireguard://" + KEY + "%3D@example.org:51820?publickey="
+                + KEY + "%3D&address=10.0.0.1%2F32&reserved=1,2,3").getString("protocol"));
+        assertEquals("xhttp", outbound("vless://" + ID + "@example.org:443?type=xhttp&security=tls&path=%2Fa")
+                .getJSONObject("streamSettings").getString("network"));
+    }
+
+    @Test public void invalidConfigDoesNotExposeSecrets() throws Exception {
+        for (String raw : new String[]{"vless://secret@example.org:80?security=reality",
+                "vmess://secret", "ss://secret", "trojan://secret@example.org:443?type=unknown"}) {
+            try {
+                XrayConfig.create(Profile.parse(raw));
+                fail("Invalid profile accepted");
+            } catch (XrayConfig.InvalidProfile expected) {
+                assertFalse(expected.getMessage().contains("secret"));
+            }
+        }
+    }
+
+    @Test(expected = java.io.IOException.class) public void insecureSubscription() throws Exception {
+        Subscription.fetch("http://example.org");
+    }
+
+    @Test(expected = IllegalArgumentException.class) public void htmlIsNotSubscription() {
+        Subscription.decode("<html>error</html>");
+    }
+}

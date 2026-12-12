@@ -1,35 +1,179 @@
 package pro.igla.vpn;
+
+import android.Manifest;
 import android.app.Activity;
-import android.os.Bundle;
-import android.widget.*;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
-import java.util.*;
-public class MainActivity extends Activity {
- private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
- @Override public void onCreate(Bundle state){
- super.onCreate(state);
- LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(32,64,32,32);root.setBackgroundColor(Color.rgb(16,20,30));
- TextView title=new TextView(this);title.setText("igLA VPN • 0.3");title.setTextSize(28);root.addView(title);
- EditText input=new EditText(this);input.setHint("HTTPS subscription or profile");input.setInputType(1|524288);root.addView(input);
- Button parse=new Button(this);parse.setText("Import");root.addView(parse);
- TextView status=new TextView(this);status.setText("Tunnel engine not integrated");root.addView(status);
- ListView list=new ListView(this);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
- parse.setOnClickListener(v->{String value=input.getText().toString().trim();parse.setEnabled(false);status.setText("Loading…");
- worker.execute(()->{try{List<Profile> profiles=value.startsWith("https://")?Subscription.fetch(value):Collections.singletonList(Profile.parse(value));
- ArrayList<String> names=new ArrayList<>();int i=0;for(Profile p:profiles){names.add((++i)+". "+p.protocol.toUpperCase(Locale.ROOT));}
- runOnUiThread(()->{if(isDestroyed())return;list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,names));status.setText(profiles.size()+" profiles imported. VPN engine unavailable.");parse.setEnabled(true);});
- }catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;status.setText("Import failed: "+diagnostic(e));parse.setEnabled(true);});}});
- });
- setContentView(root);
- }
- private static String diagnostic(Exception e){
- if(e instanceof java.net.UnknownHostException)return "DNS lookup failed";
- if(e instanceof javax.net.ssl.SSLException)return "TLS handshake failed";
- if(e instanceof java.net.SocketTimeoutException)return "Connection timed out";
- if(e instanceof java.net.ConnectException)return "Connection refused or unavailable";
- String m=e.getMessage();
- if(m!=null&&(m.matches("HTTP [0-9]{3}")||java.util.Arrays.asList("Server returned HTML, not a subscription","JSON subscription not supported yet","Unsupported subscription format","No supported profiles","Too many redirects","Insecure redirect rejected","Redirect without Location","Subscription too large","HTTPS required").contains(m)))return m;
- return e.getClass().getSimpleName();
- }
- @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+import android.net.VpnService;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static pro.igla.vpn.IglaApp.State;
+
+public final class MainActivity extends Activity {
+    private static final int VPN = 1, NOTIFICATIONS = 2;
+    private IglaApp app;
+    private EditText input;
+    private TextView status;
+    private Button load, toggle;
+    private ListView servers;
+    private List<Profile> displayed;
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        app = (IglaApp) getApplication();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(16, 20, 30));
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(pad + insets.getSystemWindowInsetLeft(), pad + insets.getSystemWindowInsetTop(),
+                    pad + insets.getSystemWindowInsetRight(), pad + insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.title, BuildConfig.VERSION_NAME));
+        title.setTextSize(26);
+        root.addView(title);
+        input = new EditText(this);
+        input.setHint(R.string.server_hint);
+        input.setSingleLine();
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        root.addView(input);
+        load = new Button(this);
+        load.setText(R.string.import_servers);
+        load.setOnClickListener(v -> {
+            String value = input.getText().toString().trim();
+            if (value.isEmpty()) {
+                input.setError("Введите ссылку");
+                return;
+            }
+            input.setText("");
+            app.importServers(value);
+        });
+        root.addView(load);
+        status = new TextView(this);
+        status.setPadding(0, pad / 2, 0, pad / 2);
+        root.addView(status);
+        servers = new ListView(this);
+        servers.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        servers.setOnItemClickListener((parent, view, position, id) -> app.select(position));
+        root.addView(servers, new LinearLayout.LayoutParams(-1, 0, 1));
+        toggle = new Button(this);
+        toggle.setOnClickListener(v -> {
+            if (app.state == State.IDLE) requestVpn();
+            else disconnect();
+        });
+        root.addView(toggle);
+        Button log = new Button(this);
+        log.setText(R.string.journal);
+        log.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
+                .setMessage(app.journal()).setPositiveButton("Закрыть", null)
+                .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
+        root.addView(log);
+        setContentView(root);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        app.listener = this::render;
+        render();
+    }
+
+    @Override protected void onStop() {
+        app.listener = null;
+        super.onStop();
+    }
+
+    private void render() {
+        if (displayed != app.profiles) {
+            displayed = app.profiles;
+            List<String> names = new ArrayList<>();
+            for (Profile p : displayed) names.add((names.size() + 1) + ". " + XrayConfig.label(p));
+            servers.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_single_choice, names));
+            if (!names.isEmpty()) {
+                servers.setItemChecked(app.selected, true);
+                servers.setSelection(app.selected);
+            }
+        }
+        boolean idle = app.state == State.IDLE;
+        boolean canStop = app.state == State.ACTIVE || app.state == State.STARTING;
+        load.setEnabled(idle);
+        input.setEnabled(idle);
+        servers.setEnabled(idle);
+        status.setText(app.detail);
+        toggle.setText(canStop || app.state == State.STOPPING ? R.string.disconnect : R.string.connect);
+        toggle.setEnabled(canStop || (idle && !displayed.isEmpty()));
+    }
+
+    private void requestVpn() {
+        app.update(State.PERMISSION, "Ожидание разрешения…");
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("asked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+        } else {
+            prepareVpn();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        // Notification permission is optional for foreground VPNs.
+        if (request == NOTIFICATIONS && app.state == State.PERMISSION) prepareVpn();
+    }
+
+    private void prepareVpn() {
+        try {
+            Intent consent = VpnService.prepare(this);
+            if (consent == null) connect();
+            else startActivityForResult(consent, VPN);
+        } catch (RuntimeException e) {
+            app.fail("Не удалось запросить разрешение VPN");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == VPN && app.state == State.PERMISSION) {
+            if (result == RESULT_OK) connect();
+            else app.fail("Разрешение VPN не получено");
+        }
+    }
+
+    private void connect() {
+        app.update(State.STARTING, "Подключение…");
+        try {
+            startForegroundService(new Intent(this, TunnelService.class).setAction(TunnelService.CONNECT));
+        } catch (RuntimeException e) {
+            app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void disconnect() {
+        State previous = app.state;
+        app.update(State.STOPPING, "Отключение…");
+        try {
+            startService(new Intent(this, TunnelService.class).setAction(TunnelService.DISCONNECT));
+        } catch (RuntimeException e) {
+            app.error("Ошибка отключения VPN");
+            app.update(previous, "Не удалось отключиться");
+        }
+    }
 }

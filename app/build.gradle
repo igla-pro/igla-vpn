@@ -2,7 +2,8 @@ plugins { id 'com.android.application' }
 android {
  namespace 'pro.igla.vpn'
  compileSdk 35
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 4; versionName '0.4' }
+ buildFeatures { buildConfig true }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 5; versionName '0.5' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)
@@ -13,4 +14,41 @@ android {
  }
  buildTypes { debug { signingConfig signingConfigs.persistent } }
 }
-dependencies { testImplementation 'junit:junit:4.13.2' }
+
+// Upstream publishes gomobile bindings as a GitHub release, outside Maven Central.
+def liteVersion = 'v26.12.11'
+def liteSha256 = '228e169a49c44a7f49474c8eff900201c035f2e1abe16088dfeeaee491544d20'
+def liteFile = rootProject.file(".gradle/xray/$liteVersion/libv2ray.aar")
+def fetchLite = tasks.register('fetchXray') {
+    outputs.file(liteFile)
+    outputs.upToDateWhen { false }
+    doLast {
+        def digest = { File f ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            f.eachByte(65536) { bytes, count -> md.update(bytes, 0, count) }
+            md.digest().encodeHex().toString()
+        }
+        if (liteFile.isFile() && digest(liteFile) == liteSha256) return
+        liteFile.parentFile.mkdirs()
+        def tmp = File.createTempFile('xray', '.tmp', liteFile.parentFile)
+        try {
+            def url = new URL("https://github.com/2dust/AndroidLibXrayLite/releases/download/$liteVersion/libv2ray.aar")
+            def conn = url.openConnection()
+            conn.connectTimeout = 30000
+            conn.readTimeout = 120000
+            conn.inputStream.withCloseable { input ->
+                tmp.withOutputStream { it << input }
+            }
+            if (digest(tmp) != liteSha256) throw new GradleException('Invalid AndroidLibXrayLite SHA-256')
+            java.nio.file.Files.move(tmp.toPath(), liteFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
+        }
+    }
+}
+
+dependencies {
+    implementation files(liteFile).builtBy(fetchLite)
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

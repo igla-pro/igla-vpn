@@ -26,9 +26,10 @@ jobs:
       - name: Build Xray and independent TUN probe
         run: |
           unset IGLA_PRIVATE_DUAL_AAR IGLA_PRIVATE_LIBBOX_AAR
-          mkdir -p tun-speed/src/debug/assets
+          mkdir -p tun-speed/src/debug/assets app/src/debug/assets
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=198.51.100.42" -addext "subjectAltName=IP:198.51.100.42" -keyout "$RUNNER_TEMP/qa-tun.key" -out "$RUNNER_TEMP/qa-tun.crt"
           cp "$RUNNER_TEMP/qa-tun.crt" tun-speed/src/debug/assets/qa-tun.crt
+          cp "$RUNNER_TEMP/qa-tun.crt" app/src/debug/assets/qa-tun.crt
           IGLA_TUN_QA_FIXTURE=1 bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :qa-probe:assembleDebug :tun-speed:assembleDebug
       - name: Enable KVM
         run: |

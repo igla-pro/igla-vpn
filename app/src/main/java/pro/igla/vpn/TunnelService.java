@@ -302,11 +302,13 @@ public final class TunnelService extends VpnService {
         long ms=-1;
         try {
             awaitOrdinary();
-            proxy=new XrayScanProxy();
+            proxy=new XrayScanProxy(this);
             String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
             core=candidate.engine.open(this,()->{},code->{});
             core.startProxyScan(config);
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
+            ensureOrdinaryNetwork();
+            android.util.Log.i("IglaScan","mode=proxy system_vpn=false");
             Checks.Result ping=proxy.quickVerify(()->stopping);
             if(ping.ms<0 && !stopping) {
                 // Distinguish a local HTTP inlet problem from an unreachable outbound.
@@ -324,6 +326,7 @@ public final class TunnelService extends VpnService {
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
             try {
                 double speed=proxy.download(TunTraffic.AUTO_BYTES,()->stopping);
+                ensureOrdinaryNetwork();
                 android.util.Log.i("IglaScan","mode=proxy speed="+speed);
                 return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
             } catch(Exception e) {

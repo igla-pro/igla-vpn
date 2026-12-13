@@ -83,6 +83,7 @@ public class ProfileManagementTest {
         String a="socks://10.0.2.2:1081#QA-A", b="socks://10.0.2.2:1082#QA-B";
         try {
             await("initial idle",10000,()->app.state==IglaApp.State.IDLE);
+            main(()->{app.engines.mode(EngineManager.XRAY);app.refresh();});
             main(()->{if(!app.profiles.isEmpty()) assertTrue(app.queueListEdit(null,true));});
             ins.waitForIdleSync();
             clipboard(a);
@@ -124,13 +125,19 @@ public class ProfileManagementTest {
             await("clear and backup",3000,()->app.profiles.isEmpty() && app.hasBackup());
             main(()->app.restoreBackup());
             await("restore clear",3000,()->app.profiles.size()==2);
-            // Explicit TUN mode is a deterministic HTTPS transfer with the QA helper.
+            // Default proxy scan uses a QA-only trusted fixture, without a system VPN.
             main(()->{
                 app.update(IglaApp.State.SCANNING,"QA verified export");
                 activity.startForegroundService(new Intent(activity,TunnelService.class)
-                    .setAction(TunnelService.SCAN).putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",true));
+                    .setAction(TunnelService.SCAN).putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false));
             });
-            await("verified export scan",120000,()->app.state==IglaApp.State.IDLE && app.verifiedCount()==1);
+            await("verified export scan",120000,()->{
+                android.net.ConnectivityManager cm=app.getSystemService(android.net.ConnectivityManager.class);
+                android.net.Network n=cm.getActiveNetwork();
+                android.net.NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+                assertTrue("no system VPN during scan",caps==null||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN));
+                return app.state==IglaApp.State.IDLE && app.verifiedCount()==1;
+            });
             main(()->{
                 assertEquals(a,app.exportProfiles(true).trim());
                 assertTrue(app.exportProfiles(false).contains(b));

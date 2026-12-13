@@ -47,3 +47,7 @@ test "$list_rc" -eq 0
 grep -F 'OK (1 test)' qa-results/list-instrumentation.txt
 grep -F 'confirmed bad cleanup PASS' qa-results/measurements.txt
 grep -F 'skip_speed=true' qa-results/measurements.txt
+
+grep -F 'verified export scan PASS' qa-results/measurements.txt
+grep -F 'mode=proxy system_vpn=false' qa-results/measurements.txt
+grep -F 'mode=proxy speed=' qa-results/measurements.txt

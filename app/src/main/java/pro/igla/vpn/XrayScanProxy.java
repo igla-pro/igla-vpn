@@ -30,10 +30,14 @@ final class XrayScanProxy {
     private final String user=UUID.randomUUID().toString();
     private final String pass=UUID.randomUUID().toString();
     private final OkHttpClient client;
+    private final OkHttpClient speedClient;
+    private final boolean qaFixture;
     private Call activeCall;
     private boolean closed;
 
-    XrayScanProxy() throws IOException {
+    XrayScanProxy() throws IOException { this(null); }
+    XrayScanProxy(android.content.Context context) throws IOException {
+        qaFixture=BuildConfig.QA_PROXY_FIXTURE && context!=null;
         try(ServerSocket socket=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {
             port=socket.getLocalPort();
         }
@@ -61,6 +65,21 @@ final class XrayScanProxy {
                 .writeTimeout(5,TimeUnit.SECONDS)
                 .callTimeout(15,TimeUnit.SECONDS)
                 .build();
+        if(qaFixture) {
+            try {
+                java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+                ks.load(null,null);
+                try(InputStream in=context.getAssets().open("qa-tun.crt")) {
+                    ks.setCertificateEntry("fixture",java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+                }
+                javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+                tm.init(ks);
+                javax.net.ssl.X509TrustManager trust=(javax.net.ssl.X509TrustManager)tm.getTrustManagers()[0];
+                javax.net.ssl.SSLContext ssl=javax.net.ssl.SSLContext.getInstance("TLS");
+                ssl.init(null,new javax.net.ssl.TrustManager[]{trust},null);
+                speedClient=client.newBuilder().sslSocketFactory(ssl.getSocketFactory(),trust).build();
+            } catch(Exception e) { throw new IOException("QA TLS fixture unavailable",e); }
+        } else speedClient=client;
     }
 
     String configure(String config) throws JSONException {
@@ -165,7 +184,8 @@ final class XrayScanProxy {
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(SPEED_BUDGET_MS);
         IOException last=new IOException("speed endpoint unavailable");
         // An independent service avoids treating a Hetzner-specific EOF as a slow VPN.
-        String[] targets={"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
+        String[] targets=qaFixture?new String[]{"198.51.100.42"}:
+                new String[]{"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
         for(String host:targets) {
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
@@ -190,7 +210,7 @@ final class XrayScanProxy {
                 .header("Accept-Encoding","identity").header("Cache-Control","no-cache").header("Connection","close");
         if(!cloudflare) builder.header("Range","bytes=0-"+(size-1));
         Request request=builder.build();
-        Call call=client.newCall(request);
+        Call call=speedClient.newCall(request);
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS);
         attach(call,cancelled);
         try(Response response=call.execute()) {

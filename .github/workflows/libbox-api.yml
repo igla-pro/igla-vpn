@@ -1,0 +1,44 @@
+name: Libbox API verification (no binary upload)
+on:
+  push:
+    branches: [igla-vpn-0.7]
+    paths:
+      - 'tools/build-libbox-private.sh'
+      - '.github/workflows/libbox-api.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Android NDK and platform
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "ndk;28.0.13004108"
+      - name: Build official source and capture API
+        run: |
+          bash -n tools/build-libbox-private.sh
+          mkdir -p "$RUNNER_TEMP/libbox-private"
+          bash tools/build-libbox-private.sh "$RUNNER_TEMP/libbox-private"
+      - name: Report provenance and Java signatures only
+        run: |
+          set -eu
+          for d in "$RUNNER_TEMP"/libbox-private/libbox-*; do
+            cat "$d/provenance.txt"
+            cat "$d/SHA256SUMS"
+            cat "$d/java-api.txt"
+            grep '^jni/' "$d/aar-entries.txt"
+          done
+      - name: Remove temporary build outputs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/libbox-private"

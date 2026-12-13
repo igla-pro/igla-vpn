@@ -84,6 +84,18 @@ final class TunTraffic {
     }
 
     double download(int bytes) throws Exception {
+        if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE) {
+            java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            ks.load(null,null);
+            try(InputStream in=context.getAssets().open("qa-tun.crt")) {
+                ks.setCertificateEntry("fixture",java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+            }
+            javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(ks);
+            javax.net.ssl.SSLContext ssl=javax.net.ssl.SSLContext.getInstance("TLS");
+            ssl.init(null,tm.getTrustManagers(),null);
+            return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled,new String[]{"https://198.51.100.42/100MB.bin"},ssl.getSocketFactory());
+        }
         return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
     }
 

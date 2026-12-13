@@ -48,6 +48,7 @@ public final class TunnelService extends VpnService {
     private boolean cleanupFailed;
     private VpnEngine.Session core;
     private volatile TunLease tun;
+    private volatile android.net.Network ordinaryNetwork;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -156,7 +157,7 @@ public final class TunnelService extends VpnService {
     // The Xray host UID is excluded from TUN. Do not claim an app-UID probe
     // verifies Xray user traffic; independent external-UID QA covers that path.
     private String verifyTraffic(State state) throws Exception {
-        if (activeAdapter.usesHostTun()) return "TUN не проверен";
+        if (activeAdapter.usesHostTun() && !BuildConfig.SINGLE_APK_TUN) return "TUN не проверен";
         stage(state, "Проверка обычного HTTPS через TUN…");
         TunTraffic traffic = new TunTraffic(this, () -> stopping);
         Checks.Result result = requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
@@ -198,7 +199,7 @@ public final class TunnelService extends VpnService {
         try {
             if(cancelled.getAsBoolean()) return;
             double speed;
-            if(host) {
+            if(host && !BuildConfig.SINGLE_APK_TUN) {
                 speed=TunSpeedClient.download(this,TunTraffic.AUTO_BYTES,cancelled);
             } else {
                 // A failed download is not proof of a failed VPN. No redundant
@@ -230,6 +231,20 @@ public final class TunnelService extends VpnService {
         if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
             throw new IOException("scan needs ordinary network");
+        ordinaryNetwork=n;
+    }
+
+    // Endpoint DNS bootstrap is restricted to the underlying network captured
+    // before establishing our VPN; do not bypass another VPN.
+    android.net.Network coreUnderlyingNetwork() throws IOException {
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        if(tun==null) ensureOrdinaryNetwork();
+        android.net.Network n=ordinaryNetwork;
+        android.net.NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+        if(stopping || caps==null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))
+            throw new IOException("core underlying network unavailable");
+        return n;
     }
 
     // No engine owns the original TUN. For a cross-engine handoff establish
@@ -245,11 +260,12 @@ public final class TunnelService extends VpnService {
         return tun.fd();
     }
     private int hostTun() throws Exception {
-        return engineTun(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
+        Builder builder=new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
                 .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                 .addAddress("fd83:1::2", 126).addRoute("::", 0)
-                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
-                .addDisallowedApplication(getPackageName()),true);
+                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
+        if(!BuildConfig.SINGLE_APK_TUN) builder.addDisallowedApplication(getPackageName());
+        return engineTun(builder,true);
     }
 
     private void disposeCore() throws Exception {
@@ -287,8 +303,8 @@ public final class TunnelService extends VpnService {
                 return rejected;
             }
             ms = checked.ms;
-            TunTraffic traffic = xray ? null : new TunTraffic(this, () -> stopping);
-            if (!xray) {
+            TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping);
+            if (traffic!=null) {
                 Checks.Result routed = traffic.verify();
                 rejected=ScanPolicy.ping(routed.ms,maxPing);
                 if(rejected!=null) return rejected;
@@ -297,7 +313,7 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed=false");
             stage(State.SCANNING,"Задержка "+ms+" мс · измерение скорости через TUN");
             try {
-                double speed = xray ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
+                double speed = xray && !BuildConfig.SINGLE_APK_TUN ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
                         : traffic.download(TunTraffic.AUTO_BYTES);
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
@@ -444,7 +460,7 @@ public final class TunnelService extends VpnService {
         // When changing from libbox, Xray needs its excluded host UID before
         // opening outbound sockets. Keep old TUN until the replacement exists.
         if(c.engine.usesHostTun() && tun!=null && !tunHost) hostTun();
-        if(tun==null || tunHost) awaitOrdinary();
+        if(tun==null || (tunHost && !BuildConfig.SINGLE_APK_TUN)) awaitOrdinary();
         long networkReady=android.os.SystemClock.elapsedRealtime();
         Checks.Result checked=null;
         if(c.engine.supportsProbe() && checkOnly) checked=EngineManager.probe(c.engine,p,()->stopping);

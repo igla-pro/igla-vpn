@@ -34,11 +34,14 @@ final class XrayAdapter implements VpnEngine {
     @Override public Set<String> protocols() { return PROTOCOLS; }
 
     @Override public String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile {
+        if(BuildConfig.SINGLE_APK_TUN && "wireguard".equals(profile.protocol))
+            throw new XrayConfig.InvalidProfile("WireGuard: используйте sing-box в сборке с одним APK");
         return tunnel ? XrayConfig.create(profile) : XrayConfig.createProbe(profile);
     }
 
     @Override public Session open(VpnService service, Runnable stopped, LongConsumer status) {
         initialize();
+        if(BuildConfig.SINGLE_APK_TUN) XraySocketBridge.install(service);
         CoreController controller = Libv2ray.newCoreController(new CoreCallbackHandler() {
             @Override public long startup() { return 0; }
             @Override public long shutdown() {
@@ -54,7 +57,10 @@ final class XrayAdapter implements VpnEngine {
             @Override public void start(String config, int tunFd) throws Exception {
                 controller.startLoop(config, tunFd);
             }
-            @Override public void stop() throws Exception { controller.stopLoop(); }
+            @Override public void stop() throws Exception {
+                try { controller.stopLoop(); }
+                finally { if(BuildConfig.SINGLE_APK_TUN) XraySocketBridge.clear(); }
+            }
             @Override public boolean isRunning() { return controller.getIsRunning(); }
             @Override public long measure(String url) throws Exception {
                 return controller.measureDelay(url);

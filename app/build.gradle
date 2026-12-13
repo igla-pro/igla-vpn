@@ -1,7 +1,18 @@
 plugins { id 'com.android.application' }
 
+def dualPath = providers.environmentVariable('IGLA_PRIVATE_DUAL_AAR').orNull
+def dualAar = dualPath ? new File(dualPath) : null
+if (dualAar != null) {
+    if (!dualAar.isAbsolute() || !dualAar.isFile() || dualAar.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath()))
+        throw new GradleException('Private dual AAR must be outside the repository')
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    dualAar.eachByte(65536) { bytes, count -> digest.update(bytes, 0, count) }
+    if (digest.digest().encodeHex().toString() != '78fac4427ad89a443e3110ee70c635337923231d0243275500f091ccebfb9bbc')
+        throw new GradleException('Unexpected private dual AAR SHA-256')
+}
 def privateLibboxPath = providers.environmentVariable('IGLA_PRIVATE_LIBBOX_AAR').orNull
 def privateLibbox = privateLibboxPath ? new File(privateLibboxPath) : null
+if (dualAar != null && privateLibbox != null) throw new GradleException('Select exactly one private variant')
 if (privateLibbox != null) {
     if (!privateLibbox.isAbsolute() || !privateLibbox.isFile()
             || privateLibbox.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath())) {
@@ -18,12 +29,15 @@ android {
  compileSdk 35
  sourceSets {
    main {
-     java.srcDir(privateLibbox == null ? 'src/xray/java' : 'src/privateLibbox/java')
+     if (dualAar != null) {
+         java.srcDirs = ['src/main/java', 'src/privateLibbox/java', 'src/dual/java']
+         java.exclude 'pro/igla/vpn/EngineProvider.java'
+     } else java.srcDir(privateLibbox == null ? 'src/xray/java' : 'src/privateLibbox/java')
    }
-   if (privateLibbox != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
+   if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }
  buildFeatures { buildConfig true }
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 6; versionName '0.6' }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 7; versionName '0.7'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)
@@ -68,7 +82,9 @@ def fetchLite = tasks.register('fetchXray') {
 }
 
 dependencies {
-    if (privateLibbox == null) {
+    if (dualAar != null) {
+        implementation files(dualAar)
+    } else if (privateLibbox == null) {
         implementation files(liteFile).builtBy(fetchLite)
     } else {
         implementation files(privateLibbox)

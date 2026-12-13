@@ -34,6 +34,8 @@ public final class IglaApp extends Application {
     Runnable listener;
     int selected;
     int active = -1;
+    String activeEngine = "";
+    boolean activeHostTun;
     final Map<Integer, Long> latency = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
@@ -95,7 +97,8 @@ public final class IglaApp extends Application {
     }
 
     void check(boolean auto) {
-        if (!engines.supportsProbe() || profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)) return;
+        if (!engines.supportsProbe() || profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)
+                || (engines.dual() && state == State.ACTIVE && !activeHostTun)) return;
         cancelChecks();
         automatic = auto;
         limit = auto ? Math.min(12, profiles.size()) : 1;
@@ -213,7 +216,7 @@ public final class IglaApp extends Application {
     void update(State next, String text) {
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) active = -1;
+            if (next == State.IDLE) { active = -1; activeEngine = ""; activeHostTun = false; }
         }
         state = next;
         detail = text;

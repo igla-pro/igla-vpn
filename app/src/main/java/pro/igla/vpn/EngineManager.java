@@ -1,32 +1,69 @@
 package pro.igla.vpn;
 
 import android.content.Context;
-import android.net.VpnService;
+import android.content.SharedPreferences;
+import java.util.*;
 import java.util.function.BooleanSupplier;
-import java.util.function.LongConsumer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
+/** Selection never changes an in-flight session: candidates carry the compiled
+ * config and exact adapter. The service exclusively owns the active session. */
 final class EngineManager {
-    private final VpnEngine engine;
-
-    EngineManager(Context context) { engine = EngineProvider.create(context); }
-
-    String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile {
-        if (!engine.protocols().contains(profile.protocol)) {
-            throw new XrayConfig.InvalidProfile("Протокол не поддерживается ядром " + engine.name());
+    static final String AUTO="Авто", XRAY="Xray", SING="sing-box";
+    static final class Candidate {
+        final VpnEngine engine;
+        final String config;
+        Candidate(VpnEngine engine,String config) { this.engine=engine; this.config=config; }
+    }
+    private final List<VpnEngine> engines;
+    private final SharedPreferences prefs;
+    EngineManager(Context context) {
+        engines=EngineProvider.create(context);
+        prefs=context.getSharedPreferences("engine_selection",Context.MODE_PRIVATE);
+    }
+    boolean dual() { return engines.size()>1; }
+    String mode() { return prefs.getString("mode",AUTO); }
+    void mode(String mode) { if (AUTO.equals(mode)||XRAY.equals(mode)||SING.equals(mode)) prefs.edit().putString("mode",mode).apply(); }
+    String name() { return dual() ? "Xray + sing-box" : engines.get(0).name(); }
+    String versions() {
+        StringBuilder out=new StringBuilder();
+        for(VpnEngine e:engines) {
+            if(out.length()>0) out.append("\n");
+            out.append(e.name());
+            try { out.append(" ").append(e.version()); } catch (LinkageError failure) { out.append(" · JNI недоступен"); }
         }
-        return engine.compile(profile, tunnel);
+        return out.toString();
     }
-
-    String name() { return engine.name(); }
-    boolean supportsProbe() { return engine.supportsProbe(); }
-    boolean usesHostTun() { return engine.usesHostTun(); }
-
-    VpnEngine.Session open(VpnService service, Runnable stopped, LongConsumer status) {
-        return engine.open(service, stopped, status);
+    private String key(Profile p) {
+        try {
+            byte[] hash=MessageDigest.getInstance("SHA-256").digest(p.raw.getBytes(StandardCharsets.UTF_8));
+            return "last_"+android.util.Base64.encodeToString(hash,android.util.Base64.NO_WRAP);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
-
-    Checks.Result probe(Profile profile, BooleanSupplier cancelled) throws Exception {
-        String config = compile(profile, false);
-        return Checks.run(url -> engine.probe(config, url), cancelled);
+    void remember(Profile p,VpnEngine engine) { if(dual()) prefs.edit().putString(key(p),engine.name()).apply(); }
+    List<Candidate> candidates(Profile p) {
+        List<Candidate> valid=new ArrayList<>();
+        for(VpnEngine e:engines) {
+            if(!e.protocols().contains(p.protocol)) continue;
+            try { valid.add(new Candidate(e,e.compile(p,true))); }
+            catch (XrayConfig.InvalidProfile invalid) { /* Not a compatible candidate. */ }
+        }
+        String priority=mode();
+        if(AUTO.equals(priority)) priority=prefs.getString(key(p),"ss".equals(p.protocol)?SING:XRAY);
+        final String first=priority;
+        valid.sort(Comparator.comparingInt(c->first.equals(c.engine.name())?0:1));
+        return valid;
+    }
+    boolean supportsProbe() { for(VpnEngine e:engines) if(e.supportsProbe()) return true; return false; }
+    // Legacy fast auto-pick is only a preliminary Xray outbound probe. Real
+    // connect always uses the complete ordered list and verifies its session.
+    Checks.Result probe(Profile profile,BooleanSupplier cancelled) throws Exception {
+        for(Candidate c:candidates(profile)) if(c.engine.supportsProbe()) return probe(c.engine,profile,cancelled);
+        return new Checks.Result(-1,"Нет совместимого автономного теста",false);
+    }
+    static Checks.Result probe(VpnEngine engine,Profile p,BooleanSupplier cancelled) throws Exception {
+        String config=engine.compile(p,false);
+        return Checks.run(url->engine.probe(config,url),cancelled);
     }
 }

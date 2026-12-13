@@ -41,7 +41,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private final ConnectivityManager connectivity;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private volatile InterfaceUpdateListener listener;
-    private TunLease tun;
+    private final TunnelService owner;
     private boolean closed;
     private boolean opened;
     private boolean preflight;
@@ -55,11 +55,12 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
 
     SingBoxPlatform(VpnService service) {
         this.service = service;
+        this.owner = (TunnelService) service;
         connectivity = service.getSystemService(ConnectivityManager.class);
     }
 
     @Override public synchronized int openTun(TunOptions options) throws Exception {
-        if (closed || opened) throw new IllegalStateException("TUN lease unavailable");
+        if (closed || opened || preflight) throw new IllegalStateException("TUN lease unavailable");
         if (!options.getAutoRoute() || options.isHTTPProxyEnabled()) throw SingBoxAdapter.unsupported();
         VpnService.Builder builder = service.new Builder().setSession("igLA VPN").setMtu(options.getMTU());
         addAddresses(builder, options.getInet4Address());
@@ -70,9 +71,9 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         while (dns.hasNext()) builder.addDnsServer(dns.next());
         // Generated profiles all use the same TUN options. Reuse the original after
         // the previous libbox instance has closed its duplicate.
-        if (tun == null) tun = TunLease.establish(builder);
+        int fd=owner.engineTun(builder,false);
         opened = true;
-        return tun.fd();
+        return fd;
     }
 
     private static void addAddresses(VpnService.Builder builder, RoutePrefixIterator prefixes) {
@@ -96,7 +97,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     // network to circumvent a foreign VPN or Android lockdown. During switching
     // (the original TUN is retained) and the real tunnel, protect remains mandatory.
     private synchronized Network initialProbeNetwork() throws IOException {
-        if (!preflight || tun != null) return null;
+        if (!preflight || owner.hasEngineTun()) return null;
         if (VpnService.prepare(service) != null)
             throw new IOException("VPN permission revoked");
         Network active = connectivity.getActiveNetwork();
@@ -228,13 +229,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
 
     @Override public synchronized void close() throws IOException {
         closed = true;
-        try {
-            stopMonitor();
-        } finally {
-            TunLease lease = tun;
-            tun = null;
-            if (lease != null) lease.close();
-        }
+        stopMonitor(); // TUN belongs exclusively to TunnelService.
     }
 
     @Override public LocalDNSTransport localDNSTransport() { return null; }

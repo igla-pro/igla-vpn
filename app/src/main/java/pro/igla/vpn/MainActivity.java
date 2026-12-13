@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, toggle, stop, auto, check, scan, export;
+    private Button load, toggle, stop, auto, check, scan, export, engineChoice;
     private boolean checkOnly, scanPending;
     private double scanMinimum = 2.0;
     private ListView servers;
@@ -161,7 +161,7 @@ public final class MainActivity extends Activity {
                 scanPending = false;
                 checkOnly = true;
                 requestVpn();
-            } else if (app.state == State.ACTIVE && !app.engines.usesHostTun()) {
+            } else if (app.state == State.ACTIVE && !app.activeHostTun) {
                 startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
             }
         });
@@ -222,6 +222,10 @@ public final class MainActivity extends Activity {
         });
         bar.addView(auto);
         header.addView(bar);
+        engineChoice=button("Ядро: Авто",BLUE,PANEL);
+        engineChoice.setVisibility(app.engines.dual()?View.VISIBLE:View.GONE);
+        engineChoice.setOnClickListener(v->showEngineChoice());
+        header.addView(engineChoice,-1,dp(42));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -255,16 +259,29 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
+    private void showEngineChoice() {
+        if(!canChoose() || app.checking) return;
+        String[] modes={EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING};
+        int chosen=java.util.Arrays.asList(modes).indexOf(app.engines.mode());
+        new AlertDialog.Builder(this).setTitle("Приоритет ядра")
+            .setSingleChoiceItems(modes,chosen,(d,i)->{
+                if(canChoose()) { app.engines.mode(modes[i]); app.refresh(); }
+                d.dismiss();
+            }).setNeutralButton("Версии",(d,w)->new AlertDialog.Builder(this)
+                .setTitle("Движки").setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show())
+            .setNegativeButton("Отмена",null).show();
+    }
+
     private void showScan() {
         if (app.state != State.IDLE || app.checking || app.profiles.isEmpty()) return;
         EditText threshold = field("Мбит/с");
         threshold.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         threshold.setText(String.valueOf(scanMinimum));
-        long mib = (app.profiles.size()+1L)/2L;
+        long mib = (app.profiles.size()+1L)/2L * (app.engines.dual()?2:1);
         AlertDialog d = new AlertDialog.Builder(this).setTitle("Проверить и очистить все серверы")
                 .setMessage("Последовательно проверим " + app.profiles.size() + " профилей. Медленные и недоступные перепроверим; непроверенные сохраним. До " + mib
                         + " МиБ тестовых данных плюс служебный трафик. VPN будет переподключаться; возможен обычный интернет между тестами. "
-                        + (app.engines.usesHostTun() ? "Xray: скорость через ядро, TUN других приложений не проверяется." : "sing-box: скорость через TUN.")
+                        + "Xray: скорость через ядро. sing-box: через TUN. Проверяются все совместимые ядра."
                         + "\nМинимальная скорость загрузки, Мбит/с:")
                 .setView(threshold).setNegativeButton("Отмена", null).setPositiveButton("Проверить все", null).create();
         d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -364,7 +381,7 @@ public final class MainActivity extends Activity {
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
-        boolean speedAvailable = connected && !app.engines.usesHostTun();
+        boolean speedAvailable = connected && !app.activeHostTun;
         check.setText(speedAvailable ? "Проверить скорость" : "Проверить сервер");
         check.setEnabled((idle && !empty && !app.checking) || speedAvailable);
         check.setAlpha(check.isEnabled() ? 1 : .5f);
@@ -378,7 +395,9 @@ public final class MainActivity extends Activity {
         servers.setEnabled(canChoose());
         filter.setVisibility(displayed.size() < 4 ? View.GONE : View.VISIBLE);
         auto.setVisibility(app.engines.supportsProbe() ? View.VISIBLE : View.GONE);
-        auto.setEnabled(canChoose() && !empty);
+        auto.setEnabled(canChoose() && !empty && !(app.engines.dual() && connected && !app.activeHostTun));
+        engineChoice.setText("Ядро: "+app.engines.mode()+(connected?" · "+app.activeEngine:""));
+        engineChoice.setEnabled(canChoose() && !app.checking);
         auto.setAlpha(auto.isEnabled() ? 1 : .5f);
         auto.setText(app.checking ? "Отменить" : "Автоподбор");
         String prefix = same ? "Активен" : "Выбран";

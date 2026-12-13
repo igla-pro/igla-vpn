@@ -8,8 +8,8 @@ import java.util.Set;
 import java.util.function.LongConsumer;
 
 final class EngineProvider {
-    static VpnEngine create(Context context) {
-        return new VpnEngine() {
+    static java.util.List<VpnEngine> create(Context context) {
+        return java.util.Collections.singletonList(new VpnEngine() {
             @Override public String name() { return "sing-box"; }
             @Override public Set<String> protocols() { return Collections.singleton("ss"); }
             @Override public boolean supportsProbe() { return false; }
@@ -23,6 +23,6 @@ final class EngineProvider {
             @Override public long probe(String config, String url) {
                 throw SingBoxAdapter.unsupported();
             }
-        };
+        });
     }
 }

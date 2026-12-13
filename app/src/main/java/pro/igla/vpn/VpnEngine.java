@@ -7,6 +7,7 @@ import java.util.function.LongConsumer;
 
 interface VpnEngine {
     String name();
+    default String version() { return ""; }
     Set<String> protocols();
     String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile;
     default boolean supportsProbe() { return true; }

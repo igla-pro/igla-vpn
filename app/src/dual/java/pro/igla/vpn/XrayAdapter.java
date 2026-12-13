@@ -30,6 +30,7 @@ final class XrayAdapter implements VpnEngine {
     }
 
     @Override public String name() { return "Xray"; }
+    @Override public String version() { return Libv2ray.checkVersionX(); }
     @Override public Set<String> protocols() { return PROTOCOLS; }
 
     @Override public String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile {

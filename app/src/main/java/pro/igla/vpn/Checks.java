@@ -60,8 +60,8 @@ final class Checks {
     }
 
     static Result run(Request request, BooleanSupplier cancelled) {
-        return runUrls(request, cancelled, "https://www.gstatic.com/generate_204",
-                "https://www.cloudflare.com/cdn-cgi/trace");
+        return runUrls(request, cancelled, "https://www.google.com/robots.txt",
+                "https://www.cloudflare.com/cdn-cgi/trace", "https://www.gstatic.com/generate_204");
     }
 
     // libbox HTTPRequest.Execute accepts HTTP 200, not 204.

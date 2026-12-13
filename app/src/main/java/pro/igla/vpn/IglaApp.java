@@ -49,7 +49,7 @@ public final class IglaApp extends Application {
     }
 
     void check(boolean auto) {
-        if (profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)) return;
+        if (!engines.supportsProbe() || profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)) return;
         cancelChecks();
         automatic = auto;
         limit = auto ? Math.min(12, profiles.size()) : 1;

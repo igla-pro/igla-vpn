@@ -41,6 +41,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private volatile InterfaceUpdateListener listener;
     private TunLease tun;
     private boolean closed;
+    private boolean opened;
 
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { publishInterface(); }
@@ -55,7 +56,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     }
 
     @Override public synchronized int openTun(TunOptions options) throws Exception {
-        if (closed || tun != null) throw new IllegalStateException("TUN lease unavailable");
+        if (closed || opened) throw new IllegalStateException("TUN lease unavailable");
         if (!options.getAutoRoute() || options.isHTTPProxyEnabled()) throw SingBoxAdapter.unsupported();
         VpnService.Builder builder = service.new Builder().setSession("igLA VPN").setMtu(options.getMTU());
         addAddresses(builder, options.getInet4Address());
@@ -64,7 +65,10 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         StringIterator dns = options.getDNSServerAddress();
         if (dns == null || !dns.hasNext()) throw new IOException("libbox provided no VPN DNS address");
         while (dns.hasNext()) builder.addDnsServer(dns.next());
-        tun = TunLease.establish(builder);
+        // Generated profiles all use the same TUN options. Reuse the original after
+        // the previous libbox instance has closed its duplicate.
+        if (tun == null) tun = TunLease.establish(builder);
+        opened = true;
         return tun.fd();
     }
 
@@ -75,7 +79,9 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         }
     }
 
-    synchronized boolean hasTun() { return tun != null; }
+    synchronized void prepareStart() { opened = false; }
+
+    synchronized boolean openedThisStart() { return opened; }
 
     @Override public boolean usePlatformAutoDetectInterfaceControl() { return true; }
 

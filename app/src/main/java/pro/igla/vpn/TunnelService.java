@@ -79,24 +79,25 @@ public final class TunnelService extends VpnService {
     }
 
     private void startTunnel(int index, Profile profile) {
-        String stage = "Инициализация Xray";
+        String engine = app.engines.name();
+        String stage = "Инициализация " + engine;
         try {
             String config = app.engines.compile(profile, true);
-            core = app.engines.open(() -> {
-                if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро Xray остановлено"));
-            }, code -> app.main.post(() -> app.error("Xray · код " + code)));
+            core = app.engines.open(this, () -> {
+                if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро " + engine + " остановлено"));
+            }, code -> app.main.post(() -> app.error(engine + " · код " + code)));
             if (stopping) return;
             stage = "Создание интерфейса VPN";
             // The core and subscription client run under our UID. Keep their sockets out of TUN.
-            tun = TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
+            if (app.engines.usesHostTun()) tun = TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
                     .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                     .addAddress("fd83:1::2", 126).addRoute("::", 0)
                     .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
                     .addDisallowedApplication(getPackageName()));
             if (stopping) return;
-            stage = "Запуск Xray · проверьте настройки сервера";
+            stage = "Запуск " + engine + " · проверьте настройки сервера";
             currentConfig = config;
-            core.start(config, tun.fd());
+            core.start(config, tun == null ? -1 : tun.fd());
             if (!core.isRunning()) throw new IllegalStateException();
             app.main.post(() -> onStarted(index));
         } catch (XrayConfig.InvalidProfile e) {
@@ -116,7 +117,7 @@ public final class TunnelService extends VpnService {
             String replacement = app.engines.compile(target, true);
             core.stop();
             if (stopping) return;
-            core.start(replacement, tun.fd());
+            core.start(replacement, tun == null ? -1 : tun.fd());
             if (!core.isRunning()) throw new IllegalStateException();
             currentConfig = replacement;
             app.main.post(() -> onStarted(next));
@@ -125,7 +126,7 @@ public final class TunnelService extends VpnService {
             app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
             if (stopping) return;
             try {
-                if (!core.isRunning()) core.start(currentConfig, tun.fd());
+                if (!core.isRunning()) core.start(currentConfig, tun == null ? -1 : tun.fd());
                 if (!core.isRunning()) throw new IllegalStateException();
                 app.main.post(() -> {
                     if (stopping) return;
@@ -144,6 +145,10 @@ public final class TunnelService extends VpnService {
         if (stopping) return;
         app.active = index;
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён · " + app.tag(index)));
+        if (!app.engines.supportsProbe()) {
+            app.update(State.ACTIVE, "VPN включён · " + app.engines.name());
+            return;
+        }
         app.update(State.ACTIVE, "Проверка связи…");
         VpnEngine.Session running = core;
         int token = ++session;
@@ -166,9 +171,9 @@ public final class TunnelService extends VpnService {
         app.update(State.STOPPING, "Отключение…");
         worker.execute(() -> {
             try {
-                if (core != null) core.stop();
+                if (core != null) core.dispose();
             } catch (Exception | LinkageError e) {
-                app.main.post(() -> app.error("Ошибка остановки Xray"));
+                app.main.post(() -> app.error("Ошибка остановки " + app.engines.name()));
             } finally {
                 core = null;
                 try {

@@ -7,6 +7,7 @@ import java.io.File;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import go.Seq;
 import io.nekohasekai.libbox.CommandServer;
 import io.nekohasekai.libbox.CommandServerHandler;
 import io.nekohasekai.libbox.Libbox;
@@ -15,12 +16,13 @@ import io.nekohasekai.libbox.SetupOptions;
 import io.nekohasekai.libbox.SystemProxyStatus;
 
 /** Private integration. The host serializes calls with the Xray lifecycle and owns VPN consent. */
-final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
+final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     private static boolean initialized;
     private final VpnService service;
     private final Runnable stopped;
     private SingBoxPlatform platform;
     private CommandServer server;
+    private boolean running;
 
     SingBoxAdapter(VpnService service, Runnable stopped) {
         this.service = service;
@@ -29,6 +31,7 @@ final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
 
     private static synchronized void initialize(VpnService service) throws Exception {
         if (initialized) return;
+        Seq.setContext(service.getApplicationContext());
         File base = directory(service.getNoBackupFilesDir(), "libbox");
         SetupOptions options = new SetupOptions();
         options.setBasePath(base.getAbsolutePath());
@@ -46,21 +49,22 @@ final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
         return result;
     }
 
-    void start(Profile profile) throws Exception {
-        if (server != null || platform != null) throw new IllegalStateException("libbox already open");
+    @Override public void start(String config, int tunFd) throws Exception {
+        if (server != null || tunFd != -1) throw new IllegalStateException("Invalid libbox start");
         if (VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
-        String config = compile(profile);
         try {
             initialize(service);
             Libbox.checkConfig(config);
-            platform = new SingBoxPlatform(service);
+            if (platform == null) platform = new SingBoxPlatform(service);
+            platform.prepareStart();
             server = Libbox.newCommandServer(this, platform);
             server.start();
             server.startOrReloadService(config, new OverrideOptions());
-            if (!platform.hasTun()) throw new IllegalStateException("libbox did not open TUN");
+            if (!platform.openedThisStart()) throw new IllegalStateException("libbox did not open TUN");
+            running = true;
         } catch (Exception | LinkageError failure) {
             try {
-                close();
+                stop();
             } catch (Exception | LinkageError cleanup) {
                 throw new Exception("libbox start and cleanup failed");
             }
@@ -68,8 +72,16 @@ final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
         }
     }
 
+    static String compileProfile(Profile profile) throws XrayConfig.InvalidProfile {
+        try {
+            return compile(profile);
+        } catch (org.json.JSONException | IllegalArgumentException invalid) {
+            throw new XrayConfig.InvalidProfile("libbox · некорректные параметры Shadowsocks");
+        }
+    }
+
     // Start with one structured protocol; imported JSON cannot create listeners or direct routes.
-    private static String compile(Profile profile) throws Exception {
+    private static String compile(Profile profile) throws org.json.JSONException, XrayConfig.InvalidProfile {
         if (!"ss".equals(profile.protocol)) throw new XrayConfig.InvalidProfile("libbox · ожидается Shadowsocks");
         JSONObject proxy = new JSONObject(XrayConfig.createProbe(profile)).getJSONArray("outbounds").getJSONObject(0);
         JSONObject stream = proxy.getJSONObject("streamSettings");
@@ -100,20 +112,32 @@ final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
                 .toString();
     }
 
-    @Override public void close() throws Exception {
-        CommandServer running = server;
-        SingBoxPlatform bridge = platform;
-        server = null;
-        platform = null;
+    @Override public boolean isRunning() { return running; }
+
+    @Override public long measure(String url) { throw unsupported(); }
+
+    @Override public void stop() throws Exception {
+        running = false;
+        CommandServer previous = server;
+        if (previous == null) return;
         try {
-            if (running != null) {
-                try {
-                    running.closeService();
-                } finally {
-                    running.close();
-                }
+            try {
+                previous.closeService();
+            } finally {
+                previous.close();
+                server = null;
             }
+        } catch (Exception | LinkageError failure) {
+            throw new Exception("libbox service shutdown failed");
+        }
+    }
+
+    @Override public void dispose() throws Exception {
+        try {
+            stop();
         } finally {
+            SingBoxPlatform bridge = platform;
+            platform = null;
             if (bridge != null) bridge.close();
         }
     }

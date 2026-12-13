@@ -1,6 +1,7 @@
 package pro.igla.vpn;
 
 import android.content.Context;
+import android.net.VpnService;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -35,7 +36,7 @@ final class XrayAdapter implements VpnEngine {
         return tunnel ? XrayConfig.create(profile) : XrayConfig.createProbe(profile);
     }
 
-    @Override public Session open(Runnable stopped, LongConsumer status) {
+    @Override public Session open(VpnService service, Runnable stopped, LongConsumer status) {
         initialize();
         CoreController controller = Libv2ray.newCoreController(new CoreCallbackHandler() {
             @Override public long startup() { return 0; }

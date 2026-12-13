@@ -1,7 +1,27 @@
 plugins { id 'com.android.application' }
+
+def privateLibboxPath = providers.environmentVariable('IGLA_PRIVATE_LIBBOX_AAR').orNull
+def privateLibbox = privateLibboxPath ? new File(privateLibboxPath) : null
+if (privateLibbox != null) {
+    if (!privateLibbox.isAbsolute() || !privateLibbox.isFile()
+            || privateLibbox.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath())) {
+        throw new GradleException('IGLA_PRIVATE_LIBBOX_AAR must point to the private AAR outside the repository')
+    }
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    privateLibbox.eachByte(65536) { bytes, count -> digest.update(bytes, 0, count) }
+    if (digest.digest().encodeHex().toString() != '2c3474bf941f207bee8a3e649fc9f604f540191de3ef1a31a0c82f216804ee0c') {
+        throw new GradleException('Unexpected private libbox AAR SHA-256')
+    }
+}
 android {
  namespace 'pro.igla.vpn'
  compileSdk 35
+ sourceSets {
+   main {
+     java.srcDir(privateLibbox == null ? 'src/xray/java' : 'src/privateLibbox/java')
+   }
+   if (privateLibbox != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
+ }
  buildFeatures { buildConfig true }
  defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 6; versionName '0.6' }
  signingConfigs {
@@ -48,7 +68,11 @@ def fetchLite = tasks.register('fetchXray') {
 }
 
 dependencies {
-    implementation files(liteFile).builtBy(fetchLite)
+    if (privateLibbox == null) {
+        implementation files(liteFile).builtBy(fetchLite)
+    } else {
+        implementation files(privateLibbox)
+    }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

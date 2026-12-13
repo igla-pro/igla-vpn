@@ -274,6 +274,7 @@ public final class MainActivity extends Activity {
         load.setAlpha(idle ? 1 : .45f);
         servers.setEnabled(canChoose());
         filter.setVisibility(displayed.size() < 4 ? View.GONE : View.VISIBLE);
+        auto.setVisibility(app.engines.supportsProbe() ? View.VISIBLE : View.GONE);
         auto.setEnabled(canChoose() && !empty);
         auto.setAlpha(auto.isEnabled() ? 1 : .5f);
         auto.setText(app.checking ? "Отменить" : "Автоподбор");

@@ -23,13 +23,14 @@ import java.util.Locale;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
-    private static final int VPN = 1, NOTIFICATIONS = 2;
+    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3;
     private static final int BG = 0xff09121f, PANEL = 0xff132135, INK = 0xfff2f6ff,
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, toggle, stop, auto, check;
-    private boolean checkOnly;
+    private Button load, toggle, stop, auto, check, scan, export;
+    private boolean checkOnly, scanPending;
+    private double scanMinimum = 2.0;
     private ListView servers;
     private ServerList adapter;
     private Landscape landscape;
@@ -102,6 +103,8 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         checkOnly = saved != null && saved.getBoolean("checkOnly");
+        scanPending = saved != null && saved.getBoolean("scanPending");
+        scanMinimum = saved == null ? 2.0 : saved.getDouble("scanMinimum", 2.0);
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
         LinearLayout root = box(true);
@@ -155,6 +158,7 @@ public final class MainActivity extends Activity {
         check = button("Проверить сервер", BLUE, PANEL);
         check.setOnClickListener(v -> {
             if (app.state == State.IDLE && !app.profiles.isEmpty()) {
+                scanPending = false;
                 checkOnly = true;
                 requestVpn();
             } else if (app.state == State.ACTIVE && !app.engines.usesHostTun()) {
@@ -162,6 +166,16 @@ public final class MainActivity extends Activity {
             }
         });
         dock.addView(check, -1, dp(42));
+        LinearLayout listActions = box(false);
+        scan = button("Очистить список", BLUE, PANEL);
+        scan.setOnClickListener(v -> { if (app.state == State.SCANNING) disconnect(); else showScan(); });
+        export = button("Экспорт", MINT, PANEL);
+        export.setOnClickListener(v -> showExport());
+        flex(listActions, scan);
+        Space space = new Space(this);
+        listActions.addView(space, dp(8), 1);
+        flex(listActions, export);
+        dock.addView(listActions, -1, dp(46));
         LinearLayout actions = box(false);
         actions.setPadding(0, dp(10), 0, 0);
         toggle = button("", BG, MINT);
@@ -241,10 +255,73 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
+    private void showScan() {
+        if (app.state != State.IDLE || app.checking || app.profiles.isEmpty()) return;
+        EditText threshold = field("Мбит/с");
+        threshold.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        threshold.setText(String.valueOf(scanMinimum));
+        long mib = (app.profiles.size()+1L)/2L;
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("Проверить и очистить все серверы")
+                .setMessage("Последовательно проверим " + app.profiles.size() + " профилей. Медленные и недоступные перепроверим; непроверенные сохраним. До " + mib
+                        + " МиБ тестовых данных плюс служебный трафик. VPN будет переподключаться; возможен обычный интернет между тестами. "
+                        + (app.engines.usesHostTun() ? "Xray: скорость через ядро, TUN других приложений не проверяется." : "sing-box: скорость через TUN.")
+                        + "\nМинимальная скорость загрузки, Мбит/с:")
+                .setView(threshold).setNegativeButton("Отмена", null).setPositiveButton("Проверить все", null).create();
+        d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            double value;
+            try { value=Double.parseDouble(threshold.getText().toString().trim().replace(',','.')); }
+            catch (NumberFormatException e) { value=-1; }
+            if (!Double.isFinite(value) || value<0.1 || value>1000) { threshold.setError("От 0,1 до 1000"); return; }
+            if (app.state != State.IDLE) { d.dismiss(); return; }
+            scanMinimum=value; scanPending=true; checkOnly=false;
+            app.cancelChecks(); app.scanResults.clear();
+            d.dismiss(); requestVpn();
+        }));
+        d.show();
+    }
+
+    private void showExport() {
+        if (app.state != State.IDLE && app.state != State.ACTIVE) return;
+        AlertDialog.Builder d = new AlertDialog.Builder(this).setTitle("Экспорт конфигураций")
+                .setMessage("TXT содержит исходные ссылки текущего списка (" + app.profiles.size()
+                        + "), включая пароли и ключи. Храните файл в безопасном месте.")
+                .setNegativeButton("Отмена", null);
+        if (!app.profiles.isEmpty()) d.setPositiveButton("Сохранить TXT", (dialog, which) -> {
+            app.pendingExport=app.exportProfiles();
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "igla-vpn-configs.txt");
+            try { startActivityForResult(intent, EXPORT); }
+            catch (RuntimeException e) { app.pendingExport=null; Toast.makeText(this,"Не удалось открыть сохранение",Toast.LENGTH_SHORT).show(); }
+        });
+        if (app.state == State.IDLE && app.hasBackup()) d.setNeutralButton("Восстановить список", (dialog, which) ->
+                new AlertDialog.Builder(this).setTitle("Вернуть список до очистки?")
+                        .setMessage("Текущий список будет заменён резервной копией.")
+                        .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(a,b)->app.restoreBackup()).show());
+        d.show();
+    }
+
+    private void saveExport(Intent data) {
+        String snapshot=app.pendingExport; app.pendingExport=null;
+        if (data==null || data.getData()==null || snapshot==null) return;
+        android.net.Uri uri=data.getData();
+        new Thread(() -> {
+            boolean ok=false;
+            try (java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")) {
+                if (out==null) throw new java.io.IOException("output unavailable");
+                out.write(snapshot.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ok=true;
+            } catch (Exception ignored) { }
+            final boolean success=ok;
+            runOnUiThread(() -> Toast.makeText(this, success ? "Конфигурации сохранены" : "Не удалось сохранить файл",Toast.LENGTH_LONG).show());
+        },"config-export").start();
+    }
+
     private boolean canChoose() { return app.state == State.IDLE || app.state == State.ACTIVE; }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
+        out.putBoolean("scanPending", scanPending);
+        out.putDouble("scanMinimum", scanMinimum);
         super.onSaveInstanceState(out);
     }
 
@@ -291,6 +368,11 @@ public final class MainActivity extends Activity {
         check.setText(speedAvailable ? "Проверить скорость" : "Проверить сервер");
         check.setEnabled((idle && !empty && !app.checking) || speedAvailable);
         check.setAlpha(check.isEnabled() ? 1 : .5f);
+        scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Очистить список");
+        scan.setEnabled(app.state == State.SCANNING || (idle && !empty && !app.checking));
+        scan.setAlpha(scan.isEnabled() ? 1 : .5f);
+        export.setEnabled((idle || app.state == State.ACTIVE) && (!empty || app.hasBackup()));
+        export.setAlpha(export.isEnabled() ? 1 : .5f);
         load.setEnabled(idle);
         load.setAlpha(idle ? 1 : .45f);
         servers.setEnabled(canChoose());
@@ -306,10 +388,10 @@ public final class MainActivity extends Activity {
         report.setVisibility(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")
                 ? View.GONE : View.VISIBLE);
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
-        toggle.setText(stopping ? "Отключение…" : app.checking ? "Отменить проверку"
+        toggle.setText(stopping ? "Отключение…" : app.state == State.SCANNING || app.checking ? "Отменить проверку"
                 : empty ? "Добавить сервер" : same || app.state == State.STARTING ? getString(R.string.disconnect)
                 : connected ? "Переключить" : getString(R.string.connect));
-        toggle.setEnabled(!stopping && (canChoose() || app.state == State.STARTING));
+        toggle.setEnabled(!stopping && (canChoose() || app.state == State.STARTING || app.state == State.SCANNING));
         toggle.setAlpha(toggle.isEnabled() ? 1 : .55f);
         stop.setVisibility(canStop && (!same || app.checking) && connected ? View.VISIBLE : View.GONE);
         stop.setEnabled(!stopping);
@@ -318,13 +400,15 @@ public final class MainActivity extends Activity {
     }
 
     private void primaryAction() {
-        if (app.checking) { app.cancelChecks(); app.refresh(); }
+        if (app.state == State.SCANNING) disconnect();
+        else if (app.checking) { app.cancelChecks(); app.refresh(); }
         else if (app.profiles.isEmpty()) showImport();
         else if (app.state == State.STARTING || app.selected == app.active) disconnect();
         else startSelected();
     }
 
     private void startSelected() {
+        scanPending = false;
         checkOnly = false;
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
@@ -393,6 +477,11 @@ public final class MainActivity extends Activity {
             title.setText(name(index));
             Long ms = app.latency.get(index);
             String delay = ms == null ? "" : ms < 0 ? "  ·  нет ответа" : "  ·  " + ms + " мс";
+            ScanPolicy.Result measured=app.scanResults.get(index);
+            if (measured != null) {
+                delay += measured.mbps > 0 ? " · " + TunTraffic.speedLabel(measured.mbps)
+                        : measured.verdict == ScanPolicy.Verdict.UNKNOWN ? " · не подтверждён" : " · не работает";
+            }
             subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
                     active ? "  ·  активен" : "", delay));
             subtitle.setTextColor(active ? MINT : ms != null && ms < 0 ? PEACH : MUTED);
@@ -431,16 +520,25 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == EXPORT) {
+            if (result == RESULT_OK) saveExport(data);
+            else app.pendingExport=null;
+            return;
+        }
         if (request == VPN && app.state == State.PERMISSION) {
             if (result == RESULT_OK) connect();
-            else app.fail("Разрешение VPN не получено");
+            else { scanPending=false; checkOnly=false; app.fail("Разрешение VPN не получено"); }
         }
     }
 
     private void connect() {
-        app.update(State.STARTING, "Проверка сервера…");
+        boolean batch=scanPending;
+        scanPending=false;
+        app.update(batch ? State.SCANNING : State.STARTING, batch ? "Подготовка проверки списка…" : "Проверка сервера…");
         try {
-            startForegroundService(new Intent(this, TunnelService.class).setAction(checkOnly ? TunnelService.CHECK : TunnelService.CONNECT));
+            startForegroundService(new Intent(this, TunnelService.class)
+                    .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : TunnelService.CONNECT)
+                    .putExtra("minimum",scanMinimum));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

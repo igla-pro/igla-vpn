@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String SCAN = "pro.igla.vpn.SCAN";
     static final String SPEED = "pro.igla.vpn.SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
@@ -30,6 +31,7 @@ public final class TunnelService extends VpnService {
     private volatile boolean stopping;
     private boolean started;
     private boolean measuringSpeed;
+    private boolean scanning;
     private volatile boolean restarting;
     private String currentConfig;
     private VpnEngine.Session core;
@@ -55,8 +57,8 @@ public final class TunnelService extends VpnService {
             int previous = app.active;
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
-        } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()))) {
-            stopTunnel(null);
+        } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
+            stopTunnel(null, scanning ? "Проверка отменена · список сохранён" : null);
         } else if (!started && !stopping) {
             started = true;
             try {
@@ -64,10 +66,19 @@ public final class TunnelService extends VpnService {
                 if (prepare(this) != null || app.profiles.isEmpty()) {
                     stopTunnel("Нет разрешения VPN или выбранного сервера");
                 } else {
-                    int index = app.selected;
-                    Profile profile = app.profiles.get(index);
-                    boolean checkOnly = CHECK.equals(intent.getAction());
-                    worker.execute(() -> startTunnel(index, profile, checkOnly));
+                    if (SCAN.equals(intent.getAction())) {
+                        scanning = true;
+                        double minimum = intent.getDoubleExtra("minimum", 2.0);
+                        if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
+                            throw new IllegalArgumentException("speed threshold");
+                        java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
+                        worker.execute(() -> scanAll(original, minimum));
+                    } else {
+                        int index = app.selected;
+                        Profile profile = app.profiles.get(index);
+                        boolean checkOnly = CHECK.equals(intent.getAction());
+                        worker.execute(() -> startTunnel(index, profile, checkOnly));
+                    }
                 }
             } catch (RuntimeException e) {
                 stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
@@ -153,6 +164,128 @@ public final class TunnelService extends VpnService {
         });
     }
 
+    private void ensureOrdinaryNetwork() throws IOException {
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network n = cm.getActiveNetwork();
+        android.net.NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+        if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
+            throw new IOException("scan needs ordinary network");
+    }
+
+    private TunLease hostTun() throws Exception {
+        return TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
+                .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
+                .addAddress("fd83:1::2", 126).addRoute("::", 0)
+                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
+                .addDisallowedApplication(getPackageName()));
+    }
+
+    private void closeScanSession() throws Exception {
+        try {
+            if (core != null) { core.dispose(); core = null; }
+        } finally {
+            if (tun != null) { tun.close(); tun = null; }
+        }
+    }
+
+    private ScanPolicy.Result scanAttempt(String config, double minimum) throws Exception {
+        boolean xray = app.engines.usesHostTun();
+        long ms = -1;
+        try {
+            XrayScanProxy proxy = xray ? new XrayScanProxy() : null;
+            String sessionConfig = xray ? proxy.configure(config) : config;
+            core = app.engines.open(this, () -> {}, code -> {});
+            if (xray) tun = hostTun();
+            if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
+            core.start(sessionConfig, tun == null ? -1 : tun.fd());
+            if (!core.isRunning()) throw new IllegalStateException("core not running");
+            Checks.Result checked = core.verify(() -> stopping);
+            if (checked.ms < 0) return new ScanPolicy.Result(ScanPolicy.Verdict.FAILED, -1, -1, "Нет HTTPS через ядро");
+            ms = checked.ms;
+            TunTraffic traffic = xray ? null : new TunTraffic(this, () -> stopping);
+            if (!xray) {
+                Checks.Result routed = traffic.verify();
+                if (routed.ms < 0) return new ScanPolicy.Result(ScanPolicy.Verdict.FAILED, -1, -1, "Нет HTTPS через TUN");
+                ms = routed.ms;
+            }
+            try {
+                double speed = xray ? proxy.download(TunTraffic.AUTO_BYTES, () -> stopping)
+                        : traffic.download(TunTraffic.AUTO_BYTES);
+                return ScanPolicy.speed(ms, speed, minimum, xray ? "ядро" : "TUN");
+            } catch (Exception e) {
+                // A blocked/failed measurement server is not proof of a dead or slow VPN.
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
+            }
+        } catch (LinkageError | SecurityException fatal) {
+            throw new IOException("scan infrastructure failed", fatal);
+        } catch (Exception e) {
+            // Startup errors may be device/local rather than profile-specific.
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
+        } finally { closeScanSession(); }
+    }
+
+    private void scanAll(java.util.List<Profile> original, double minimum) {
+        java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
+        restarting = true;
+        try {
+            for (int i=0; i<original.size() && !stopping; i++) {
+                if (prepare(this) != null) throw new SecurityException("VPN permission revoked");
+                // Allow Android to restore its ordinary default network after closing a TUN.
+                long end = android.os.SystemClock.elapsedRealtime() + 5000;
+                while (!stopping) {
+                    try { ensureOrdinaryNetwork(); break; }
+                    catch (IOException e) {
+                        if (android.os.SystemClock.elapsedRealtime() >= end) throw e;
+                        Thread.sleep(200);
+                    }
+                }
+                if (stopping) break;
+                final int index = i;
+                stage(State.SCANNING, "Проверка " + (i+1) + " из " + original.size() + " · " + results.size() + " готово");
+                ScanPolicy.Result result;
+                String config;
+                try { config = app.engines.compile(original.get(i), true); }
+                catch (XrayConfig.InvalidProfile e) {
+                    results.add(new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Профиль не поддерживается"));
+                    continue;
+                }
+                result = scanAttempt(config, minimum);
+                if (result.verdict != ScanPolicy.Verdict.GOOD && !stopping) {
+                    // Retry only after Android releases the previous VPN network.
+                    long retryEnd = android.os.SystemClock.elapsedRealtime() + 5000;
+                    while (!stopping) {
+                        try { ensureOrdinaryNetwork(); break; }
+                        catch (IOException e) {
+                            if (android.os.SystemClock.elapsedRealtime() >= retryEnd) throw e;
+                            Thread.sleep(200);
+                        }
+                    }
+                    if (stopping) break;
+                    result = ScanPolicy.combine(result, scanAttempt(config, minimum));
+                }
+                if (stopping) break;
+                results.add(result);
+                final ScanPolicy.Result measured=result;
+                app.main.post(() -> {
+                    if (stopping || app.state != State.SCANNING) return;
+                    app.scanResults.put(index, measured);
+                    app.latency.put(index, measured.ms);
+                    app.refresh();
+                });
+            }
+            if (!stopping && results.size() == original.size()) app.main.post(() -> {
+                if (stopping || app.state != State.SCANNING) return;
+                stopping = true;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+                app.scanFinished(original, results);
+            });
+        } catch (Exception | LinkageError e) {
+            if (!stopping) app.main.post(() -> stopTunnel("Проверка прервана · список сохранён"));
+        } finally { restarting = false; }
+    }
+
     private void startTunnel(int index, Profile profile, boolean checkOnly) {
         String engine = app.engines.name();
         String stage = "Инициализация " + engine;
@@ -188,11 +321,7 @@ public final class TunnelService extends VpnService {
             stage(State.STARTING, "Сервер доступен · подключение…");
             stage = "Создание интерфейса VPN";
             // Xray excludes the host UID; libbox protects its own sockets.
-            if (app.engines.usesHostTun()) tun = TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
-                    .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
-                    .addAddress("fd83:1::2", 126).addRoute("::", 0)
-                    .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
-                    .addDisallowedApplication(getPackageName()));
+            if (app.engines.usesHostTun()) tun = hostTun();
             if (stopping) return;
             stage = "Запуск " + engine;
             core.start(config, tun == null ? -1 : tun.fd());

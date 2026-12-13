@@ -22,7 +22,7 @@ import java.util.Map;
 
 /** Activity and service share a process. Only the main thread publishes state changes. */
 public final class IglaApp extends Application {
-    enum State { IDLE, IMPORTING, PERMISSION, STARTING, SWITCHING, ACTIVE, STOPPING }
+    enum State { IDLE, IMPORTING, PERMISSION, STARTING, SWITCHING, ACTIVE, SCANNING, STOPPING }
 
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
@@ -35,6 +35,52 @@ public final class IglaApp extends Application {
     int selected;
     int active = -1;
     final Map<Integer, Long> latency = new HashMap<>();
+    final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
+    String pendingExport; // process-memory only, never stored in a Bundle
+
+    String exportProfiles() { return ScanPolicy.serialize(profiles); }
+    boolean hasBackup() { return !prefs.getString("scan_backup", "").isEmpty(); }
+    void restoreBackup() {
+        if (state != State.IDLE || !hasBackup()) return;
+        try {
+            List<Profile> restored = Subscription.decode(prefs.getString("scan_backup", ""));
+            prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
+                    .remove("scan_backup").apply();
+            profiles = restored; selected = 0; latency.clear(); scanResults.clear();
+            update(State.IDLE, "Список восстановлен: " + restored.size());
+        } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
+    }
+
+    void scanFinished(List<Profile> original, List<ScanPolicy.Result> results) {
+        if (state != State.SCANNING || original.size() != profiles.size()) return;
+        boolean prune = ScanPolicy.mayPrune(results, original.size());
+        List<Profile> kept = new java.util.ArrayList<>();
+        Map<Integer, ScanPolicy.Result> remapped = new HashMap<>();
+        int good = 0, bad = 0, unknown = 0, newSelected = 0;
+        for (int i = 0; i < original.size(); i++) {
+            ScanPolicy.Result r = results.get(i);
+            if (r.verdict == ScanPolicy.Verdict.GOOD) good++;
+            else if (r.bad()) bad++;
+            else unknown++;
+            if (prune && r.bad()) continue;
+            if (i == selected) newSelected = kept.size();
+            remapped.put(kept.size(), r);
+            kept.add(original.get(i));
+        }
+        if (prune && bad > 0) {
+            // Persist the previous list and replacement in one preferences edit.
+            prefs.edit().putString("scan_backup", ScanPolicy.serialize(original))
+                    .putString("profiles", ScanPolicy.serialize(kept))
+                    .putInt("index", newSelected).apply();
+            profiles = kept; selected = newSelected;
+        }
+        scanResults.clear(); scanResults.putAll(remapped);
+        latency.clear();
+        for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
+            latency.put(item.getKey(), item.getValue().ms);
+        update(State.IDLE, "Готово: рабочих " + good + " · удалено " + (prune ? bad : 0)
+                + " · не подтверждено " + unknown + (prune ? "" : " · список сохранён"));
+    }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;
     private volatile int generation;
@@ -153,6 +199,7 @@ public final class IglaApp extends Application {
                 prefs.edit().putString("profiles", saved.toString()).putInt("index", 0).apply();
                 main.post(() -> {
                     latency.clear();
+                    scanResults.clear();
                     profiles = result;
                     selected = 0;
                     update(State.IDLE, "Импортировано серверов: " + profiles.size());

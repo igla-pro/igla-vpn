@@ -50,6 +50,7 @@ public final class IglaApp extends Application {
         return ScanPolicy.serialize(verifiedOnly?ProfileList.verified(profiles,verifiedIds):profiles);
     }
     int verifiedCount() { return ProfileList.verified(profiles,verifiedIds).size(); }
+    boolean isVerified(Profile p) { return verifiedIds.contains(ProfileList.identity(p)); }
     private void persistVerified() {
         prefs.edit().putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
     }
@@ -72,11 +73,10 @@ public final class IglaApp extends Application {
         List<Profile> kept = new java.util.ArrayList<>();
         Map<Integer, ScanPolicy.Result> remapped = new HashMap<>();
         int good = 0, bad = 0, unknown = 0, newSelected = 0;
-        verifiedIds.clear();
         for (int i = 0; i < original.size(); i++) {
             ScanPolicy.Result r = results.get(i);
             if (r.verdict == ScanPolicy.Verdict.GOOD) { good++; verifiedIds.add(ProfileList.identity(original.get(i))); }
-            else if (r.bad()) bad++;
+            else if (r.bad()) { bad++; verifiedIds.remove(ProfileList.identity(original.get(i))); }
             else unknown++;
             if (prune && r.bad()) continue;
             if (i == selected) newSelected = kept.size();
@@ -91,13 +91,15 @@ public final class IglaApp extends Application {
             profiles = kept; selected = kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1);
             prefs.edit().putInt("index", selected).apply();
         }
+        // A measurement infrastructure error must not erase previous successful checks.
+        verifiedIds.retainAll(profiles.stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()));
         persistVerified();
         scanResults.clear(); scanResults.putAll(remapped);
         latency.clear();
         for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
             latency.put(item.getKey(), item.getValue().ms);
         update(State.IDLE, "Готово: рабочих " + good + " · удалено " + (prune ? bad : 0)
-                + " · не подтверждено " + unknown + (prune ? "" : " · список сохранён"));
+                + " · не подтверждено " + unknown + " · для экспорта "+verifiedCount()+(prune ? "" : " · список сохранён"));
     }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;

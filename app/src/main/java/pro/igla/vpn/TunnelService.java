@@ -88,7 +88,8 @@ public final class TunnelService extends VpnService {
                         long maxPing=intent.getLongExtra("maximum_ping",500);
                         if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                         java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
-                        worker.execute(() -> scanAll(original, minimum, maxPing));
+                        boolean throughTun=intent.getBooleanExtra("scan_tun",false);
+                        worker.execute(() -> scanAll(original, minimum, maxPing,throughTun));
                     } else {
                         int index = app.selected;
                         Profile profile = app.profiles.get(index);
@@ -296,6 +297,52 @@ public final class TunnelService extends VpnService {
         } finally { closeScanSession(); }
     }
 
+    private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing) throws Exception {
+        XrayScanProxy proxy=null;
+        long ms=-1;
+        try {
+            awaitOrdinary();
+            proxy=new XrayScanProxy();
+            String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
+            core=candidate.engine.open(this,()->{},code->{});
+            core.startProxyScan(config);
+            if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
+            Checks.Result ping=proxy.quickVerify(()->stopping);
+            if(ping.ms<0 && !stopping) {
+                // Distinguish a local HTTP inlet problem from an unreachable outbound.
+                Checks.Result nativePing=core.verify(()->stopping);
+                if(nativePing.ms>=0) {
+                    ScanPolicy.Result rejected=ScanPolicy.ping(nativePing.ms,maxPing);
+                    if(rejected!=null) return rejected;
+                    return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,nativePing.ms,-1,"Локальный прокси недоступен");
+                }
+            }
+            ms=ping.ms;
+            ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
+            android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
+            if(rejected!=null) return rejected;
+            stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
+            try {
+                double speed=proxy.download(TunTraffic.AUTO_BYTES,()->stopping);
+                android.util.Log.i("IglaScan","mode=proxy speed="+speed);
+                return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
+            } catch(Exception e) {
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,Checks.reason(e));
+            }
+        } catch(LinkageError | SecurityException fatal) {
+            throw new IOException("scan infrastructure failed",fatal);
+        } catch(Exception e) {
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,Checks.reason(e));
+        } finally {
+            if(proxy!=null) proxy.close();
+            closeScanSession();
+        }
+    }
+
+    private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun) throws Exception {
+        return throughTun?scanAttempt(candidate,minimum,maxPing):proxyScanAttempt(candidate,minimum,maxPing);
+    }
+
     private void awaitOrdinary() throws Exception {
         long end=android.os.SystemClock.elapsedRealtime()+5000;
         while(!stopping) {
@@ -305,7 +352,7 @@ public final class TunnelService extends VpnService {
         throw new IOException("cancelled");
     }
 
-    private void scanAll(java.util.List<Profile> original, double minimum,long maxPing) {
+    private void scanAll(java.util.List<Profile> original, double minimum,long maxPing,boolean throughTun) {
         java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
         restarting = true;
         try {
@@ -329,10 +376,10 @@ public final class TunnelService extends VpnService {
                     if(stopping) break;
                     stage(State.SCANNING,"Проверка "+(i+1)+" из "+original.size()+" · задержка · "+candidate.engine.name());
                     awaitOrdinary();
-                    ScanPolicy.Result attempt=scanAttempt(candidate,minimum,maxPing);
+                    ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun);
                     if(attempt.verdict!=ScanPolicy.Verdict.GOOD && !stopping) {
                         awaitOrdinary();
-                        attempt=ScanPolicy.combine(attempt,scanAttempt(candidate,minimum,maxPing));
+                        attempt=ScanPolicy.combine(attempt,scanByMode(candidate,minimum,maxPing,throughTun));
                     }
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(result==null || (attempt.verdict==ScanPolicy.Verdict.GOOD
@@ -343,7 +390,8 @@ public final class TunnelService extends VpnService {
                     if(cleanupFailed) throw new IOException("engine cleanup failed");
                 }
                 if(result==null || (result.verdict!=ScanPolicy.Verdict.GOOD && uncertain))
-                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Не все ядра подтверждены");
+                    result=result!=null && result.verdict==ScanPolicy.Verdict.UNKNOWN?result:
+                        new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Не все ядра подтверждены");
                 if (stopping) break;
                 results.add(result);
                 final ScanPolicy.Result measured=result;
@@ -351,6 +399,8 @@ public final class TunnelService extends VpnService {
                     if (stopping || app.state != State.SCANNING) return;
                     app.scanResults.put(index, measured);
                     app.latency.put(index, measured.ms);
+                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
+                        app.error(app.tag(index)+" · проверка не подтверждена · "+measured.note);
                     app.refresh();
                 });
             }

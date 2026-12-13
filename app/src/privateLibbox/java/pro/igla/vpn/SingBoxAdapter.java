@@ -70,6 +70,8 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         startService(config, true);
     }
 
+    @Override public void startProxyScan(String config) throws Exception { startService(config,false); }
+
     @Override public void startPreflight(String config) throws Exception {
         startService(PreflightConfig.singBox(config), false);
     }

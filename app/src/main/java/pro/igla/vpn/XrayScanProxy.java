@@ -73,6 +73,26 @@ final class XrayScanProxy {
         return root.toString();
     }
 
+    // Build a loopback-only authenticated listener, with no TUN or direct route.
+    String configureStandalone(String config,boolean xray) throws JSONException {
+        JSONObject root=new JSONObject(config);
+        if(xray) {
+            JSONArray out=root.getJSONArray("outbounds");
+            // The generated first outbound is the selected profile. Strip DNS
+            // helper outbounds/rules that only apply to an established TUN.
+            root.put("outbounds",new JSONArray().put(out.getJSONObject(0)));
+            root.put("inbounds",new JSONArray());
+            root.remove("routing"); root.remove("dns");
+            return configure(root.toString());
+        }
+        root=new JSONObject(PreflightConfig.singBox(config));
+        root.put("inbounds",new JSONArray().put(new JSONObject()
+                .put("type","http").put("tag","scan-http").put("listen","127.0.0.1")
+                .put("listen_port",port).put("users",new JSONArray().put(new JSONObject()
+                    .put("username",user).put("password",pass)))));
+        return root.toString();
+    }
+
     /** Resolve the speed endpoint inside Xray with its existing tunnel-routed
      * DoH. Only the SS measurement route changes; ordinary traffic and
      * stateful non-SS outbounds retain their original settings. */
@@ -144,7 +164,9 @@ final class XrayScanProxy {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(SPEED_BUDGET_MS);
         IOException last=new IOException("speed endpoint unavailable");
-        for(String host:SPEED_HOSTS) {
+        // An independent service avoids treating a Hetzner-specific EOF as a slow VPN.
+        String[] targets={"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
+        for(String host:targets) {
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(left<=0) break;
@@ -162,16 +184,21 @@ final class XrayScanProxy {
     }
 
     private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled) throws IOException {
-        Request request=new Request.Builder().url("https://"+host+"/100MB.bin").header("Range","bytes=0-"+(size-1))
-                .header("Accept-Encoding","identity").header("Cache-Control","no-cache")
-                .header("Connection","close").build();
+        boolean cloudflare="speed.cloudflare.com".equals(host);
+        Request.Builder builder=new Request.Builder().url(cloudflare
+                ?"https://speed.cloudflare.com/__down?bytes="+size:"https://"+host+"/100MB.bin")
+                .header("Accept-Encoding","identity").header("Cache-Control","no-cache").header("Connection","close");
+        if(!cloudflare) builder.header("Range","bytes=0-"+(size-1));
+        Request request=builder.build();
         Call call=client.newCall(request);
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS);
         attach(call,cancelled);
         try(Response response=call.execute()) {
             ResponseBody body=response.body();
-            if(response.code()!=206 || body==null ||
-                    !validRange(size,response.header("Content-Range"),body.contentLength(),response.header("Content-Encoding")))
+            if(body==null || (cloudflare
+                    ? response.code()!=200 || (body.contentLength()!=-1 && body.contentLength()!=size)
+                        || (response.header("Content-Encoding")!=null && !"identity".equalsIgnoreCase(response.header("Content-Encoding")))
+                    : response.code()!=206 || !validRange(size,response.header("Content-Range"),body.contentLength(),response.header("Content-Encoding"))))
                 throw new IOException("speed endpoint range unsupported");
             long start=System.nanoTime();
             int total=0;

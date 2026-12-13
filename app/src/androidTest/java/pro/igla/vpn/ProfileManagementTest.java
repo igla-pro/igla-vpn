@@ -124,6 +124,17 @@ public class ProfileManagementTest {
             await("clear and backup",3000,()->app.profiles.isEmpty() && app.hasBackup());
             main(()->app.restoreBackup());
             await("restore clear",3000,()->app.profiles.size()==2);
+            // Explicit TUN mode is a deterministic HTTPS transfer with the QA helper.
+            main(()->{
+                app.update(IglaApp.State.SCANNING,"QA verified export");
+                activity.startForegroundService(new Intent(activity,TunnelService.class)
+                    .setAction(TunnelService.SCAN).putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",true));
+            });
+            await("verified export scan",120000,()->app.state==IglaApp.State.IDLE && app.verifiedCount()==1);
+            main(()->{
+                assertEquals(a,app.exportProfiles(true).trim());
+                assertTrue(app.exportProfiles(false).contains(b));
+            });
             main(()->{
                 app.update(IglaApp.State.SCANNING,"QA high ping gate");
                 activity.startForegroundService(new Intent(activity,TunnelService.class)

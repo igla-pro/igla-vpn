@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private boolean checkOnly, scanPending, scanAfterStop;
     private double scanMinimum = 2.0;
     private long scanMaxPing=500;
+    private boolean scanThroughTun=false;
     private String protocolFilter="";
     private ListView servers;
     private ServerList adapter;
@@ -112,6 +113,7 @@ public final class MainActivity extends Activity {
         scanMinimum = saved == null ? savedMinimum : saved.getDouble("scanMinimum", savedMinimum);
         scanMaxPing=saved==null?getPreferences(MODE_PRIVATE).getLong("scanMaxPing",500):saved.getLong("scanMaxPing",500);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
+        scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
@@ -228,10 +230,16 @@ public final class MainActivity extends Activity {
         header.addView(bar);
         engineChoice=button("Ядро: "+app.engines.mode(),BLUE,PANEL);
         engineChoice.setOnClickListener(v->showEngineChoice());
-        header.addView(engineChoice,-1,dp(42));
         protocolChoice=button("Протокол: все",BLUE,PANEL);
         protocolChoice.setOnClickListener(v->showProtocolChoice());
-        header.addView(protocolChoice,-1,dp(42));
+        LinearLayout choices=box(false);
+        flex(choices,engineChoice);
+        Space choiceGap=new Space(this); choices.addView(choiceGap,dp(6),1);
+        flex(choices,protocolChoice);
+        engineChoice.setSingleLine(true);
+        protocolChoice.setSingleLine(true);
+        engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
+        header.addView(choices,-1,dp(42));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -357,13 +365,17 @@ public final class MainActivity extends Activity {
         TextView speedLabel=text("Минимальная скорость, Мбит/с",14,INK,false);
         speedLabel.setTextColor(0xff555555);
         wrap.addView(speedLabel); wrap.addView(threshold,-1,-2);
+        CheckBox useTun=new CheckBox(this);
+        useTun.setText("Проверять через системный VPN (TUN)");
+        useTun.setChecked(scanThroughTun);
+        wrap.addView(useTun);
         long mib=(app.profiles.size()+1L)/2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
-                .setMessage("Сначала задержка HTTPS через сервер. Только при подходящей задержке — скорость через TUN. "
-                        +"Плохие результаты перепроверим и удалим; неизвестные сохраним. Резервная копия перед удалением. "
+                .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
+                        +"Если включить TUN, VPN будет переподключаться, а для Xray нужен igLA TUN Speed. "
+                        +"Плохие результаты перепроверим и удалим, неизвестные сохраним. Резервная копия перед удалением. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
-                        +"Во время проверки VPN переподключается; возможен обычный интернет между тестами. "
-                        +"Ядро: "+app.engines.mode()+". Xray требует igLA TUN Speed."
+                        +"Ядро: "+app.engines.mode()+"."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setView(wrap).setNegativeButton("Отмена",null).setPositiveButton("Проверить все",null).create();
         d.setOnShowListener(ignored->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -376,9 +388,9 @@ public final class MainActivity extends Activity {
             if(max<1 || max>60000) { ping.setError("От 1 до 60000"); return; }
             if(!Double.isFinite(value)||value<0.1||value>1000) { threshold.setError("От 0,1 до 1000"); return; }
             if(!canChoose()) { d.dismiss(); return; }
-            scanMinimum=value; scanMaxPing=max; scanPending=true; checkOnly=false;
+            scanMinimum=value; scanMaxPing=max; scanThroughTun=useTun.isChecked(); scanPending=true; checkOnly=false;
             getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",max)
-                    .putString("scanMinimum",Double.toString(value)).apply();
+                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).apply();
             app.cancelChecks(); app.scanResults.clear();
             d.dismiss();
             if(app.state==State.ACTIVE) { scanAfterStop=true; disconnect(); }
@@ -403,7 +415,9 @@ public final class MainActivity extends Activity {
                     if(!canChoose()) return;
                     String snapshot=app.exportProfiles(which==0);
                     if(snapshot.isEmpty()) {
-                        Toast.makeText(this,"Нет серверов, прошедших проверку задержки и скорости",Toast.LENGTH_LONG).show();
+                        new AlertDialog.Builder(this).setTitle("Нет проверенных серверов")
+                            .setMessage("Проверенными считаются только серверы с успешной задержкой и замером скорости. Если скорость не измерена, сервер остаётся в списке, но не считается проверенным. Последний результат: "+app.detail)
+                            .setPositiveButton("OK",null).show();
                         return;
                     }
                     exportSnapshot(snapshot,which==0);
@@ -456,6 +470,7 @@ public final class MainActivity extends Activity {
         out.putBoolean("scanPending", scanPending);
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
+        out.putBoolean("scanThroughTun",scanThroughTun);
         out.putBoolean("scanAfterStop",scanAfterStop);
         out.putString("protocolFilter",protocolFilter);
         super.onSaveInstanceState(out);
@@ -643,6 +658,7 @@ public final class MainActivity extends Activity {
                         : measured.verdict == ScanPolicy.Verdict.UNKNOWN ? " · не подтверждён"
                         : measured.verdict==ScanPolicy.Verdict.HIGH_PING?" · высокий пинг":" · не работает";
             }
+            if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
                     active ? "  ·  активен" : "", delay));
             subtitle.setTextColor(active ? MINT : ms != null && ms < 0 ? PEACH : MUTED);
@@ -699,7 +715,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

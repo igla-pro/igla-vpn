@@ -20,6 +20,7 @@ interface VpnEngine {
         // The service owns the FD. The engine may duplicate it, but must not close the original.
         void start(String config, int tunFd) throws Exception;
         // Session-only engines can verify an outbound without establishing a TUN.
+        default void startProxyScan(String config) throws Exception { start(config,-1); }
         default void startPreflight(String config) throws Exception {
             throw new UnsupportedOperationException("preflight unavailable");
         }

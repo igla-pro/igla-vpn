@@ -13,9 +13,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 
-import libv2ray.CoreCallbackHandler;
-import libv2ray.CoreController;
-import libv2ray.Libv2ray;
 
 import static pro.igla.vpn.IglaApp.State;
 
@@ -34,7 +31,7 @@ public final class TunnelService extends VpnService {
     private volatile boolean restarting;
     private volatile int session;
     private String currentConfig;
-    private CoreController core;
+    private VpnEngine.Session core;
     private ParcelFileDescriptor tun;
 
     @Override public void onCreate() {
@@ -85,19 +82,10 @@ public final class TunnelService extends VpnService {
     private void startTunnel(int index, Profile profile) {
         String stage = "Инициализация Xray";
         try {
-            String config = XrayConfig.create(profile);
-            app.initCore();
-            core = Libv2ray.newCoreController(new CoreCallbackHandler() {
-                @Override public long startup() { return 0; }
-                @Override public long shutdown() {
-                    if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро Xray остановлено"));
-                    return 0;
-                }
-                @Override public long onEmitStatus(long code, String message) {
-                    if (code != 0) app.main.post(() -> app.error("Xray · код " + code));
-                    return 0;
-                }
-            });
+            String config = app.engines.compile(profile, true);
+            core = app.engines.open(() -> {
+                if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро Xray остановлено"));
+            }, code -> app.main.post(() -> app.error("Xray · код " + code)));
             if (stopping) return;
             stage = "Создание интерфейса VPN";
             // The core and subscription client run under our UID. Keep their sockets out of TUN.
@@ -110,8 +98,8 @@ public final class TunnelService extends VpnService {
             if (stopping) return;
             stage = "Запуск Xray · проверьте настройки сервера";
             currentConfig = config;
-            core.startLoop(config, tun.getFd());
-            if (!core.getIsRunning()) throw new IllegalStateException();
+            core.start(config, tun.getFd());
+            if (!core.isRunning()) throw new IllegalStateException();
             app.main.post(() -> onStarted(index));
         } catch (XrayConfig.InvalidProfile e) {
             app.main.post(() -> stopTunnel(app.tag(index) + " · " + e.getMessage()));
@@ -127,11 +115,11 @@ public final class TunnelService extends VpnService {
         if (stopping) return;
         restarting = true;
         try {
-            String replacement = XrayConfig.create(target);
-            core.stopLoop();
+            String replacement = app.engines.compile(target, true);
+            core.stop();
             if (stopping) return;
-            core.startLoop(replacement, tun.getFd());
-            if (!core.getIsRunning()) throw new IllegalStateException();
+            core.start(replacement, tun.getFd());
+            if (!core.isRunning()) throw new IllegalStateException();
             currentConfig = replacement;
             app.main.post(() -> onStarted(next));
         } catch (Exception | LinkageError e) {
@@ -139,8 +127,8 @@ public final class TunnelService extends VpnService {
             app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
             if (stopping) return;
             try {
-                if (!core.getIsRunning()) core.startLoop(currentConfig, tun.getFd());
-                if (!core.getIsRunning()) throw new IllegalStateException();
+                if (!core.isRunning()) core.start(currentConfig, tun.getFd());
+                if (!core.isRunning()) throw new IllegalStateException();
                 app.main.post(() -> {
                     if (stopping) return;
                     app.report = "Смена не удалась · прежний сервер активен";
@@ -159,10 +147,10 @@ public final class TunnelService extends VpnService {
         app.active = index;
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён · " + app.tag(index)));
         app.update(State.ACTIVE, "Проверка связи…");
-        CoreController running = core;
+        VpnEngine.Session running = core;
         int token = ++session;
         new Thread(() -> {
-            Checks.Result result = Checks.run(running::measureDelay, () -> stopping || token != session);
+            Checks.Result result = Checks.run(running::measure, () -> stopping || token != session);
             app.main.post(() -> {
                 if (stopping || token != session || app.state != State.ACTIVE) return;
                 if (!result.errors.isEmpty()) app.error(app.tag(index) + " · туннель Xray\n" + result.errors);
@@ -180,7 +168,7 @@ public final class TunnelService extends VpnService {
         app.update(State.STOPPING, "Отключение…");
         worker.execute(() -> {
             try {
-                if (core != null) core.stopLoop();
+                if (core != null) core.stop();
             } catch (Exception | LinkageError e) {
                 app.main.post(() -> app.error("Ошибка остановки Xray"));
             } finally {

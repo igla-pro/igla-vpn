@@ -40,7 +40,7 @@ final class Checks {
 
     static Result run(Request request, BooleanSupplier cancelled) {
         StringBuilder errors = new StringBuilder();
-        for (String url : new String[]{"https://connectivitycheck.gstatic.com/generate_204",
+        for (String url : new String[]{"https://www.gstatic.com/generate_204",
                 "https://www.cloudflare.com/cdn-cgi/trace"}) {
             if (cancelled.getAsBoolean()) break;
             try {

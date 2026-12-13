@@ -17,8 +17,6 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.net.ssl.SSLException;
-import go.Seq;
-import libv2ray.Libv2ray;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -38,19 +36,11 @@ public final class IglaApp extends Application {
     int active = -1;
     final Map<Integer, Long> latency = new HashMap<>();
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
-    private boolean initialized;
+    EngineManager engines;
     private volatile int generation;
     private int scheduled, finished, limit;
     boolean checking, automatic, ready, unconfirmed;
     String report = "";
-
-    synchronized void initCore() {
-        if (!initialized) {
-            Seq.setContext(this);
-            Libv2ray.initCoreEnv(getFilesDir().getAbsolutePath(), "");
-            initialized = true;
-        }
-    }
 
     void cancelChecks() {
         generation++;
@@ -65,6 +55,16 @@ public final class IglaApp extends Application {
         limit = auto ? Math.min(12, profiles.size()) : 1;
         scheduled = finished = 0;
         checking = true;
+        int token = generation;
+        main.postDelayed(() -> {
+            if (token != generation || !checking) return;
+            cancelChecks();
+            unconfirmed = !auto;
+            report = "Время проверки истекло";
+            error(auto ? "Автоподбор · время проверки истекло"
+                    : tag(selected) + " · время проверки Xray истекло");
+            refresh();
+        }, auto ? 90_000L : 25_000L);
         for (int i = 0; i < Math.min(3, limit); i++) schedule();
         refresh();
     }
@@ -77,10 +77,7 @@ public final class IglaApp extends Application {
         probes.execute(() -> {
             if (generation != token) return;
             try {
-                String config = XrayConfig.create(profile);
-                initCore();
-                Checks.Result result = Checks.run(url -> Libv2ray.measureOutboundDelay(config, url),
-                        () -> generation != token);
+                Checks.Result result = engines.probe(profile, () -> generation != token);
                 main.post(() -> checked(token, index, result));
             } catch (Exception | LinkageError e) {
                 Checks.Result failure = new Checks.Result(-1, Checks.reason(e), false);
@@ -119,6 +116,7 @@ public final class IglaApp extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
+        engines = new EngineManager(this);
         prefs = getSharedPreferences("servers", MODE_PRIVATE);
         String saved = prefs.getString("profiles", "");
         if (!saved.isEmpty()) {

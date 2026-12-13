@@ -286,7 +286,7 @@ public final class MainActivity extends Activity {
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
         toggle.setText(stopping ? "Отключение…" : app.checking ? "Отменить проверку"
                 : empty ? "Добавить сервер" : same || app.state == State.STARTING ? getString(R.string.disconnect)
-                : app.unconfirmed ? (connected ? "Сменить без проверки" : "Всё равно подключить") : connected ? "Переключить" : getString(R.string.connect));
+                : connected ? "Переключить" : getString(R.string.connect));
         toggle.setEnabled(!stopping && (canChoose() || app.state == State.STARTING));
         toggle.setAlpha(toggle.isEnabled() ? 1 : .55f);
         stop.setVisibility(canStop && (!same || app.checking) && connected ? View.VISIBLE : View.GONE);
@@ -299,8 +299,7 @@ public final class MainActivity extends Activity {
         if (app.checking) { app.cancelChecks(); app.refresh(); }
         else if (app.profiles.isEmpty()) showImport();
         else if (app.state == State.STARTING || app.selected == app.active) disconnect();
-        else if (app.unconfirmed) startSelected();
-        else app.check(false);
+        else startSelected();
     }
 
     private void startSelected() {

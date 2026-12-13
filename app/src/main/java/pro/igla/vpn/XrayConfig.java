@@ -21,13 +21,33 @@ final class XrayConfig {
     }
 
     static String create(Profile profile) throws InvalidProfile {
+        return create(profile, true);
+    }
+
+    static String createProbe(Profile profile) throws InvalidProfile {
+        return create(profile, false);
+    }
+
+    private static String create(Profile profile, boolean tunnel) throws InvalidProfile {
         try {
             JSONObject tun = new JSONObject().put("protocol", "tun").put("tag", "tun")
                     .put("settings", new JSONObject().put("name", "xray0").put("mtu", MTU));
-            return new JSONObject()
+            JSONArray outbounds = new JSONArray().put(outbound(profile));
+            JSONObject config = new JSONObject()
                     .put("log", new JSONObject().put("loglevel", "none"))
                     .put("inbounds", new JSONArray().put(tun))
-                    .put("outbounds", new JSONArray().put(outbound(profile))).toString();
+                    .put("outbounds", outbounds);
+            if (tunnel && "ss".equals(profile.protocol)) {
+                // Some Shadowsocks servers accept TCP but do not relay UDP DNS.
+                outbounds.put(new JSONObject().put("protocol", "dns").put("tag", "vpn-dns"));
+                config.put("dns", new JSONObject().put("servers", new JSONArray()
+                        .put("https://1.1.1.1/dns-query").put("https://1.0.0.1/dns-query")));
+                config.put("routing", new JSONObject().put("rules", new JSONArray().put(
+                        new JSONObject().put("type", "field").put("inboundTag", new JSONArray().put("tun"))
+                                .put("ip", new JSONArray().put("1.1.1.1").put("1.0.0.1"))
+                                .put("port", 53).put("outboundTag", "vpn-dns"))));
+            }
+            return config.toString();
         } catch (JSONException | IllegalArgumentException e) {
             // JSON/URI errors may include an entire profile, including credentials.
             throw new InvalidProfile(profile.protocol.toUpperCase(Locale.ROOT) + " · проверьте формат ссылки, Base64 и порт");

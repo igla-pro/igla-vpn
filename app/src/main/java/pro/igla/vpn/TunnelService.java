@@ -53,16 +53,7 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && SPEED.equals(intent.getAction())) {
-            if (started && !stopping && app.state == State.ACTIVE && !measuringSpeed) {
-                measuringSpeed = true;
-                app.speedChecking=true;
-                final long token=++speedGeneration;
-                final boolean host=app.activeHostTun;
-                final XrayScanProxy proxy=activeSpeedProxy;
-                app.report = host ? "Измерение через Xray (256 КиБ)…" : "Измерение через TUN (256 КиБ)…";
-                app.refresh();
-                speedWorker.execute(()->measureActiveSpeed(token,host,proxy));
-            }
+            beginSpeed();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             cancelSpeed();
             int next = app.selected;
@@ -148,6 +139,20 @@ public final class TunnelService extends VpnService {
         TunTraffic traffic = new TunTraffic(this, () -> stopping);
         Checks.Result result = requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
         return "TUN · " + result.ms + " мс";
+    }
+
+    // Main-thread entry point shared by initial connection, handoff and
+    // explicit refresh. Speed is optional and cannot delay a verified VPN.
+    private void beginSpeed() {
+        if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed) return;
+        measuringSpeed=true;
+        app.speedChecking=true;
+        final long token=++speedGeneration;
+        final boolean host=app.activeHostTun;
+        final XrayScanProxy proxy=activeSpeedProxy;
+        app.report=host ? "Измерение через Xray (256 КиБ)…" : "Измерение через TUN (256 КиБ)…";
+        app.refresh();
+        speedWorker.execute(()->measureActiveSpeed(token,host,proxy));
     }
 
     private void cancelSpeed() {
@@ -356,11 +361,13 @@ public final class TunnelService extends VpnService {
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         activeAdapter=c.engine;
         String engine=c.engine.name();
+        long startedAt=android.os.SystemClock.elapsedRealtime();
         stage(state,"Проверка · "+engine);
         // When changing from libbox, Xray needs its excluded host UID before
         // opening outbound sockets. Keep old TUN until the replacement exists.
         if(c.engine.usesHostTun() && tun!=null && !tunHost) hostTun();
         if(tun==null || tunHost) awaitOrdinary();
+        long networkReady=android.os.SystemClock.elapsedRealtime();
         Checks.Result checked=null;
         if(c.engine.supportsProbe() && checkOnly) checked=EngineManager.probe(c.engine,p,()->stopping);
         if(!c.engine.supportsProbe() || !checkOnly) {
@@ -382,9 +389,30 @@ public final class TunnelService extends VpnService {
         activeSpeedProxy=proxy;
         core.start(sessionConfig,fd);
         if(!core.isRunning()) throw new IOException("core not running");
-        Checks.Result result=requireVerified(core.verify(()->stopping),"Проверка после запуска "+engine);
+        long coreReady=android.os.SystemClock.elapsedRealtime();
+        stage(state,"HTTPS · "+engine);
+        Checks.Result result;
+        if(proxy!=null) {
+            // A single short HTTPS request through the running outbound avoids
+            // the native measureDelay implementation's two sequential GETs.
+            // If it fails, retain the established native verification fallback.
+            result=proxy.quickVerify(()->stopping);
+            if(result.ms<0 && !stopping) {
+                android.util.Log.i("IglaConnect","Xray fast HTTPS unavailable; native fallback");
+                stage(state,"Повторная HTTPS-проверка · "+engine);
+                result=core.verify(()->stopping);
+            }
+        } else {
+            result=core.verify(()->stopping);
+        }
+        requireVerified(result,"Проверка после запуска "+engine);
+        long httpsReady=android.os.SystemClock.elapsedRealtime();
         String traffic=verifyTraffic(state);
         if(stopping || !core.isRunning()) throw new IOException("cancelled");
+        long ready=android.os.SystemClock.elapsedRealtime();
+        android.util.Log.i("IglaConnect",engine+" CONNECT_TIMING network_ms="+(networkReady-startedAt)
+                +" core_setup_ms="+(coreReady-networkReady)+" https_ms="+(httpsReady-coreReady)
+                +" tun_verify_ms="+(ready-httpsReady)+" total_ms="+(ready-startedAt));
         return new Verified(c,result,traffic);
     }
 
@@ -470,6 +498,7 @@ public final class TunnelService extends VpnService {
         if(!verified.result.errors.isEmpty()) app.error(app.tag(index)+" · "+engine.name()+"\n"+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
+        beginSpeed();
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }

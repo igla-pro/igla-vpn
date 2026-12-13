@@ -74,6 +74,27 @@ final class XrayScanProxy {
     }
     private synchronized void detach(Call call) { if(activeCall==call) activeCall=null; }
 
+    /** Short authenticated HTTPS verification on the existing instance.
+     * No DNS/direct fallback in Java. A failure is not proof the core is dead. */
+    Checks.Result quickVerify(BooleanSupplier cancelled) {
+        return Checks.runHttp200(url->{
+            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+            Request request=new Request.Builder().url(url).header("Cache-Control","no-cache")
+                    .header("Accept-Encoding","identity").header("Connection","close").build();
+            Call call=client.newCall(request);
+            call.timeout().timeout(3,TimeUnit.SECONDS);
+            attach(call,cancelled);
+            long start=System.nanoTime();
+            try(Response response=call.execute()) {
+                ResponseBody body=response.body();
+                if(response.code()!=200 || body==null || body.byteStream().read()<0)
+                    throw new IOException("invalid status or empty response");
+                if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+                return Math.max(1,(System.nanoTime()-start)/1_000_000L);
+            } finally { detach(call); }
+        },cancelled);
+    }
+
     static boolean validRange(int size,String range,long length,String encoding) {
         return length==size && (encoding==null || "identity".equalsIgnoreCase(encoding))
                 && (("bytes 0-"+(size-1)+"/100000000").equals(range)

@@ -259,7 +259,10 @@ public final class TunnelService extends VpnService {
             if (!core.isRunning()) throw new IllegalStateException("core not running");
             Checks.Result checked = core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
-            if(rejected!=null) return rejected;
+            if(rejected!=null) {
+                android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
+                return rejected;
+            }
             ms = checked.ms;
             TunTraffic traffic = xray ? null : new TunTraffic(this, () -> stopping);
             if (!xray) {
@@ -268,6 +271,7 @@ public final class TunnelService extends VpnService {
                 if(rejected!=null) return rejected;
                 ms = routed.ms;
             }
+            android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed=false");
             stage(State.SCANNING,"Задержка "+ms+" мс · измерение скорости через TUN");
             try {
                 double speed = xray ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)

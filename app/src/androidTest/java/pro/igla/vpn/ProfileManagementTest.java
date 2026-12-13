@@ -1,0 +1,127 @@
+package pro.igla.vpn;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+import android.widget.TextView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class ProfileManagementTest {
+    private final Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+    private IglaApp app;
+    private Activity activity;
+    private void main(Runnable action) { ins.runOnMainSync(action); }
+    private void await(String stage,long timeout,BooleanSupplier ready) {
+        long end=SystemClock.elapsedRealtime()+timeout;
+        while(SystemClock.elapsedRealtime()<end) {
+            AtomicReference<Boolean> ok=new AtomicReference<>(false);
+            main(()->ok.set(ready.getAsBoolean()));
+            if(ok.get()) { Log.i("ListQA",stage+" PASS"); return; }
+            SystemClock.sleep(150);
+        }
+        AtomicReference<String> info=new AtomicReference<>();
+        main(()->info.set(app.state+" size="+app.profiles.size()+" active="+app.active+" "+app.detail+" "+app.report));
+        fail(stage+": "+info.get());
+    }
+    private View button(View v,String label) {
+        if(v instanceof TextView && label.contentEquals(((TextView)v).getText())) return v;
+        if(v instanceof ViewGroup) {
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++) {
+                View child=button(g.getChildAt(i),label);
+                if(child!=null) return child;
+            }
+        }
+        return null;
+    }
+    private ListView list(View v) {
+        if(v instanceof ListView) return (ListView)v;
+        if(v instanceof ViewGroup) {
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++) {
+                ListView child=list(g.getChildAt(i)); if(child!=null) return child;
+            }
+        }
+        return null;
+    }
+    private void click(String label) {
+        main(()->{
+            View v=button(activity.getWindow().getDecorView(),label);
+            assertNotNull(label,v); assertTrue(label+" enabled",v.isEnabled()); assertTrue(v.performClick());
+        });
+    }
+    private void clipboard(String value) {
+        main(()->activity.getSystemService(ClipboardManager.class)
+                .setPrimaryClip(ClipData.newPlainText("QA",value)));
+        click("Из буфера");
+    }
+    private void row(int position) {
+        main(()->{
+            ListView view=list(activity.getWindow().getDecorView());
+            assertNotNull(view);
+            assertTrue(view.isEnabled());
+            assertTrue("row "+position,view.performItemClick(new View(activity),position,position));
+        });
+    }
+    @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String a="socks://10.0.2.2:1081#QA-A", b="socks://10.0.2.2:1082#QA-B";
+        try {
+            await("initial idle",10000,()->app.state==IglaApp.State.IDLE);
+            main(()->{if(!app.profiles.isEmpty()) assertTrue(app.queueListEdit(null,true));});
+            ins.waitForIdleSync();
+            clipboard(a);
+            await("clipboard import",15000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==1);
+            clipboard(a+"\n"+b+"\n"+b);
+            await("append and deduplicate",15000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==2);
+            main(()->{
+                assertEquals(a,app.profiles.get(0).raw);
+                assertEquals(b,app.profiles.get(1).raw);
+                assertEquals(2,Subscription.decode(app.exportProfiles()).size());
+            });
+            row(1);
+            await("tap connects",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
+            row(2);
+            await("tap switches",45000,()->app.state==IglaApp.State.ACTIVE && app.active==1);
+            click("Отключить VPN");
+            await("global stop",20000,()->app.state==IglaApp.State.IDLE && app.active==-1);
+            main(()->{assertTrue(app.queueListEdit(app.profiles.get(0),false));});
+            await("single delete",3000,()->app.profiles.size()==1 && app.profiles.get(0).raw.equals(b) && app.selected==0);
+            main(()->app.restoreBackup());
+            await("restore delete",3000,()->app.profiles.size()==2);
+            main(()->{assertTrue(app.queueListEdit(null,true));});
+            await("clear and backup",3000,()->app.profiles.isEmpty() && app.hasBackup());
+            main(()->app.restoreBackup());
+            await("restore clear",3000,()->app.profiles.size()==2);
+            main(()->{
+                app.update(IglaApp.State.SCANNING,"QA high ping gate");
+                activity.startForegroundService(new Intent(activity,TunnelService.class)
+                    .setAction(TunnelService.SCAN).putExtra("minimum",2.0).putExtra("maximum_ping",1L));
+            });
+            await("confirmed bad cleanup",90000,()->app.state==IglaApp.State.IDLE && app.profiles.isEmpty() && app.hasBackup());
+            main(()->app.restoreBackup());
+            await("restore scan backup",3000,()->app.profiles.size()==2);
+        } finally {
+            main(()->{
+                if(app.state!=IglaApp.State.IDLE)
+                    activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+}

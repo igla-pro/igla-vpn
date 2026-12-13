@@ -6,7 +6,6 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.VpnService;
-import android.os.ParcelFileDescriptor;
 
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
@@ -32,7 +31,7 @@ public final class TunnelService extends VpnService {
     private volatile int session;
     private String currentConfig;
     private VpnEngine.Session core;
-    private ParcelFileDescriptor tun;
+    private TunLease tun;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -89,16 +88,15 @@ public final class TunnelService extends VpnService {
             if (stopping) return;
             stage = "Создание интерфейса VPN";
             // The core and subscription client run under our UID. Keep their sockets out of TUN.
-            tun = new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
+            tun = TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
                     .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                     .addAddress("fd83:1::2", 126).addRoute("::", 0)
                     .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
-                    .addDisallowedApplication(getPackageName()).establish();
-            if (tun == null) throw new SecurityException();
+                    .addDisallowedApplication(getPackageName()));
             if (stopping) return;
             stage = "Запуск Xray · проверьте настройки сервера";
             currentConfig = config;
-            core.start(config, tun.getFd());
+            core.start(config, tun.fd());
             if (!core.isRunning()) throw new IllegalStateException();
             app.main.post(() -> onStarted(index));
         } catch (XrayConfig.InvalidProfile e) {
@@ -118,7 +116,7 @@ public final class TunnelService extends VpnService {
             String replacement = app.engines.compile(target, true);
             core.stop();
             if (stopping) return;
-            core.start(replacement, tun.getFd());
+            core.start(replacement, tun.fd());
             if (!core.isRunning()) throw new IllegalStateException();
             currentConfig = replacement;
             app.main.post(() -> onStarted(next));
@@ -127,7 +125,7 @@ public final class TunnelService extends VpnService {
             app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
             if (stopping) return;
             try {
-                if (!core.isRunning()) core.start(currentConfig, tun.getFd());
+                if (!core.isRunning()) core.start(currentConfig, tun.fd());
                 if (!core.isRunning()) throw new IllegalStateException();
                 app.main.post(() -> {
                     if (stopping) return;

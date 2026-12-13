@@ -17,6 +17,7 @@ import javax.net.ssl.SSLSocketFactory;
 
 public final class TunDownload {
     private static final String[] TARGETS = {
+        "https://speed.cloudflare.com/__down",
         "https://fsn1-speed.hetzner.com/100MB.bin",
         "https://nbg1-speed.hetzner.com/100MB.bin",
         "https://hel1-speed.hetzner.com/100MB.bin"
@@ -47,7 +48,8 @@ public final class TunDownload {
             long attemptEnd=Math.min(deadline,SystemClock.elapsedRealtime()+(targets.length==1?10000:5000));
             HttpURLConnection c=null;
             try {
-                URL url=new URL(target);
+                boolean cloudflare=target.contains("speed.cloudflare.com/__down");
+                URL url=new URL(cloudflare?target+"?bytes="+size:target);
                 if(!"https".equals(url.getProtocol())) throw new IOException("HTTPS required");
                 c=(HttpURLConnection)n.openConnection(url,Proxy.NO_PROXY);
                 if(testTls!=null) ((HttpsURLConnection)c).setSSLSocketFactory(testTls);
@@ -57,12 +59,13 @@ public final class TunDownload {
                 c.setInstanceFollowRedirects(false);
                 c.setRequestProperty("Accept-Encoding","identity");
                 c.setRequestProperty("Connection","close");
-                c.setRequestProperty("Range","bytes=0-"+(size-1));
+                if(!cloudflare) c.setRequestProperty("Range","bytes=0-"+(size-1));
                 String expected="bytes 0-"+(size-1)+"/";
-                if(c.getResponseCode()!=206 ||
-                    !( (expected+"100000000").equals(c.getHeaderField("Content-Range")) ||
-                       (expected+"104857600").equals(c.getHeaderField("Content-Range"))) ||
-                    c.getContentLengthLong()!=size ||
+                int code=c.getResponseCode();
+                long length=c.getContentLengthLong();
+                if((cloudflare ? code!=200 || (length!=-1 && length!=size)
+                    : code!=206 || !((expected+"100000000").equals(c.getHeaderField("Content-Range")) ||
+                       (expected+"104857600").equals(c.getHeaderField("Content-Range"))) || length!=size) ||
                     (c.getContentEncoding()!=null && !"identity".equalsIgnoreCase(c.getContentEncoding())))
                     throw new IOException("speed endpoint range unsupported");
                 long start=SystemClock.elapsedRealtime();

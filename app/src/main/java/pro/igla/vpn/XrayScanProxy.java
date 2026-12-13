@@ -154,13 +154,17 @@ final class XrayScanProxy {
 
     /** Short authenticated HTTPS verification on the existing instance.
      * No DNS/direct fallback in Java. A failure is not proof the core is dead. */
-    Checks.Result quickVerify(BooleanSupplier cancelled) {
+    Checks.Result quickVerify(BooleanSupplier cancelled) { return quickVerify(cancelled,6000); }
+    Checks.Result quickVerify(BooleanSupplier cancelled,long budgetMs) {
+        long deadline=android.os.SystemClock.elapsedRealtime()+budgetMs;
         return Checks.runHttp200(url->{
+            long left=deadline-android.os.SystemClock.elapsedRealtime();
+            if(left<=0) throw new SocketTimeoutException("probe timeout");
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             Request request=new Request.Builder().url(url).header("Cache-Control","no-cache")
                     .header("Accept-Encoding","identity").header("Connection","close").build();
             Call call=client.newCall(request);
-            call.timeout().timeout(3,TimeUnit.SECONDS);
+            call.timeout().timeout(Math.min(3000,left),TimeUnit.MILLISECONDS);
             attach(call,cancelled);
             long start=System.nanoTime();
             try(Response response=call.execute()) {
@@ -179,9 +183,10 @@ final class XrayScanProxy {
                 || ("bytes 0-"+(size-1)+"/104857600").equals(range));
     }
 
-    double download(int size,BooleanSupplier cancelled) throws Exception {
+    double download(int size,BooleanSupplier cancelled) throws Exception { return download(size,cancelled,SPEED_BUDGET_MS); }
+    double download(int size,BooleanSupplier cancelled,long budgetMs) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
-        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(SPEED_BUDGET_MS);
+        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budgetMs);
         IOException last=new IOException("speed endpoint unavailable");
         // An independent service avoids treating a Hetzner-specific EOF as a slow VPN.
         String[] targets=qaFixture?new String[]{"198.51.100.42"}:
@@ -191,7 +196,7 @@ final class XrayScanProxy {
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(left<=0) break;
             try {
-                double result=downloadFrom(host,size,Math.min(5000,left),cancelled);
+                double result=downloadFrom(host,size,Math.min(budgetMs<=4500?2000:5000,left),cancelled);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
                 return result;
             } catch(IOException failure) {

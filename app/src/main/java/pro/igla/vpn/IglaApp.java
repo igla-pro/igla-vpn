@@ -41,6 +41,7 @@ public final class IglaApp extends Application {
     private Profile pendingDelete;
     private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
+    final Map<Integer, Double> connectedSpeeds = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
 
@@ -61,7 +62,7 @@ public final class IglaApp extends Application {
             List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
             prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
                     .remove("scan_backup").apply();
-            profiles = restored; selected = 0; latency.clear(); scanResults.clear();
+            profiles = restored; selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
             verifiedIds.clear(); persistVerified();
             update(State.IDLE, "Список восстановлен: " + restored.size());
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
@@ -94,6 +95,7 @@ public final class IglaApp extends Application {
         // A measurement infrastructure error must not erase previous successful checks.
         verifiedIds.retainAll(profiles.stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()));
         persistVerified();
+        connectedSpeeds.clear();
         scanResults.clear(); scanResults.putAll(remapped);
         latency.clear();
         for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
@@ -277,6 +279,7 @@ public final class IglaApp extends Application {
                 .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).apply();
         profiles=next;
         selected=chosen;
+        connectedSpeeds.clear();
         if(clear) verifiedIds.clear(); else verifiedIds.remove(ProfileList.identity(target));
         persistVerified();
         if(clear) { latency.clear(); scanResults.clear(); }

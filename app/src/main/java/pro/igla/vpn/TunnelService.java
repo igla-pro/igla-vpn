@@ -34,6 +34,10 @@ public final class TunnelService extends VpnService {
     private boolean measuringSpeed;
     private volatile long speedGeneration;
     private volatile XrayScanProxy activeSpeedProxy;
+    private volatile XrayScanProxy activeScanProxy;
+    private java.util.concurrent.Future<?> speedTask;
+    private static final long SCAN_PING_BUDGET_MS=2000;
+    private static final long SCAN_SPEED_BUDGET_MS=4000;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
     private volatile boolean restarting;
@@ -69,6 +73,9 @@ public final class TunnelService extends VpnService {
             cancelSpeed();
             int next = app.selected;
             int previous = app.active;
+            if(next<0 || next>=app.profiles.size() || previous<0 || previous>=app.profiles.size()) {
+                stopTunnel("Некорректное переключение"); return START_NOT_STICKY;
+            }
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
@@ -155,7 +162,7 @@ public final class TunnelService extends VpnService {
         return "TUN · " + result.ms + " мс";
     }
 
-    // Explicit manual speed test. A connection or handoff never starts a download.
+    // Automatic measurement is independent of the serialized connection lifecycle.
     private void beginSpeed() {
         if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed
                 || app.active<0 || app.selected!=app.active) return;
@@ -167,11 +174,14 @@ public final class TunnelService extends VpnService {
         app.report="Измерение через TUN (256 КиБ)"
                 +" · #"+(measuredIndex+1)+"…";
         app.refresh();
-        speedWorker.execute(()->measureActiveSpeed(token,host,measuredIndex));
+        speedTask=speedWorker.submit(()->measureActiveSpeed(token,host,measuredIndex));
     }
 
     private void cancelSpeed() {
         speedGeneration++;
+        java.util.concurrent.Future<?> task=speedTask;
+        speedTask=null;
+        if(task!=null) task.cancel(true);
         XrayScanProxy proxy=activeSpeedProxy;
         if(proxy!=null) proxy.cancel();
         measuringSpeed=false;
@@ -181,6 +191,7 @@ public final class TunnelService extends VpnService {
 
     private void measureActiveSpeed(long token,boolean host,int measuredIndex) {
         String detail;
+        double measuredSpeed=-1;
         String path=host ? "Xray · TUN" : "sing-box · TUN";
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
@@ -193,16 +204,19 @@ public final class TunnelService extends VpnService {
                 // latency probe before an explicit download.
                 speed=new TunTraffic(this,cancelled).download(TunTraffic.AUTO_BYTES);
             }
+            measuredSpeed=speed;
             detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
         } catch (Exception | LinkageError failure) {
             detail="Скорость не измерена · "+path+" · "+safeReason(failure);
         }
         final String result=detail;
+        final double mbps=measuredSpeed;
         app.main.post(()->{
             if(cancelled.getAsBoolean() || app.state!=State.ACTIVE || app.active!=measuredIndex) return;
             measuringSpeed=false;
             app.speedChecking=false;
             app.report=result+" · #"+(measuredIndex+1);
+            if(mbps>0) app.connectedSpeeds.put(measuredIndex,mbps);
             if(result.startsWith("Скорость не измерена")) app.error(app.report);
             app.refresh();
         });
@@ -303,29 +317,22 @@ public final class TunnelService extends VpnService {
         try {
             awaitOrdinary();
             proxy=new XrayScanProxy(this);
+            activeScanProxy=proxy;
             String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
             core=candidate.engine.open(this,()->{},code->{});
             core.startProxyScan(config);
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaScan","mode=proxy system_vpn=false");
-            Checks.Result ping=proxy.quickVerify(()->stopping);
-            if(ping.ms<0 && !stopping) {
-                // Distinguish a local HTTP inlet problem from an unreachable outbound.
-                Checks.Result nativePing=core.verify(()->stopping);
-                if(nativePing.ms>=0) {
-                    ScanPolicy.Result rejected=ScanPolicy.ping(nativePing.ms,maxPing);
-                    if(rejected!=null) return rejected;
-                    return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,nativePing.ms,-1,"Локальный прокси недоступен");
-                }
-            }
+            Checks.Result ping=proxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
+            if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
             try {
-                double speed=proxy.download(TunTraffic.AUTO_BYTES,()->stopping);
+                double speed=proxy.download(TunTraffic.AUTO_BYTES,()->stopping,SCAN_SPEED_BUDGET_MS);
                 ensureOrdinaryNetwork();
                 android.util.Log.i("IglaScan","mode=proxy speed="+speed);
                 return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
@@ -337,6 +344,7 @@ public final class TunnelService extends VpnService {
         } catch(Exception e) {
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,Checks.reason(e));
         } finally {
+            activeScanProxy=null;
             if(proxy!=null) proxy.close();
             closeScanSession();
         }
@@ -380,10 +388,7 @@ public final class TunnelService extends VpnService {
                     stage(State.SCANNING,"Проверка "+(i+1)+" из "+original.size()+" · задержка · "+candidate.engine.name());
                     awaitOrdinary();
                     ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun);
-                    if(attempt.verdict!=ScanPolicy.Verdict.GOOD && !stopping) {
-                        awaitOrdinary();
-                        attempt=ScanPolicy.combine(attempt,scanByMode(candidate,minimum,maxPing,throughTun));
-                    }
+                    // One bounded attempt per eligible core. Do not repeat dead endpoints.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(result==null || (attempt.verdict==ScanPolicy.Verdict.GOOD
                             && (result.verdict!=ScanPolicy.Verdict.GOOD || attempt.mbps>result.mbps))) {
@@ -550,8 +555,9 @@ public final class TunnelService extends VpnService {
                 app.main.post(()->{
                     if(stopping) return;
                     app.select(previous);
-                    app.report="Смена не удалась · прежний сервер активен";
                     onVerified(previous,original,restored);
+                    app.detail="Смена не удалась · прежний сервер активен";
+                    app.refresh();
                 });
             } catch(Exception | LinkageError rollback) {
                 if(!stopping) app.main.post(()->stopTunnel("Не удалось восстановить VPN · "+safeReason(rollback)));
@@ -563,6 +569,7 @@ public final class TunnelService extends VpnService {
         if(stopping) return;
         VpnEngine engine=verified.candidate.engine;
         app.active=index;
+        app.connectedSpeeds.remove(index);
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
         app.engines.remember(profile,engine);
@@ -570,6 +577,7 @@ public final class TunnelService extends VpnService {
         if(!verified.result.errors.isEmpty()) app.error(app.tag(index)+" · "+engine.name()+"\n"+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
+        beginSpeed();
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }
@@ -578,6 +586,9 @@ public final class TunnelService extends VpnService {
         if (stopping) return;
         stopping = true;
         cancelSpeed();
+        XrayScanProxy scan=activeScanProxy;
+        if(scan!=null) scan.cancel();
+        final long stopStarted=android.os.SystemClock.elapsedRealtime();
         if (reason != null) app.error(reason);
         app.update(State.STOPPING, "Отключение…");
         worker.execute(() -> {
@@ -596,6 +607,7 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> {
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
+                    android.util.Log.i("IglaConnect","DISCONNECT_TIMING total_ms="+(android.os.SystemClock.elapsedRealtime()-stopStarted));
                     app.update(State.IDLE, successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
                 });
             }

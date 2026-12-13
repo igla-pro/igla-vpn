@@ -125,8 +125,8 @@ public class XrayTunSpeedTest {
                 if(!evidence.contains(key)) errors.add(key+" missing: "+evidence);
             main(()->{ if(!activity.isFinishing()) activity.getWindow().getDecorView().requestFocus(); });
             try {
-                main(()->assertFalse("no automatic speed",app.speedChecking));
-                Log.i("XrayRuntime","NO_AUTO_SPEED PASS");
+                await("automatic speed settled",22000,()->!app.speedChecking && app.report.startsWith("Xray · TUN · загрузка"));
+                Log.i("XrayRuntime","TUN_SPEED_AUTO "+report());
                 main(()->{app.select(1); action(TunnelService.SPEED);});
                 await("wrong selected server rejected",2000,()->!app.speedChecking && app.active==0
                         && app.report.contains("Сначала переключитесь"));
@@ -139,7 +139,6 @@ public class XrayTunSpeedTest {
             try {
                 switchTo(1);
                 await("connect B",45000,()->app.state==IglaApp.State.ACTIVE && app.active==1);
-                main(()->{app.report="";action(TunnelService.SPEED);});
                 await("TUN speed timeout settled",25000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
                 Log.i("XrayRuntime","TUN_SPEED_TIMEOUT "+value);
@@ -150,7 +149,6 @@ public class XrayTunSpeedTest {
                 await("cancel speed leaves VPN active",5000,()->!app.speedChecking && app.state==IglaApp.State.ACTIVE && app.active==1 && app.report.contains("Замер отменён"));
                 switchTo(0);
                 await("recovery",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
-                main(()->{app.report="";action(TunnelService.SPEED);});
                 await("recovery speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
                 Log.i("XrayRuntime","TUN_SPEED_RECOVERY "+report());
                 if(!report().startsWith("Xray · TUN · загрузка")) errors.add("TUN_SPEED_RECOVERY "+report());

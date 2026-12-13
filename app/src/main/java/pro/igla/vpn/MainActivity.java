@@ -369,11 +369,11 @@ public final class MainActivity extends Activity {
         useTun.setText("Проверять через системный VPN (TUN)");
         useTun.setChecked(scanThroughTun);
         wrap.addView(useTun);
-        long mib=(app.profiles.size()+1L)/2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
+        long mib=(app.profiles.size()+3L)/4L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
                 .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
                         +"Если включить TUN, VPN будет переподключаться, а для Xray нужен igLA TUN Speed. "
-                        +"Плохие результаты перепроверим и удалим, неизвестные сохраним. Резервная копия перед удалением. "
+                        +"Нет ответа — не работает. Один проход на ядро; неподтверждённую скорость сохраняем. Резервная копия перед удалением. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
                         +"Ядро: "+app.engines.mode()+"."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
@@ -519,8 +519,7 @@ public final class MainActivity extends Activity {
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
-        heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль"
-                : pending ? name(app.selected) : "Выберите сервер");
+        heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : "Выберите сервер");
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Проверить все");
         scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
@@ -638,13 +637,17 @@ public final class MainActivity extends Activity {
         void bind(int index) {
             boundIndex=index;
             Profile item=displayed.get(index);
+            // Explicit card hit target; nested delete button consumes only its own tap.
+            card.setOnClickListener(v->chooseServer(app.profiles.indexOf(item)));
+            card.setOnLongClickListener(v->{confirmDelete(item,false);return true;});
+            card.setFocusable(false);
             remove.setContentDescription("Удалить "+name(index));
             remove.setOnClickListener(v->confirmDelete(item,false));
             remove.setEnabled(canChoose());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
-            boolean chosen=active || (pending && index==app.selected);
+            boolean chosen=pending ? index==app.selected : active;
             card.setBackground(shape(chosen ? 0xff142f35 : PANEL, 17, chosen ? MINT : 0));
             number.setBackground(shape(active ? 0xff20534e : 0xff203451, 12, 0));
             number.setTextColor(active ? MINT : BLUE);
@@ -658,6 +661,8 @@ public final class MainActivity extends Activity {
                         : measured.verdict == ScanPolicy.Verdict.UNKNOWN ? " · не подтверждён"
                         : measured.verdict==ScanPolicy.Verdict.HIGH_PING?" · высокий пинг":" · не работает";
             }
+            Double connectedSpeed=app.connectedSpeeds.get(index);
+            if(connectedSpeed!=null) delay+=" · TUN "+TunTraffic.speedLabel(connectedSpeed);
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
                     active ? "  ·  активен" : "", delay));

@@ -65,6 +65,10 @@ public class ProfileManagementTest {
         });
     }
     private void clipboard(String value) {
+        // A previous external probe activity can remain in front of our task.
+        try(java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(ins.getUiAutomation().executeShellCommand("am force-stop pro.igla.qaprobe"))) {
+            while(in.read()!=-1) {}
+        } catch(java.io.IOException e) { throw new AssertionError(e); }
         await("clipboard window focus",15000,()->activity.hasWindowFocus());
         main(()->{
             activity.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("QA",value));

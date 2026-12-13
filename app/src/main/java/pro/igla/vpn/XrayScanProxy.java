@@ -22,7 +22,9 @@ import org.json.*;
  * travel through the active Xray outbound. Never use a direct connection or
  * a process-wide Authenticator. Let OkHttp handle TLS, SNI and HTTP framing. */
 final class XrayScanProxy {
-    private static final String URL = "https://fsn1-speed.hetzner.com/100MB.bin";
+    private static final String HOST = "fsn1-speed.hetzner.com";
+    private static final String URL = "https://"+HOST+"/100MB.bin";
+    private static final String SPEED_OUTBOUND = "scan-resolved";
     private final int port;
     private final String user=UUID.randomUUID().toString();
     private final String pass=UUID.randomUUID().toString();
@@ -43,6 +45,16 @@ final class XrayScanProxy {
                 })
                 .followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false)
+                .eventListenerFactory(call -> new okhttp3.EventListener() {
+                    private String phase="connect";
+                    @Override public void secureConnectStart(Call c) { phase="tls"; }
+                    @Override public void secureConnectEnd(Call c, okhttp3.Handshake h) { phase="request"; }
+                    @Override public void responseHeadersStart(Call c) { phase="headers"; }
+                    @Override public void responseBodyStart(Call c) { phase="body"; }
+                    @Override public void callFailed(Call c,IOException failure) {
+                        android.util.Log.i("IglaSpeed","Xray phase="+phase+" error="+failure.getClass().getSimpleName());
+                    }
+                })
                 .connectTimeout(5,TimeUnit.SECONDS)
                 .readTimeout(5,TimeUnit.SECONDS)
                 .writeTimeout(5,TimeUnit.SECONDS)
@@ -56,7 +68,31 @@ final class XrayScanProxy {
                 .put("accounts",new JSONArray().put(new JSONObject().put("user",user).put("pass",pass)));
         root.getJSONArray("inbounds").put(new JSONObject().put("tag","scan-http")
                 .put("listen","127.0.0.1").put("port",port).put("protocol","http").put("settings",settings));
+        routeSpeedTarget(root);
         return root.toString();
+    }
+
+    /** Resolve the speed endpoint inside Xray with its existing tunnel-routed
+     * DoH. Only the SS measurement route changes; ordinary traffic and
+     * stateful non-SS outbounds retain their original settings. */
+    static void routeSpeedTarget(JSONObject root) throws JSONException {
+        JSONArray outbounds=root.optJSONArray("outbounds");
+        if(outbounds==null || outbounds.length()==0) return;
+        JSONObject primary=outbounds.getJSONObject(0);
+        if(!"shadowsocks".equals(primary.optString("protocol")) ||
+                !"proxy".equals(primary.optString("tag")) || !root.has("dns")) return;
+        JSONObject resolved=new JSONObject(primary.toString()).put("tag",SPEED_OUTBOUND)
+                .put("targetStrategy","ForceIPv4v6");
+        outbounds.put(resolved);
+        JSONObject routing=root.optJSONObject("routing");
+        if(routing==null) { routing=new JSONObject(); root.put("routing",routing); }
+        JSONArray previous=routing.optJSONArray("rules");
+        JSONArray rules=new JSONArray().put(new JSONObject().put("type","field")
+                .put("inboundTag",new JSONArray().put("scan-http"))
+                .put("domain",new JSONArray().put("full:"+HOST))
+                .put("port",443).put("outboundTag",SPEED_OUTBOUND));
+        if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
+        routing.put("rules",rules);
     }
 
     synchronized void cancel() { if(activeCall!=null) activeCall.cancel(); }

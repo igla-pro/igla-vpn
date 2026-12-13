@@ -10,6 +10,30 @@ public class XrayScanProxyTest {
         assertFalse(XrayScanProxy.validRange(262144,"bytes 0-262143/104857600",262144,"gzip"));
         assertFalse(XrayScanProxy.validRange(262144,"bytes 1-262144/104857600",262144,null));
     }
+    @Test public void speedResolutionOnlyChangesSsSpeedDestination() throws Exception {
+        JSONObject root=new JSONObject(XrayConfig.create(Profile.parse("ss://aes-256-gcm:test@192.0.2.1:8388#test")));
+        String primary=root.getJSONArray("outbounds").getJSONObject(0).toString();
+        String dns=root.getJSONObject("dns").toString();
+        String oldRule=root.getJSONObject("routing").getJSONArray("rules").getJSONObject(0).toString();
+        XrayScanProxy.routeSpeedTarget(root);
+        assertEquals(primary,root.getJSONArray("outbounds").getJSONObject(0).toString());
+        assertEquals(dns,root.getJSONObject("dns").toString());
+        JSONObject clone=root.getJSONArray("outbounds").getJSONObject(2);
+        assertEquals("scan-resolved",clone.getString("tag"));
+        assertEquals("ForceIPv4v6",clone.getString("targetStrategy"));
+        assertEquals(new JSONObject(primary).getJSONObject("settings").toString(),clone.getJSONObject("settings").toString());
+        org.json.JSONArray rules=root.getJSONObject("routing").getJSONArray("rules");
+        assertEquals("scan-http",rules.getJSONObject(0).getJSONArray("inboundTag").getString(0));
+        assertEquals("full:fsn1-speed.hetzner.com",rules.getJSONObject(0).getJSONArray("domain").getString(0));
+        assertEquals("scan-resolved",rules.getJSONObject(0).getString("outboundTag"));
+        assertEquals(oldRule,rules.getJSONObject(1).toString());
+    }
+    @Test public void otherProtocolsAreNotDuplicated() throws Exception {
+        JSONObject root=new JSONObject("{\"outbounds\":[{\"protocol\":\"wireguard\",\"tag\":\"proxy\"}],\"dns\":{}}");
+        String before=root.toString();
+        XrayScanProxy.routeSpeedTarget(root);
+        assertEquals(before,root.toString());
+    }
     @Test public void inboundIsLoopbackAndAuthenticated() throws Exception {
         XrayScanProxy p=new XrayScanProxy();
         try {

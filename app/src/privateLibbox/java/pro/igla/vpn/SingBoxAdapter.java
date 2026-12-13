@@ -83,9 +83,16 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         synchronized (diagnostic) { diagnostic.clear(); }
         try {
             initialize(service);
-            JSONObject outbound = new JSONObject(config).getJSONArray("outbounds").getJSONObject(0);
-            endpointHost = outbound.getString("server");
-            endpointPort = outbound.getInt("server_port");
+            JSONObject root=new JSONObject(config);
+            JSONArray outbounds=root.getJSONArray("outbounds");
+            if(outbounds.length()==1) {
+                JSONObject outbound=outbounds.getJSONObject(0);
+                endpointHost=outbound.getString("server");
+                endpointPort=outbound.optInt("server_port",0);
+            } else {
+                JSONObject peer=root.getJSONArray("endpoints").getJSONObject(0).getJSONArray("peers").getJSONObject(0);
+                endpointHost=peer.getString("address"); endpointPort=peer.getInt("port");
+            }
             preflight = !expectTun;
             stage = "проверка конфигурации";
             Libbox.checkConfig(config);
@@ -109,48 +116,14 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     }
 
     static String compileProfile(Profile profile) throws XrayConfig.InvalidProfile {
-        try {
-            return compile(profile);
-        } catch (org.json.JSONException | IllegalArgumentException invalid) {
-            throw new XrayConfig.InvalidProfile("libbox · некорректные параметры Shadowsocks");
-        }
-    }
-
-    // Start with one structured protocol; imported JSON cannot create listeners or direct routes.
-    private static String compile(Profile profile) throws org.json.JSONException, XrayConfig.InvalidProfile {
-        if (!"ss".equals(profile.protocol)) throw new XrayConfig.InvalidProfile("libbox · ожидается Shadowsocks");
-        JSONObject proxy = new JSONObject(XrayConfig.createProbe(profile)).getJSONArray("outbounds").getJSONObject(0);
-        JSONObject stream = proxy.getJSONObject("streamSettings");
-        if (!"none".equals(stream.getString("security")) || !"tcp".equals(stream.getString("network"))
-                || stream.has("tcpSettings")) {
-            throw new XrayConfig.InvalidProfile("libbox · транспорт Shadowsocks не поддерживается");
-        }
-        JSONObject ss = proxy.getJSONObject("settings");
-        String address = ss.getString("address");
-        if (!address.matches("[0-9]+(?:\\.[0-9]+){3}") && !address.contains(":")) {
-            throw new XrayConfig.InvalidProfile("libbox · для начального подключения нужен IP сервера");
-        }
-        return new JSONObject()
-                .put("log", new JSONObject().put("level", "warn").put("timestamp", false))
-                .put("inbounds", new JSONArray().put(SingBoxTunConfig.inbound()))
-                .put("outbounds", new JSONArray().put(new JSONObject().put("type", "shadowsocks").put("tag", "proxy")
-                        .put("server", address).put("server_port", ss.getInt("port"))
-                        .put("method", ss.getString("method")).put("password", ss.getString("password"))))
-                .put("dns", new JSONObject().put("servers", new JSONArray()
-                        .put(new JSONObject().put("type", "https").put("tag", "vpn-dns")
-                                .put("server", "1.1.1.1").put("detour", "proxy")))
-                        .put("final", "vpn-dns"))
-                .put("route", new JSONObject().put("auto_detect_interface", true).put("final", "proxy")
-                        .put("rules", new JSONArray().put(new JSONObject().put("inbound", "tun").put("port", 53)
-                                .put("action", "hijack-dns"))))
-                .toString();
+        return SingBoxConfig.create(profile);
     }
 
     @Override public boolean isRunning() { return running; }
 
     @Override public Checks.Result verify(BooleanSupplier cancelled) {
         String tcp = "";
-        if (preflight && !cancelled.getAsBoolean()) {
+        if (preflight && endpointPort>0 && !cancelled.getAsBoolean()) {
             try (Socket socket = new Socket()) {
                 // A separate TCP reachability diagnostic, NOT proof of a VPN connection.
                 platform.prepareDiagnosticSocket(socket);
@@ -165,7 +138,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         StringBuilder details = new StringBuilder(tcp);
         if (!result.errors.isEmpty()) {
             if (details.length() > 0) details.append("\n");
-            details.append("HTTPS через Shadowsocks:\n").append(result.errors);
+            details.append("HTTPS через sing-box:\n").append(result.errors);
         }
         synchronized (diagnostic) {
             for (String category : diagnostic) {

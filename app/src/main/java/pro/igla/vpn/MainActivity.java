@@ -295,8 +295,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showProtocolChoice() {
-        String[] values={"","vless","vmess","ss","trojan","hysteria2","socks","wireguard"};
-        String[] labels={"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard"};
+        String[] values={"","vless","vmess","ss","trojan","hysteria2","socks","wireguard","tuic","ssh"};
+        String[] labels={"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","TUIC","SSH"};
         int selected=java.util.Arrays.asList(values).indexOf(protocolFilter);
         new AlertDialog.Builder(this).setTitle("Протокол")
                 .setSingleChoiceItems(labels,Math.max(0,selected),(d,i)->{

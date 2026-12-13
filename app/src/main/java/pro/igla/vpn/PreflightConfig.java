@@ -14,9 +14,15 @@ final class PreflightConfig {
         if (!"proxy".equals(route.getString("final")))
             throw new JSONException("Expected proxy-only route");
         JSONArray outbounds = root.getJSONArray("outbounds");
-        if (outbounds.length() != 1 || !"proxy".equals(outbounds.getJSONObject(0).getString("tag"))
-                || !"shadowsocks".equals(outbounds.getJSONObject(0).getString("type")))
-            throw new JSONException("Expected a single Shadowsocks outbound");
+        JSONArray endpoints=root.optJSONArray("endpoints");
+        boolean normal=outbounds.length()==1 && (endpoints==null||endpoints.length()==0)
+            && "proxy".equals(outbounds.getJSONObject(0).optString("tag"))
+            && SingBoxConfig.isProxyType(outbounds.getJSONObject(0).optString("type"));
+        boolean wireguard=outbounds.length()==0 && endpoints!=null && endpoints.length()==1
+            && "proxy".equals(endpoints.getJSONObject(0).optString("tag"))
+            && "wireguard".equals(endpoints.getJSONObject(0).optString("type"))
+            && !endpoints.getJSONObject(0).optBoolean("system",true);
+        if(!normal&&!wireguard) throw new JSONException("Expected a single proxy outbound or userspace WireGuard endpoint");
         // No TUN, local proxy listener, or route referring to the removed TUN.
         root.put("inbounds", new JSONArray());
         route.remove("rules");

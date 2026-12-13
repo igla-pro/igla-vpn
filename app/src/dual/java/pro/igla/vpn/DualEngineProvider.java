@@ -17,7 +17,7 @@ final class EngineProvider {
                 String v=Libbox.version();
                 return "unknown".equals(v) ? "1.14.9 (исходники)" : v;
             }
-            @Override public Set<String> protocols() { return Collections.singleton("ss"); }
+            @Override public Set<String> protocols() { return SingBoxConfig.PROTOCOLS; }
             @Override public boolean supportsProbe() { return false; }
             @Override public boolean usesHostTun() { return false; }
             @Override public String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile {

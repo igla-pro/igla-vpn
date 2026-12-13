@@ -11,7 +11,7 @@ final class EngineProvider {
     static java.util.List<VpnEngine> create(Context context) {
         return java.util.Collections.singletonList(new VpnEngine() {
             @Override public String name() { return "sing-box"; }
-            @Override public Set<String> protocols() { return Collections.singleton("ss"); }
+            @Override public Set<String> protocols() { return SingBoxConfig.PROTOCOLS; }
             @Override public boolean supportsProbe() { return false; }
             @Override public boolean usesHostTun() { return false; }
             @Override public String compile(Profile profile, boolean tunnel) throws XrayConfig.InvalidProfile {

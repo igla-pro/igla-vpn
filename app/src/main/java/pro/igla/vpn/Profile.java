@@ -7,7 +7,7 @@ import java.util.Set;
 
 public final class Profile {
     private static final Set<String> SCHEMES = new HashSet<>(Arrays.asList(
-            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "wireguard"));
+            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "wireguard", "tuic", "ssh"));
     public final String protocol;
     public final String raw;
 

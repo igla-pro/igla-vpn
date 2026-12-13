@@ -77,8 +77,10 @@ public final class TunnelService extends VpnService {
                         double minimum = intent.getDoubleExtra("minimum", 2.0);
                         if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
                             throw new IllegalArgumentException("speed threshold");
+                        long maxPing=intent.getLongExtra("maximum_ping",500);
+                        if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                         java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
-                        worker.execute(() -> scanAll(original, minimum));
+                        worker.execute(() -> scanAll(original, minimum, maxPing));
                     } else {
                         int index = app.selected;
                         Profile profile = app.profiles.get(index);
@@ -244,7 +246,7 @@ public final class TunnelService extends VpnService {
         try { disposeCore(); } finally { closeTun(); }
     }
 
-    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum) throws Exception {
+    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
@@ -256,14 +258,17 @@ public final class TunnelService extends VpnService {
             core.start(sessionConfig, fd);
             if (!core.isRunning()) throw new IllegalStateException("core not running");
             Checks.Result checked = core.verify(() -> stopping);
-            if (checked.ms < 0) return new ScanPolicy.Result(ScanPolicy.Verdict.FAILED, -1, -1, "Нет HTTPS через ядро");
+            ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
+            if(rejected!=null) return rejected;
             ms = checked.ms;
             TunTraffic traffic = xray ? null : new TunTraffic(this, () -> stopping);
             if (!xray) {
                 Checks.Result routed = traffic.verify();
-                if (routed.ms < 0) return new ScanPolicy.Result(ScanPolicy.Verdict.FAILED, -1, -1, "Нет HTTPS через TUN");
+                rejected=ScanPolicy.ping(routed.ms,maxPing);
+                if(rejected!=null) return rejected;
                 ms = routed.ms;
             }
+            stage(State.SCANNING,"Задержка "+ms+" мс · измерение скорости через TUN");
             try {
                 double speed = xray ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
                         : traffic.download(TunTraffic.AUTO_BYTES);
@@ -289,7 +294,7 @@ public final class TunnelService extends VpnService {
         throw new IOException("cancelled");
     }
 
-    private void scanAll(java.util.List<Profile> original, double minimum) {
+    private void scanAll(java.util.List<Profile> original, double minimum,long maxPing) {
         java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
         restarting = true;
         try {
@@ -311,12 +316,12 @@ public final class TunnelService extends VpnService {
                 boolean uncertain=false;
                 for (EngineManager.Candidate candidate: app.engines.candidates(original.get(i))) {
                     if(stopping) break;
-                    stage(State.SCANNING,"Проверка "+(i+1)+" из "+original.size()+" · "+candidate.engine.name());
+                    stage(State.SCANNING,"Проверка "+(i+1)+" из "+original.size()+" · задержка · "+candidate.engine.name());
                     awaitOrdinary();
-                    ScanPolicy.Result attempt=scanAttempt(candidate,minimum);
+                    ScanPolicy.Result attempt=scanAttempt(candidate,minimum,maxPing);
                     if(attempt.verdict!=ScanPolicy.Verdict.GOOD && !stopping) {
                         awaitOrdinary();
-                        attempt=ScanPolicy.combine(attempt,scanAttempt(candidate,minimum));
+                        attempt=ScanPolicy.combine(attempt,scanAttempt(candidate,minimum,maxPing));
                     }
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(result==null || (attempt.verdict==ScanPolicy.Verdict.GOOD

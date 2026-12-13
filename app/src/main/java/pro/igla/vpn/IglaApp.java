@@ -37,6 +37,9 @@ public final class IglaApp extends Application {
     String activeEngine = "";
     boolean activeHostTun;
     boolean speedChecking;
+    boolean importing;
+    private Profile pendingDelete;
+    private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
@@ -44,7 +47,7 @@ public final class IglaApp extends Application {
     String exportProfiles() { return ScanPolicy.serialize(profiles); }
     boolean hasBackup() { return !prefs.getString("scan_backup", "").isEmpty(); }
     void restoreBackup() {
-        if (state != State.IDLE || !hasBackup()) return;
+        if (state != State.IDLE || importing || !hasBackup()) return;
         try {
             List<Profile> restored = Subscription.decode(prefs.getString("scan_backup", ""));
             prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
@@ -74,8 +77,9 @@ public final class IglaApp extends Application {
             // Persist the previous list and replacement in one preferences edit.
             prefs.edit().putString("scan_backup", ScanPolicy.serialize(original))
                     .putString("profiles", ScanPolicy.serialize(kept))
-                    .putInt("index", newSelected).apply();
-            profiles = kept; selected = newSelected;
+                    .putInt("index", kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1)).apply();
+            profiles = kept; selected = kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1);
+            prefs.edit().putInt("index", selected).apply();
         }
         scanResults.clear(); scanResults.putAll(remapped);
         latency.clear();
@@ -192,26 +196,81 @@ public final class IglaApp extends Application {
     }
 
     void importServers(String input) {
+        if(importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking) return;
+        final String value=input.trim();
+        if(value.isEmpty()) return;
         cancelChecks();
-        update(State.IMPORTING, "Загрузка…");
+        importing=true;
+        if(state==State.IDLE) update(State.IMPORTING,"Импорт из буфера…");
+        else { report="Импорт из буфера…"; refresh(); }
         imports.execute(() -> {
             try {
-                List<Profile> result = input.startsWith("https://")
-                        ? Subscription.fetch(input) : Subscription.decode(input);
-                StringBuilder saved = new StringBuilder();
-                for (Profile p : result) saved.append(p.raw).append('\n');
-                prefs.edit().putString("profiles", saved.toString()).putInt("index", 0).apply();
+                List<Profile> result=value.startsWith("https://") && !value.contains("\n")
+                        ? Subscription.fetch(value) : Subscription.decode(value);
                 main.post(() -> {
-                    latency.clear();
-                    scanResults.clear();
-                    profiles = result;
-                    selected = 0;
-                    update(State.IDLE, "Импортировано серверов: " + profiles.size());
+                    List<Profile> merged=ProfileList.append(profiles,result);
+                    int added=merged.size()-profiles.size();
+                    if(added>0) {
+                        prefs.edit().putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected).apply();
+                        profiles=merged;
+                    }
+                    importing=false;
+                    String message="Добавлено: "+added+" · дубликатов: "+(result.size()-added)+" · всего: "+profiles.size();
+                    if(state==State.IMPORTING) update(State.IDLE,message);
+                    else { report=message; refresh(); }
                 });
             } catch (Exception e) {
-                main.post(() -> fail("Ошибка импорта · " + diagnostic(e)));
+                main.post(() -> {
+                    importing=false;
+                    String message="Ошибка импорта · "+diagnostic(e);
+                    error(message);
+                    if(state==State.IMPORTING) update(State.IDLE,message);
+                    else { report=message; refresh(); }
+                });
             }
         });
+    }
+
+    boolean queueListEdit(Profile target,boolean clear) {
+        if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
+        if(!clear && !profiles.contains(target)) return false;
+        pendingDelete=target;
+        pendingClear=clear;
+        if(state==State.IDLE) { applyListEdit(); refresh(); }
+        return true;
+    }
+
+    void cancelListEdit() { pendingDelete=null; pendingClear=false; }
+
+    private void applyListEdit() {
+        if(!pendingClear && pendingDelete==null) return;
+        boolean clear=pendingClear;
+        Profile target=pendingDelete;
+        cancelListEdit();
+        int index=profiles.indexOf(target);
+        if(!clear && index<0) return;
+        List<Profile> previous=profiles;
+        List<Profile> next=new java.util.ArrayList<>(previous);
+        if(clear) next.clear(); else next.remove(index);
+        if(next.size()==previous.size()) return;
+        int chosen=clear?0:ProfileList.afterDelete(selected,index,next.size());
+        prefs.edit().putString("scan_backup",ScanPolicy.serialize(previous))
+                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).apply();
+        profiles=next;
+        selected=chosen;
+        if(clear) { latency.clear(); scanResults.clear(); }
+        else {
+            Map<Integer,Long> keptLatency=new HashMap<>();
+            for(Map.Entry<Integer,Long> item:latency.entrySet())
+                if(item.getKey()!=index) keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            latency.clear(); latency.putAll(keptLatency);
+            Map<Integer,ScanPolicy.Result> keptResults=new HashMap<>();
+            for(Map.Entry<Integer,ScanPolicy.Result> item:scanResults.entrySet())
+                if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            scanResults.clear(); scanResults.putAll(keptResults);
+        }
+        cancelChecks();
+        detail=clear?"Список очищен · резервная копия сохранена":"Сервер удалён · осталось "+profiles.size();
     }
 
     void update(State next, String text) {
@@ -221,6 +280,7 @@ public final class IglaApp extends Application {
         }
         state = next;
         detail = text;
+        if(next==State.IDLE) applyListEdit();
         if (listener != null) listener.run();
     }
 

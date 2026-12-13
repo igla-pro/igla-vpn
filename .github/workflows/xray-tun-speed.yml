@@ -29,7 +29,7 @@ jobs:
           mkdir -p tun-speed/src/debug/assets
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=198.51.100.42" -addext "subjectAltName=IP:198.51.100.42" -keyout "$RUNNER_TEMP/qa-tun.key" -out "$RUNNER_TEMP/qa-tun.crt"
           cp "$RUNNER_TEMP/qa-tun.crt" tun-speed/src/debug/assets/qa-tun.crt
-          IGLA_TUN_QA_FIXTURE=1 bash gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :qa-probe:assembleDebug :tun-speed:assembleDebug
+          IGLA_TUN_QA_FIXTURE=1 bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :qa-probe:assembleDebug :tun-speed:assembleDebug
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -13,10 +13,19 @@ public class ScanPolicyTest {
         assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.combine(slow,r(ScanPolicy.Verdict.UNKNOWN)).verdict);
         assertTrue(ScanPolicy.combine(slow,r(ScanPolicy.Verdict.FAILED)).bad());
     }
-    @Test public void neverEraseAllOrPartialScan() {
-        assertFalse(ScanPolicy.mayPrune(Arrays.asList(r(ScanPolicy.Verdict.FAILED),r(ScanPolicy.Verdict.SLOW)),2));
+    @Test public void onlyConfirmedCompletedScanPrunes() {
+        assertTrue(ScanPolicy.mayPrune(Arrays.asList(r(ScanPolicy.Verdict.FAILED),r(ScanPolicy.Verdict.SLOW)),2));
+        assertFalse(ScanPolicy.mayPrune(Arrays.asList(r(ScanPolicy.Verdict.FAILED),r(ScanPolicy.Verdict.UNKNOWN)),2));
         assertFalse(ScanPolicy.mayPrune(Arrays.asList(r(ScanPolicy.Verdict.GOOD)),2));
         assertTrue(ScanPolicy.mayPrune(Arrays.asList(r(ScanPolicy.Verdict.GOOD),r(ScanPolicy.Verdict.FAILED)),2));
+    }
+    @Test public void pingGateSkipsDownloadForHighOrMissingLatency() {
+        assertNull(ScanPolicy.ping(500,500));
+        assertEquals(ScanPolicy.Verdict.HIGH_PING,ScanPolicy.ping(501,500).verdict);
+        assertEquals(-1,ScanPolicy.ping(501,500).mbps,0);
+        assertEquals(ScanPolicy.Verdict.FAILED,ScanPolicy.ping(-1,500).verdict);
+        assertTrue(ScanPolicy.combine(ScanPolicy.ping(501,500),ScanPolicy.ping(700,500)).bad());
+        assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.combine(ScanPolicy.ping(501,500),r(ScanPolicy.Verdict.UNKNOWN)).verdict);
     }
     @Test public void thresholdAndUnknown() {
         assertEquals(ScanPolicy.Verdict.GOOD,ScanPolicy.speed(20,2,2,"TUN").verdict);

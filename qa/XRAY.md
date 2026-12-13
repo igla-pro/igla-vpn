@@ -1,0 +1,3 @@
+# Xray-only runtime QA
+
+Run on pushes to qa/xray-runtime or manually once the workflow is registered on the default branch. Builds public Xray-only variant, no private AAR or production signing key. Tests app HTTPS verification, manual speed button, independent shell UID IPv4/IPv6 test-net marker, server switch, deliberate speed timeout, recovery and disconnect. Fixture proxies only allowlisted HTTPS hosts, so external endpoint availability may fail the test. Emulator measurements are not phone benchmarks. No claim of no core restart; current implementation disposes the core on switch. No sing-box fallback test or standalone DNS leakage test. Evidence artifact contains instrumentation, fixture and filtered logcat plus system diagnostics.

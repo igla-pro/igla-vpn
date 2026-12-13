@@ -37,7 +37,7 @@ android {
    if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }
  buildFeatures { buildConfig true }
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; versionCode 7; versionName '0.7'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false' }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 7; versionName '0.7'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)
@@ -90,6 +90,8 @@ dependencies {
         implementation files(privateLibbox)
     }
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

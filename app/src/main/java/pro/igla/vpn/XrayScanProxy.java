@@ -1,136 +1,113 @@
 package pro.igla.vpn;
 
-import java.io.*;
-import java.net.*;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
-import javax.net.ssl.*;
+import okhttp3.Call;
+import okhttp3.Credentials;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.json.*;
 
-/** Per-session password-authenticated loopback SOCKS inlet for explicit speed measurements.
- * Measures actual bytes through the Xray outbound, not the excluded host UID's TUN.
- * No system proxy, no global Authenticator, no direct fallback. */
+/** Authenticated per-session loopback HTTP CONNECT inlet. All measured bytes
+ * travel through the active Xray outbound. Never use a direct connection or
+ * a process-wide Authenticator. Let OkHttp handle TLS, SNI and HTTP framing. */
 final class XrayScanProxy {
-    private static final String HOST = "fsn1-speed.hetzner.com";
+    private static final String URL = "https://fsn1-speed.hetzner.com/100MB.bin";
     private final int port;
-    private static final java.util.concurrent.ScheduledExecutorService deadlines =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t=new Thread(r,"xray-speed-deadline"); t.setDaemon(true); return t;
-            });
-    private Socket activeSocket;
-    synchronized void cancel() {
-        if(activeSocket!=null) try { activeSocket.close(); } catch(IOException ignored) {}
-    }
-    private synchronized void attach(Socket socket, BooleanSupplier cancelled) throws IOException {
-        if(cancelled.getAsBoolean()) throw new IOException("cancelled");
-        if(activeSocket!=null) throw new IOException("speed already running");
-        activeSocket=socket;
-    }
-    private synchronized void detach(Socket socket) { if(activeSocket==socket) activeSocket=null; }
-    private final String user = UUID.randomUUID().toString();
-    private final String pass = UUID.randomUUID().toString();
+    private final String user=UUID.randomUUID().toString();
+    private final String pass=UUID.randomUUID().toString();
+    private final OkHttpClient client;
+    private Call activeCall;
+    private boolean closed;
 
     XrayScanProxy() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            port = socket.getLocalPort();
+        try(ServerSocket socket=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {
+            port=socket.getLocalPort();
         }
+        client=new OkHttpClient.Builder()
+                .proxy(new Proxy(Proxy.Type.HTTP,new InetSocketAddress("127.0.0.1",port)))
+                .proxyAuthenticator((route,response)-> {
+                    if(response.request().header("Proxy-Authorization")!=null) return null;
+                    return response.request().newBuilder()
+                        .header("Proxy-Authorization",Credentials.basic(user,pass)).build();
+                })
+                .followRedirects(false).followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(5,TimeUnit.SECONDS)
+                .readTimeout(5,TimeUnit.SECONDS)
+                .writeTimeout(5,TimeUnit.SECONDS)
+                .callTimeout(15,TimeUnit.SECONDS)
+                .build();
     }
 
     String configure(String config) throws JSONException {
-        JSONObject root = new JSONObject(config);
-        JSONObject settings = new JSONObject().put("auth", "password").put("udp", false)
-                .put("accounts", new JSONArray().put(new JSONObject().put("user", user).put("pass", pass)));
-        root.getJSONArray("inbounds").put(new JSONObject().put("tag", "scan-socks")
-                .put("listen", "127.0.0.1").put("port", port).put("protocol", "socks").put("settings", settings));
+        JSONObject root=new JSONObject(config);
+        JSONObject settings=new JSONObject().put("allowTransparent",false)
+                .put("accounts",new JSONArray().put(new JSONObject().put("user",user).put("pass",pass)));
+        root.getJSONArray("inbounds").put(new JSONObject().put("tag","scan-http")
+                .put("listen","127.0.0.1").put("port",port).put("protocol","http").put("settings",settings));
         return root.toString();
     }
 
-    private static void expect(boolean value) throws IOException {
-        if (!value) throw new IOException("invalid SOCKS response");
+    synchronized void cancel() { if(activeCall!=null) activeCall.cancel(); }
+    synchronized void close() {
+        closed=true;
+        cancel();
+        client.connectionPool().evictAll();
+        client.dispatcher().executorService().shutdown();
     }
-    private static byte[] read(DataInputStream in, int n) throws IOException {
-        byte[] data = new byte[n]; in.readFully(data); return data;
+
+    private synchronized void attach(Call call,BooleanSupplier cancelled) throws IOException {
+        if(closed || cancelled.getAsBoolean()) throw new IOException("cancelled");
+        if(activeCall!=null) throw new IOException("speed already running");
+        activeCall=call;
     }
-    private void handshake(Socket socket) throws IOException {
-        DataInputStream in = new DataInputStream(socket.getInputStream());
-        OutputStream out = socket.getOutputStream();
-        out.write(new byte[]{5,1,2}); out.flush();
-        expect(in.readUnsignedByte()==5 && in.readUnsignedByte()==2);
-        byte[] u = user.getBytes(StandardCharsets.US_ASCII), p = pass.getBytes(StandardCharsets.US_ASCII);
-        out.write(1); out.write(u.length); out.write(u); out.write(p.length); out.write(p); out.flush();
-        expect(in.readUnsignedByte()==1 && in.readUnsignedByte()==0);
-        byte[] host = HOST.getBytes(StandardCharsets.US_ASCII);
-        out.write(new byte[]{5,1,0,3}); out.write(host.length); out.write(host);
-        out.write(new byte[]{1,(byte)187}); out.flush();
-        expect(in.readUnsignedByte()==5 && in.readUnsignedByte()==0 && in.readUnsignedByte()==0);
-        int type=in.readUnsignedByte();
-        if(type==1) read(in,4); else if(type==4) read(in,16);
-        else if(type==3) read(in,in.readUnsignedByte()); else throw new IOException("invalid SOCKS address");
-        read(in,2);
+    private synchronized void detach(Call call) { if(activeCall==call) activeCall=null; }
+
+    static boolean validRange(int size,String range,long length,String encoding) {
+        return length==size && (encoding==null || "identity".equalsIgnoreCase(encoding))
+                && (("bytes 0-"+(size-1)+"/100000000").equals(range)
+                || ("bytes 0-"+(size-1)+"/104857600").equals(range));
     }
-    private static String line(InputStream in) throws IOException {
-        ByteArrayOutputStream out=new ByteArrayOutputStream();
-        while(out.size()<8192) {
-            int b=in.read(); if(b<0) throw new EOFException();
-            if(b=='\n') return out.toString("US-ASCII").replaceFirst("\\r$","");
-            out.write(b);
-        }
-        throw new IOException("oversize HTTP header");
-    }
-    double download(int size, BooleanSupplier cancelled) throws Exception {
+
+    double download(int size,BooleanSupplier cancelled) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
-        try(Socket raw=new Socket(Proxy.NO_PROXY)) {
-            attach(raw,cancelled);
-            java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
-            java.util.concurrent.ScheduledFuture<?> deadline=deadlines.schedule(()->{
-                timedOut.set(true);
-                try { raw.close(); } catch(IOException ignored) {}
-            }, 15, java.util.concurrent.TimeUnit.SECONDS);
-            try {
-            raw.connect(new InetSocketAddress("127.0.0.1",port),3000);
-            raw.setSoTimeout(5000);
-            handshake(raw);
-            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
-            SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
-            try(SSLSocket tls=(SSLSocket)factory.createSocket(raw,HOST,443,true)) {
-                SSLParameters params=tls.getSSLParameters();
-                params.setEndpointIdentificationAlgorithm("HTTPS");
-                tls.setSSLParameters(params);
-                tls.setSoTimeout(5000);
-                tls.startHandshake();
-                String req="GET /100MB.bin HTTP/1.1\r\nHost: "+HOST+"\r\nRange: bytes=0-"+(size-1)
-                        +"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
-                tls.getOutputStream().write(req.getBytes(StandardCharsets.US_ASCII));
-                tls.getOutputStream().flush();
-                BufferedInputStream in=new BufferedInputStream(tls.getInputStream());
-                if(!line(in).matches("HTTP/1\\.[01] 206(?: .*)?")) throw new IOException("speed endpoint range unsupported");
-                Map<String,String> headers=new HashMap<>();
-                for(int i=0;;i++) {
-                    if(i>=64) throw new IOException("too many HTTP headers");
-                    String h=line(in); if(h.isEmpty()) break;
-                    int k=h.indexOf(':'); if(k<=0) throw new IOException("invalid HTTP header");
-                    headers.put(h.substring(0,k).toLowerCase(Locale.ROOT),h.substring(k+1).trim());
-                }
-                if(!String.valueOf(size).equals(headers.get("content-length"))
-                        || !String.valueOf(headers.get("content-range")).matches("bytes 0-"+(size-1)+"/(?:100000000|104857600)")
-                        || headers.containsKey("transfer-encoding")
-                        || !"identity".equalsIgnoreCase(headers.getOrDefault("content-encoding","identity")))
-                    throw new IOException("speed endpoint range unsupported");
-                long start=System.nanoTime();
-                byte[] buffer=new byte[8192]; int total=0;
+        Request request=new Request.Builder().url(URL).header("Range","bytes=0-"+(size-1))
+                .header("Accept-Encoding","identity").header("Cache-Control","no-cache")
+                .header("Connection","close").build();
+        Call call=client.newCall(request);
+        attach(call,cancelled);
+        try(Response response=call.execute()) {
+            ResponseBody body=response.body();
+            if(response.code()!=206 || body==null ||
+                    !validRange(size,response.header("Content-Range"),body.contentLength(),response.header("Content-Encoding")))
+                throw new IOException("speed endpoint range unsupported");
+            long start=System.nanoTime();
+            int total=0;
+            byte[] buffer=new byte[8192];
+            try(InputStream in=body.byteStream()) {
                 while(total<size) {
                     if(cancelled.getAsBoolean()) throw new IOException("cancelled");
                     int n=in.read(buffer,0,Math.min(buffer.length,size-total));
                     if(n<0) throw new IOException("speed sample truncated");
                     total+=n;
                 }
-                return TunTraffic.mbps(total,Math.max(1,(System.nanoTime()-start)/1_000_000L));
             }
-            } catch(IOException failure) {
-                if(timedOut.get()) throw new SocketTimeoutException("speed timeout");
-                throw failure;
-            } finally { deadline.cancel(false); detach(raw); }
-        }
+            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+            return TunTraffic.mbps(total,Math.max(1,(System.nanoTime()-start)/1_000_000L));
+        } catch(java.io.InterruptedIOException timeout) {
+            if(cancelled.getAsBoolean()) throw new IOException("cancelled",timeout);
+            throw new SocketTimeoutException("speed timeout");
+        } finally { detach(call); }
     }
 }

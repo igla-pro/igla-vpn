@@ -222,7 +222,7 @@ public final class TunnelService extends VpnService {
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
         activeSpeedProxy=null;
-        if(proxy!=null) proxy.cancel();
+        if(proxy!=null) proxy.close();
         if(core!=null) {
             try { core.dispose(); core=null; }
             catch(Exception | LinkageError e) { cleanupFailed=true; throw new IOException("engine cleanup failed",e); }
@@ -239,8 +239,9 @@ public final class TunnelService extends VpnService {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
+        XrayScanProxy proxy = null;
         try {
-            XrayScanProxy proxy = xray ? new XrayScanProxy() : null;
+            proxy = xray ? new XrayScanProxy() : null;
             String sessionConfig = xray ? proxy.configure(config) : config;
             core = candidate.engine.open(this, () -> {}, code -> {});
             int fd=xray ? hostTun() : -1;
@@ -269,7 +270,7 @@ public final class TunnelService extends VpnService {
         } catch (Exception e) {
             // Startup errors may be device/local rather than profile-specific.
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
-        } finally { closeScanSession(); }
+        } finally { if(proxy!=null) proxy.close(); closeScanSession(); }
     }
 
     private void awaitOrdinary() throws Exception {
@@ -378,8 +379,8 @@ public final class TunnelService extends VpnService {
         int fd=c.engine.usesHostTun()?hostTun():-1;
         XrayScanProxy proxy=c.engine.usesHostTun()?new XrayScanProxy():null;
         String sessionConfig=proxy==null?c.config:proxy.configure(c.config);
-        core.start(sessionConfig,fd);
         activeSpeedProxy=proxy;
+        core.start(sessionConfig,fd);
         if(!core.isRunning()) throw new IOException("core not running");
         Checks.Result result=requireVerified(core.verify(()->stopping),"Проверка после запуска "+engine);
         String traffic=verifyTraffic(state);

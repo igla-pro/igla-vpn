@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
     static final String DISCONNECT = "pro.igla.vpn.DISCONNECT";
@@ -45,7 +46,7 @@ public final class TunnelService extends VpnService {
             int previous = app.active;
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
-        } else if (intent == null || !CONNECT.equals(intent.getAction())) {
+        } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()))) {
             stopTunnel(null);
         } else if (!started && !stopping) {
             started = true;
@@ -56,7 +57,8 @@ public final class TunnelService extends VpnService {
                 } else {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
-                    worker.execute(() -> startTunnel(index, profile));
+                    boolean checkOnly = CHECK.equals(intent.getAction());
+                    worker.execute(() -> startTunnel(index, profile, checkOnly));
                 }
             } catch (RuntimeException e) {
                 stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
@@ -97,24 +99,26 @@ public final class TunnelService extends VpnService {
         return result;
     }
 
-    private void sessionPreflight(String config) throws Exception {
+    private Checks.Result sessionPreflight(String config) throws Exception {
         core.startPreflight(config);
         try {
-            requireVerified(core.verify(() -> stopping), "Предварительная проверка");
+            return core.verify(() -> stopping);
         } finally {
             core.stop();
         }
     }
 
-    private void startTunnel(int index, Profile profile) {
+    private void startTunnel(int index, Profile profile, boolean checkOnly) {
         String engine = app.engines.name();
         String stage = "Инициализация " + engine;
         restarting = true;
         try {
             String config = app.engines.compile(profile, true);
             stage = "Проверка сервера";
+            Checks.Result checked = null;
             if (app.engines.supportsProbe()) {
-                requireVerified(app.engines.probe(profile, () -> stopping), "Предварительная проверка");
+                checked = app.engines.probe(profile, () -> stopping);
+                if (!checkOnly) requireVerified(checked, "Предварительная проверка");
             }
             if (stopping) return;
             core = app.engines.open(this, () -> {
@@ -122,7 +126,19 @@ public final class TunnelService extends VpnService {
                     if (!restarting && !stopping) stopTunnel("Ядро " + engine + " остановлено");
                 });
             }, code -> app.main.post(() -> app.error(engine + " · код " + code)));
-            if (!app.engines.supportsProbe()) sessionPreflight(config);
+            if (!app.engines.supportsProbe()) checked = sessionPreflight(config);
+            if (stopping) return;
+            if (checkOnly) {
+                Checks.Result result = checked;
+                app.main.post(() -> {
+                    if (stopping) return;
+                    app.latency.put(index, result.ms);
+                    stopTunnel(result.ms < 0 ? "Проверка · " + result.errors : null,
+                            result.ms >= 0 ? "Сервер доступен · " + result.ms + " мс" : null);
+                });
+                return;
+            }
+            requireVerified(checked, "Предварительная проверка");
             if (stopping) return;
             stage(State.STARTING, "Сервер доступен · подключение…");
             stage = "Создание интерфейса VPN";
@@ -167,7 +183,7 @@ public final class TunnelService extends VpnService {
             changedCore = true;
             core.stop();
             if (stopping) return;
-            if (!app.engines.supportsProbe()) sessionPreflight(replacement);
+            if (!app.engines.supportsProbe()) requireVerified(sessionPreflight(replacement), "Предварительная проверка");
             if (stopping) return;
             stage(State.SWITCHING, "Сервер доступен · переключение…");
             core.start(replacement, tun == null ? -1 : tun.fd());
@@ -212,7 +228,9 @@ public final class TunnelService extends VpnService {
         app.update(State.ACTIVE, "Подключено · " + result.ms + " мс");
     }
 
-    private void stopTunnel(String reason) {
+    private void stopTunnel(String reason) { stopTunnel(reason, null); }
+
+    private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
         if (reason != null) app.error(reason);
@@ -233,7 +251,7 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> {
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
-                    app.update(State.IDLE, reason == null ? "VPN отключён" : reason);
+                    app.update(State.IDLE, successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
                 });
             }
         });

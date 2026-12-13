@@ -28,7 +28,8 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, toggle, stop, auto;
+    private Button load, toggle, stop, auto, check;
+    private boolean checkOnly;
     private ListView servers;
     private ServerList adapter;
     private Landscape landscape;
@@ -100,6 +101,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        checkOnly = saved != null && saved.getBoolean("checkOnly");
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
         LinearLayout root = box(true);
@@ -150,6 +152,14 @@ public final class MainActivity extends Activity {
         report.setMaxLines(2);
         dock.addView(summary);
         dock.addView(report);
+        check = button("Проверить сервер", BLUE, PANEL);
+        check.setOnClickListener(v -> {
+            if (app.state == State.IDLE && !app.profiles.isEmpty()) {
+                checkOnly = true;
+                requestVpn();
+            }
+        });
+        dock.addView(check, -1, dp(42));
         LinearLayout actions = box(false);
         actions.setPadding(0, dp(10), 0, 0);
         toggle = button("", BG, MINT);
@@ -231,6 +241,11 @@ public final class MainActivity extends Activity {
 
     private boolean canChoose() { return app.state == State.IDLE || app.state == State.ACTIVE; }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("checkOnly", checkOnly);
+        super.onSaveInstanceState(out);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
@@ -270,6 +285,8 @@ public final class MainActivity extends Activity {
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
+        check.setEnabled(idle && !empty && !app.checking);
+        check.setAlpha(check.isEnabled() ? 1 : .5f);
         load.setEnabled(idle);
         load.setAlpha(idle ? 1 : .45f);
         servers.setEnabled(canChoose());
@@ -304,6 +321,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startSelected() {
+        checkOnly = false;
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
             app.update(State.SWITCHING, "Проверка нового сервера…");
@@ -418,7 +436,8 @@ public final class MainActivity extends Activity {
     private void connect() {
         app.update(State.STARTING, "Проверка сервера…");
         try {
-            startForegroundService(new Intent(this, TunnelService.class).setAction(TunnelService.CONNECT));
+            startForegroundService(new Intent(this, TunnelService.class).setAction(checkOnly ? TunnelService.CHECK : TunnelService.CONNECT));
+            checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());
         }

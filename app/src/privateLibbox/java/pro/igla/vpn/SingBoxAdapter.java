@@ -4,6 +4,10 @@ import android.net.VpnService;
 
 import java.io.File;
 import java.net.SocketTimeoutException;
+import java.net.Socket;
+import java.net.InetSocketAddress;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +35,10 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     private SingBoxPlatform platform;
     private CommandServer server;
     private boolean running;
+    private String endpointHost;
+    private int endpointPort;
+    private boolean preflight;
+    private final Set<String> diagnostic = new LinkedHashSet<>();
 
     SingBoxAdapter(VpnService service, Runnable stopped) {
         this.service = service;
@@ -69,13 +77,22 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     private void startService(String config, boolean expectTun) throws Exception {
         if (server != null) throw new IllegalStateException("Invalid libbox start");
         if (VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
+        String stage = "инициализация";
+        synchronized (diagnostic) { diagnostic.clear(); }
         try {
             initialize(service);
+            JSONObject outbound = new JSONObject(config).getJSONArray("outbounds").getJSONObject(0);
+            endpointHost = outbound.getString("server");
+            endpointPort = outbound.getInt("server_port");
+            preflight = !expectTun;
+            stage = "проверка конфигурации";
             Libbox.checkConfig(config);
             if (platform == null) platform = new SingBoxPlatform(service);
             platform.prepareStart();
+            stage = "создание CommandServer";
             server = Libbox.newCommandServer(this, platform);
             server.start();
+            stage = "запуск конфигурации";
             server.startOrReloadService(config, new OverrideOptions());
             if (platform.openedThisStart() != expectTun) throw new IllegalStateException("Unexpected libbox TUN state");
             running = true;
@@ -85,7 +102,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             } catch (Exception | LinkageError cleanup) {
                 throw new Exception("libbox start and cleanup failed");
             }
-            throw new Exception("libbox rejected or failed to start the VPN session");
+            throw new XrayConfig.InvalidProfile("sing-box · " + stage + " · " + Checks.reason(failure));
         }
     }
 
@@ -112,7 +129,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             throw new XrayConfig.InvalidProfile("libbox · для начального подключения нужен IP сервера");
         }
         return new JSONObject()
-                .put("log", new JSONObject().put("disabled", true))
+                .put("log", new JSONObject().put("level", "warn").put("timestamp", false))
                 .put("inbounds", new JSONArray().put(new JSONObject().put("type", "tun").put("tag", "tun")
                         .put("address", new JSONArray().put("10.83.0.2/30").put("fd83:1::2/126"))
                         .put("mtu", XrayConfig.MTU).put("auto_route", true).put("strict_route", true)))
@@ -132,7 +149,33 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     @Override public boolean isRunning() { return running; }
 
     @Override public Checks.Result verify(BooleanSupplier cancelled) {
-        return Checks.runHttp200(this::measure, cancelled);
+        String tcp = "";
+        if (preflight && !cancelled.getAsBoolean()) {
+            try (Socket socket = new Socket()) {
+                // A separate TCP reachability diagnostic, NOT proof of a VPN connection.
+                if (!service.protect(socket)) throw new java.io.IOException("socket protection failed");
+                long start = System.nanoTime();
+                socket.connect(new InetSocketAddress(endpointHost, endpointPort), 3500);
+                tcp = "TCP сервера: доступен · " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + " мс";
+            } catch (Exception e) {
+                tcp = "TCP сервера: " + Checks.reason(e);
+            }
+        }
+        Checks.Result result = Checks.runHttp200(this::measure, cancelled);
+        StringBuilder details = new StringBuilder(tcp);
+        if (!result.errors.isEmpty()) {
+            if (details.length() > 0) details.append("\n");
+            details.append("HTTPS через Shadowsocks:\n").append(result.errors);
+        }
+        synchronized (diagnostic) {
+            for (String category : diagnostic) {
+                if (details.length() > 0) details.append("\n");
+                details.append("libbox: ").append(category);
+            }
+        }
+        // On success, TCP reachability is informational only. No direct HTTP fallback.
+        if (result.ms >= 0) return result;
+        return new Checks.Result(result.ms, details.toString(), result.valid);
     }
 
     @Override public long measure(String url) throws Exception {
@@ -207,7 +250,13 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     @Override public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
     @Override public void setSystemProxyEnabled(boolean enabled) { throw unsupported(); }
     @Override public void triggerNativeCrash() { throw unsupported(); }
-    @Override public void writeDebugMessage(String message) { /* Can contain credentials. */ }
+    @Override public void writeDebugMessage(String message) {
+        String category = Checks.classify(message);
+        if (category == null) return;
+        synchronized (diagnostic) {
+            if (diagnostic.size() < 8) diagnostic.add(category);
+        }
+    }
     @Override public int connectSSHAgent() { throw unsupported(); }
 
     static UnsupportedOperationException unsupported() {

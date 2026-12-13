@@ -22,20 +22,34 @@ final class Checks {
     static String reason(Throwable e) {
         if (e instanceof XrayConfig.InvalidProfile) return e.getMessage();
         if (e instanceof LinkageError) return "библиотека VPN недоступна";
-        String m = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);
+        for (Throwable current = e, previous = null; current != null && current != previous;
+                previous = current, current = current.getCause()) {
+            String reason = classify(current.getMessage());
+            if (reason != null) return reason;
+            if (current.getCause() == e) break;
+        }
+        return "неизвестная ошибка ядра (" + e.getClass().getSimpleName() + ")";
+    }
+
+    // Only fixed, allowlisted categories may leave native messages.
+    static String classify(String message) {
+        String m = String.valueOf(message).toLowerCase(Locale.ROOT);
+        if (m.contains("socket protection") || m.contains("protect socket") || m.contains("protect fd")) return "защита сокета VPN";
         if (m.contains("no such host") || m.contains("lookup ") || m.contains("dns")) return "ошибка DNS";
         if (m.contains("deadline") || m.contains("timeout") || m.contains("timed out")) return "тайм-аут";
         if (m.contains("refused")) return "соединение отклонено";
         if (m.contains("unreachable") || m.contains("no route")) return "сеть недоступна";
-        if (m.contains("reset by peer")) return "сервер сбросил соединение";
+        if (m.contains("reset by peer") || m.contains("connection reset")) return "сервер сбросил соединение";
         if (m.contains("certificate") || m.contains("x509")) return "ошибка сертификата TLS";
-        if (m.contains("handshake") || m.contains("tls")) return "ошибка TLS";
-        if (m.contains("invalid status")) return "неожиданный HTTP-ответ";
-        if (m.contains("password") || m.contains("authentication")) return "ошибка авторизации";
+        if (m.contains("password") || m.contains("authentication") || m.contains("decrypt") || m.contains("bad key")) return "ошибка авторизации/шифрования";
+        if (m.contains("handshake") || m.contains("tls")) return "ошибка TLS/рукопожатия";
+        if (m.contains("http 403") || m.contains("http 429") || m.contains("http 5") || m.contains("invalid status")) return "неожиданный HTTP-ответ";
         if (m.contains("config") || m.contains("invalid") || m.contains("failed to build"))
             return "ядро отклонило параметры профиля";
-        if (m.contains("eof") || m.contains("closed")) return "соединение закрыто";
-        return "нет ответа (" + e.getClass().getSimpleName() + ")";
+        if (m.contains("eof") || m.contains("closed") || m.contains("broken pipe")) return "соединение закрыто";
+        if (m.contains("route connection") || m.contains("outbound")) return "ошибка маршрутизации/исходящего соединения";
+        if (m.contains("wait for service")) return "ядро не готово";
+        return null;
     }
 
     static Result run(Request request, BooleanSupplier cancelled) {

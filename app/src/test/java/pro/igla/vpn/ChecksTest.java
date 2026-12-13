@@ -62,4 +62,12 @@ public class ChecksTest {
         assertFalse(attempts.get(0).contains("generate_204"));
         assertNotEquals(java.net.URI.create(attempts.get(0)).getHost(), java.net.URI.create(attempts.get(1)).getHost());
     }
+    @Test public void nativeErrorsExposeOnlyKnownCategories() {
+        assertEquals("защита сокета VPN", Checks.classify("secret socket protection failed"));
+        assertEquals("ошибка авторизации/шифрования", Checks.classify("decrypt failed: private credential"));
+        assertEquals("сервер сбросил соединение", Checks.classify("connection reset by peer: secret"));
+        assertNull(Checks.classify("ss://private-credential@example.org"));
+        assertFalse(Checks.reason(new Exception("private credential")).contains("private"));
+        assertEquals("ошибка DNS", Checks.reason(new Exception("opaque", new Exception("lookup secret failed"))));
+    }
 }

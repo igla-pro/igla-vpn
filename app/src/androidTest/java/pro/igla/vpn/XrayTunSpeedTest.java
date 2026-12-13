@@ -121,8 +121,8 @@ public class XrayTunSpeedTest {
             try {
                 await("automatic speed settled",20000,()->!app.speedChecking);
                 Log.i("XrayRuntime","CORE_AUTO "+report());
-                main(()->action(TunnelService.SPEED));
-                await("manual speed settled",20000,()->!app.speedChecking);
+                main(()->{app.report=""; action(TunnelService.SPEED);});
+                await("manual speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
                 Log.i("XrayRuntime","CORE_MANUAL "+value);
                 if(!value.startsWith("Xray · ядро · загрузка") || !value.contains("Мбит/с")) errors.add("CORE_MANUAL "+value);

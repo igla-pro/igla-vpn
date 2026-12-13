@@ -146,13 +146,18 @@ public final class MainActivity extends Activity {
         servers = new ListView(this);
         servers.setDivider(null);
         servers.setItemsCanFocus(false);
-        servers.setVerticalScrollBarEnabled(false);
+        servers.setVerticalScrollBarEnabled(true);
         servers.setSelector(android.R.color.transparent);
         servers.addHeaderView(header(), null, false);
         adapter = new ServerList();
         servers.setAdapter(adapter);
         servers.setOnItemClickListener((parent, view, position, id) -> {
             if (position > 0 && position-1<adapter.indices.size()) chooseServer(adapter.indices.get(position-1));
+        });
+        servers.setOnItemLongClickListener((parent,view,position,id)->{
+            if(position>0 && position-1<adapter.indices.size())
+                confirmDelete(adapter.getItem(position-1),false);
+            return true;
         });
         root.addView(servers, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -164,13 +169,11 @@ public final class MainActivity extends Activity {
         report.setMaxLines(2);
         dock.addView(summary);
         dock.addView(report);
-        check = button("Проверить сервер", BLUE, PANEL);
+        check = button("Проверить скорость", BLUE, PANEL);
         check.setOnClickListener(v -> {
-            if (app.state == State.IDLE && !app.profiles.isEmpty()) {
-                startSelected();
-            } else if (app.state == State.ACTIVE) {
-                if (app.selected != app.active) startSelected();
-                else startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
+            if(app.state==State.ACTIVE && app.active>=0 && !app.importing) {
+                startService(new Intent(this,TunnelService.class).setAction(
+                    app.speedChecking?TunnelService.CANCEL_SPEED: TunnelService.SPEED));
             }
         });
         dock.addView(check, -1, dp(42));
@@ -193,8 +196,10 @@ public final class MainActivity extends Activity {
         actions.addView(gap,dp(8),1);
         stop = button("Отключить VPN", BG, MINT);
         stop.setOnClickListener(v -> {
-            if(app.state==State.IDLE) { app.cancelChecks(); app.refresh(); }
-            else disconnect();
+            if(app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING) {
+                scanAfterStop=false; scanPending=false;
+                disconnect();
+            }
         });
         flex(actions,stop);
         dock.addView(actions,-1,dp(50));
@@ -475,18 +480,17 @@ public final class MainActivity extends Activity {
         boolean empty = displayed.isEmpty();
         boolean same = connected && app.selected == app.active;
         boolean stopping = app.state == State.STOPPING;
-        boolean canStop = connected || app.state == State.STARTING || app.state==State.SWITCHING || app.state==State.SCANNING || app.checking;
+        boolean canStop = app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING;
         landscape.setActive(connected);
         badge.setText(connected ? "●  VPN ВКЛЮЧЁН" : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
-        heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
-        boolean speedAvailable = connected;
-        check.setText(speedAvailable ? (!same ? "Переключить и измерить"
-                : app.speedChecking ? "Измерение…" : "Проверить скорость") : "Подключить и измерить");
-        check.setEnabled(canChoose() && ((idle && !empty && !app.checking)
-                || (app.state == State.ACTIVE && (!same || !app.speedChecking))));
+        boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
+        heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль"
+                : pending ? name(app.selected) : "Выберите сервер");
+        check.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
+        check.setEnabled(app.state==State.ACTIVE && connected && same && !app.importing);
         check.setAlpha(check.isEnabled() ? 1 : .5f);
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Проверить все");
         scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
@@ -497,7 +501,9 @@ public final class MainActivity extends Activity {
         load.setAlpha(load.isEnabled() ? 1 : .45f);
         clear.setEnabled(canChoose() && !empty);
         clear.setAlpha(clear.isEnabled()?1:.45f);
-        servers.setEnabled(canChoose());
+        // Do not disable the ListView: that also disables touch scrolling.
+        // Guard actions independently while the service is busy.
+        if(!servers.isEnabled()) servers.setEnabled(true);
         filter.setVisibility(displayed.size() < 4 && filter.getText().length()==0 ? View.GONE : View.VISIBLE);
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         protocolChoice.setText("Протокол: "+protocolName);
@@ -508,17 +514,19 @@ public final class MainActivity extends Activity {
         engineChoice.setEnabled(canChoose() && !app.checking);
         auto.setAlpha(auto.isEnabled() ? 1 : .5f);
         auto.setText(app.checking ? "Отменить" : "Автоподбор");
-        String prefix = same ? "Активен" : "Выбран";
-        summary.setText(empty ? "Список серверов пуст" : prefix + " #" + (app.selected + 1) + "  ·  " + name(app.selected));
+        summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
+                : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
                 : connected && !same && canChoose() ? "Активен · " + name(app.active) : app.detail);
-        report.setVisibility(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")
-                ? View.GONE : View.VISIBLE);
+        // Fixed report space: status changes must not resize the scrolling viewport.
+        report.setVisibility(View.VISIBLE);
+        report.setMinLines(2);
+        if(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")) report.setText("");
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
-        stop.setText(app.state==State.SCANNING || app.checking ? "Отменить проверку" : stopping?"Отключение…":"Отключить VPN");
+        stop.setText("Отключить VPN");
         stop.setEnabled(!stopping && canStop);
         stop.setAlpha(stop.isEnabled()?1:.45f);
-        adapter.notifyDataSetChanged();
+        adapter.refreshVisibleRows();
         if (app.ready && resumed && canChoose()) startSelected();
     }
 
@@ -553,6 +561,18 @@ public final class MainActivity extends Activity {
             notifyDataSetChanged();
         }
 
+        void refreshVisibleRows() {
+            int first=servers.getFirstVisiblePosition();
+            for(int child=0;child<servers.getChildCount();child++) {
+                int position=first+child-1;
+                View view=servers.getChildAt(child);
+                if(position>=0 && position<indices.size() && view.getTag() instanceof Row) {
+                    Row row=(Row)view.getTag();
+                    if(row.boundIndex==indices.get(position)) row.bind(row.boundIndex);
+                }
+            }
+        }
+
         public int getCount() { return indices.size(); }
         public Profile getItem(int position) { return displayed.get(indices.get(position)); }
         public long getItemId(int position) { return indices.get(position); }
@@ -569,6 +589,7 @@ public final class MainActivity extends Activity {
         final TextView number = text("", 13, BLUE, true), title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("×",PEACH,PANEL);
+        int boundIndex=-1;
 
         Row() {
             outer.setTag(this);
@@ -589,14 +610,15 @@ public final class MainActivity extends Activity {
         }
 
         void bind(int index) {
+            boundIndex=index;
             Profile item=displayed.get(index);
-            card.setOnClickListener(v->chooseServer(app.profiles.indexOf(item)));
-            card.setOnLongClickListener(v->{confirmDelete(item,false);return true;});
             remove.setContentDescription("Удалить "+name(index));
             remove.setOnClickListener(v->confirmDelete(item,false));
             remove.setEnabled(canChoose());
             remove.setAlpha(remove.isEnabled()?1:.4f);
-            boolean chosen = index == app.selected, active = index == app.active;
+            boolean active=index==app.active;
+            boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
+            boolean chosen=active || (pending && index==app.selected);
             card.setBackground(shape(chosen ? 0xff142f35 : PANEL, 17, chosen ? MINT : 0));
             number.setBackground(shape(active ? 0xff20534e : 0xff203451, 12, 0));
             number.setTextColor(active ? MINT : BLUE);

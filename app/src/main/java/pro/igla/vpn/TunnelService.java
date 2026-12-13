@@ -18,6 +18,7 @@ import static pro.igla.vpn.IglaApp.State;
 public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String SPEED = "pro.igla.vpn.SPEED";
+    static final String CANCEL_SPEED = "pro.igla.vpn.CANCEL_SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
@@ -52,11 +53,18 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent != null && SPEED.equals(intent.getAction())) {
+        if(intent!=null && CANCEL_SPEED.equals(intent.getAction())) {
+            if(app.state==State.ACTIVE && measuringSpeed) {
+                cancelSpeed();
+                app.report="Замер отменён · VPN подключён";
+                app.refresh();
+            }
+        } else if (intent != null && SPEED.equals(intent.getAction())) {
             if (app.state == State.ACTIVE && app.selected != app.active) {
                 app.report="Сначала переключитесь на выбранный сервер";
                 app.refresh();
-            } else beginSpeed();
+            } else if(app.state==State.ACTIVE) beginSpeed();
+            else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             cancelSpeed();
             int next = app.selected;
@@ -146,8 +154,7 @@ public final class TunnelService extends VpnService {
         return "TUN · " + result.ms + " мс";
     }
 
-    // Main-thread entry point shared by initial connection, handoff and
-    // explicit refresh. Speed is optional and cannot delay a verified VPN.
+    // Explicit manual speed test. A connection or handoff never starts a download.
     private void beginSpeed() {
         if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed
                 || app.active<0 || app.selected!=app.active) return;
@@ -489,6 +496,7 @@ public final class TunnelService extends VpnService {
                 current=prior;
                 app.main.post(()->{
                     if(stopping) return;
+                    app.select(previous);
                     app.report="Смена не удалась · прежний сервер активен";
                     onVerified(previous,original,restored);
                 });
@@ -509,7 +517,6 @@ public final class TunnelService extends VpnService {
         if(!verified.result.errors.isEmpty()) app.error(app.tag(index)+" · "+engine.name()+"\n"+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
-        beginSpeed();
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }

@@ -94,12 +94,26 @@ public class ProfileManagementTest {
                 assertEquals(b,app.profiles.get(1).raw);
                 assertEquals(2,Subscription.decode(app.exportProfiles()).size());
             });
+            main(()->{
+                View speed=button(activity.getWindow().getDecorView(),"Проверить скорость");
+                assertNotNull(speed); assertFalse("idle speed must not connect",speed.isEnabled());
+                assertNotNull(button(activity.getWindow().getDecorView(),"Нет активного сервера"));
+            });
             row(1);
+            main(()->assertTrue("list remains scrollable when starting",list(activity.getWindow().getDecorView()).isEnabled()));
             await("tap connects",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
             row(2);
+            main(()->assertTrue("list remains scrollable when switching",list(activity.getWindow().getDecorView()).isEnabled()));
             await("tap switches",45000,()->app.state==IglaApp.State.ACTIVE && app.active==1);
             click("Отключить VPN");
             await("global stop",20000,()->app.state==IglaApp.State.IDLE && app.active==-1);
+            main(()->{
+                assertNotNull(button(activity.getWindow().getDecorView(),"Нет активного сервера"));
+                assertFalse(button(activity.getWindow().getDecorView(),"Проверить скорость").isEnabled());
+                assertFalse(button(activity.getWindow().getDecorView(),"Отключить VPN").isEnabled());
+                assertNull(button(activity.getWindow().getDecorView(),"◉"));
+                assertNull(button(activity.getWindow().getDecorView(),"●"));
+            });
             main(()->{assertTrue(app.queueListEdit(app.profiles.get(0),false));});
             await("single delete",3000,()->app.profiles.size()==1 && app.profiles.get(0).raw.equals(b) && app.selected==0);
             main(()->app.restoreBackup());

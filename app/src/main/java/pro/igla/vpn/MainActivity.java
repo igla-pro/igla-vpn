@@ -280,7 +280,7 @@ public final class MainActivity extends Activity {
         AlertDialog d = new AlertDialog.Builder(this).setTitle("Проверить и очистить все серверы")
                 .setMessage("Последовательно проверим " + app.profiles.size() + " профилей. Медленные и недоступные перепроверим; непроверенные сохраним. До " + mib
                         + " МиБ тестовых данных плюс служебный трафик. VPN будет переподключаться; возможен обычный интернет между тестами. "
-                        + "Xray: скорость через ядро. sing-box: через TUN. Проверяются все совместимые ядра."
+                        + "Xray и sing-box: скорость через TUN. Для Xray нужен igLA TUN Speed. Проверяются все совместимые ядра."
                         + "\nМинимальная скорость загрузки, Мбит/с:")
                 .setView(threshold).setNegativeButton("Отмена", null).setPositiveButton("Проверить все", null).create();
         d.setOnShowListener(ignored -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {

@@ -5,6 +5,11 @@ import struct
 import select
 import threading
 import time
+import os
+import ssl
+
+TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+TLS.load_cert_chain(os.path.join(os.environ['RUNNER_TEMP'],'qa-tun.crt'),os.path.join(os.environ['RUNNER_TEMP'],'qa-tun.key'))
 
 SPEED_HOSTS = {"fsn1-speed.hetzner.com", "nbg1-speed.hetzner.com", "hel1-speed.hetzner.com"}
 ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com"} | SPEED_HOSTS
@@ -64,6 +69,29 @@ class Handler(socketserver.BaseRequestHandler):
                         s.sendall(b'Q' * 8192)
                         time.sleep(0.005)
                     print(f"TUN sent={size} target={host}", flush=True)
+                return
+            if host == "198.51.100.42" and port == 443:
+                s.sendall(ok)
+                with TLS.wrap_socket(s, server_side=True) as t:
+                    request = bytearray()
+                    while b'\r\n\r\n' not in request and len(request) < 8192:
+                        chunk = t.recv(4096)
+                        if not chunk:
+                            return
+                        request.extend(chunk)
+                    header = request.decode('ascii').lower()
+                    if 'range: bytes=0-262143\r\n' not in header:
+                        raise OSError("unexpected range")
+                    size = 262144
+                    t.sendall(f'HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes 0-{size-1}/104857600\r\nConnection: close\r\n\r\n'.encode())
+                    if listener == 1082:
+                        print(f"TLS TUN speed timeout port={listener}",flush=True)
+                        time.sleep(14)
+                        return
+                    for _ in range(size//8192):
+                        t.sendall(b'Q'*8192)
+                        time.sleep(.005)
+                    print(f"TLS TUN speed port={listener} bytes={size}",flush=True)
                 return
             if host.lower() not in ALLOWED or port != 443:
                 s.sendall(b'\x05\x02'+ok[2:])

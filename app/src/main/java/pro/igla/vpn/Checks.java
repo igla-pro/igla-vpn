@@ -39,6 +39,8 @@ final class Checks {
         if (m.contains("preflight requires ordinary default network")) return "предварительная проверка: нет обычной сети или активен другой VPN";
         if (m.contains("vpn permission revoked")) return "разрешение VPN отозвано";
         if (m.contains("socket protection") || m.contains("protect socket") || m.contains("protect fd")) return "защита сокета VPN";
+        if (m.contains("tun speed helper missing")) return "Установите APK igLA TUN Speed с той же подписью";
+        if (m.contains("tun speed helper")) return "Служба измерения TUN недоступна";
         if (m.contains("tun default network unavailable") || m.contains("tun network changed")) return "TUN: VPN-сеть недоступна или изменилась";
         if (m.contains("speed endpoint range unsupported")) return "сервер измерения не поддерживает диапазон";
         if (m.contains("speed sample truncated") || m.contains("empty response")) return "неполный ответ";

@@ -20,9 +20,11 @@ final class TunTraffic {
     static final int AUTO_BYTES = 256 * 1024;
     static final int MANUAL_BYTES = 1024 * 1024;
     private final ConnectivityManager cm;
+    private final Context context;
     private final BooleanSupplier cancelled;
 
     TunTraffic(Context context, BooleanSupplier cancelled) {
+        this.context=context;
         cm = context.getSystemService(ConnectivityManager.class);
         this.cancelled = cancelled;
     }
@@ -82,32 +84,7 @@ final class TunTraffic {
     }
 
     double download(int bytes) throws Exception {
-        if (bytes <= 0 || bytes > MANUAL_BYTES) throw new IllegalArgumentException("sample size");
-        Network n = awaitVpn();
-        long start = SystemClock.elapsedRealtime();
-        HttpURLConnection c = connection(n, SPEED_URL);
-        c.setRequestProperty("Range", "bytes=0-" + (bytes - 1));
-        try {
-            // Fail closed rather than accidentally downloading the entire 100MB file.
-            if (c.getResponseCode() != 206 ||
-                    !("bytes 0-" + (bytes - 1) + "/100000000").equals(c.getHeaderField("Content-Range")) &&
-                    !("bytes 0-" + (bytes - 1) + "/104857600").equals(c.getHeaderField("Content-Range")))
-                throw new IOException("speed endpoint range unsupported");
-            long bodyStart = SystemClock.elapsedRealtime();
-            int total = 0;
-            byte[] buffer = new byte[8192];
-            try (InputStream in = c.getInputStream()) {
-                while (total < bytes) {
-                    check(n);
-                    if (SystemClock.elapsedRealtime() - start > 12000) throw new IOException("speed timeout");
-                    int count = in.read(buffer, 0, Math.min(buffer.length, bytes - total));
-                    if (count < 0) throw new IOException("speed sample truncated");
-                    total += count;
-                }
-            }
-            check(n);
-            return mbps(total, Math.max(1, SystemClock.elapsedRealtime() - bodyStart));
-        } finally { c.disconnect(); }
+        return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
     }
 
     static double mbps(long bytes, long millis) {

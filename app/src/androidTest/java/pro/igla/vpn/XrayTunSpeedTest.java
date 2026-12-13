@@ -100,7 +100,7 @@ public class XrayTunSpeedTest {
         main(()->value.set(app.report));
         return value.get();
     }
-    @Test public void tunAndCoreSpeedIndependently() throws Exception {
+    @Test public void tunSpeedAndIndependentProbe() throws Exception {
         assertFalse(BuildConfig.DUAL_ENGINE);
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         assertEquals(1,EngineProvider.create(app).size());
@@ -109,6 +109,12 @@ public class XrayTunSpeedTest {
         java.util.List<String> errors=new java.util.ArrayList<>();
         try {
             assertNull("VPN consent",VpnService.prepare(app));
+            try {
+                TunSpeedClient.download(app,TunTraffic.AUTO_BYTES,()->false);
+                fail("must reject speed test without VPN");
+            } catch(java.io.IOException expected) {
+                assertTrue("no VPN error: "+expected,expected.getMessage().contains("TUN network"));
+            }
             main(()->app.importServers("socks://10.0.2.2:1081#QA-A\nsocks://10.0.2.2:1082#QA-B"));
             await("import",10000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==2);
             main(()->{app.update(IglaApp.State.STARTING,"QA connect");action(TunnelService.CONNECT);});
@@ -120,28 +126,28 @@ public class XrayTunSpeedTest {
             main(()->{ if(!activity.isFinishing()) activity.getWindow().getDecorView().requestFocus(); });
             try {
                 await("automatic speed settled",20000,()->!app.speedChecking);
-                Log.i("XrayRuntime","CORE_AUTO "+report());
+                Log.i("XrayRuntime","TUN_SPEED_AUTO "+report());
                 main(()->{app.select(1); action(TunnelService.SPEED);});
                 await("wrong selected server rejected",2000,()->!app.speedChecking && app.active==0
                         && app.report.contains("Сначала переключитесь"));
                 main(()->{app.select(0); app.report=""; action(TunnelService.SPEED);});
                 await("manual speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
-                Log.i("XrayRuntime","CORE_MANUAL "+value);
-                if(!value.startsWith("Xray · ядро · загрузка") || !value.contains("Мбит/с") || !value.endsWith("#1")) errors.add("CORE_MANUAL "+value);
+                Log.i("XrayRuntime","TUN_SPEED_MANUAL "+value);
+                if(!value.startsWith("Xray · TUN · загрузка") || !value.contains("Мбит/с") || !value.endsWith("#1")) errors.add("TUN_SPEED_MANUAL "+value);
             } catch(AssertionError e) { errors.add(e.toString()); }
             try {
                 switchTo(1);
                 await("connect B",45000,()->app.state==IglaApp.State.ACTIVE && app.active==1);
-                await("core timeout settled",20000,()->!app.speedChecking);
+                await("TUN speed timeout settled",20000,()->!app.speedChecking);
                 String value=report();
-                Log.i("XrayRuntime","CORE_TIMEOUT "+value);
-                if(!value.contains("тайм-аут") || !value.endsWith("#2")) errors.add("CORE_TIMEOUT "+value);
+                Log.i("XrayRuntime","TUN_SPEED_TIMEOUT "+value);
+                if(!value.contains("тайм-аут") || !value.endsWith("#2")) errors.add("TUN_SPEED_TIMEOUT "+value);
                 switchTo(0);
                 await("recovery",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
                 await("recovery speed settled",20000,()->!app.speedChecking);
-                Log.i("XrayRuntime","CORE_RECOVERY "+report());
-                if(!report().startsWith("Xray · ядро · загрузка")) errors.add("CORE_RECOVERY "+report());
+                Log.i("XrayRuntime","TUN_SPEED_RECOVERY "+report());
+                if(!report().startsWith("Xray · TUN · загрузка")) errors.add("TUN_SPEED_RECOVERY "+report());
             } catch(AssertionError e) { errors.add(e.toString()); }
             assertTrue(errors.toString(),errors.isEmpty());
         } finally {

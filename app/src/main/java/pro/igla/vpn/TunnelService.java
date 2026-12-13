@@ -154,11 +154,10 @@ public final class TunnelService extends VpnService {
         app.speedChecking=true;
         final long token=++speedGeneration;
         final boolean host=app.activeHostTun;
-        final XrayScanProxy proxy=activeSpeedProxy;
-        app.report=(host ? "Измерение через Xray (256 КиБ)" : "Измерение через TUN (256 КиБ)")
+        app.report="Измерение через TUN (256 КиБ)"
                 +" · #"+(measuredIndex+1)+"…";
         app.refresh();
-        speedWorker.execute(()->measureActiveSpeed(token,host,proxy,measuredIndex));
+        speedWorker.execute(()->measureActiveSpeed(token,host,measuredIndex));
     }
 
     private void cancelSpeed() {
@@ -170,16 +169,15 @@ public final class TunnelService extends VpnService {
         app.report="";
     }
 
-    private void measureActiveSpeed(long token,boolean host,XrayScanProxy proxy,int measuredIndex) {
+    private void measureActiveSpeed(long token,boolean host,int measuredIndex) {
         String detail;
-        String path=host ? "Xray · ядро" : "sing-box · TUN";
+        String path=host ? "Xray · TUN" : "sing-box · TUN";
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
             if(cancelled.getAsBoolean()) return;
             double speed;
             if(host) {
-                if(proxy==null) throw new IOException("Xray speed inlet unavailable");
-                speed=proxy.download(TunTraffic.AUTO_BYTES,cancelled);
+                speed=TunSpeedClient.download(this,TunTraffic.AUTO_BYTES,cancelled);
             } else {
                 // A failed download is not proof of a failed VPN. No redundant
                 // latency probe before an explicit download.
@@ -250,10 +248,8 @@ public final class TunnelService extends VpnService {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
-        XrayScanProxy proxy = null;
         try {
-            proxy = xray ? new XrayScanProxy() : null;
-            String sessionConfig = xray ? proxy.configure(config) : config;
+            String sessionConfig = config;
             core = candidate.engine.open(this, () -> {}, code -> {});
             int fd=xray ? hostTun() : -1;
             if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
@@ -269,9 +265,9 @@ public final class TunnelService extends VpnService {
                 ms = routed.ms;
             }
             try {
-                double speed = xray ? proxy.download(TunTraffic.AUTO_BYTES, () -> stopping)
+                double speed = xray ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
                         : traffic.download(TunTraffic.AUTO_BYTES);
-                return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + (xray ? " · ядро" : " · TUN"));
+                return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.
                 return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
@@ -281,7 +277,7 @@ public final class TunnelService extends VpnService {
         } catch (Exception e) {
             // Startup errors may be device/local rather than profile-specific.
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
-        } finally { if(proxy!=null) proxy.close(); closeScanSession(); }
+        } finally { closeScanSession(); }
     }
 
     private void awaitOrdinary() throws Exception {

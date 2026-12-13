@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <queries><package android:name="pro.igla.vpn"/></queries>
+    <application android:label="igLA TUN Speed" android:allowBackup="false">
+        <service android:name=".SpeedService" android:exported="true" android:permission="pro.igla.vpn.permission.MEASURE_TUN"/>
+    </application>
+</manifest>

@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+def qa = providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1'
+android {
+    namespace 'pro.igla.tunspeed'
+    compileSdk 35
+    buildFeatures { buildConfig true }
+    defaultConfig {
+        applicationId 'pro.igla.tunspeed'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        buildConfigField 'boolean', 'QA_FIXTURE', qa ? 'true' : 'false'
+    }
+    sourceSets { main { java.srcDir rootProject.file('shared-tun/src/main/java') } }
+    signingConfigs {
+        persistent {
+            storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes { debug { signingConfig signingConfigs.persistent } }
+}

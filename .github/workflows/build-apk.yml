@@ -27,7 +27,7 @@ jobs:
           keytool -exportcert -keystore "$KEY" -storepass android -alias androiddebugkey > "$RUNNER_TEMP/signing.der"
           echo "ANDROID_KEYSTORE_PATH=$KEY" >> "$GITHUB_ENV"
           echo "EXPECTED_CERT=$(sha256sum "$RUNNER_TEMP/signing.der" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      - run: gradle --no-build-cache clean testDebugUnitTest assembleDebug
+      - run: gradle --no-build-cache clean :app:testDebugUnitTest :app:assembleDebug :tun-speed:assembleDebug
       - name: Verify APK certificate
         env:
           PINNED_CERT: e51115edb7e8fb89bd2591b78ee36434396c36fac667e6aab97a93b158faf37d
@@ -35,7 +35,7 @@ jobs:
           set -eu
           TOOL=$(find -L "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -n "$TOOL"
-          for APK in app/build/outputs/apk/debug/*.apk; do
+          for APK in app/build/outputs/apk/debug/*.apk tun-speed/build/outputs/apk/debug/*.apk; do
             "$TOOL" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-cert.txt"
             cat "$RUNNER_TEMP/apk-cert.txt"
             REPORT=$(cat "$RUNNER_TEMP/apk-cert.txt")
@@ -52,3 +52,7 @@ jobs:
         with:
           name: igla-vpn-debug
           path: app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: igla-tun-speed-debug
+          path: tun-speed/build/outputs/apk/debug/*.apk

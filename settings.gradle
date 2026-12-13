@@ -4,3 +4,5 @@ rootProject.name = 'igla-vpn'
 include ':app'
 
 include ':qa-probe'
+
+include ':tun-speed'

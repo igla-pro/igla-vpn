@@ -33,6 +33,7 @@ android {
          java.srcDirs = ['src/main/java', 'src/privateLibbox/java', 'src/dual/java']
          java.exclude 'pro/igla/vpn/EngineProvider.java'
      } else java.srcDir(privateLibbox == null ? 'src/xray/java' : 'src/privateLibbox/java')
+     java.srcDir rootProject.file('shared-tun/src/main/java')
    }
    if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }

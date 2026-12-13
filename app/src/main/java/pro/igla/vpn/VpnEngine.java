@@ -18,6 +18,13 @@ interface VpnEngine {
     interface Session {
         // The service owns the FD. The engine may duplicate it, but must not close the original.
         void start(String config, int tunFd) throws Exception;
+        // Session-only engines can verify an outbound without establishing a TUN.
+        default void startPreflight(String config) throws Exception {
+            throw new UnsupportedOperationException("preflight unavailable");
+        }
+        default Checks.Result verify(java.util.function.BooleanSupplier cancelled) {
+            return Checks.run(this::measure, cancelled);
+        }
         void stop() throws Exception;
         default void dispose() throws Exception { stop(); }
         boolean isRunning();

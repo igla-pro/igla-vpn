@@ -3,6 +3,12 @@ package pro.igla.vpn;
 import android.net.VpnService;
 
 import java.io.File;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -11,6 +17,8 @@ import go.Seq;
 import io.nekohasekai.libbox.CommandServer;
 import io.nekohasekai.libbox.CommandServerHandler;
 import io.nekohasekai.libbox.Libbox;
+import io.nekohasekai.libbox.HTTPClient;
+import io.nekohasekai.libbox.HTTPRequest;
 import io.nekohasekai.libbox.OverrideOptions;
 import io.nekohasekai.libbox.SetupOptions;
 import io.nekohasekai.libbox.SystemProxyStatus;
@@ -50,7 +58,16 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     }
 
     @Override public void start(String config, int tunFd) throws Exception {
-        if (server != null || tunFd != -1) throw new IllegalStateException("Invalid libbox start");
+        if (tunFd != -1) throw new IllegalStateException("Invalid libbox TUN");
+        startService(config, true);
+    }
+
+    @Override public void startPreflight(String config) throws Exception {
+        startService(PreflightConfig.singBox(config), false);
+    }
+
+    private void startService(String config, boolean expectTun) throws Exception {
+        if (server != null) throw new IllegalStateException("Invalid libbox start");
         if (VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
         try {
             initialize(service);
@@ -60,7 +77,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             server = Libbox.newCommandServer(this, platform);
             server.start();
             server.startOrReloadService(config, new OverrideOptions());
-            if (!platform.openedThisStart()) throw new IllegalStateException("libbox did not open TUN");
+            if (platform.openedThisStart() != expectTun) throw new IllegalStateException("Unexpected libbox TUN state");
             running = true;
         } catch (Exception | LinkageError failure) {
             try {
@@ -114,7 +131,49 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
 
     @Override public boolean isRunning() { return running; }
 
-    @Override public long measure(String url) { throw unsupported(); }
+    @Override public Checks.Result verify(BooleanSupplier cancelled) {
+        return Checks.runHttp200(this::measure, cancelled);
+    }
+
+    @Override public long measure(String url) throws Exception {
+        CommandServer activeServer = server;
+        if (!running || activeServer == null) throw new IllegalStateException("libbox not running");
+        // Upstream CommandServer.newHTTPClient routes via the current box router.
+        // Never use Libbox.newHTTPClient or TrySocks5 (the latter permits direct fallback).
+        FutureTask<Long> request = new FutureTask<>(() -> {
+            HTTPClient client = activeServer.newHTTPClient();
+            try {
+                HTTPRequest http = client.newRequest();
+                http.setURL(url);
+                http.setMethod("GET");
+                long start = System.nanoTime();
+                http.execute().getContent();
+                return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            } finally {
+                client.close();
+            }
+        });
+        Thread thread = new Thread(request, "libbox-https-check");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            return request.get(8, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            request.cancel(true);
+            // Native call interruption is not guaranteed; the lifecycle closes its
+            // routed service on failed verification. Do not report success.
+            throw new SocketTimeoutException("libbox HTTPS check timeout");
+        } catch (InterruptedException interrupted) {
+            request.cancel(true);
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof LinkageError) throw (LinkageError) cause;
+            throw new Exception("libbox HTTPS check failed");
+        }
+    }
 
     @Override public void stop() throws Exception {
         running = false;

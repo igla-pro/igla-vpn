@@ -28,7 +28,6 @@ public final class TunnelService extends VpnService {
     private volatile boolean stopping;
     private boolean started;
     private volatile boolean restarting;
-    private volatile int session;
     private String currentConfig;
     private VpnEngine.Session core;
     private TunLease tun;
@@ -44,7 +43,6 @@ public final class TunnelService extends VpnService {
         if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             int next = app.selected;
             int previous = app.active;
-            session++;
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
         } else if (intent == null || !CONNECT.equals(intent.getAction())) {
@@ -52,7 +50,7 @@ public final class TunnelService extends VpnService {
         } else if (!started && !stopping) {
             started = true;
             try {
-                startForeground(NOTIFICATION, notification("Подключение…"));
+                startForeground(NOTIFICATION, notification("Проверка сервера…"));
                 if (prepare(this) != null || app.profiles.isEmpty()) {
                     stopTunnel("Нет разрешения VPN или выбранного сервера");
                 } else {
@@ -78,90 +76,140 @@ public final class TunnelService extends VpnService {
                 .addAction(new Notification.Action.Builder(null, getString(R.string.disconnect), stop).build()).build();
     }
 
+    private static final class VerificationFailure extends Exception {
+        VerificationFailure(String stage, Checks.Result result) {
+            super(stage + " · " + (result.errors.isEmpty() ? "нет ответа" : result.errors));
+        }
+    }
+
+    private static String safeReason(Throwable failure) {
+        return failure instanceof VerificationFailure ? failure.getMessage() : Checks.reason(failure);
+    }
+
+    private void stage(State state, String detail) {
+        app.main.post(() -> {
+            if (!stopping && app.state == state) app.update(state, detail);
+        });
+    }
+
+    private Checks.Result requireVerified(Checks.Result result, String stage) throws VerificationFailure {
+        if (result.ms < 0 || stopping) throw new VerificationFailure(stage, result);
+        return result;
+    }
+
+    private void sessionPreflight(String config) throws Exception {
+        core.startPreflight(config);
+        try {
+            requireVerified(core.verify(() -> stopping), "Предварительная проверка");
+        } finally {
+            core.stop();
+        }
+    }
+
     private void startTunnel(int index, Profile profile) {
         String engine = app.engines.name();
         String stage = "Инициализация " + engine;
+        restarting = true;
         try {
             String config = app.engines.compile(profile, true);
-            core = app.engines.open(this, () -> {
-                if (!restarting && !stopping) app.main.post(() -> stopTunnel("Ядро " + engine + " остановлено"));
-            }, code -> app.main.post(() -> app.error(engine + " · код " + code)));
+            stage = "Проверка сервера";
+            if (app.engines.supportsProbe()) {
+                requireVerified(app.engines.probe(profile, () -> stopping), "Предварительная проверка");
+            }
             if (stopping) return;
+            core = app.engines.open(this, () -> {
+                if (!restarting && !stopping) app.main.post(() -> {
+                    if (!restarting && !stopping) stopTunnel("Ядро " + engine + " остановлено");
+                });
+            }, code -> app.main.post(() -> app.error(engine + " · код " + code)));
+            if (!app.engines.supportsProbe()) sessionPreflight(config);
+            if (stopping) return;
+            stage(State.STARTING, "Сервер доступен · подключение…");
             stage = "Создание интерфейса VPN";
-            // The core and subscription client run under our UID. Keep their sockets out of TUN.
+            // Xray excludes the host UID; libbox protects its own sockets.
             if (app.engines.usesHostTun()) tun = TunLease.establish(new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
                     .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                     .addAddress("fd83:1::2", 126).addRoute("::", 0)
                     .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1")
                     .addDisallowedApplication(getPackageName()));
             if (stopping) return;
-            stage = "Запуск " + engine + " · проверьте настройки сервера";
-            currentConfig = config;
+            stage = "Запуск " + engine;
             core.start(config, tun == null ? -1 : tun.fd());
             if (!core.isRunning()) throw new IllegalStateException();
-            app.main.post(() -> onStarted(index));
-        } catch (XrayConfig.InvalidProfile e) {
-            app.main.post(() -> stopTunnel(app.tag(index) + " · " + e.getMessage()));
-        } catch (Exception | LinkageError e) {
-            String reason = stage + " · " + Checks.reason(e);
-            app.main.post(() -> stopTunnel(reason));
-        }
-    }
-
-    // Reuse Android's TUN. Xray owns only its duplicate, so switching never opens
-    // a route outside the VPN. Restore the old config if the replacement fails.
-    private void switchTunnel(int next, int previous, Profile target) {
-        if (stopping) return;
-        restarting = true;
-        try {
-            String replacement = app.engines.compile(target, true);
-            core.stop();
-            if (stopping) return;
-            core.start(replacement, tun == null ? -1 : tun.fd());
+            stage = "Проверка после запуска";
+            stage(State.STARTING, "Проверка трафика VPN…");
+            Checks.Result result = requireVerified(core.verify(() -> stopping), stage);
             if (!core.isRunning()) throw new IllegalStateException();
-            currentConfig = replacement;
-            app.main.post(() -> onStarted(next));
+            currentConfig = config;
+            app.main.post(() -> onVerified(index, result));
         } catch (Exception | LinkageError e) {
-            String reason = Checks.reason(e);
-            app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
-            if (stopping) return;
-            try {
-                if (!core.isRunning()) core.start(currentConfig, tun == null ? -1 : tun.fd());
-                if (!core.isRunning()) throw new IllegalStateException();
-                app.main.post(() -> {
-                    if (stopping) return;
-                    app.report = "Смена не удалась · прежний сервер активен";
-                    onStarted(previous);
-                });
-            } catch (Exception | LinkageError rollback) {
-                app.main.post(() -> stopTunnel("Не удалось восстановить VPN · " + Checks.reason(rollback)));
+            if (!stopping) {
+                String reason = stage + " · " + safeReason(e);
+                app.main.post(() -> stopTunnel(reason));
             }
         } finally {
             restarting = false;
         }
     }
 
-    private void onStarted(int index) {
+    // Xray can probe before stopping its old core. A session-only libbox probe
+    // temporarily stops the old core but keeps Android's TUN (no direct fallback).
+    private void switchTunnel(int next, int previous, Profile target) {
+        if (stopping) return;
+        restarting = true;
+        boolean changedCore = false;
+        try {
+            String replacement = app.engines.compile(target, true);
+            if (app.engines.supportsProbe()) {
+                requireVerified(app.engines.probe(target, () -> stopping), "Предварительная проверка");
+            }
+            if (stopping) return;
+            changedCore = true;
+            core.stop();
+            if (stopping) return;
+            if (!app.engines.supportsProbe()) sessionPreflight(replacement);
+            if (stopping) return;
+            stage(State.SWITCHING, "Сервер доступен · переключение…");
+            core.start(replacement, tun == null ? -1 : tun.fd());
+            if (!core.isRunning()) throw new IllegalStateException();
+            stage(State.SWITCHING, "Проверка трафика нового VPN…");
+            Checks.Result result = requireVerified(core.verify(() -> stopping), "Проверка после запуска");
+            if (!core.isRunning()) throw new IllegalStateException();
+            currentConfig = replacement;
+            app.main.post(() -> onVerified(next, result));
+        } catch (Exception | LinkageError e) {
+            if (stopping) return;
+            String reason = safeReason(e);
+            app.main.post(() -> app.error(app.tag(next) + " · переключение · " + reason));
+            try {
+                if (changedCore || !core.isRunning()) {
+                    core.stop();
+                    if (stopping) return;
+                    core.start(currentConfig, tun == null ? -1 : tun.fd());
+                    if (!core.isRunning()) throw new IllegalStateException();
+                }
+                Checks.Result restored = requireVerified(core.verify(() -> stopping), "Проверка отката");
+                if (!core.isRunning()) throw new IllegalStateException();
+                app.main.post(() -> {
+                    if (stopping) return;
+                    app.report = "Смена не удалась · прежний сервер активен";
+                    onVerified(previous, restored);
+                });
+            } catch (Exception | LinkageError rollback) {
+                if (!stopping) app.main.post(() -> stopTunnel("Не удалось восстановить VPN · " + safeReason(rollback)));
+            }
+        } finally {
+            restarting = false;
+        }
+    }
+
+    private void onVerified(int index, Checks.Result result) {
         if (stopping) return;
         app.active = index;
+        app.latency.put(index, result.ms);
+        if (!result.errors.isEmpty()) app.error(app.tag(index) + " · проверка " + app.engines.name() + "\n" + result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён · " + app.tag(index)));
-        if (!app.engines.supportsProbe()) {
-            app.update(State.ACTIVE, "VPN включён · " + app.engines.name());
-            return;
-        }
-        app.update(State.ACTIVE, "Проверка связи…");
-        VpnEngine.Session running = core;
-        int token = ++session;
-        new Thread(() -> {
-            Checks.Result result = Checks.run(running::measure, () -> stopping || token != session);
-            app.main.post(() -> {
-                if (stopping || token != session || app.state != State.ACTIVE) return;
-                if (!result.errors.isEmpty()) app.error(app.tag(index) + " · туннель Xray\n" + result.errors);
-                app.latency.put(index, result.ms);
-                app.update(State.ACTIVE, result.ms >= 0 ? "Подключено · " + result.ms + " мс"
-                        : "VPN включён · нет ответа");
-            });
-        }, "vpn-check").start();
+        app.update(State.ACTIVE, "Подключено · " + result.ms + " мс");
     }
 
     private void stopTunnel(String reason) {

@@ -306,7 +306,7 @@ public final class MainActivity extends Activity {
     private void startSelected() {
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
-            app.update(State.SWITCHING, "Переключение…");
+            app.update(State.SWITCHING, "Проверка нового сервера…");
             try {
                 startService(new Intent(this, TunnelService.class).setAction(TunnelService.SWITCH));
             } catch (RuntimeException e) {
@@ -416,7 +416,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() {
-        app.update(State.STARTING, "Подключение…");
+        app.update(State.STARTING, "Проверка сервера…");
         try {
             startForegroundService(new Intent(this, TunnelService.class).setAction(TunnelService.CONNECT));
         } catch (RuntimeException e) {

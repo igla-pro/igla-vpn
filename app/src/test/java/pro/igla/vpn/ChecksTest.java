@@ -40,4 +40,26 @@ public class ChecksTest {
         assertTrue(result.errors.contains("Cloudflare"));
         assertFalse(result.errors.contains("secret"));
     }
+    @Test public void cancelledSuccessfulRequestCannotConfirmConnection() {
+        List<String> attempts = new ArrayList<>();
+        Checks.Result result = Checks.run(url -> {
+            attempts.add(url);
+            return 10;
+        }, () -> !attempts.isEmpty());
+        assertEquals(-1, result.ms);
+        assertEquals(1, attempts.size());
+    }
+
+    @Test public void http200ProbeUsesTwoDistinctHostsWithout204Endpoint() {
+        List<String> attempts = new ArrayList<>();
+        Checks.Result result = Checks.runHttp200(url -> {
+            attempts.add(url);
+            if (attempts.size() == 1) throw new Exception("timeout");
+            return 19;
+        }, () -> false);
+        assertEquals(19, result.ms);
+        assertEquals(2, attempts.size());
+        assertFalse(attempts.get(0).contains("generate_204"));
+        assertNotEquals(java.net.URI.create(attempts.get(0)).getHost(), java.net.URI.create(attempts.get(1)).getHost());
+    }
 }

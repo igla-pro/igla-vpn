@@ -96,7 +96,8 @@ public final class TunnelService extends VpnService {
                         if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                         java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                         boolean throughTun=intent.getBooleanExtra("scan_tun",false);
-                        worker.execute(() -> scanAll(original, minimum, maxPing,throughTun));
+                        boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",false);
+                        worker.execute(() -> scanAll(original, minimum, maxPing,throughTun,deleteBad));
                     } else {
                         int index = app.selected;
                         Profile profile = app.profiles.get(index);
@@ -363,7 +364,7 @@ public final class TunnelService extends VpnService {
         throw new IOException("cancelled");
     }
 
-    private void scanAll(java.util.List<Profile> original, double minimum,long maxPing,boolean throughTun) {
+    private void scanAll(java.util.List<Profile> original, double minimum,long maxPing,boolean throughTun,boolean deleteBad) {
         java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
         restarting = true;
         try {
@@ -407,6 +408,7 @@ public final class TunnelService extends VpnService {
                     if (stopping || app.state != State.SCANNING) return;
                     app.scanResults.put(index, measured);
                     app.latency.put(index, measured.ms);
+                    android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
                         app.error(app.tag(index)+" · проверка не подтверждена · "+measured.note);
                     app.refresh();
@@ -417,7 +419,7 @@ public final class TunnelService extends VpnService {
                 stopping = true;
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
-                app.scanFinished(original, results);
+                app.scanFinished(original, results,deleteBad);
             });
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel("Проверка прервана · список сохранён"));

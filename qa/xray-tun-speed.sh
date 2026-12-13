@@ -51,3 +51,6 @@ grep -F 'skip_speed=true' qa-results/measurements.txt
 grep -F 'verified export scan PASS' qa-results/measurements.txt
 grep -F 'mode=proxy system_vpn=false' qa-results/measurements.txt
 grep -F 'mode=proxy speed=' qa-results/measurements.txt
+
+grep -F 'bad rows retained PASS' qa-results/measurements.txt
+grep -F 'TUN_SPEED_AUTO Xray · TUN · загрузка' qa-results/measurements.txt

@@ -154,7 +154,13 @@ public class ProfileManagementTest {
                 activity.startForegroundService(new Intent(activity,TunnelService.class)
                     .setAction(TunnelService.SCAN).putExtra("minimum",2.0).putExtra("maximum_ping",1L));
             });
-            await("confirmed bad cleanup",90000,()->app.state==IglaApp.State.IDLE && app.profiles.isEmpty() && app.hasBackup());
+            await("bad rows retained",45000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==2 && app.scanResults.size()==2 && app.scanResults.values().stream().allMatch(ScanPolicy.Result::bad));
+            main(()->{
+                app.update(IglaApp.State.SCANNING,"QA delete bad");
+                activity.startForegroundService(new Intent(activity,TunnelService.class)
+                    .setAction(TunnelService.SCAN).putExtra("minimum",2.0).putExtra("maximum_ping",1L).putExtra("scan_delete_bad",true));
+            });
+            await("confirmed bad cleanup",45000,()->app.state==IglaApp.State.IDLE && app.profiles.isEmpty() && app.hasBackup());
             main(()->app.restoreBackup());
             await("restore scan backup",3000,()->app.profiles.size()==2);
         } finally {

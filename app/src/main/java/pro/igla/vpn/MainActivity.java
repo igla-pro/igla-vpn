@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     private double scanMinimum = 2.0;
     private long scanMaxPing=500;
     private boolean scanThroughTun=false;
+    private boolean scanDeleteBad=false;
     private String protocolFilter="";
     private ListView servers;
     private ServerList adapter;
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity {
         scanMaxPing=saved==null?getPreferences(MODE_PRIVATE).getLong("scanMaxPing",500):saved.getLong("scanMaxPing",500);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
+        scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanDeleteBad",false):saved.getBoolean("scanDeleteBad");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
@@ -369,11 +371,15 @@ public final class MainActivity extends Activity {
         useTun.setText("Проверять через системный VPN (TUN)");
         useTun.setChecked(scanThroughTun);
         wrap.addView(useTun);
+        CheckBox deleteBad=new CheckBox(this);
+        deleteBad.setText("Удалять нерабочие и медленные серверы");
+        deleteBad.setChecked(scanDeleteBad);
+        wrap.addView(deleteBad);
         long mib=(app.profiles.size()+3L)/4L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
                 .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
                         +"Если включить TUN, VPN будет переподключаться, а для Xray нужен igLA TUN Speed. "
-                        +"Нет ответа — не работает. Один проход на ядро; неподтверждённую скорость сохраняем. Резервная копия перед удалением. "
+                        +"Нет ответа — не работает. Один проход на ядро. По умолчанию плохие серверы остаются с отметкой; удаление по выбору. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
                         +"Ядро: "+app.engines.mode()+"."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
@@ -388,9 +394,9 @@ public final class MainActivity extends Activity {
             if(max<1 || max>60000) { ping.setError("От 1 до 60000"); return; }
             if(!Double.isFinite(value)||value<0.1||value>1000) { threshold.setError("От 0,1 до 1000"); return; }
             if(!canChoose()) { d.dismiss(); return; }
-            scanMinimum=value; scanMaxPing=max; scanThroughTun=useTun.isChecked(); scanPending=true; checkOnly=false;
+            scanMinimum=value; scanMaxPing=max; scanThroughTun=useTun.isChecked(); scanDeleteBad=deleteBad.isChecked(); scanPending=true; checkOnly=false;
             getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",max)
-                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).apply();
+                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanDeleteBad",scanDeleteBad).apply();
             app.cancelChecks(); app.scanResults.clear();
             d.dismiss();
             if(app.state==State.ACTIVE) { scanAfterStop=true; disconnect(); }
@@ -471,6 +477,7 @@ public final class MainActivity extends Activity {
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
         out.putBoolean("scanThroughTun",scanThroughTun);
+        out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putBoolean("scanAfterStop",scanAfterStop);
         out.putString("protocolFilter",protocolFilter);
         super.onSaveInstanceState(out);
@@ -720,7 +727,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

@@ -68,9 +68,9 @@ public final class IglaApp extends Application {
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
     }
 
-    void scanFinished(List<Profile> original, List<ScanPolicy.Result> results) {
+    void scanFinished(List<Profile> original, List<ScanPolicy.Result> results,boolean deleteBad) {
         if (state != State.SCANNING || original.size() != profiles.size()) return;
-        boolean prune = ScanPolicy.mayPrune(results, original.size());
+        boolean prune = deleteBad && ScanPolicy.mayPrune(results, original.size());
         List<Profile> kept = new java.util.ArrayList<>();
         Map<Integer, ScanPolicy.Result> remapped = new HashMap<>();
         int good = 0, bad = 0, unknown = 0, newSelected = 0;
@@ -101,7 +101,7 @@ public final class IglaApp extends Application {
         for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
             latency.put(item.getKey(), item.getValue().ms);
         update(State.IDLE, "Готово: рабочих " + good + " · удалено " + (prune ? bad : 0)
-                + " · не подтверждено " + unknown + " · для экспорта "+verifiedCount()+(prune ? "" : " · список сохранён"));
+                + " · не работает/медленно "+bad+" · не подтверждено " + unknown + " · для экспорта "+verifiedCount()+(prune ? "" : " · список сохранён"));
     }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;

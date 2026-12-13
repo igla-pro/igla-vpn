@@ -1,0 +1,850 @@
+Compiled from "Libbox.java"
+public abstract class io.nekohasekai.libbox.Libbox {
+  public static final int CommandClashMode;
+    descriptor: I
+  public static final int CommandConnections;
+    descriptor: I
+  public static final int CommandGroup;
+    descriptor: I
+  public static final int CommandLog;
+    descriptor: I
+  public static final int CommandOutbounds;
+    descriptor: I
+  public static final int CommandStatus;
+    descriptor: I
+  public static final long ConnectionEventClosed;
+    descriptor: J
+  public static final long ConnectionEventNew;
+    descriptor: J
+  public static final long ConnectionEventUpdate;
+    descriptor: J
+  public static final long ConnectionStateActive;
+    descriptor: J
+  public static final long ConnectionStateAll;
+    descriptor: J
+  public static final long ConnectionStateClosed;
+    descriptor: J
+  public static final java.lang.String DNSModeDisabled;
+    descriptor: Ljava/lang/String;
+  public static final java.lang.String DNSModeHijack;
+    descriptor: Ljava/lang/String;
+  public static final java.lang.String DNSModeNative;
+    descriptor: Ljava/lang/String;
+  public static final int InterfaceTypeCellular;
+    descriptor: I
+  public static final int InterfaceTypeEthernet;
+    descriptor: I
+  public static final int InterfaceTypeOther;
+    descriptor: I
+  public static final int InterfaceTypeWIFI;
+    descriptor: I
+  public static final long MessageTypeError;
+    descriptor: J
+  public static final long MessageTypeProfileContent;
+    descriptor: J
+  public static final long MessageTypeProfileContentRequest;
+    descriptor: J
+  public static final long MessageTypeProfileList;
+    descriptor: J
+  public static final int NATFilteringAddressAndPortDependent;
+    descriptor: I
+  public static final int NATFilteringAddressDependent;
+    descriptor: I
+  public static final int NATFilteringEndpointIndependent;
+    descriptor: I
+  public static final int NATMappingAddressAndPortDependent;
+    descriptor: I
+  public static final int NATMappingAddressDependent;
+    descriptor: I
+  public static final int NATMappingEndpointIndependent;
+    descriptor: I
+  public static final int NetworkQualityAccuracyHigh;
+    descriptor: I
+  public static final int NetworkQualityAccuracyLow;
+    descriptor: I
+  public static final int NetworkQualityAccuracyMedium;
+    descriptor: I
+  public static final java.lang.String NetworkQualityDefaultConfigURL;
+    descriptor: Ljava/lang/String;
+  public static final int NetworkQualityDefaultMaxRuntimeSeconds;
+    descriptor: I
+  public static final int NetworkQualityPhaseDone;
+    descriptor: I
+  public static final int NetworkQualityPhaseDownload;
+    descriptor: I
+  public static final int NetworkQualityPhaseIdle;
+    descriptor: I
+  public static final int NetworkQualityPhaseUpload;
+    descriptor: I
+  public static final int ProfileTypeLocal;
+    descriptor: I
+  public static final int ProfileTypeRemote;
+    descriptor: I
+  public static final int ProfileTypeiCloud;
+    descriptor: I
+  public static final java.lang.String STUNDefaultServer;
+    descriptor: Ljava/lang/String;
+  public static final int STUNPhaseBinding;
+    descriptor: I
+  public static final int STUNPhaseDone;
+    descriptor: I
+  public static final int STUNPhaseNATFiltering;
+    descriptor: I
+  public static final int STUNPhaseNATMapping;
+    descriptor: I
+  public static final long TaildropChunkSize;
+    descriptor: J
+  public static final int USBBackendDarwinIOKit;
+    descriptor: I
+  public static final int USBBackendDynamic;
+    descriptor: I
+  public static final int USBBackendLinuxSysfs;
+    descriptor: I
+  public static final int USBBackendUnspecified;
+    descriptor: I
+  public static final int USBBackendWindowsVBoxUSB;
+    descriptor: I
+  public static final int USBDeviceStateAttached;
+    descriptor: I
+  public static final int USBDeviceStateIdle;
+    descriptor: I
+  public static final int USBDeviceStateUnavailable;
+    descriptor: I
+  public static void touch();
+    descriptor: ()V
+
+  public static native int availablePort(int) throws java.lang.Exception;
+    descriptor: (I)I
+
+  public static native void checkConfig(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)V
+
+  public static native io.nekohasekai.libbox.FDroidUpdateInfo checkFDroidUpdate(java.lang.String, java.lang.String, int, java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)Lio/nekohasekai/libbox/FDroidUpdateInfo;
+
+  public static native boolean compareSemver(java.lang.String, java.lang.String);
+    descriptor: (Ljava/lang/String;Ljava/lang/String;)Z
+
+  public static native void createZipArchive(java.lang.String, java.lang.String, boolean) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;Ljava/lang/String;Z)V
+
+  public static native io.nekohasekai.libbox.ErrorMessage decodeErrorMessage(byte[]) throws java.lang.Exception;
+    descriptor: ([B)Lio/nekohasekai/libbox/ErrorMessage;
+
+  public static native int decodeLengthChunk(byte[]);
+    descriptor: ([B)I
+
+  public static native io.nekohasekai.libbox.ProfileContent decodeProfileContent(byte[]) throws java.lang.Exception;
+    descriptor: ([B)Lio/nekohasekai/libbox/ProfileContent;
+
+  public static native io.nekohasekai.libbox.ProfileContentRequest decodeProfileContentRequest(byte[]) throws java.lang.Exception;
+    descriptor: ([B)Lio/nekohasekai/libbox/ProfileContentRequest;
+
+  public static native void discardPowerReportDraft();
+    descriptor: ()V
+
+  public static native byte[] encodeChunkedMessage(byte[]);
+    descriptor: ([B)[B
+
+  public static native io.nekohasekai.libbox.ConnectionOwner findConnectionOwner(int, java.lang.String, int, java.lang.String, int) throws java.lang.Exception;
+    descriptor: (ILjava/lang/String;ILjava/lang/String;I)Lio/nekohasekai/libbox/ConnectionOwner;
+
+  public static native java.lang.String formatBitrate(long);
+    descriptor: (J)Ljava/lang/String;
+
+  public static native java.lang.String formatBytes(long);
+    descriptor: (J)Ljava/lang/String;
+
+  public static native io.nekohasekai.libbox.StringBox formatConfig(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/StringBox;
+
+  public static native java.lang.String formatDuration(long);
+    descriptor: (J)Ljava/lang/String;
+
+  public static native java.lang.String formatFQDN(java.lang.String);
+    descriptor: (Ljava/lang/String;)Ljava/lang/String;
+
+  public static native java.lang.String formatMemoryBytes(long);
+    descriptor: (J)Ljava/lang/String;
+
+  public static native java.lang.String formatNATFiltering(int);
+    descriptor: (I)Ljava/lang/String;
+
+  public static native java.lang.String formatNATMapping(int);
+    descriptor: (I)Ljava/lang/String;
+
+  public static native io.nekohasekai.libbox.StringBox generateConfigSchema() throws java.lang.Exception;
+    descriptor: ()Lio/nekohasekai/libbox/StringBox;
+
+  public static native java.lang.String generateRemoteProfileImportLink(java.lang.String, java.lang.String);
+    descriptor: (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+
+  public static native io.nekohasekai.libbox.FDroidMirrorIterator getFDroidMirrors();
+    descriptor: ()Lio/nekohasekai/libbox/FDroidMirrorIterator;
+
+  public static native java.lang.String goVersion();
+    descriptor: ()Ljava/lang/String;
+
+  public static native java.lang.String goroutineDump();
+    descriptor: ()Ljava/lang/String;
+
+  public static native boolean hasTunInbound(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)Z
+
+  public static native io.nekohasekai.libbox.BridgeSession newBridgeService(io.nekohasekai.libbox.BridgeOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/BridgeOptions;)Lio/nekohasekai/libbox/BridgeSession;
+
+  public static native io.nekohasekai.libbox.CommandClient newCommandClient(io.nekohasekai.libbox.CommandClientHandler, io.nekohasekai.libbox.CommandClientOptions);
+    descriptor: (Lio/nekohasekai/libbox/CommandClientHandler;Lio/nekohasekai/libbox/CommandClientOptions;)Lio/nekohasekai/libbox/CommandClient;
+
+  public static native io.nekohasekai.libbox.CommandServer newCommandServer(io.nekohasekai.libbox.CommandServerHandler, io.nekohasekai.libbox.PlatformInterface) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/CommandServerHandler;Lio/nekohasekai/libbox/PlatformInterface;)Lio/nekohasekai/libbox/CommandServer;
+
+  public static native io.nekohasekai.libbox.Connections newConnections();
+    descriptor: ()Lio/nekohasekai/libbox/Connections;
+
+  public static native io.nekohasekai.libbox.HTTPClient newHTTPClient();
+    descriptor: ()Lio/nekohasekai/libbox/HTTPClient;
+
+  public static native io.nekohasekai.libbox.NetworkQualityTest newNetworkQualityTest();
+    descriptor: ()Lio/nekohasekai/libbox/NetworkQualityTest;
+
+  public static native io.nekohasekai.libbox.OpenConnectAuthResponse newOpenConnectAuthFormResponse(io.nekohasekai.libbox.OpenConnectFormValues);
+    descriptor: (Lio/nekohasekai/libbox/OpenConnectFormValues;)Lio/nekohasekai/libbox/OpenConnectAuthResponse;
+
+  public static native io.nekohasekai.libbox.OpenConnectAuthResponse newOpenConnectBrowserAuthResponse(io.nekohasekai.libbox.OpenConnectBrowserResult);
+    descriptor: (Lio/nekohasekai/libbox/OpenConnectBrowserResult;)Lio/nekohasekai/libbox/OpenConnectAuthResponse;
+
+  public static native io.nekohasekai.libbox.OpenConnectBrowserResult newOpenConnectBrowserResult(java.lang.String);
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/OpenConnectBrowserResult;
+
+  public static native io.nekohasekai.libbox.OpenConnectFormValues newOpenConnectFormValues();
+    descriptor: ()Lio/nekohasekai/libbox/OpenConnectFormValues;
+
+  public static native io.nekohasekai.libbox.PProfServer newPProfServer(long);
+    descriptor: (J)Lio/nekohasekai/libbox/PProfServer;
+
+  public static native io.nekohasekai.libbox.CommandClient newRemoteCommandClient(io.nekohasekai.libbox.CommandClientHandler, io.nekohasekai.libbox.CommandClientOptions, io.nekohasekai.libbox.RemoteConnectionOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/CommandClientHandler;Lio/nekohasekai/libbox/CommandClientOptions;Lio/nekohasekai/libbox/RemoteConnectionOptions;)Lio/nekohasekai/libbox/CommandClient;
+
+  public static native io.nekohasekai.libbox.STUNTest newSTUNTest();
+    descriptor: ()Lio/nekohasekai/libbox/STUNTest;
+
+  public static native io.nekohasekai.libbox.CommandClient newStandaloneCommandClient();
+    descriptor: ()Lio/nekohasekai/libbox/CommandClient;
+
+  public static native io.nekohasekai.libbox.CommandClient newStandaloneRemoteCommandClient(io.nekohasekai.libbox.RemoteConnectionOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/RemoteConnectionOptions;)Lio/nekohasekai/libbox/CommandClient;
+
+  public static native io.nekohasekai.libbox.TaildropSendOptions newTaildropSendOptions();
+    descriptor: ()Lio/nekohasekai/libbox/TaildropSendOptions;
+
+  public static native io.nekohasekai.libbox.USBDeviceDescriptor newUSBDeviceDescriptor(java.lang.String, java.lang.String);
+    descriptor: (Ljava/lang/String;Ljava/lang/String;)Lio/nekohasekai/libbox/USBDeviceDescriptor;
+
+  public static native io.nekohasekai.libbox.USBURBResponse newUSBURBResponse(java.lang.String, long);
+    descriptor: (Ljava/lang/String;J)Lio/nekohasekai/libbox/USBURBResponse;
+
+  public static native io.nekohasekai.libbox.WIFIState newWIFIState(java.lang.String, java.lang.String);
+    descriptor: (Ljava/lang/String;Ljava/lang/String;)Lio/nekohasekai/libbox/WIFIState;
+
+  public static native io.nekohasekai.libbox.ShellSession openNativePipeSession(java.lang.String, java.lang.String, io.nekohasekai.libbox.StringIterator, io.nekohasekai.libbox.StringIterator, int, int, io.nekohasekai.libbox.Int32Iterator) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;Ljava/lang/String;Lio/nekohasekai/libbox/StringIterator;Lio/nekohasekai/libbox/StringIterator;IILio/nekohasekai/libbox/Int32Iterator;)Lio/nekohasekai/libbox/ShellSession;
+
+  public static native io.nekohasekai.libbox.ShellSession openNativeShellSession(java.lang.String, java.lang.String, io.nekohasekai.libbox.StringIterator, io.nekohasekai.libbox.StringIterator, java.lang.String, int, int, int, int, io.nekohasekai.libbox.Int32Iterator) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;Ljava/lang/String;Lio/nekohasekai/libbox/StringIterator;Lio/nekohasekai/libbox/StringIterator;Ljava/lang/String;IIIILio/nekohasekai/libbox/Int32Iterator;)Lio/nekohasekai/libbox/ShellSession;
+
+  public static native void parseConfig(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)V
+
+  public static native io.nekohasekai.libbox.ImportRemoteProfile parseRemoteProfileImportLink(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/ImportRemoteProfile;
+
+  public static native io.nekohasekai.libbox.FDroidPingResult pingFDroidMirror(java.lang.String);
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/FDroidPingResult;
+
+  public static native io.nekohasekai.libbox.FDroidPingResultIterator pingFDroidMirrors(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/FDroidPingResultIterator;
+
+  public static native void prepareCrashSignalHandlers();
+    descriptor: ()V
+
+  public static native void promoteOOMDraft();
+    descriptor: ()V
+
+  public static native void promoteOOMDraftAt(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public static native java.lang.String proxyDisplayType(java.lang.String);
+    descriptor: (Ljava/lang/String;)Ljava/lang/String;
+
+  public static native io.nekohasekai.libbox.StringBox randomHex(int);
+    descriptor: (I)Lio/nekohasekai/libbox/StringBox;
+
+  public static native io.nekohasekai.libbox.AndroidVPNType readAndroidVPNType(io.nekohasekai.libbox.StringIterator) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)Lio/nekohasekai/libbox/AndroidVPNType;
+
+  public static native void reinstallCrashSignalHandlers();
+    descriptor: ()V
+
+  public static native void reloadSetupOptions(io.nekohasekai.libbox.SetupOptions);
+    descriptor: (Lio/nekohasekai/libbox/SetupOptions;)V
+
+  public static native void setLocale(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)V
+
+  public static native void setXPCDialer(io.nekohasekai.libbox.XPCDialer);
+    descriptor: (Lio/nekohasekai/libbox/XPCDialer;)V
+
+  public static native void setup(io.nekohasekai.libbox.SetupOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/SetupOptions;)V
+
+  public static native io.nekohasekai.libbox.NeighborSubscription subscribeNeighborTable(io.nekohasekai.libbox.NeighborUpdateListener) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/NeighborUpdateListener;)Lio/nekohasekai/libbox/NeighborSubscription;
+
+  public static native void triggerGoHang(int);
+    descriptor: (I)V
+
+  public static native void triggerGoPanic();
+    descriptor: ()V
+
+  public static native java.lang.String version();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "SetupOptions.java"
+public final class io.nekohasekai.libbox.SetupOptions implements go.Seq$Proxy {
+  public final int refnum;
+    descriptor: I
+  public final int incRefnum();
+    descriptor: ()I
+
+  public io.nekohasekai.libbox.SetupOptions();
+    descriptor: ()V
+
+  public final native java.lang.String getBasePath();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setBasePath(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native java.lang.String getWorkingPath();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setWorkingPath(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native java.lang.String getTempPath();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setTempPath(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native boolean getFixAndroidStack();
+    descriptor: ()Z
+
+  public final native void setFixAndroidStack(boolean);
+    descriptor: (Z)V
+
+  public final native int getCommandServerListenPort();
+    descriptor: ()I
+
+  public final native void setCommandServerListenPort(int);
+    descriptor: (I)V
+
+  public final native java.lang.String getCommandServerSecret();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setCommandServerSecret(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native long getLogMaxLines();
+    descriptor: ()J
+
+  public final native void setLogMaxLines(long);
+    descriptor: (J)V
+
+  public final native boolean getDebug();
+    descriptor: ()Z
+
+  public final native void setDebug(boolean);
+    descriptor: (Z)V
+
+  public final native java.lang.String getCrashReportSource();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setCrashReportSource(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native java.lang.String getAppVersion();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setAppVersion(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native java.lang.String getAppMarketingVersion();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setAppMarketingVersion(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native boolean getOomKillerEnabled();
+    descriptor: ()Z
+
+  public final native void setOomKillerEnabled(boolean);
+    descriptor: (Z)V
+
+  public final native boolean getOomKillerDisabled();
+    descriptor: ()Z
+
+  public final native void setOomKillerDisabled(boolean);
+    descriptor: (Z)V
+
+  public final native long getOomMemoryLimit();
+    descriptor: ()J
+
+  public final native void setOomMemoryLimit(long);
+    descriptor: (J)V
+
+  public final native boolean getPowerReportEnabled();
+    descriptor: ()Z
+
+  public final native void setPowerReportEnabled(boolean);
+    descriptor: (Z)V
+
+  public final native java.lang.String getPlatformMetadata();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setPlatformMetadata(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+
+  public int hashCode();
+    descriptor: ()I
+
+  public java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "OverrideOptions.java"
+public final class io.nekohasekai.libbox.OverrideOptions implements go.Seq$Proxy {
+  public final int refnum;
+    descriptor: I
+  public final int incRefnum();
+    descriptor: ()I
+
+  public io.nekohasekai.libbox.OverrideOptions();
+    descriptor: ()V
+
+  public final native boolean getAutoRedirect();
+    descriptor: ()Z
+
+  public final native void setAutoRedirect(boolean);
+    descriptor: (Z)V
+
+  public final native io.nekohasekai.libbox.StringIterator getIncludePackage();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public final native void setIncludePackage(io.nekohasekai.libbox.StringIterator);
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)V
+
+  public final native io.nekohasekai.libbox.StringIterator getExcludePackage();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public final native void setExcludePackage(io.nekohasekai.libbox.StringIterator);
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)V
+
+  public boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+
+  public int hashCode();
+    descriptor: ()I
+
+  public java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "CommandServer.java"
+public final class io.nekohasekai.libbox.CommandServer implements go.Seq$Proxy {
+  public final int refnum;
+    descriptor: I
+  public final int incRefnum();
+    descriptor: ()I
+
+  public io.nekohasekai.libbox.CommandServer(io.nekohasekai.libbox.CommandServerHandler, io.nekohasekai.libbox.PlatformInterface);
+    descriptor: (Lio/nekohasekai/libbox/CommandServerHandler;Lio/nekohasekai/libbox/PlatformInterface;)V
+
+  public native void cancelNotification(java.lang.String, int) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;I)V
+
+  public native void close();
+    descriptor: ()V
+
+  public native void closeService() throws java.lang.Exception;
+    descriptor: ()V
+
+  public native boolean needFindProcess();
+    descriptor: ()Z
+
+  public native boolean needWIFIState();
+    descriptor: ()Z
+
+  public native io.nekohasekai.libbox.HTTPClient newHTTPClient();
+    descriptor: ()Lio/nekohasekai/libbox/HTTPClient;
+
+  public native void pause();
+    descriptor: ()V
+
+  public native void recordScreenState(boolean);
+    descriptor: (Z)V
+
+  public native void resetNetwork();
+    descriptor: ()V
+
+  public native void setError(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public native void start() throws java.lang.Exception;
+    descriptor: ()V
+
+  public native void startOrReloadService(java.lang.String, io.nekohasekai.libbox.OverrideOptions) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;Lio/nekohasekai/libbox/OverrideOptions;)V
+
+  public native void updateWIFIState();
+    descriptor: ()V
+
+  public native void wake();
+    descriptor: ()V
+
+  public native void wakeNow();
+    descriptor: ()V
+
+  public native void writeMessage(int, java.lang.String);
+    descriptor: (ILjava/lang/String;)V
+
+  public boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+
+  public int hashCode();
+    descriptor: ()I
+
+  public java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "CommandServerHandler.java"
+public interface io.nekohasekai.libbox.CommandServerHandler {
+  public abstract int connectSSHAgent() throws java.lang.Exception;
+    descriptor: ()I
+
+  public abstract io.nekohasekai.libbox.SystemProxyStatus getSystemProxyStatus() throws java.lang.Exception;
+    descriptor: ()Lio/nekohasekai/libbox/SystemProxyStatus;
+
+  public abstract void serviceReload() throws java.lang.Exception;
+    descriptor: ()V
+
+  public abstract void serviceStop() throws java.lang.Exception;
+    descriptor: ()V
+
+  public abstract void setSystemProxyEnabled(boolean) throws java.lang.Exception;
+    descriptor: (Z)V
+
+  public abstract void triggerNativeCrash() throws java.lang.Exception;
+    descriptor: ()V
+
+  public abstract void writeDebugMessage(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+}
+Compiled from "PlatformInterface.java"
+public interface io.nekohasekai.libbox.PlatformInterface {
+  public abstract void autoDetectInterfaceControl(int) throws java.lang.Exception;
+    descriptor: (I)V
+
+  public abstract void cancelNotification(java.lang.String, int) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;I)V
+
+  public abstract void checkPlatformShell() throws java.lang.Exception;
+    descriptor: ()V
+
+  public abstract void clearDNSCache();
+    descriptor: ()V
+
+  public abstract void closeDefaultInterfaceMonitor(io.nekohasekai.libbox.InterfaceUpdateListener) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/InterfaceUpdateListener;)V
+
+  public abstract void closeNeighborMonitor(io.nekohasekai.libbox.NeighborUpdateListener) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/NeighborUpdateListener;)V
+
+  public abstract io.nekohasekai.libbox.BridgeSession createBridge(io.nekohasekai.libbox.BridgeOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/BridgeOptions;)Lio/nekohasekai/libbox/BridgeSession;
+
+  public abstract io.nekohasekai.libbox.ConnectionOwner findConnectionOwner(int, java.lang.String, int, java.lang.String, int) throws java.lang.Exception;
+    descriptor: (ILjava/lang/String;ILjava/lang/String;I)Lio/nekohasekai/libbox/ConnectionOwner;
+
+  public abstract io.nekohasekai.libbox.NetworkInterfaceIterator getInterfaces() throws java.lang.Exception;
+    descriptor: ()Lio/nekohasekai/libbox/NetworkInterfaceIterator;
+
+  public abstract boolean includeAllNetworks();
+    descriptor: ()Z
+
+  public abstract io.nekohasekai.libbox.LocalDNSTransport localDNSTransport();
+    descriptor: ()Lio/nekohasekai/libbox/LocalDNSTransport;
+
+  public abstract java.lang.String lookupSFTPServer() throws java.lang.Exception;
+    descriptor: ()Ljava/lang/String;
+
+  public abstract io.nekohasekai.libbox.PlatformUser lookupUser(java.lang.String) throws java.lang.Exception;
+    descriptor: (Ljava/lang/String;)Lio/nekohasekai/libbox/PlatformUser;
+
+  public abstract io.nekohasekai.libbox.ShellSession openShellSession(io.nekohasekai.libbox.PlatformUser, java.lang.String, io.nekohasekai.libbox.StringIterator, java.lang.String, int, int) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/PlatformUser;Ljava/lang/String;Lio/nekohasekai/libbox/StringIterator;Ljava/lang/String;II)Lio/nekohasekai/libbox/ShellSession;
+
+  public abstract int openTun(io.nekohasekai.libbox.TunOptions) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/TunOptions;)I
+
+  public abstract java.lang.String readSystemSSHHostKey() throws java.lang.Exception;
+    descriptor: ()Ljava/lang/String;
+
+  public abstract io.nekohasekai.libbox.WIFIState readWIFIState();
+    descriptor: ()Lio/nekohasekai/libbox/WIFIState;
+
+  public abstract void registerMyInterface(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public abstract void sendNotification(io.nekohasekai.libbox.Notification) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/Notification;)V
+
+  public abstract void startDefaultInterfaceMonitor(io.nekohasekai.libbox.InterfaceUpdateListener) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/InterfaceUpdateListener;)V
+
+  public abstract void startNeighborMonitor(io.nekohasekai.libbox.NeighborUpdateListener) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/NeighborUpdateListener;)V
+
+  public abstract java.lang.String tailscaleHostname();
+    descriptor: ()Ljava/lang/String;
+
+  public abstract boolean underAppStore();
+    descriptor: ()Z
+
+  public abstract boolean underNetworkExtension();
+    descriptor: ()Z
+
+  public abstract boolean usePlatformAutoDetectInterfaceControl();
+    descriptor: ()Z
+
+  public abstract boolean usePlatformBridge();
+    descriptor: ()Z
+
+  public abstract boolean usePlatformShell();
+    descriptor: ()Z
+}
+Compiled from "TunOptions.java"
+public interface io.nekohasekai.libbox.TunOptions {
+  public abstract boolean getAutoRoute();
+    descriptor: ()Z
+
+  public abstract io.nekohasekai.libbox.StringBox getDNSMode();
+    descriptor: ()Lio/nekohasekai/libbox/StringBox;
+
+  public abstract io.nekohasekai.libbox.StringIterator getDNSServerAddress() throws java.lang.Exception;
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public abstract io.nekohasekai.libbox.StringIterator getExcludePackage();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public abstract io.nekohasekai.libbox.StringIterator getHTTPProxyBypassDomain();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public abstract io.nekohasekai.libbox.StringIterator getHTTPProxyMatchDomain();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public abstract java.lang.String getHTTPProxyServer();
+    descriptor: ()Ljava/lang/String;
+
+  public abstract int getHTTPProxyServerPort();
+    descriptor: ()I
+
+  public abstract io.nekohasekai.libbox.StringIterator getIncludePackage();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet4Address();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet4RouteAddress();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet4RouteExcludeAddress();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet4RouteRange();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet6Address();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet6RouteAddress();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet6RouteExcludeAddress();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract io.nekohasekai.libbox.RoutePrefixIterator getInet6RouteRange();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefixIterator;
+
+  public abstract int getMTU();
+    descriptor: ()I
+
+  public abstract boolean getStrictRoute();
+    descriptor: ()Z
+
+  public abstract boolean isHTTPProxyEnabled();
+    descriptor: ()Z
+}
+Compiled from "LocalDNSTransport.java"
+public interface io.nekohasekai.libbox.LocalDNSTransport {
+  public abstract void exchange(io.nekohasekai.libbox.ExchangeContext, byte[]) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/ExchangeContext;[B)V
+
+  public abstract void lookup(io.nekohasekai.libbox.ExchangeContext, java.lang.String, java.lang.String) throws java.lang.Exception;
+    descriptor: (Lio/nekohasekai/libbox/ExchangeContext;Ljava/lang/String;Ljava/lang/String;)V
+
+  public abstract boolean raw();
+    descriptor: ()Z
+}
+Compiled from "RoutePrefix.java"
+public final class io.nekohasekai.libbox.RoutePrefix implements go.Seq$Proxy {
+  public final int refnum;
+    descriptor: I
+  public final int incRefnum();
+    descriptor: ()I
+
+  public io.nekohasekai.libbox.RoutePrefix();
+    descriptor: ()V
+
+  public native java.lang.String address();
+    descriptor: ()Ljava/lang/String;
+
+  public native java.lang.String mask();
+    descriptor: ()Ljava/lang/String;
+
+  public native int prefix();
+    descriptor: ()I
+
+  public native java.lang.String string();
+    descriptor: ()Ljava/lang/String;
+
+  public boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+
+  public int hashCode();
+    descriptor: ()I
+
+  public java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "RoutePrefixIterator.java"
+public interface io.nekohasekai.libbox.RoutePrefixIterator {
+  public abstract boolean hasNext();
+    descriptor: ()Z
+
+  public abstract io.nekohasekai.libbox.RoutePrefix next();
+    descriptor: ()Lio/nekohasekai/libbox/RoutePrefix;
+}
+Compiled from "StringIterator.java"
+public interface io.nekohasekai.libbox.StringIterator {
+  public abstract boolean hasNext();
+    descriptor: ()Z
+
+  public abstract int len();
+    descriptor: ()I
+
+  public abstract java.lang.String next();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "NetworkInterface.java"
+public final class io.nekohasekai.libbox.NetworkInterface implements go.Seq$Proxy {
+  public final int refnum;
+    descriptor: I
+  public final int incRefnum();
+    descriptor: ()I
+
+  public io.nekohasekai.libbox.NetworkInterface();
+    descriptor: ()V
+
+  public final native int getIndex();
+    descriptor: ()I
+
+  public final native void setIndex(int);
+    descriptor: (I)V
+
+  public final native int getMTU();
+    descriptor: ()I
+
+  public final native void setMTU(int);
+    descriptor: (I)V
+
+  public final native java.lang.String getName();
+    descriptor: ()Ljava/lang/String;
+
+  public final native void setName(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+
+  public final native io.nekohasekai.libbox.StringIterator getAddresses();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public final native void setAddresses(io.nekohasekai.libbox.StringIterator);
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)V
+
+  public final native int getFlags();
+    descriptor: ()I
+
+  public final native void setFlags(int);
+    descriptor: (I)V
+
+  public final native int getType();
+    descriptor: ()I
+
+  public final native void setType(int);
+    descriptor: (I)V
+
+  public final native io.nekohasekai.libbox.StringIterator getDNSServer();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public final native void setDNSServer(io.nekohasekai.libbox.StringIterator);
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)V
+
+  public final native io.nekohasekai.libbox.StringIterator getGateway();
+    descriptor: ()Lio/nekohasekai/libbox/StringIterator;
+
+  public final native void setGateway(io.nekohasekai.libbox.StringIterator);
+    descriptor: (Lio/nekohasekai/libbox/StringIterator;)V
+
+  public final native boolean getMetered();
+    descriptor: ()Z
+
+  public final native void setMetered(boolean);
+    descriptor: (Z)V
+
+  public boolean equals(java.lang.Object);
+    descriptor: (Ljava/lang/Object;)Z
+
+  public int hashCode();
+    descriptor: ()I
+
+  public java.lang.String toString();
+    descriptor: ()Ljava/lang/String;
+}
+Compiled from "NetworkInterfaceIterator.java"
+public interface io.nekohasekai.libbox.NetworkInterfaceIterator {
+  public abstract boolean hasNext();
+    descriptor: ()Z
+
+  public abstract io.nekohasekai.libbox.NetworkInterface next();
+    descriptor: ()Lio/nekohasekai/libbox/NetworkInterface;
+}
+Compiled from "InterfaceUpdateListener.java"
+public interface io.nekohasekai.libbox.InterfaceUpdateListener {
+  public abstract void updateDefaultInterface(java.lang.String, int, boolean, boolean);
+    descriptor: (Ljava/lang/String;IZZ)V
+
+  public abstract void updateNetworkPath(java.lang.String);
+    descriptor: (Ljava/lang/String;)V
+}

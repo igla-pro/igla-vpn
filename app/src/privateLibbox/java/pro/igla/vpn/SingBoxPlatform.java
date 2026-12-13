@@ -181,6 +181,10 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
             result.setName(device.getName());
             result.setIndex(device.getIndex());
             result.setMTU(device.getMTU());
+            // Required by libbox NetworkManager.UpdateInterfaces: interfaces
+            // missing IFF_UP are discarded before the outbound dialer runs.
+            result.setFlags(NetworkFlags.from(device.isUp(), device.isLoopback(),
+                    device.isPointToPoint(), device.supportsMulticast()));
             List<String> addresses = new ArrayList<>();
             for (LinkAddress address : links.getLinkAddresses()) {
                 addresses.add(address.getAddress().getHostAddress().split("%", 2)[0] + "/" + address.getPrefixLength());

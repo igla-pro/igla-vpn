@@ -34,6 +34,8 @@ final class Checks {
     // Only fixed, allowlisted categories may leave native messages.
     static String classify(String message) {
         String m = String.valueOf(message).toLowerCase(Locale.ROOT);
+        if (m.contains("preflight requires ordinary default network")) return "предварительная проверка: нет обычной сети или активен другой VPN";
+        if (m.contains("vpn permission revoked")) return "разрешение VPN отозвано";
         if (m.contains("socket protection") || m.contains("protect socket") || m.contains("protect fd")) return "защита сокета VPN";
         if (m.contains("no such host") || m.contains("lookup ") || m.contains("dns")) return "ошибка DNS";
         if (m.contains("deadline") || m.contains("timeout") || m.contains("timed out")) return "тайм-аут";

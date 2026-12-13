@@ -9,6 +9,8 @@ import android.net.NetworkRequest;
 import android.net.VpnService;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import java.net.Socket;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -42,6 +44,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private TunLease tun;
     private boolean closed;
     private boolean opened;
+    private boolean preflight;
 
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { publishInterface(); }
@@ -79,14 +82,50 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         }
     }
 
-    synchronized void prepareStart() { opened = false; }
+    synchronized void prepareStart(boolean preflight) {
+        opened = false;
+        this.preflight = preflight;
+    }
 
     synchronized boolean openedThisStart() { return opened; }
 
     @Override public boolean usePlatformAutoDetectInterfaceControl() { return true; }
 
+    // Initial outbound-only probe runs before Android establishes our TUN.
+    // Use only the app's current ordinary default network. Never select another
+    // network to circumvent a foreign VPN or Android lockdown. During switching
+    // (the original TUN is retained) and the real tunnel, protect remains mandatory.
+    private synchronized Network initialProbeNetwork() throws IOException {
+        if (!preflight || tun != null) return null;
+        if (VpnService.prepare(service) != null)
+            throw new IOException("VPN permission revoked");
+        Network active = connectivity.getActiveNetwork();
+        NetworkCapabilities caps = active == null ? null : connectivity.getNetworkCapabilities(active);
+        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            throw new IOException("preflight requires ordinary default network");
+        return active;
+    }
+
     @Override public void autoDetectInterfaceControl(int fd) throws IOException {
-        if (!service.protect(fd)) throw new IOException("libbox socket protection failed");
+        Network network = initialProbeNetwork();
+        if (network != null) {
+            // Duplicate for Java ownership; close only the duplicate, not the Go fd.
+            try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
+                network.bindSocket(duplicate.getFileDescriptor());
+            }
+        } else if (!service.protect(fd)) {
+            throw new IOException("libbox socket protection failed");
+        }
+    }
+
+    void prepareDiagnosticSocket(Socket socket) throws IOException {
+        // Ensure the Java socket has a real fd before either Android API is called.
+        socket.bind(null);
+        Network network = initialProbeNetwork();
+        if (network != null) network.bindSocket(socket);
+        else if (!service.protect(socket)) throw new IOException("socket protection failed");
     }
 
     @Override public synchronized void startDefaultInterfaceMonitor(InterfaceUpdateListener target) {

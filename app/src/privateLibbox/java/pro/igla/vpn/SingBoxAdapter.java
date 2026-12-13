@@ -88,7 +88,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             stage = "проверка конфигурации";
             Libbox.checkConfig(config);
             if (platform == null) platform = new SingBoxPlatform(service);
-            platform.prepareStart();
+            platform.prepareStart(!expectTun);
             stage = "создание CommandServer";
             server = Libbox.newCommandServer(this, platform);
             server.start();
@@ -153,7 +153,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         if (preflight && !cancelled.getAsBoolean()) {
             try (Socket socket = new Socket()) {
                 // A separate TCP reachability diagnostic, NOT proof of a VPN connection.
-                if (!service.protect(socket)) throw new java.io.IOException("socket protection failed");
+                platform.prepareDiagnosticSocket(socket);
                 long start = System.nanoTime();
                 socket.connect(new InetSocketAddress(endpointHost, endpointPort), 3500);
                 tcp = "TCP сервера: доступен · " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + " мс";

@@ -87,7 +87,7 @@ public class ProfileManagementTest {
             ins.waitForIdleSync();
             clipboard(a);
             await("clipboard import",15000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==1);
-            clipboard(a+"\n"+b+"\n"+b);
+            clipboard(a+"\n"+b+"\n"+b+"\nsocks://10.0.2.2:1081#Renamed");
             await("append and deduplicate",15000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==2);
             main(()->{
                 assertEquals(a,app.profiles.get(0).raw);
@@ -95,8 +95,10 @@ public class ProfileManagementTest {
                 assertEquals(2,Subscription.decode(app.exportProfiles()).size());
             });
             main(()->{
-                View speed=button(activity.getWindow().getDecorView(),"Проверить скорость");
-                assertNotNull(speed); assertFalse("idle speed must not connect",speed.isEnabled());
+                assertNull("manual speed removed",button(activity.getWindow().getDecorView(),"Проверить скорость"));
+                assertNull("auto pick removed",button(activity.getWindow().getDecorView(),"Автоподбор"));
+                assertNotNull(button(activity.getWindow().getDecorView(),"Ядро: Xray"));
+                assertEquals("",app.exportProfiles(true));
                 assertNotNull(button(activity.getWindow().getDecorView(),"Нет активного сервера"));
             });
             row(1);
@@ -109,7 +111,7 @@ public class ProfileManagementTest {
             await("global stop",20000,()->app.state==IglaApp.State.IDLE && app.active==-1);
             main(()->{
                 assertNotNull(button(activity.getWindow().getDecorView(),"Нет активного сервера"));
-                assertFalse(button(activity.getWindow().getDecorView(),"Проверить скорость").isEnabled());
+                assertNull(button(activity.getWindow().getDecorView(),"Проверить скорость"));
                 assertFalse(button(activity.getWindow().getDecorView(),"Отключить VPN").isEnabled());
                 assertNull(button(activity.getWindow().getDecorView(),"◉"));
                 assertNull(button(activity.getWindow().getDecorView(),"●"));

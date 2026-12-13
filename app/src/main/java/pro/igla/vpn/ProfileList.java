@@ -1,7 +1,11 @@
 package pro.igla.vpn;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+import org.json.*;
 import java.util.List;
 import java.util.Locale;
 
@@ -11,8 +15,64 @@ final class ProfileList {
         // Existing indices and order remain stable, including the active VPN.
         List<Profile> result=new ArrayList<>(current);
         java.util.Set<String> known=new java.util.HashSet<>();
-        for(Profile p:current) known.add(p.raw);
-        for(Profile p:imported) if(known.add(p.raw)) result.add(p);
+        for(Profile p:current) known.add(identity(p));
+        for(Profile p:imported) if(known.add(identity(p))) result.add(p);
+        return result;
+    }
+    // Ignore display-only names, but preserve credentials and transport settings.
+    // Hash the normalized identity; never store a second copy of credentials.
+    static String identity(Profile profile) {
+        String raw=profile.raw.split("#",2)[0];
+        String normalized=raw;
+        try {
+            URI uri=URI.create(raw);
+            String scheme=profile.protocol.equals("hy2")?"hysteria2":profile.protocol;
+            if("vmess".equals(scheme)) {
+                String body=uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0];
+                JSONObject json=new JSONObject(new String(Base64.getDecoder().decode(body.replace('-','+').replace('_','/')),StandardCharsets.UTF_8));
+                json.remove("ps");
+                normalized="vmess:"+canonical(json);
+                if(uri.getRawQuery()!=null) normalized+="?"+uri.getRawQuery();
+            } else if(uri.getHost()!=null) {
+                String host=uri.getHost().toLowerCase(Locale.ROOT);
+                List<String> query=new ArrayList<>();
+                if(uri.getRawQuery()!=null) {
+                    query.addAll(Arrays.asList(uri.getRawQuery().split("&",-1)));
+                    // Stable sort by key, preserving order of repeated parameters.
+                    query.sort(Comparator.comparing(q->q.split("=",2)[0]));
+                }
+                normalized=scheme+"://"+(uri.getRawUserInfo()==null?"":uri.getRawUserInfo()+"@")
+                        +host+":"+uri.getPort()+(uri.getRawPath()==null?"":uri.getRawPath())
+                        +(uri.getRawQuery()==null?"":"?"+String.join("&",query));
+            } else if(scheme.equals("hysteria2")) normalized=scheme+raw.substring(raw.indexOf(':'));
+        } catch(Exception ignored) { /* Conservative exact identity minus label. */ }
+        try {
+            byte[] hash=MessageDigest.getInstance("SHA-256").digest(normalized.getBytes(StandardCharsets.UTF_8));
+            StringBuilder key=new StringBuilder(64);
+            for(byte b:hash) key.append(String.format(Locale.ROOT,"%02x",b&255));
+            return key.toString();
+        } catch(java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+    private static String canonical(Object value) throws JSONException {
+        if(value instanceof JSONObject) {
+            JSONObject obj=(JSONObject)value;
+            List<String> keys=new ArrayList<>();
+            obj.keys().forEachRemaining(keys::add); Collections.sort(keys);
+            StringBuilder out=new StringBuilder("{");
+            for(String key:keys) out.append(JSONObject.quote(key)).append(':').append(canonical(obj.get(key))).append(',');
+            return out.append('}').toString();
+        }
+        if(value instanceof JSONArray) {
+            JSONArray arr=(JSONArray)value;
+            StringBuilder out=new StringBuilder("[");
+            for(int i=0;i<arr.length();i++) out.append(canonical(arr.get(i))).append(',');
+            return out.append(']').toString();
+        }
+        return value instanceof String?JSONObject.quote((String)value):String.valueOf(value);
+    }
+    static List<Profile> verified(List<Profile> current,Set<String> checked) {
+        List<Profile> result=new ArrayList<>();
+        for(Profile p:current) if(checked.contains(identity(p))) result.add(p);
         return result;
     }
     static boolean matchesProtocol(Profile profile,String protocol) {

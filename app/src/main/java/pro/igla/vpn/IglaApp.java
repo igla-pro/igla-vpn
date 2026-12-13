@@ -44,15 +44,24 @@ public final class IglaApp extends Application {
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
 
-    String exportProfiles() { return ScanPolicy.serialize(profiles); }
+    private final java.util.Set<String> verifiedIds=new java.util.HashSet<>();
+    String exportProfiles() { return exportProfiles(false); }
+    String exportProfiles(boolean verifiedOnly) {
+        return ScanPolicy.serialize(verifiedOnly?ProfileList.verified(profiles,verifiedIds):profiles);
+    }
+    int verifiedCount() { return ProfileList.verified(profiles,verifiedIds).size(); }
+    private void persistVerified() {
+        prefs.edit().putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
+    }
     boolean hasBackup() { return !prefs.getString("scan_backup", "").isEmpty(); }
     void restoreBackup() {
         if (state != State.IDLE || importing || !hasBackup()) return;
         try {
-            List<Profile> restored = Subscription.decode(prefs.getString("scan_backup", ""));
+            List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
             prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
                     .remove("scan_backup").apply();
             profiles = restored; selected = 0; latency.clear(); scanResults.clear();
+            verifiedIds.clear(); persistVerified();
             update(State.IDLE, "Список восстановлен: " + restored.size());
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
     }
@@ -63,9 +72,10 @@ public final class IglaApp extends Application {
         List<Profile> kept = new java.util.ArrayList<>();
         Map<Integer, ScanPolicy.Result> remapped = new HashMap<>();
         int good = 0, bad = 0, unknown = 0, newSelected = 0;
+        verifiedIds.clear();
         for (int i = 0; i < original.size(); i++) {
             ScanPolicy.Result r = results.get(i);
-            if (r.verdict == ScanPolicy.Verdict.GOOD) good++;
+            if (r.verdict == ScanPolicy.Verdict.GOOD) { good++; verifiedIds.add(ProfileList.identity(original.get(i))); }
             else if (r.bad()) bad++;
             else unknown++;
             if (prune && r.bad()) continue;
@@ -81,6 +91,7 @@ public final class IglaApp extends Application {
             profiles = kept; selected = kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1);
             prefs.edit().putInt("index", selected).apply();
         }
+        persistVerified();
         scanResults.clear(); scanResults.putAll(remapped);
         latency.clear();
         for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
@@ -172,11 +183,17 @@ public final class IglaApp extends Application {
         super.onCreate();
         engines = new EngineManager(this);
         prefs = getSharedPreferences("servers", MODE_PRIVATE);
+        verifiedIds.addAll(prefs.getStringSet("verified_ids",Collections.emptySet()));
         String saved = prefs.getString("profiles", "");
         if (!saved.isEmpty()) {
             try {
-                profiles = Subscription.decode(saved);
-                selected = Math.max(0, Math.min(prefs.getInt("index", 0), profiles.size() - 1));
+                List<Profile> restored=Subscription.decode(saved);
+                int oldIndex=Math.max(0,Math.min(prefs.getInt("index",0),restored.size()-1));
+                String oldKey=ProfileList.identity(restored.get(oldIndex));
+                profiles=ProfileList.append(Collections.emptyList(),restored);
+                selected=0;
+                for(int i=0;i<profiles.size();i++) if(oldKey.equals(ProfileList.identity(profiles.get(i)))) { selected=i; break; }
+                if(profiles.size()!=restored.size()) prefs.edit().putString("profiles",ScanPolicy.serialize(profiles)).putInt("index",selected).apply();
             } catch (IllegalArgumentException e) {
                 error("Не удалось восстановить список серверов");
             }
@@ -258,6 +275,8 @@ public final class IglaApp extends Application {
                 .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).apply();
         profiles=next;
         selected=chosen;
+        if(clear) verifiedIds.clear(); else verifiedIds.remove(ProfileList.identity(target));
+        persistVerified();
         if(clear) { latency.clear(); scanResults.clear(); }
         else {
             Map<Integer,Long> keptLatency=new HashMap<>();

@@ -10,7 +10,7 @@ import java.security.MessageDigest;
 /** Selection never changes an in-flight session: candidates carry the compiled
  * config and exact adapter. The service exclusively owns the active session. */
 final class EngineManager {
-    static final String AUTO="Авто", XRAY="Xray", SING="sing-box";
+    static final String AUTO="Оба", XRAY="Xray", SING="sing-box";
     static final class Candidate {
         final VpnEngine engine;
         final String config;
@@ -23,8 +23,18 @@ final class EngineManager {
         prefs=context.getSharedPreferences("engine_selection",Context.MODE_PRIVATE);
     }
     boolean dual() { return engines.size()>1; }
-    String mode() { return prefs.getString("mode",AUTO); }
-    void mode(String mode) { if (AUTO.equals(mode)||XRAY.equals(mode)||SING.equals(mode)) prefs.edit().putString("mode",mode).apply(); }
+    boolean available(String name) {
+        if(AUTO.equals(name)) return dual();
+        for(VpnEngine e:engines) if(e.name().equals(name)) return true;
+        return false;
+    }
+    String mode() {
+        String stored=prefs.getString("mode",AUTO);
+        if("Авто".equals(stored)) stored=AUTO;
+        return available(stored)?stored:dual()?AUTO:engines.get(0).name();
+    }
+    void mode(String mode) { if(available(mode)) prefs.edit().putString("mode",mode).apply(); }
+    static boolean permits(String mode,String engine) { return AUTO.equals(mode)||engine.equals(mode); }
     String name() { return dual() ? "Xray + sing-box" : engines.get(0).name(); }
     String versions() {
         StringBuilder out=new StringBuilder();
@@ -44,12 +54,13 @@ final class EngineManager {
     void remember(Profile p,VpnEngine engine) { if(dual()) prefs.edit().putString(key(p),engine.name()).apply(); }
     List<Candidate> candidates(Profile p) {
         List<Candidate> valid=new ArrayList<>();
+        String selectedMode=mode();
         for(VpnEngine e:engines) {
-            if(!e.protocols().contains(p.protocol)) continue;
+            if(!permits(selectedMode,e.name()) || !e.protocols().contains(p.protocol)) continue;
             try { valid.add(new Candidate(e,e.compile(p,true))); }
             catch (XrayConfig.InvalidProfile invalid) { /* Not a compatible candidate. */ }
         }
-        String priority=mode();
+        String priority=selectedMode;
         if(AUTO.equals(priority)) priority=prefs.getString(key(p),"ss".equals(p.protocol)?SING:XRAY);
         final String first=priority;
         valid.sort(Comparator.comparingInt(c->first.equals(c.engine.name())?0:1));

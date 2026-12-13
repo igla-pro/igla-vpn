@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, stop, auto, check, scan, export, engineChoice, clear, protocolChoice;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice;
     private boolean checkOnly, scanPending, scanAfterStop;
     private double scanMinimum = 2.0;
     private long scanMaxPing=500;
@@ -169,14 +169,6 @@ public final class MainActivity extends Activity {
         report.setMaxLines(2);
         dock.addView(summary);
         dock.addView(report);
-        check = button("Проверить скорость", BLUE, PANEL);
-        check.setOnClickListener(v -> {
-            if(app.state==State.ACTIVE && app.active>=0 && !app.importing) {
-                startService(new Intent(this,TunnelService.class).setAction(
-                    app.speedChecking?TunnelService.CANCEL_SPEED: TunnelService.SPEED));
-            }
-        });
-        dock.addView(check, -1, dp(42));
         LinearLayout listActions = box(false);
         scan = button("Проверить все", BLUE, PANEL);
         scan.setOnClickListener(v -> { if (app.state == State.SCANNING) disconnect(); else showScan(); });
@@ -190,7 +182,11 @@ public final class MainActivity extends Activity {
         LinearLayout actions = box(false);
         actions.setPadding(0, dp(6), 0, 0);
         clear=button("Очистить список",PEACH,PANEL);
-        clear.setOnClickListener(v->confirmDelete(null,true));
+        clear.setOnClickListener(v->{
+            if(app.profiles.isEmpty()) confirmRestore();
+            else confirmDelete(null,true);
+        });
+        clear.setOnLongClickListener(v->{confirmRestore(); return true;});
         flex(actions,clear);
         Space gap=new Space(this);
         actions.addView(gap,dp(8),1);
@@ -229,15 +225,8 @@ public final class MainActivity extends Activity {
         bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
         count = text("", 18, INK, true);
         flex(bar, count);
-        auto = button("Автоподбор", BLUE, PANEL);
-        auto.setOnClickListener(v -> {
-            if (app.checking) { app.cancelChecks(); app.refresh(); }
-            else app.check(true);
-        });
-        bar.addView(auto);
         header.addView(bar);
-        engineChoice=button("Ядро: Авто",BLUE,PANEL);
-        engineChoice.setVisibility(app.engines.dual()?View.VISIBLE:View.GONE);
+        engineChoice=button("Ядро: "+app.engines.mode(),BLUE,PANEL);
         engineChoice.setOnClickListener(v->showEngineChoice());
         header.addView(engineChoice,-1,dp(42));
         protocolChoice=button("Протокол: все",BLUE,PANEL);
@@ -288,7 +277,7 @@ public final class MainActivity extends Activity {
         if(!canChoose() || app.profiles.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle(all?"Очистить весь список?":"Удалить сервер?")
                 .setMessage((all?"Будут удалены все конфигурации.":"Будет удалена выбранная конфигурация.")
-                        +" Резервную копию можно вернуть через экспорт."
+                        +" Резервную копию можно вернуть долгим нажатием «Очистить список»."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setNegativeButton("Отмена",null).setPositiveButton(all?"Очистить":"Удалить",(d,w)->{
                     if(!canChoose()) return;
@@ -317,7 +306,7 @@ public final class MainActivity extends Activity {
         wrap.setPadding(dp(20), dp(12), dp(20), 0);
         wrap.addView(input, -1, -2);
         new AlertDialog.Builder(this).setTitle("Импорт серверов")
-                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. Новые серверы добавятся к текущим, без точных дубликатов.")
+                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. Новые серверы добавятся к текущим, без дубликатов конфигураций.")
                 .setView(wrap).setNegativeButton("Отмена", null)
                 .setPositiveButton(R.string.import_servers, (d, which) -> {
                     String value = input.getText().toString().trim();
@@ -327,15 +316,29 @@ public final class MainActivity extends Activity {
 
     private void showEngineChoice() {
         if(!canChoose() || app.checking) return;
-        String[] modes={EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING};
+        String[] modes={EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO};
+        String[] labels=new String[modes.length];
+        for(int i=0;i<modes.length;i++) labels[i]=modes[i]+(app.engines.available(modes[i])?"":" — недоступно в сборке");
         int chosen=java.util.Arrays.asList(modes).indexOf(app.engines.mode());
-        new AlertDialog.Builder(this).setTitle("Приоритет ядра")
-            .setSingleChoiceItems(modes,chosen,(d,i)->{
-                if(canChoose()) { app.engines.mode(modes[i]); app.refresh(); }
-                d.dismiss();
-            }).setNeutralButton("Версии",(d,w)->new AlertDialog.Builder(this)
-                .setTitle("Движки").setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show())
-            .setNegativeButton("Отмена",null).show();
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Ядро для подключений и проверки")
+                .setSingleChoiceItems(labels,chosen,(dialog,i)->{
+                    if(!app.engines.available(modes[i]) || !canChoose()) return;
+                    app.engines.mode(modes[i]); app.refresh(); dialog.dismiss();
+                }).setNeutralButton("Версии",(dialog,w)->new AlertDialog.Builder(this)
+                    .setTitle("Движки").setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show())
+                .setNegativeButton("Отмена",null).create();
+        d.setOnShowListener(v->{
+            // Restore the actual checkmark if user taps an unavailable choice.
+            d.getListView().setOnItemClickListener((parent,item,i,id)->{
+                if(app.engines.available(modes[i]) && canChoose()) {
+                    app.engines.mode(modes[i]); app.refresh(); d.dismiss();
+                } else {
+                    d.getListView().setItemChecked(java.util.Arrays.asList(modes).indexOf(app.engines.mode()),true);
+                    Toast.makeText(this,"Это ядро не включено в APK",Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+        d.show();
     }
 
     private void showScan() {
@@ -354,13 +357,13 @@ public final class MainActivity extends Activity {
         TextView speedLabel=text("Минимальная скорость, Мбит/с",14,INK,false);
         speedLabel.setTextColor(0xff555555);
         wrap.addView(speedLabel); wrap.addView(threshold,-1,-2);
-        long mib=(app.profiles.size()+1L)/2L*(app.engines.dual()?2:1);
+        long mib=(app.profiles.size()+1L)/2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
                 .setMessage("Сначала задержка HTTPS через сервер. Только при подходящей задержке — скорость через TUN. "
                         +"Плохие результаты перепроверим и удалим; неизвестные сохраним. Резервная копия перед удалением. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
                         +"Во время проверки VPN переподключается; возможен обычный интернет между тестами. "
-                        +"Xray требует igLA TUN Speed."
+                        +"Ядро: "+app.engines.mode()+". Xray требует igLA TUN Speed."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setView(wrap).setNegativeButton("Отмена",null).setPositiveButton("Проверить все",null).create();
         d.setOnShowListener(ignored->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -384,32 +387,46 @@ public final class MainActivity extends Activity {
         d.show();
     }
 
+    private void confirmRestore() {
+        if(app.state!=State.IDLE || app.importing || !app.hasBackup()) return;
+        new AlertDialog.Builder(this).setTitle("Вернуть список до удаления?")
+                .setMessage("Текущий список будет заменён резервной копией; проверку нужно выполнить снова.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(a,b)->app.restoreBackup()).show();
+    }
+
     private void showExport() {
-        if (!canChoose()) return;
-        java.util.List<String> options=new ArrayList<>();
-        if(!app.profiles.isEmpty()) { options.add("Сохранить TXT"); options.add("Копировать в буфер"); }
-        if(app.state==State.IDLE && app.hasBackup()) options.add("Восстановить список");
+        if(!canChoose() || app.profiles.isEmpty()) return;
+        int verified=app.verifiedCount();
+        String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+app.profiles.size()+")"};
+        new AlertDialog.Builder(this).setTitle("Экспорт серверов")
+                .setItems(labels,(dialog,which)->{
+                    if(!canChoose()) return;
+                    String snapshot=app.exportProfiles(which==0);
+                    if(snapshot.isEmpty()) {
+                        Toast.makeText(this,"Нет серверов, прошедших проверку задержки и скорости",Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    exportSnapshot(snapshot,which==0);
+                }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void exportSnapshot(String snapshot,boolean verifiedOnly) {
         new AlertDialog.Builder(this).setTitle("Экспорт · содержит пароли и ключи")
-                .setItems(options.toArray(new String[0]),(dialog,which)->{
-                    String action=options.get(which);
-                    if(action.equals("Восстановить список")) {
-                        new AlertDialog.Builder(this).setTitle("Вернуть список до удаления?")
-                                .setMessage("Текущий список будет заменён резервной копией.")
-                                .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(a,b)->app.restoreBackup()).show();
-                    } else if(action.equals("Копировать в буфер")) {
+                .setItems(new String[]{"Сохранить TXT","Копировать в буфер"},(dialog,which)->{
+                    if(which==1) {
                         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-                        android.content.ClipData data=android.content.ClipData.newPlainText("igLA VPN",app.exportProfiles());
+                        android.content.ClipData data=android.content.ClipData.newPlainText("igLA VPN",snapshot);
                         if(Build.VERSION.SDK_INT>=33) {
                             android.os.PersistableBundle extras=new android.os.PersistableBundle();
                             extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
                             data.getDescription().setExtras(extras);
                         }
                         cm.setPrimaryClip(data);
-                        Toast.makeText(this,"Скопировано: "+app.profiles.size(),Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this,"Конфигурации скопированы",Toast.LENGTH_SHORT).show();
                     } else {
-                        app.pendingExport=app.exportProfiles();
+                        app.pendingExport=snapshot;
                         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"igla-vpn-configs.txt");
+                                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,verifiedOnly?"igla-vpn-verified.txt":"igla-vpn-all.txt");
                         try { startActivityForResult(intent,EXPORT); }
                         catch(RuntimeException e) { app.pendingExport=null; Toast.makeText(this,"Не удалось открыть сохранение",Toast.LENGTH_SHORT).show(); }
                     }
@@ -489,17 +506,15 @@ public final class MainActivity extends Activity {
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль"
                 : pending ? name(app.selected) : "Выберите сервер");
-        check.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
-        check.setEnabled(app.state==State.ACTIVE && connected && same && !app.importing);
-        check.setAlpha(check.isEnabled() ? 1 : .5f);
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Проверить все");
         scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
-        export.setEnabled(canChoose() && (!empty || (idle && app.hasBackup())));
+        export.setEnabled(canChoose() && !empty);
         export.setAlpha(export.isEnabled() ? 1 : .5f);
         load.setEnabled(canChoose() && !app.speedChecking);
         load.setAlpha(load.isEnabled() ? 1 : .45f);
-        clear.setEnabled(canChoose() && !empty);
+        clear.setText(empty && idle && app.hasBackup()?"Восстановить список":"Очистить список");
+        clear.setEnabled(canChoose() && (!empty || (idle && app.hasBackup())));
         clear.setAlpha(clear.isEnabled()?1:.45f);
         // Do not disable the ListView: that also disables touch scrolling.
         // Guard actions independently while the service is busy.
@@ -508,12 +523,8 @@ public final class MainActivity extends Activity {
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         protocolChoice.setText("Протокол: "+protocolName);
         protocolChoice.setEnabled(canChoose());
-        auto.setVisibility(app.engines.supportsProbe() ? View.VISIBLE : View.GONE);
-        auto.setEnabled(canChoose() && !empty && !(app.engines.dual() && connected && !app.activeHostTun));
         engineChoice.setText("Ядро: "+app.engines.mode()+(connected?" · "+app.activeEngine:""));
         engineChoice.setEnabled(canChoose() && !app.checking);
-        auto.setAlpha(auto.isEnabled() ? 1 : .5f);
-        auto.setText(app.checking ? "Отменить" : "Автоподбор");
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
@@ -527,7 +538,7 @@ public final class MainActivity extends Activity {
         stop.setEnabled(!stopping && canStop);
         stop.setAlpha(stop.isEnabled()?1:.45f);
         adapter.refreshVisibleRows();
-        if (app.ready && resumed && canChoose()) startSelected();
+        // Row taps are the only user-facing connection action.
     }
 
     private void startSelected() {

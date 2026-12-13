@@ -157,6 +157,8 @@ public final class MainActivity extends Activity {
             if (app.state == State.IDLE && !app.profiles.isEmpty()) {
                 checkOnly = true;
                 requestVpn();
+            } else if (app.state == State.ACTIVE && !app.engines.usesHostTun()) {
+                startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
             }
         });
         dock.addView(check, -1, dp(42));
@@ -285,7 +287,9 @@ public final class MainActivity extends Activity {
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
-        check.setEnabled(idle && !empty && !app.checking);
+        boolean speedAvailable = connected && !app.engines.usesHostTun();
+        check.setText(speedAvailable ? "Проверить скорость" : "Проверить сервер");
+        check.setEnabled((idle && !empty && !app.checking) || speedAvailable);
         check.setAlpha(check.isEnabled() ? 1 : .5f);
         load.setEnabled(idle);
         load.setAlpha(idle ? 1 : .45f);

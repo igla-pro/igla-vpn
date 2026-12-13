@@ -37,6 +37,9 @@ final class Checks {
         if (m.contains("preflight requires ordinary default network")) return "предварительная проверка: нет обычной сети или активен другой VPN";
         if (m.contains("vpn permission revoked")) return "разрешение VPN отозвано";
         if (m.contains("socket protection") || m.contains("protect socket") || m.contains("protect fd")) return "защита сокета VPN";
+        if (m.contains("tun default network unavailable") || m.contains("tun network changed")) return "TUN: VPN-сеть недоступна или изменилась";
+        if (m.contains("speed endpoint range unsupported")) return "сервер измерения не поддерживает диапазон";
+        if (m.contains("speed sample truncated") || m.contains("empty response")) return "неполный ответ";
         if (m.contains("no available network interface")) return "libbox: нет активного сетевого интерфейса";
         if (m.contains("operation not permitted") || m.contains("permission denied")) return "Android отклонил сетевую операцию";
         if (m.contains("no such host") || m.contains("lookup ") || m.contains("dns")) return "ошибка DNS";

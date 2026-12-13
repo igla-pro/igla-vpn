@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String SPEED = "pro.igla.vpn.SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
@@ -28,6 +29,7 @@ public final class TunnelService extends VpnService {
     private IglaApp app;
     private volatile boolean stopping;
     private boolean started;
+    private boolean measuringSpeed;
     private volatile boolean restarting;
     private String currentConfig;
     private VpnEngine.Session core;
@@ -41,7 +43,14 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
+        if (intent != null && SPEED.equals(intent.getAction())) {
+            if (started && !stopping && app.state == State.ACTIVE && !app.engines.usesHostTun() && !measuringSpeed) {
+                measuringSpeed = true;
+                app.report = "Измерение через TUN (до 1 МиБ)…";
+                app.refresh();
+                worker.execute(this::measureActiveSpeed);
+            }
+        } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             int next = app.selected;
             int previous = app.active;
             Profile target = app.profiles.get(next);
@@ -108,6 +117,42 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    // The Xray host UID is excluded from TUN. Do not claim an app-UID probe
+    // verifies Xray user traffic; independent external-UID QA covers that path.
+    private String verifyTraffic(State state) throws Exception {
+        if (app.engines.usesHostTun()) return "TUN не проверен";
+        stage(state, "Проверка обычного HTTPS через TUN…");
+        TunTraffic traffic = new TunTraffic(this, () -> stopping);
+        Checks.Result result = requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
+        stage(state, "Измерение загрузки через TUN…");
+        try {
+            return "TUN · " + result.ms + " мс · " + TunTraffic.speedLabel(traffic.download(TunTraffic.AUTO_BYTES));
+        } catch (Exception failure) {
+            String reason = Checks.reason(failure);
+            app.main.post(() -> app.error("Скорость через TUN · " + reason));
+            return "TUN · " + result.ms + " мс · скорость не измерена";
+        }
+    }
+
+    private void measureActiveSpeed() {
+        String detail;
+        try {
+            TunTraffic traffic = new TunTraffic(this, () -> stopping);
+            requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
+            detail = "TUN · загрузка " + TunTraffic.speedLabel(traffic.download(TunTraffic.MANUAL_BYTES));
+        } catch (Exception failure) {
+            detail = "Проверка TUN/скорости · " + safeReason(failure);
+        }
+        String result = detail;
+        app.main.post(() -> {
+            measuringSpeed = false;
+            if (stopping || app.state != State.ACTIVE) return;
+            app.report = result;
+            if (result.startsWith("Проверка")) app.error(result);
+            app.refresh();
+        });
+    }
+
     private void startTunnel(int index, Profile profile, boolean checkOnly) {
         String engine = app.engines.name();
         String stage = "Инициализация " + engine;
@@ -156,8 +201,10 @@ public final class TunnelService extends VpnService {
             stage(State.STARTING, "Проверка трафика VPN…");
             Checks.Result result = requireVerified(core.verify(() -> stopping), stage);
             if (!core.isRunning()) throw new IllegalStateException();
+            String traffic = verifyTraffic(State.STARTING);
+            if (stopping) return;
             currentConfig = config;
-            app.main.post(() -> onVerified(index, result));
+            app.main.post(() -> onVerified(index, result, traffic));
         } catch (Exception | LinkageError e) {
             if (!stopping) {
                 String reason = stage + " · " + safeReason(e);
@@ -191,8 +238,10 @@ public final class TunnelService extends VpnService {
             stage(State.SWITCHING, "Проверка трафика нового VPN…");
             Checks.Result result = requireVerified(core.verify(() -> stopping), "Проверка после запуска");
             if (!core.isRunning()) throw new IllegalStateException();
+            String traffic = verifyTraffic(State.SWITCHING);
+            if (stopping) return;
             currentConfig = replacement;
-            app.main.post(() -> onVerified(next, result));
+            app.main.post(() -> onVerified(next, result, traffic));
         } catch (Exception | LinkageError e) {
             if (stopping) return;
             String reason = safeReason(e);
@@ -206,10 +255,11 @@ public final class TunnelService extends VpnService {
                 }
                 Checks.Result restored = requireVerified(core.verify(() -> stopping), "Проверка отката");
                 if (!core.isRunning()) throw new IllegalStateException();
+                String traffic = verifyTraffic(State.SWITCHING);
                 app.main.post(() -> {
                     if (stopping) return;
                     app.report = "Смена не удалась · прежний сервер активен";
-                    onVerified(previous, restored);
+                    onVerified(previous, restored, traffic);
                 });
             } catch (Exception | LinkageError rollback) {
                 if (!stopping) app.main.post(() -> stopTunnel("Не удалось восстановить VPN · " + safeReason(rollback)));
@@ -219,13 +269,13 @@ public final class TunnelService extends VpnService {
         }
     }
 
-    private void onVerified(int index, Checks.Result result) {
+    private void onVerified(int index, Checks.Result result, String traffic) {
         if (stopping) return;
         app.active = index;
         app.latency.put(index, result.ms);
         if (!result.errors.isEmpty()) app.error(app.tag(index) + " · проверка " + app.engines.name() + "\n" + result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification("VPN включён · " + app.tag(index)));
-        app.update(State.ACTIVE, "Подключено · " + result.ms + " мс");
+        app.update(State.ACTIVE, "Подключено · " + result.ms + " мс ядро · " + traffic);
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }

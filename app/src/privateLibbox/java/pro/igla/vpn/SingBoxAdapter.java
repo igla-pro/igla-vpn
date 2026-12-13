@@ -1,0 +1,133 @@
+package pro.igla.vpn;
+
+import android.net.VpnService;
+
+import java.io.File;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import io.nekohasekai.libbox.CommandServer;
+import io.nekohasekai.libbox.CommandServerHandler;
+import io.nekohasekai.libbox.Libbox;
+import io.nekohasekai.libbox.OverrideOptions;
+import io.nekohasekai.libbox.SetupOptions;
+import io.nekohasekai.libbox.SystemProxyStatus;
+
+/** Private integration. The host serializes calls with the Xray lifecycle and owns VPN consent. */
+final class SingBoxAdapter implements AutoCloseable, CommandServerHandler {
+    private static boolean initialized;
+    private final VpnService service;
+    private final Runnable stopped;
+    private SingBoxPlatform platform;
+    private CommandServer server;
+
+    SingBoxAdapter(VpnService service, Runnable stopped) {
+        this.service = service;
+        this.stopped = stopped;
+    }
+
+    private static synchronized void initialize(VpnService service) throws Exception {
+        if (initialized) return;
+        File base = directory(service.getNoBackupFilesDir(), "libbox");
+        SetupOptions options = new SetupOptions();
+        options.setBasePath(base.getAbsolutePath());
+        options.setWorkingPath(directory(base, "work").getAbsolutePath());
+        options.setTempPath(directory(service.getCacheDir(), "libbox").getAbsolutePath());
+        options.setFixAndroidStack(true);
+        options.setCommandServerListenPort(0);
+        Libbox.setup(options);
+        initialized = true;
+    }
+
+    private static File directory(File parent, String name) throws Exception {
+        File result = new File(parent, name);
+        if (!result.isDirectory() && !result.mkdirs()) throw new Exception("Cannot create libbox directory");
+        return result;
+    }
+
+    void start(Profile profile) throws Exception {
+        if (server != null || platform != null) throw new IllegalStateException("libbox already open");
+        if (VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
+        String config = compile(profile);
+        try {
+            initialize(service);
+            Libbox.checkConfig(config);
+            platform = new SingBoxPlatform(service);
+            server = Libbox.newCommandServer(this, platform);
+            server.start();
+            server.startOrReloadService(config, new OverrideOptions());
+            if (!platform.hasTun()) throw new IllegalStateException("libbox did not open TUN");
+        } catch (Exception | LinkageError failure) {
+            try {
+                close();
+            } catch (Exception | LinkageError cleanup) {
+                throw new Exception("libbox start and cleanup failed");
+            }
+            throw new Exception("libbox rejected or failed to start the VPN session");
+        }
+    }
+
+    // Start with one structured protocol; imported JSON cannot create listeners or direct routes.
+    private static String compile(Profile profile) throws Exception {
+        if (!"ss".equals(profile.protocol)) throw new XrayConfig.InvalidProfile("libbox · ожидается Shadowsocks");
+        JSONObject proxy = new JSONObject(XrayConfig.createProbe(profile)).getJSONArray("outbounds").getJSONObject(0);
+        JSONObject stream = proxy.getJSONObject("streamSettings");
+        if (!"none".equals(stream.getString("security")) || !"tcp".equals(stream.getString("network"))
+                || stream.has("tcpSettings")) {
+            throw new XrayConfig.InvalidProfile("libbox · транспорт Shadowsocks не поддерживается");
+        }
+        JSONObject ss = proxy.getJSONObject("settings");
+        String address = ss.getString("address");
+        if (!address.matches("[0-9]+(?:\\.[0-9]+){3}") && !address.contains(":")) {
+            throw new XrayConfig.InvalidProfile("libbox · для начального подключения нужен IP сервера");
+        }
+        return new JSONObject()
+                .put("log", new JSONObject().put("disabled", true))
+                .put("inbounds", new JSONArray().put(new JSONObject().put("type", "tun").put("tag", "tun")
+                        .put("address", new JSONArray().put("10.83.0.2/30").put("fd83:1::2/126"))
+                        .put("mtu", XrayConfig.MTU).put("auto_route", true).put("strict_route", true)))
+                .put("outbounds", new JSONArray().put(new JSONObject().put("type", "shadowsocks").put("tag", "proxy")
+                        .put("server", address).put("server_port", ss.getInt("port"))
+                        .put("method", ss.getString("method")).put("password", ss.getString("password"))))
+                .put("dns", new JSONObject().put("servers", new JSONArray()
+                        .put(new JSONObject().put("type", "https").put("tag", "vpn-dns")
+                                .put("server", "1.1.1.1").put("detour", "proxy")))
+                        .put("final", "vpn-dns"))
+                .put("route", new JSONObject().put("auto_detect_interface", true).put("final", "proxy")
+                        .put("rules", new JSONArray().put(new JSONObject().put("inbound", "tun").put("port", 53)
+                                .put("action", "hijack-dns"))))
+                .toString();
+    }
+
+    @Override public void close() throws Exception {
+        CommandServer running = server;
+        SingBoxPlatform bridge = platform;
+        server = null;
+        platform = null;
+        try {
+            if (running != null) {
+                try {
+                    running.closeService();
+                } finally {
+                    running.close();
+                }
+            }
+        } finally {
+            if (bridge != null) bridge.close();
+        }
+    }
+
+    // The host schedules shutdown on its serial worker. Never close from a native callback.
+    @Override public void serviceStop() { stopped.run(); }
+    @Override public void serviceReload() { throw unsupported(); }
+    @Override public SystemProxyStatus getSystemProxyStatus() { return new SystemProxyStatus(); }
+    @Override public void setSystemProxyEnabled(boolean enabled) { throw unsupported(); }
+    @Override public void triggerNativeCrash() { throw unsupported(); }
+    @Override public void writeDebugMessage(String message) { /* Can contain credentials. */ }
+    @Override public int connectSSHAgent() { throw unsupported(); }
+
+    static UnsupportedOperationException unsupported() {
+        return new UnsupportedOperationException("libbox platform feature disabled");
+    }
+}

@@ -1,0 +1,214 @@
+package pro.igla.vpn;
+
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.VpnService;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
+
+import io.nekohasekai.libbox.BridgeOptions;
+import io.nekohasekai.libbox.BridgeSession;
+import io.nekohasekai.libbox.ConnectionOwner;
+import io.nekohasekai.libbox.InterfaceUpdateListener;
+import io.nekohasekai.libbox.Libbox;
+import io.nekohasekai.libbox.LocalDNSTransport;
+import io.nekohasekai.libbox.NeighborUpdateListener;
+import io.nekohasekai.libbox.NetworkInterface;
+import io.nekohasekai.libbox.NetworkInterfaceIterator;
+import io.nekohasekai.libbox.Notification;
+import io.nekohasekai.libbox.PlatformInterface;
+import io.nekohasekai.libbox.PlatformUser;
+import io.nekohasekai.libbox.RoutePrefix;
+import io.nekohasekai.libbox.RoutePrefixIterator;
+import io.nekohasekai.libbox.ShellSession;
+import io.nekohasekai.libbox.StringIterator;
+import io.nekohasekai.libbox.TunOptions;
+import io.nekohasekai.libbox.WIFIState;
+
+final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
+    private final VpnService service;
+    private final ConnectivityManager connectivity;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private volatile InterfaceUpdateListener listener;
+    private TunLease tun;
+    private boolean closed;
+
+    private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { publishInterface(); }
+        @Override public void onLost(Network network) { publishInterface(); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) { publishInterface(); }
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { publishInterface(); }
+    };
+
+    SingBoxPlatform(VpnService service) {
+        this.service = service;
+        connectivity = service.getSystemService(ConnectivityManager.class);
+    }
+
+    @Override public synchronized int openTun(TunOptions options) throws Exception {
+        if (closed || tun != null) throw new IllegalStateException("TUN lease unavailable");
+        if (!options.getAutoRoute() || options.isHTTPProxyEnabled()) throw SingBoxAdapter.unsupported();
+        VpnService.Builder builder = service.new Builder().setSession("igLA VPN").setMtu(options.getMTU());
+        addAddresses(builder, options.getInet4Address());
+        addAddresses(builder, options.getInet6Address());
+        builder.addRoute("0.0.0.0", 0).addRoute("::", 0);
+        StringIterator dns = options.getDNSServerAddress();
+        if (dns == null || !dns.hasNext()) throw new IOException("libbox provided no VPN DNS address");
+        while (dns.hasNext()) builder.addDnsServer(dns.next());
+        tun = TunLease.establish(builder);
+        return tun.fd();
+    }
+
+    private static void addAddresses(VpnService.Builder builder, RoutePrefixIterator prefixes) {
+        while (prefixes != null && prefixes.hasNext()) {
+            RoutePrefix prefix = prefixes.next();
+            builder.addAddress(prefix.address(), prefix.prefix());
+        }
+    }
+
+    synchronized boolean hasTun() { return tun != null; }
+
+    @Override public boolean usePlatformAutoDetectInterfaceControl() { return true; }
+
+    @Override public void autoDetectInterfaceControl(int fd) throws IOException {
+        if (!service.protect(fd)) throw new IOException("libbox socket protection failed");
+    }
+
+    @Override public synchronized void startDefaultInterfaceMonitor(InterfaceUpdateListener target) {
+        if (closed || listener != null) throw new IllegalStateException("Interface monitor unavailable");
+        listener = target;
+        try {
+            connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback, handler);
+        } catch (RuntimeException failure) {
+            listener = null;
+            throw failure;
+        }
+        handler.post(this::publishInterface);
+    }
+
+    @Override public synchronized void closeDefaultInterfaceMonitor(InterfaceUpdateListener target) {
+        stopMonitor();
+    }
+
+    private void stopMonitor() {
+        if (listener == null) return;
+        listener = null;
+        connectivity.unregisterNetworkCallback(callback);
+    }
+
+    private void publishInterface() {
+        InterfaceUpdateListener target = listener;
+        if (target == null) return;
+        NetworkInterface active = describe(connectivity.getActiveNetwork());
+        if (active == null) {
+            for (Network network : connectivity.getAllNetworks()) {
+                active = describe(network);
+                if (active != null) break;
+            }
+        }
+        if (listener != target) return;
+        if (active == null) target.updateDefaultInterface("", -1, false, false);
+        else target.updateDefaultInterface(active.getName(), active.getIndex(), active.getMetered(), false);
+    }
+
+    private NetworkInterface describe(Network network) {
+        if (network == null) return null;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+        LinkProperties links = connectivity.getLinkProperties(network);
+        if (caps == null || links == null || links.getInterfaceName() == null
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null;
+        try {
+            java.net.NetworkInterface device = java.net.NetworkInterface.getByName(links.getInterfaceName());
+            if (device == null) return null;
+            NetworkInterface result = new NetworkInterface();
+            result.setName(device.getName());
+            result.setIndex(device.getIndex());
+            result.setMTU(device.getMTU());
+            List<String> addresses = new ArrayList<>();
+            for (LinkAddress address : links.getLinkAddresses()) {
+                addresses.add(address.getAddress().getHostAddress().split("%", 2)[0] + "/" + address.getPrefixLength());
+            }
+            result.setAddresses(strings(addresses));
+            List<String> dns = new ArrayList<>();
+            for (InetAddress address : links.getDnsServers()) dns.add(address.getHostAddress());
+            result.setDNSServer(strings(dns));
+            result.setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+            result.setType(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? Libbox.InterfaceTypeWIFI
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? Libbox.InterfaceTypeCellular
+                    : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? Libbox.InterfaceTypeEthernet
+                    : Libbox.InterfaceTypeOther);
+            return result;
+        } catch (java.net.SocketException unavailable) {
+            return null;
+        }
+    }
+
+    private static StringIterator strings(List<String> values) {
+        return new StringIterator() {
+            private int index;
+            @Override public boolean hasNext() { return index < values.size(); }
+            @Override public int len() { return values.size() - index; }
+            @Override public String next() { return values.get(index++); }
+        };
+    }
+
+    @Override public NetworkInterfaceIterator getInterfaces() {
+        List<NetworkInterface> interfaces = new ArrayList<>();
+        for (Network network : connectivity.getAllNetworks()) {
+            NetworkInterface item = describe(network);
+            if (item != null) interfaces.add(item);
+        }
+        return new NetworkInterfaceIterator() {
+            private int index;
+            @Override public boolean hasNext() { return index < interfaces.size(); }
+            @Override public NetworkInterface next() { return interfaces.get(index++); }
+        };
+    }
+
+    @Override public synchronized void close() throws IOException {
+        closed = true;
+        try {
+            stopMonitor();
+        } finally {
+            TunLease lease = tun;
+            tun = null;
+            if (lease != null) lease.close();
+        }
+    }
+
+    @Override public LocalDNSTransport localDNSTransport() { return null; }
+    @Override public void clearDNSCache() { }
+    @Override public boolean includeAllNetworks() { return false; }
+    @Override public boolean underNetworkExtension() { return false; }
+    @Override public boolean underAppStore() { return false; }
+    @Override public void registerMyInterface(String name) { }
+    @Override public WIFIState readWIFIState() { return null; }
+    @Override public String tailscaleHostname() { return ""; }
+    @Override public boolean usePlatformShell() { return false; }
+    @Override public boolean usePlatformBridge() { return false; }
+    @Override public void checkPlatformShell() { throw SingBoxAdapter.unsupported(); }
+    @Override public BridgeSession createBridge(BridgeOptions options) { throw SingBoxAdapter.unsupported(); }
+    @Override public ConnectionOwner findConnectionOwner(int protocol, String source, int sourcePort,
+            String destination, int destinationPort) { throw SingBoxAdapter.unsupported(); }
+    @Override public String lookupSFTPServer() { throw SingBoxAdapter.unsupported(); }
+    @Override public PlatformUser lookupUser(String name) { throw SingBoxAdapter.unsupported(); }
+    @Override public ShellSession openShellSession(PlatformUser user, String path, StringIterator environment,
+            String term, int width, int height) { throw SingBoxAdapter.unsupported(); }
+    @Override public String readSystemSSHHostKey() { throw SingBoxAdapter.unsupported(); }
+    @Override public void sendNotification(Notification notification) { throw SingBoxAdapter.unsupported(); }
+    @Override public void cancelNotification(String identifier, int id) { throw SingBoxAdapter.unsupported(); }
+    @Override public void startNeighborMonitor(NeighborUpdateListener target) { throw SingBoxAdapter.unsupported(); }
+    @Override public void closeNeighborMonitor(NeighborUpdateListener target) { throw SingBoxAdapter.unsupported(); }
+}

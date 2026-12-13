@@ -65,9 +65,12 @@ public class ProfileManagementTest {
         });
     }
     private void clipboard(String value) {
-        main(()->activity.getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText("QA",value)));
-        click("Из буфера");
+        await("clipboard window focus",15000,()->activity.hasWindowFocus());
+        main(()->{
+            activity.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("QA",value));
+            View v=button(activity.getWindow().getDecorView(),"Из буфера");
+            assertNotNull(v); assertTrue(v.isEnabled()); assertTrue(v.performClick());
+        });
     }
     private void row(int position) {
         main(()->{

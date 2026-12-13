@@ -52,6 +52,7 @@ public class DualEngineRuntimeTest {
             },90000,"sing-box proxy scan");
             ins.runOnMainSync(()->assertEquals(fixture.raw,app.exportProfiles(true).trim()));
             Log.i("DualQA","both engines loaded; sing-box proxy scan and verified export PASS");
+            validateNativeConfigs();
         } finally {
             ins.runOnMainSync(()->{
                 if(app.state!=IglaApp.State.IDLE)
@@ -60,6 +61,51 @@ public class DualEngineRuntimeTest {
             });
         }
     }
+    private static void validateNativeConfigs() throws Exception {
+        String id="bf000d23-0752-40b4-affe-68f7707a9661";
+        String key=java.util.Base64.getEncoder().encodeToString(new byte[]{
+            1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32});
+        String encodedKey=java.net.URLEncoder.encode(key,"UTF-8");
+        String realityKey=key.replace('+','-').replace('/','_').replace("=","");
+        String vm="{\"add\":\"192.0.2.1\",\"port\":\"443\",\"id\":\""+id+"\",\"aid\":\"0\",\"net\":\"ws\",\"host\":\"example.org\",\"path\":\"/ws\",\"tls\":\"tls\"}";
+        String[] links={
+            "ss://aes-256-gcm:secret@example.org:8388",
+            "vless://"+id+"@192.0.2.1:443?type=ws&security=tls&sni=example.org",
+            "vless://"+id+"@192.0.2.1:443?security=reality&pbk="+realityKey+"&sid=01&sni=example.org&flow=xtls-rprx-vision",
+            "vmess://"+java.util.Base64.getEncoder().encodeToString(vm.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+            "trojan://secret@192.0.2.1:443?type=grpc&serviceName=qa&sni=example.org",
+            "hy2://secret@192.0.2.1:443?obfs=salamander&obfs-password=secret&sni=example.org",
+            "tuic://"+id+":secret@192.0.2.1:443?sni=example.org",
+            "socks://user:secret@192.0.2.1:1080",
+            "wireguard://"+encodedKey+"@192.0.2.1:51820?address=10.10.0.2%2F32&publickey="+encodedKey,
+            "ssh://user:secret@192.0.2.1:22?host_key=ssh-ed25519%20AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        };
+        java.lang.reflect.Method check=Class.forName("io.nekohasekai.libbox.Libbox").getMethod("checkConfig",String.class);
+        java.util.List<String> errors=new java.util.ArrayList<>();
+        for(int i=0;i<links.length;i++) {
+            Profile p=Profile.parse(links[i]);
+            try {
+                String config=SingBoxConfig.create(p);
+                check.invoke(null,config);
+                try(XrayScanProxyClose proxy=new XrayScanProxyClose()) {
+                    check.invoke(null,proxy.proxy.configureStandalone(config,false));
+                }
+                Log.i("DualQA","native config "+p.protocol+" #"+i+" PASS");
+            } catch(Exception failure) {
+                Throwable cause=failure.getCause()==null?failure:failure.getCause();
+                String error=p.protocol+" #"+i+" "+Checks.reason(cause);
+                errors.add(error);
+                Log.e("DualQA","native config "+error);
+            }
+        }
+        assertTrue("native config failures "+errors,errors.isEmpty());
+    }
+    private static final class XrayScanProxyClose implements AutoCloseable {
+        final XrayScanProxy proxy;
+        XrayScanProxyClose() throws Exception {proxy=new XrayScanProxy();}
+        public void close(){proxy.close();}
+    }
+
     private static void await(android.app.Instrumentation ins,java.util.function.BooleanSupplier ready,long timeout,String label) {
         long end=SystemClock.elapsedRealtime()+timeout;
         while(SystemClock.elapsedRealtime()<end) {

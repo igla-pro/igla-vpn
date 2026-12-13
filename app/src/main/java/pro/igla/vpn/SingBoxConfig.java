@@ -177,12 +177,15 @@ final class SingBoxConfig {
     private static String[] pair(String value) throws XrayConfig.InvalidProfile {
         String[] pair=value.split(":",2); require(pair.length==2,"Некорректная авторизация"); return pair;
     }
-    private static String decode(String value) { return URLDecoder.decode(value.replace("+","%2B"),StandardCharsets.UTF_8); }
+    private static String decode(String value) {
+        try { return URLDecoder.decode(value.replace("+","%2B"),"UTF-8"); }
+        catch(java.io.UnsupportedEncodingException impossible) { throw new AssertionError(impossible); }
+    }
     private static Map<String,String> query(URI uri) {
         Map<String,String> result=new HashMap<>();
         if(uri.getRawQuery()!=null) for(String field:uri.getRawQuery().split("&")) {
             String[] p=field.split("=",2);
-            if(p.length==2) result.put(decode(p[0]),decode(p[1]));
+            if(p.length==2 && !p[1].isEmpty()) result.put(decode(p[0]),decode(p[1]));
         }
         return result;
     }

@@ -70,8 +70,10 @@ final class TunTraffic {
         return Checks.runHttp200(url -> {
             Network n = awaitVpn();
             long start = SystemClock.elapsedRealtime();
-            HttpURLConnection c = connection(n, url);
+            boolean fixture=BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE;
+            HttpURLConnection c = connection(n, fixture?"https://198.51.100.42/check":url);
             try {
+                if(fixture) ((javax.net.ssl.HttpsURLConnection)c).setSSLSocketFactory(qaTls());
                 if (c.getResponseCode() != 200) throw new IOException("invalid status");
                 // Require at least one response byte, not merely HTTP headers.
                 try (InputStream in = c.getInputStream()) {
@@ -84,7 +86,12 @@ final class TunTraffic {
     }
 
     double download(int bytes) throws Exception {
-        if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE) {
+        if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE)
+            return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled,new String[]{"https://198.51.100.42/100MB.bin"},qaTls());
+        return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
+    }
+
+    private javax.net.ssl.SSLSocketFactory qaTls() throws Exception {
             java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
             ks.load(null,null);
             try(InputStream in=context.getAssets().open("qa-tun.crt")) {
@@ -94,9 +101,7 @@ final class TunTraffic {
             tm.init(ks);
             javax.net.ssl.SSLContext ssl=javax.net.ssl.SSLContext.getInstance("TLS");
             ssl.init(null,tm.getTrustManagers(),null);
-            return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled,new String[]{"https://198.51.100.42/100MB.bin"},ssl.getSocketFactory());
-        }
-        return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
+            return ssl.getSocketFactory();
     }
 
     static double mbps(long bytes, long millis) {

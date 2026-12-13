@@ -80,6 +80,10 @@ class Handler(socketserver.BaseRequestHandler):
                             return
                         request.extend(chunk)
                     header = request.decode('ascii').lower()
+                    if header.startswith('get /check '):
+                        t.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK')
+                        print(f'TLS TUN check port={listener}',flush=True)
+                        return
                     if 'range: bytes=0-262143\r\n' not in header:
                         raise OSError("unexpected range")
                     size = 262144

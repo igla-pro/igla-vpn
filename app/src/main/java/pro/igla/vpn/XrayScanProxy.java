@@ -23,7 +23,8 @@ import org.json.*;
  * a process-wide Authenticator. Let OkHttp handle TLS, SNI and HTTP framing. */
 final class XrayScanProxy {
     private static final String HOST = "fsn1-speed.hetzner.com";
-    private static final String URL = "https://"+HOST+"/100MB.bin";
+    private static final String[] SPEED_HOSTS = {HOST,"nbg1-speed.hetzner.com","hel1-speed.hetzner.com"};
+    private static final long SPEED_BUDGET_MS = 15000;
     private static final String SPEED_OUTBOUND = "scan-resolved";
     private final int port;
     private final String user=UUID.randomUUID().toString();
@@ -87,9 +88,11 @@ final class XrayScanProxy {
         JSONObject routing=root.optJSONObject("routing");
         if(routing==null) { routing=new JSONObject(); root.put("routing",routing); }
         JSONArray previous=routing.optJSONArray("rules");
+        JSONArray domains=new JSONArray();
+        for(String host:SPEED_HOSTS) domains.put("full:"+host);
         JSONArray rules=new JSONArray().put(new JSONObject().put("type","field")
                 .put("inboundTag",new JSONArray().put("scan-http"))
-                .put("domain",new JSONArray().put("full:"+HOST))
+                .put("domain",domains)
                 .put("port",443).put("outboundTag",SPEED_OUTBOUND));
         if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
         routing.put("rules",rules);
@@ -139,10 +142,31 @@ final class XrayScanProxy {
 
     double download(int size,BooleanSupplier cancelled) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
-        Request request=new Request.Builder().url(URL).header("Range","bytes=0-"+(size-1))
+        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(SPEED_BUDGET_MS);
+        IOException last=new IOException("speed endpoint unavailable");
+        for(String host:SPEED_HOSTS) {
+            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+            long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+            if(left<=0) break;
+            try {
+                double result=downloadFrom(host,size,Math.min(5000,left),cancelled);
+                android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
+                return result;
+            } catch(IOException failure) {
+                if(cancelled.getAsBoolean()) throw new IOException("cancelled",failure);
+                last=failure;
+                android.util.Log.i("IglaSpeed","Xray speed target="+host+" failed="+failure.getClass().getSimpleName());
+            }
+        }
+        throw last;
+    }
+
+    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled) throws IOException {
+        Request request=new Request.Builder().url("https://"+host+"/100MB.bin").header("Range","bytes=0-"+(size-1))
                 .header("Accept-Encoding","identity").header("Cache-Control","no-cache")
                 .header("Connection","close").build();
         Call call=client.newCall(request);
+        call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS);
         attach(call,cancelled);
         try(Response response=call.execute()) {
             ResponseBody body=response.body();

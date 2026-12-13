@@ -121,11 +121,14 @@ public class XrayTunSpeedTest {
             try {
                 await("automatic speed settled",20000,()->!app.speedChecking);
                 Log.i("XrayRuntime","CORE_AUTO "+report());
-                main(()->{app.report=""; action(TunnelService.SPEED);});
+                main(()->{app.select(1); action(TunnelService.SPEED);});
+                await("wrong selected server rejected",2000,()->!app.speedChecking && app.active==0
+                        && app.report.contains("Сначала переключитесь"));
+                main(()->{app.select(0); app.report=""; action(TunnelService.SPEED);});
                 await("manual speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
                 Log.i("XrayRuntime","CORE_MANUAL "+value);
-                if(!value.startsWith("Xray · ядро · загрузка") || !value.contains("Мбит/с")) errors.add("CORE_MANUAL "+value);
+                if(!value.startsWith("Xray · ядро · загрузка") || !value.contains("Мбит/с") || !value.endsWith("#1")) errors.add("CORE_MANUAL "+value);
             } catch(AssertionError e) { errors.add(e.toString()); }
             try {
                 switchTo(1);
@@ -133,7 +136,7 @@ public class XrayTunSpeedTest {
                 await("core timeout settled",20000,()->!app.speedChecking);
                 String value=report();
                 Log.i("XrayRuntime","CORE_TIMEOUT "+value);
-                if(!value.contains("тайм-аут")) errors.add("CORE_TIMEOUT "+value);
+                if(!value.contains("тайм-аут") || !value.endsWith("#2")) errors.add("CORE_TIMEOUT "+value);
                 switchTo(0);
                 await("recovery",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
                 await("recovery speed settled",20000,()->!app.speedChecking);

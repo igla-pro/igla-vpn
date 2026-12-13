@@ -6,7 +6,8 @@ import select
 import threading
 import time
 
-ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com", "fsn1-speed.hetzner.com"}
+SPEED_HOSTS = {"fsn1-speed.hetzner.com", "nbg1-speed.hetzner.com", "hel1-speed.hetzner.com"}
+ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com"} | SPEED_HOSTS
 
 def readn(sock, n):
     result = bytearray()
@@ -67,7 +68,7 @@ class Handler(socketserver.BaseRequestHandler):
             if host.lower() not in ALLOWED or port != 443:
                 s.sendall(b'\x05\x02'+ok[2:])
                 return
-            if listener == 1082 and host.lower() == "fsn1-speed.hetzner.com":
+            if listener == 1082 and host.lower() in SPEED_HOSTS:
                 s.sendall(ok)
                 time.sleep(20)
                 return

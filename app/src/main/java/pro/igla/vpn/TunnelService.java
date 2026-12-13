@@ -53,7 +53,10 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && SPEED.equals(intent.getAction())) {
-            beginSpeed();
+            if (app.state == State.ACTIVE && app.selected != app.active) {
+                app.report="Сначала переключитесь на выбранный сервер";
+                app.refresh();
+            } else beginSpeed();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             cancelSpeed();
             int next = app.selected;
@@ -144,15 +147,18 @@ public final class TunnelService extends VpnService {
     // Main-thread entry point shared by initial connection, handoff and
     // explicit refresh. Speed is optional and cannot delay a verified VPN.
     private void beginSpeed() {
-        if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed) return;
+        if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed
+                || app.active<0 || app.selected!=app.active) return;
+        final int measuredIndex=app.active;
         measuringSpeed=true;
         app.speedChecking=true;
         final long token=++speedGeneration;
         final boolean host=app.activeHostTun;
         final XrayScanProxy proxy=activeSpeedProxy;
-        app.report=host ? "Измерение через Xray (256 КиБ)…" : "Измерение через TUN (256 КиБ)…";
+        app.report=(host ? "Измерение через Xray (256 КиБ)" : "Измерение через TUN (256 КиБ)")
+                +" · #"+(measuredIndex+1)+"…";
         app.refresh();
-        speedWorker.execute(()->measureActiveSpeed(token,host,proxy));
+        speedWorker.execute(()->measureActiveSpeed(token,host,proxy,measuredIndex));
     }
 
     private void cancelSpeed() {
@@ -164,7 +170,7 @@ public final class TunnelService extends VpnService {
         app.report="";
     }
 
-    private void measureActiveSpeed(long token,boolean host,XrayScanProxy proxy) {
+    private void measureActiveSpeed(long token,boolean host,XrayScanProxy proxy,int measuredIndex) {
         String detail;
         String path=host ? "Xray · ядро" : "sing-box · TUN";
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
@@ -185,11 +191,11 @@ public final class TunnelService extends VpnService {
         }
         final String result=detail;
         app.main.post(()->{
-            if(cancelled.getAsBoolean() || app.state!=State.ACTIVE) return;
+            if(cancelled.getAsBoolean() || app.state!=State.ACTIVE || app.active!=measuredIndex) return;
             measuringSpeed=false;
             app.speedChecking=false;
-            app.report=result;
-            if(result.startsWith("Скорость не измерена")) app.error(result);
+            app.report=result+" · #"+(measuredIndex+1);
+            if(result.startsWith("Скорость не измерена")) app.error(app.report);
             app.refresh();
         });
     }

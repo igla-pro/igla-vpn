@@ -25,6 +25,8 @@ public class XrayScanProxyTest {
         org.json.JSONArray rules=root.getJSONObject("routing").getJSONArray("rules");
         assertEquals("scan-http",rules.getJSONObject(0).getJSONArray("inboundTag").getString(0));
         assertEquals("full:fsn1-speed.hetzner.com",rules.getJSONObject(0).getJSONArray("domain").getString(0));
+        assertEquals("full:nbg1-speed.hetzner.com",rules.getJSONObject(0).getJSONArray("domain").getString(1));
+        assertEquals("full:hel1-speed.hetzner.com",rules.getJSONObject(0).getJSONArray("domain").getString(2));
         assertEquals("scan-resolved",rules.getJSONObject(0).getString("outboundTag"));
         assertEquals(oldRule,rules.getJSONObject(1).toString());
     }

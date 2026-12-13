@@ -158,11 +158,10 @@ public final class MainActivity extends Activity {
         check = button("Проверить сервер", BLUE, PANEL);
         check.setOnClickListener(v -> {
             if (app.state == State.IDLE && !app.profiles.isEmpty()) {
-                scanPending = false;
-                checkOnly = true;
-                requestVpn();
+                startSelected();
             } else if (app.state == State.ACTIVE) {
-                startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
+                if (app.selected != app.active) startSelected();
+                else startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
             }
         });
         dock.addView(check, -1, dp(42));
@@ -382,8 +381,10 @@ public final class MainActivity extends Activity {
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
         boolean speedAvailable = connected;
-        check.setText(speedAvailable ? (app.speedChecking ? "Измерение…" : "Проверить скорость") : "Проверить сервер");
-        check.setEnabled((idle && !empty && !app.checking) || (speedAvailable && !app.speedChecking));
+        check.setText(speedAvailable ? (!same ? "Переключить и измерить"
+                : app.speedChecking ? "Измерение…" : "Проверить скорость") : "Подключить и измерить");
+        check.setEnabled((idle && !empty && !app.checking)
+                || (app.state == State.ACTIVE && (!same || !app.speedChecking)));
         check.setAlpha(check.isEnabled() ? 1 : .5f);
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Очистить список");
         scan.setEnabled(app.state == State.SCANNING || (idle && !empty && !app.checking));

@@ -1,5 +1,8 @@
 name: Android build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches-ignore: ['qa/**']
+  workflow_dispatch:
 concurrency:
   group: android-signing
   cancel-in-progress: false

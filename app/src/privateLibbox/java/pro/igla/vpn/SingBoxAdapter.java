@@ -130,9 +130,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         }
         return new JSONObject()
                 .put("log", new JSONObject().put("level", "warn").put("timestamp", false))
-                .put("inbounds", new JSONArray().put(new JSONObject().put("type", "tun").put("tag", "tun")
-                        .put("address", new JSONArray().put("10.83.0.2/30").put("fd83:1::2/126"))
-                        .put("mtu", XrayConfig.MTU).put("auto_route", true).put("strict_route", true)))
+                .put("inbounds", new JSONArray().put(SingBoxTunConfig.inbound()))
                 .put("outbounds", new JSONArray().put(new JSONObject().put("type", "shadowsocks").put("tag", "proxy")
                         .put("server", address).put("server_port", ss.getInt("port"))
                         .put("method", ss.getString("method")).put("password", ss.getString("password"))))

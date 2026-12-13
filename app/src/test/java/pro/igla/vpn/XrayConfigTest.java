@@ -26,7 +26,30 @@ public class XrayConfigTest {
         JSONObject tun = root.getJSONArray("inbounds").getJSONObject(0);
         assertEquals("tun", tun.getString("protocol"));
         assertEquals(XrayConfig.MTU, tun.getJSONObject("settings").getInt("mtu"));
-        assertEquals(1, root.getJSONArray("outbounds").length());
+        org.json.JSONArray outbounds = root.getJSONArray("outbounds");
+        assertEquals("proxy", outbounds.getJSONObject(0).getString("tag"));
+        boolean shadowsocks = "ss".equals(Profile.parse(raw).protocol);
+        assertEquals(shadowsocks ? 2 : 1, outbounds.length());
+        if (shadowsocks) {
+            JSONObject dnsOutbound = outbounds.getJSONObject(1);
+            assertEquals("dns", dnsOutbound.getString("protocol"));
+            assertEquals("vpn-dns", dnsOutbound.getString("tag"));
+            org.json.JSONArray servers = root.getJSONObject("dns").getJSONArray("servers");
+            assertEquals(2, servers.length());
+            assertEquals("https://1.1.1.1/dns-query", servers.getString(0));
+            assertEquals("https://1.0.0.1/dns-query", servers.getString(1));
+            org.json.JSONArray rules = root.getJSONObject("routing").getJSONArray("rules");
+            assertEquals(1, rules.length());
+            JSONObject rule = rules.getJSONObject(0);
+            assertEquals("field", rule.getString("type"));
+            assertEquals(1, rule.getJSONArray("inboundTag").length());
+            assertEquals("tun", rule.getJSONArray("inboundTag").getString(0));
+            assertEquals(2, rule.getJSONArray("ip").length());
+            assertEquals("1.1.1.1", rule.getJSONArray("ip").getString(0));
+            assertEquals("1.0.0.1", rule.getJSONArray("ip").getString(1));
+            assertEquals(53, rule.getInt("port"));
+            assertEquals("vpn-dns", rule.getString("outboundTag"));
+        }
         // Optional validation against the same Xray-core revision as the Android AAR.
         String binary = System.getenv("XRAY_BIN");
         if (binary != null) {
@@ -83,6 +106,18 @@ public class XrayConfigTest {
             assertEquals("shadowsocks", out.getString("protocol"));
             assertEquals("pass:word", out.getJSONObject("settings").getString("password"));
         }
+    }
+
+    @Test public void shadowsocksProbeDoesNotAddTunnelDns() throws Exception {
+        Profile profile = Profile.parse("ss://" + encode("aes-256-gcm:pass:word") + "@example.org:8443");
+        JSONObject root = new JSONObject(XrayConfig.createProbe(profile));
+        assertEquals(1, root.getJSONArray("outbounds").length());
+        JSONObject out = root.getJSONArray("outbounds").getJSONObject(0);
+        assertEquals("proxy", out.getString("tag"));
+        assertEquals("shadowsocks", out.getString("protocol"));
+        assertEquals("pass:word", out.getJSONObject("settings").getString("password"));
+        assertFalse(root.has("dns"));
+        assertFalse(root.has("routing"));
     }
 
     @Test public void otherProtocols() throws Exception {

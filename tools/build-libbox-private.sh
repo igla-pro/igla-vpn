@@ -19,7 +19,18 @@ JAVAP_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}javap"
 "$JAVA_BIN" --version | grep -q 'openjdk 17' || { echo "Expected OpenJDK 17" >&2; exit 2; }
 out="$(mktemp -d "$1/libbox-$TAG.XXXXXXXX")"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# Go's module cache contains read-only directories. Restore owner write
+# permission before deleting this script-owned temporary tree.
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if ! chmod -R u+w "$work" || ! rm -rf "$work"; then
+    echo "Temporary build directory cleanup failed" >&2
+    if [[ "$status" == 0 ]]; then status=1; fi
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
 export GOPATH="$work/gopath"
 export GOBIN="$GOPATH/bin"
 export PATH="$GOBIN:$PATH"

@@ -161,7 +161,7 @@ public final class MainActivity extends Activity {
                 scanPending = false;
                 checkOnly = true;
                 requestVpn();
-            } else if (app.state == State.ACTIVE && !app.activeHostTun) {
+            } else if (app.state == State.ACTIVE) {
                 startService(new Intent(this, TunnelService.class).setAction(TunnelService.SPEED));
             }
         });
@@ -381,9 +381,9 @@ public final class MainActivity extends Activity {
         status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         heroName.setText(connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : name(app.selected));
-        boolean speedAvailable = connected && !app.activeHostTun;
-        check.setText(speedAvailable ? "Проверить скорость" : "Проверить сервер");
-        check.setEnabled((idle && !empty && !app.checking) || speedAvailable);
+        boolean speedAvailable = connected;
+        check.setText(speedAvailable ? (app.speedChecking ? "Измерение…" : "Проверить скорость") : "Проверить сервер");
+        check.setEnabled((idle && !empty && !app.checking) || (speedAvailable && !app.speedChecking));
         check.setAlpha(check.isEnabled() ? 1 : .5f);
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Очистить список");
         scan.setEnabled(app.state == State.SCANNING || (idle && !empty && !app.checking));

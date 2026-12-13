@@ -8,12 +8,26 @@ import java.util.function.BooleanSupplier;
 import javax.net.ssl.*;
 import org.json.*;
 
-/** Temporary password-authenticated loopback SOCKS inlet, only during a scan.
+/** Per-session password-authenticated loopback SOCKS inlet for explicit speed measurements.
  * Measures actual bytes through the Xray outbound, not the excluded host UID's TUN.
  * No system proxy, no global Authenticator, no direct fallback. */
 final class XrayScanProxy {
     private static final String HOST = "fsn1-speed.hetzner.com";
     private final int port;
+    private static final java.util.concurrent.ScheduledExecutorService deadlines =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t=new Thread(r,"xray-speed-deadline"); t.setDaemon(true); return t;
+            });
+    private Socket activeSocket;
+    synchronized void cancel() {
+        if(activeSocket!=null) try { activeSocket.close(); } catch(IOException ignored) {}
+    }
+    private synchronized void attach(Socket socket, BooleanSupplier cancelled) throws IOException {
+        if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+        if(activeSocket!=null) throw new IOException("speed already running");
+        activeSocket=socket;
+    }
+    private synchronized void detach(Socket socket) { if(activeSocket==socket) activeSocket=null; }
     private final String user = UUID.randomUUID().toString();
     private final String pass = UUID.randomUUID().toString();
 
@@ -65,9 +79,15 @@ final class XrayScanProxy {
         throw new IOException("oversize HTTP header");
     }
     double download(int size, BooleanSupplier cancelled) throws Exception {
-        if(size<=0 || size>TunTraffic.AUTO_BYTES) throw new IllegalArgumentException("sample size");
-        long start=System.nanoTime();
+        if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
         try(Socket raw=new Socket(Proxy.NO_PROXY)) {
+            attach(raw,cancelled);
+            java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.concurrent.ScheduledFuture<?> deadline=deadlines.schedule(()->{
+                timedOut.set(true);
+                try { raw.close(); } catch(IOException ignored) {}
+            }, 15, java.util.concurrent.TimeUnit.SECONDS);
+            try {
             raw.connect(new InetSocketAddress("127.0.0.1",port),3000);
             raw.setSoTimeout(5000);
             handshake(raw);
@@ -97,15 +117,20 @@ final class XrayScanProxy {
                         || headers.containsKey("transfer-encoding")
                         || !"identity".equalsIgnoreCase(headers.getOrDefault("content-encoding","identity")))
                     throw new IOException("speed endpoint range unsupported");
+                long start=System.nanoTime();
                 byte[] buffer=new byte[8192]; int total=0;
                 while(total<size) {
-                    if(cancelled.getAsBoolean() || System.nanoTime()-start>12_000_000_000L) throw new IOException("speed timeout");
+                    if(cancelled.getAsBoolean()) throw new IOException("cancelled");
                     int n=in.read(buffer,0,Math.min(buffer.length,size-total));
                     if(n<0) throw new IOException("speed sample truncated");
                     total+=n;
                 }
                 return TunTraffic.mbps(total,Math.max(1,(System.nanoTime()-start)/1_000_000L));
             }
+            } catch(IOException failure) {
+                if(timedOut.get()) throw new SocketTimeoutException("speed timeout");
+                throw failure;
+            } finally { deadline.cancel(false); detach(raw); }
         }
     }
 }

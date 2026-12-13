@@ -36,6 +36,7 @@ public final class IglaApp extends Application {
     int active = -1;
     String activeEngine = "";
     boolean activeHostTun;
+    boolean speedChecking;
     final Map<Integer, Long> latency = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle

@@ -93,6 +93,7 @@ final class TunTraffic {
                     !("bytes 0-" + (bytes - 1) + "/100000000").equals(c.getHeaderField("Content-Range")) &&
                     !("bytes 0-" + (bytes - 1) + "/104857600").equals(c.getHeaderField("Content-Range")))
                 throw new IOException("speed endpoint range unsupported");
+            long bodyStart = SystemClock.elapsedRealtime();
             int total = 0;
             byte[] buffer = new byte[8192];
             try (InputStream in = c.getInputStream()) {
@@ -105,7 +106,7 @@ final class TunTraffic {
                 }
             }
             check(n);
-            return mbps(total, Math.max(1, SystemClock.elapsedRealtime() - start));
+            return mbps(total, Math.max(1, SystemClock.elapsedRealtime() - bodyStart));
         } finally { c.disconnect(); }
     }
 

@@ -31,6 +31,9 @@ public final class TunnelService extends VpnService {
     private volatile boolean stopping;
     private boolean started;
     private boolean measuringSpeed;
+    private volatile long speedGeneration;
+    private volatile XrayScanProxy activeSpeedProxy;
+    private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
     private volatile boolean restarting;
     private EngineManager.Candidate current;
@@ -50,13 +53,18 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && SPEED.equals(intent.getAction())) {
-            if (started && !stopping && app.state == State.ACTIVE && !app.activeHostTun && !measuringSpeed) {
+            if (started && !stopping && app.state == State.ACTIVE && !measuringSpeed) {
                 measuringSpeed = true;
-                app.report = "Измерение через TUN (до 1 МиБ)…";
+                app.speedChecking=true;
+                final long token=++speedGeneration;
+                final boolean host=app.activeHostTun;
+                final XrayScanProxy proxy=activeSpeedProxy;
+                app.report = host ? "Измерение через Xray (256 КиБ)…" : "Измерение через TUN (256 КиБ)…";
                 app.refresh();
-                worker.execute(this::measureActiveSpeed);
+                speedWorker.execute(()->measureActiveSpeed(token,host,proxy));
             }
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
+            cancelSpeed();
             int next = app.selected;
             int previous = app.active;
             Profile target = app.profiles.get(next);
@@ -139,31 +147,44 @@ public final class TunnelService extends VpnService {
         stage(state, "Проверка обычного HTTPS через TUN…");
         TunTraffic traffic = new TunTraffic(this, () -> stopping);
         Checks.Result result = requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
-        stage(state, "Измерение загрузки через TUN…");
-        try {
-            return "TUN · " + result.ms + " мс · " + TunTraffic.speedLabel(traffic.download(TunTraffic.AUTO_BYTES));
-        } catch (Exception failure) {
-            String reason = Checks.reason(failure);
-            app.main.post(() -> app.error("Скорость через TUN · " + reason));
-            return "TUN · " + result.ms + " мс · скорость не измерена";
-        }
+        return "TUN · " + result.ms + " мс";
     }
 
-    private void measureActiveSpeed() {
+    private void cancelSpeed() {
+        speedGeneration++;
+        XrayScanProxy proxy=activeSpeedProxy;
+        if(proxy!=null) proxy.cancel();
+        measuringSpeed=false;
+        app.speedChecking=false;
+        app.report="";
+    }
+
+    private void measureActiveSpeed(long token,boolean host,XrayScanProxy proxy) {
         String detail;
+        String path=host ? "Xray · ядро" : "sing-box · TUN";
+        java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
-            TunTraffic traffic = new TunTraffic(this, () -> stopping);
-            requireVerified(traffic.verify(), "TUN не пропускает HTTPS");
-            detail = "TUN · загрузка " + TunTraffic.speedLabel(traffic.download(TunTraffic.MANUAL_BYTES));
-        } catch (Exception failure) {
-            detail = "Проверка TUN/скорости · " + safeReason(failure);
+            if(cancelled.getAsBoolean()) return;
+            double speed;
+            if(host) {
+                if(proxy==null) throw new IOException("Xray speed inlet unavailable");
+                speed=proxy.download(TunTraffic.AUTO_BYTES,cancelled);
+            } else {
+                // A failed download is not proof of a failed VPN. No redundant
+                // latency probe before an explicit download.
+                speed=new TunTraffic(this,cancelled).download(TunTraffic.AUTO_BYTES);
+            }
+            detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
+        } catch (Exception | LinkageError failure) {
+            detail="Скорость не измерена · "+path+" · "+safeReason(failure);
         }
-        String result = detail;
-        app.main.post(() -> {
-            measuringSpeed = false;
-            if (stopping || app.state != State.ACTIVE) return;
-            app.report = result;
-            if (result.startsWith("Проверка")) app.error(result);
+        final String result=detail;
+        app.main.post(()->{
+            if(cancelled.getAsBoolean() || app.state!=State.ACTIVE) return;
+            measuringSpeed=false;
+            app.speedChecking=false;
+            app.report=result;
+            if(result.startsWith("Скорость не измерена")) app.error(result);
             app.refresh();
         });
     }
@@ -199,6 +220,9 @@ public final class TunnelService extends VpnService {
 
     private void disposeCore() throws Exception {
         sessionGeneration++;
+        XrayScanProxy proxy=activeSpeedProxy;
+        activeSpeedProxy=null;
+        if(proxy!=null) proxy.cancel();
         if(core!=null) {
             try { core.dispose(); core=null; }
             catch(Exception | LinkageError e) { cleanupFailed=true; throw new IOException("engine cleanup failed",e); }
@@ -337,7 +361,7 @@ public final class TunnelService extends VpnService {
         if(c.engine.usesHostTun() && tun!=null && !tunHost) hostTun();
         if(tun==null || tunHost) awaitOrdinary();
         Checks.Result checked=null;
-        if(c.engine.supportsProbe()) checked=EngineManager.probe(c.engine,p,()->stopping);
+        if(c.engine.supportsProbe() && checkOnly) checked=EngineManager.probe(c.engine,p,()->stopping);
         if(!c.engine.supportsProbe() || !checkOnly) {
             long token=++sessionGeneration;
             core=c.engine.open(this,()->{
@@ -347,12 +371,15 @@ public final class TunnelService extends VpnService {
             },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
         }
         if(!c.engine.supportsProbe()) checked=sessionPreflight(c.config);
-        requireVerified(checked,"Предварительная проверка "+engine);
+        if(checked!=null) requireVerified(checked,"Предварительная проверка "+engine);
         if(checkOnly) return new Verified(c,checked,"");
         if(stopping) throw new IOException("cancelled");
         stage(state,"Запуск "+engine);
         int fd=c.engine.usesHostTun()?hostTun():-1;
-        core.start(c.config,fd);
+        XrayScanProxy proxy=c.engine.usesHostTun()?new XrayScanProxy():null;
+        String sessionConfig=proxy==null?c.config:proxy.configure(c.config);
+        core.start(sessionConfig,fd);
+        activeSpeedProxy=proxy;
         if(!core.isRunning()) throw new IOException("core not running");
         Checks.Result result=requireVerified(core.verify(()->stopping),"Проверка после запуска "+engine);
         String traffic=verifyTraffic(state);
@@ -449,6 +476,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        cancelSpeed();
         if (reason != null) app.error(reason);
         app.update(State.STOPPING, "Отключение…");
         worker.execute(() -> {
@@ -479,6 +507,7 @@ public final class TunnelService extends VpnService {
 
     @Override public void onDestroy() {
         stopTunnel(null);
+        speedWorker.shutdownNow();
         super.onDestroy();
     }
 }

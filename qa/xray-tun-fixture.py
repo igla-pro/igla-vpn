@@ -1,0 +1,99 @@
+"""Loopback-only SOCKS5 fixture, with bounded relay and intentional speed timeout."""
+import socket
+import socketserver
+import struct
+import select
+import threading
+import time
+
+ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com", "fsn1-speed.hetzner.com"}
+
+def readn(sock, n):
+    result = bytearray()
+    while len(result) < n:
+        chunk = sock.recv(n-len(result))
+        if not chunk:
+            raise EOFError()
+        result.extend(chunk)
+    return bytes(result)
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        s = self.request
+        s.settimeout(15)
+        try:
+            version, n = readn(s, 2)
+            if version != 5 or 0 not in readn(s, n):
+                return
+            s.sendall(b'\x05\x00')
+            version, cmd, _, atyp = readn(s, 4)
+            if version != 5 or cmd != 1:
+                return
+            if atyp == 1:
+                host = socket.inet_ntop(socket.AF_INET, readn(s, 4))
+            elif atyp == 4:
+                host = socket.inet_ntop(socket.AF_INET6, readn(s, 16))
+            elif atyp == 3:
+                host = readn(s, readn(s, 1)[0]).decode("ascii")
+            else:
+                return
+            port = struct.unpack("!H", readn(s, 2))[0]
+            listener = self.server.server_address[1]
+            print(f"port={listener} target={host}:{port}", flush=True)
+            ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
+            # Reserved destination: only the proxy can return these bytes.
+            if host in ("198.51.100.42", "2001:db8::42") and port == 80:
+                s.sendall(ok)
+                request = bytearray()
+                while b'\r\n\r\n' not in request and len(request) < 8192:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        return
+                    request.extend(chunk)
+                path = bytes(request).split(b' ')[1]
+                print(f"TUN target={host} path={path.decode('ascii')}", flush=True)
+                if path == b'/stall':
+                    s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 262144\r\nConnection: close\r\n\r\n')
+                    time.sleep(8)
+                    return
+                if path == b'/sample':
+                    size = 1048576
+                    s.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n'.encode())
+                    for _ in range(128):
+                        s.sendall(b'Q' * 8192)
+                        time.sleep(0.005)
+                    print(f"TUN sent={size} target={host}", flush=True)
+                return
+            if host.lower() not in ALLOWED or port != 443:
+                s.sendall(b'\x05\x02'+ok[2:])
+                return
+            if listener == 1082 and host.lower() == "fsn1-speed.hetzner.com":
+                s.sendall(ok)
+                time.sleep(20)
+                return
+            with socket.create_connection((host,port), timeout=8) as remote:
+                s.sendall(ok)
+                for sock in (s,remote):
+                    sock.settimeout(10)
+                end = time.monotonic()+45
+                while time.monotonic()<end:
+                    ready,_,_ = select.select([s,remote],[],[],5)
+                    if not ready:
+                        continue
+                    for src in ready:
+                        data=src.recv(65536)
+                        if not data:
+                            return
+                        (remote if src is s else s).sendall(data)
+        except (OSError, EOFError, UnicodeError) as e:
+            print(type(e).__name__, flush=True)
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082)]
+for server in servers:
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+print("fixture ready",flush=True)
+threading.Event().wait()

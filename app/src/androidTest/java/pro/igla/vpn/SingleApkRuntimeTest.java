@@ -104,6 +104,69 @@ public class SingleApkRuntimeTest {
         }
         fail("ordinary idle deadline");
     }
+    @Test public void importedNameGroupsExpandWithoutChangingSelection() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before name groups");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            ins.runOnMainSync(()->{
+                if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                app.importServers("socks://192.0.2.10:1080#Germany\nsocks://192.0.2.11:1080#Japan\nsocks://192.0.2.12:1080#germany");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"grouped import");
+            ins.runOnMainSync(()->{
+                android.widget.ListView list=findList(activity.getWindow().getDecorView());
+                assertNotNull(list);
+                android.widget.ListAdapter rows=list.getAdapter();
+                assertEquals("header + group + two children + singleton",5,rows.getCount());
+                assertNull(rows.getItem(1));
+                assertSame(app.profiles.get(0),rows.getItem(2));
+                assertSame(app.profiles.get(2),rows.getItem(3));
+                assertSame(app.profiles.get(1),rows.getItem(4));
+                app.select(1);
+                list.performItemClick(null,1,rows.getItemId(1));
+                assertEquals("collapsed group",3,rows.getCount());
+                assertEquals(1,app.selected);
+                assertSame(app.profiles.get(1),rows.getItem(2));
+                app.importServers("trojan://test@192.0.2.13:443#Germany");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==4,15000,"append into existing group");
+            ins.runOnMainSync(()->{
+                android.widget.ListView list=findList(activity.getWindow().getDecorView());
+                assertNotNull(list);
+                android.widget.ListAdapter rows=list.getAdapter();
+                assertEquals("group stays collapsed across import",3,rows.getCount());
+                list.performItemClick(null,1,rows.getItemId(1));
+                assertEquals(6,rows.getCount());
+                assertSame(app.profiles.get(0),rows.getItem(2));
+                assertSame(app.profiles.get(2),rows.getItem(3));
+                assertSame(app.profiles.get(3),rows.getItem(4));
+                assertSame(app.profiles.get(1),rows.getItem(5));
+                assertEquals(1,app.selected);
+                assertEquals(4,Subscription.decode(app.exportProfiles()).size());
+                Log.i("SingleApkQA","NAME_GROUP_IMPORT_COLLAPSE_EXPORT PASS");
+            });
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state==IglaApp.State.IDLE && !app.importing && !app.profiles.isEmpty()) app.queueListEdit(null,true);
+                activity.finish();
+            });
+        }
+    }
+
+    private static android.widget.ListView findList(android.view.View view) {
+        if(view instanceof android.widget.ListView) return (android.widget.ListView)view;
+        if(view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup parent=(android.view.ViewGroup)view;
+            for(int i=0;i<parent.getChildCount();i++) {
+                android.widget.ListView found=findList(parent.getChildAt(i));
+                if(found!=null) return found;
+            }
+        }
+        return null;
+    }
+
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

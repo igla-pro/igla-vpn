@@ -290,6 +290,19 @@ public final class TunnelService extends VpnService {
         try { disposeCore(); } finally { closeTun(); }
     }
 
+    // Do not remove a profile when the local VPN infrastructure failed.
+    private boolean completedNetworkProbe(Checks.Result result,String socketDiagnostic) {
+        if(!result.valid || stopping) return false;
+        String message=result.errors+"\n"+socketDiagnostic;
+        return !message.contains("защита сокета VPN")
+            && !message.contains("Android отклонил")
+            && !message.contains("нет активного сетевого интерфейса")
+            && !message.contains("TUN: VPN-сеть недоступна")
+            && !message.contains("ядро не готово")
+            && !message.contains("библиотека VPN недоступна")
+            && !message.matches("(?s).*\\b(?:dnsFail|protectFail|bindFail)=[1-9][0-9]*.*");
+    }
+
     private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
@@ -307,7 +320,7 @@ public final class TunnelService extends VpnService {
             Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,false);
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,completedNetworkProbe(checked,core.connectionDiagnostic()));
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
@@ -348,8 +361,12 @@ public final class TunnelService extends VpnService {
             if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
-            if(ms<0 && !ping.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors+"\n"+core.connectionDiagnostic(),true);
+            if(ms<0 && !ping.errors.isEmpty()) {
+                ensureOrdinaryNetwork();
+                String diagnostic=core.connectionDiagnostic();
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors+"\n"+diagnostic,
+                        completedNetworkProbe(ping,diagnostic));
+            }
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");

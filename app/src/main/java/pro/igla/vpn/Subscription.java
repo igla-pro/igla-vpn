@@ -7,7 +7,7 @@ public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
      "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh)://");
  private static void addProfile(List<Profile> profiles,String value){
-  try{profiles.add(Profile.parse(value));}catch(IllegalArgumentException ignored){}
+  try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){}
  }
  public static List<Profile> decode(String body){
  String s=body.trim().replace("\uFEFF","");

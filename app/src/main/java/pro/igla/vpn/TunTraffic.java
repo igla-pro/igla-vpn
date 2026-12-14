@@ -57,8 +57,10 @@ final class TunTraffic {
     private HttpURLConnection connection(Network network, String url) throws IOException {
         check(network);
         HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(url), Proxy.NO_PROXY);
-        c.setConnectTimeout(3000);
-        c.setReadTimeout(3000);
+        // Keep the post-connect gate compatible with the 6 s per-target
+        // preflight budget; the lifecycle can cancel routed requests separately.
+        c.setConnectTimeout(6000);
+        c.setReadTimeout(6000);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Accept-Encoding", "identity");

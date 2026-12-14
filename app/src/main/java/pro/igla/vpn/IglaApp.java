@@ -148,8 +148,8 @@ public final class IglaApp extends Application {
             cancelChecks();
             unconfirmed = !auto;
             report = "Нет подключения";
-            error(auto ? "Автоподбор · время проверки истекло"
-                    : tag(selected) + " · время проверки Xray истекло");
+            android.util.Log.i("IglaConnect","legacy probe deadline");
+            error(auto ? "Автоподбор · Нет подключения" : tag(selected)+" · Нет подключения");
             refresh();
         }, auto ? 90_000L : 25_000L);
         for (int i = 0; i < Math.min(3, limit); i++) schedule();
@@ -181,7 +181,11 @@ public final class IglaApp extends Application {
         if (token != generation) return;
         finished++;
         latency.put(index, result.ms);
-        if (!result.errors.isEmpty()) error(tag(index) + " · проверка Xray\n" + result.errors);
+        if (!result.errors.isEmpty()) {
+            android.util.Log.i("IglaConnect",tag(index)+" · проверка Xray · "+result.errors);
+            if(result.ms<0) error(tag(index)+(result.valid && Checks.isNetworkFailure(result.errors)
+                    ?" · Нет подключения":" · проверка Xray\n"+result.errors));
+        }
         if (result.ms >= 0) {
             cancelChecks();
             remember(index);

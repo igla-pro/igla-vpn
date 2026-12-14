@@ -485,9 +485,11 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> {
                     if (stopping || app.state != State.SCANNING) return;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
-                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED)
+                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED) {
+                        android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
-                            (measured.noConnection()?" · Нет подключения · ":" · проверка не подтверждена · ")+measured.note);
+                            (measured.noConnection()?" · Нет подключения":" · проверка не подтверждена · "+measured.note));
+                    }
                     app.scanMeasured(original,index,measured,deleteBad);
                 });
             }
@@ -704,7 +706,7 @@ public final class TunnelService extends VpnService {
                     if(stopping) return;
                     if(unavailable) {
                         app.latency.put(index,-1L);
-                        stopTunnel("Нет подключения · "+reason,"Нет подключения");
+                        stopTunnel("Нет подключения","Нет подключения");
                     } else stopTunnel(reason);
                 });
             }
@@ -732,7 +734,8 @@ public final class TunnelService extends VpnService {
             if(stopping) return;
             String reason=safeReason(e);
             boolean unavailable=noConnection(e);
-            app.main.post(()->app.error((unavailable?"Нет подключения · ":"Переключение · ")+reason));
+            android.util.Log.w("IglaConnect","switch failed: "+reason);
+            app.main.post(()->app.error(unavailable?"Нет подключения к выбранному серверу":"Переключение · "+reason));
             try {
                 if(cleanupFailed || prior==null) throw new IOException("rollback unavailable");
                 if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
@@ -748,7 +751,10 @@ public final class TunnelService extends VpnService {
             } catch(Exception | LinkageError rollback) {
                 if(!stopping) app.main.post(()->{
                     String diagnostic="Не удалось восстановить VPN · "+safeReason(rollback);
-                    if(noConnection(rollback)) stopTunnel("Нет подключения · "+diagnostic,"Нет подключения");
+                    if(noConnection(rollback)) {
+                        android.util.Log.w("IglaConnect",diagnostic);
+                        stopTunnel("Нет подключения","Нет подключения");
+                    }
                     else stopTunnel(diagnostic);
                 });
             }
@@ -764,7 +770,7 @@ public final class TunnelService extends VpnService {
         app.activeHostTun=engine.usesHostTun();
         app.engines.remember(profile,engine);
         app.latency.put(index,verified.result.ms);
-        if(!verified.result.errors.isEmpty()) app.error(app.tag(index)+" · "+engine.name()+"\n"+verified.result.errors);
+        if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
         beginSpeed(false);

@@ -29,6 +29,13 @@ class Handler(socketserver.BaseRequestHandler):
         s.settimeout(15)
         try:
             listener = self.server.server_address[1]
+            if listener == 1084:
+                print("PREFLIGHT_REJECT_FIXTURE",flush=True)
+                return
+            if listener == 1085:
+                print("PREFLIGHT_STALL_FIXTURE",flush=True)
+                time.sleep(12)
+                return
             if listener == 1083:
                 # Loopback test-only VLESS TCP, no authentication material
                 # other than the fixed synthetic test UUID. No public listener.
@@ -151,7 +158,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083)]
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)

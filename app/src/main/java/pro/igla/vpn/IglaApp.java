@@ -147,7 +147,7 @@ public final class IglaApp extends Application {
             if (token != generation || !checking) return;
             cancelChecks();
             unconfirmed = !auto;
-            report = "Время проверки истекло";
+            report = "Нет подключения";
             error(auto ? "Автоподбор · время проверки истекло"
                     : tag(selected) + " · время проверки Xray истекло");
             refresh();
@@ -190,8 +190,8 @@ public final class IglaApp extends Application {
         } else if (finished == limit) {
             checking = false;
             unconfirmed = !automatic && result.valid;
-            report = automatic ? "Нет ответа от серверов: " + limit : result.valid
-                    ? "Связь не подтверждена" : result.errors;
+            report = automatic ? "Нет подключения к серверам: " + limit : result.valid && Checks.isNetworkFailure(result.errors)
+                    ? "Нет подключения" : result.errors.isEmpty()?"Связь не подтверждена":result.errors;
         } else if (scheduled < limit) schedule();
         else report = "Автоподбор · " + finished + " из " + limit;
         refresh();

@@ -527,7 +527,7 @@ public final class MainActivity extends Activity {
         landscape.setActive(connected);
         badge.setText(connected ? "●  VPN ВКЛЮЧЁН" : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
-        status.setText(idle ? "VPN отключён" : app.state == State.ACTIVE
+        status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : "Выберите сервер");
@@ -665,13 +665,16 @@ public final class MainActivity extends Activity {
             number.setText(getString(R.string.number, index + 1));
             title.setText(name(index));
             Long ms = app.latency.get(index);
-            String delay = ms == null ? "" : ms < 0 ? "  ·  нет ответа" : "  ·  " + ms + " мс";
             ScanPolicy.Result measured=app.scanResults.get(index);
+            String delay = ms == null || ms<0 ? "" : "  ·  " + ms + " мс";
             if (measured != null) {
-                delay += measured.mbps > 0 ? " · " + TunTraffic.speedLabel(measured.mbps)
-                        : measured.verdict == ScanPolicy.Verdict.UNKNOWN ? " · не подтверждён"
-                        : measured.verdict==ScanPolicy.Verdict.HIGH_PING?" · высокий пинг":" · не работает";
-            }
+                if(measured.noConnection()) delay+=" · Нет подключения";
+                else if(measured.verdict==ScanPolicy.Verdict.HIGH_PING) delay+=" · высокий пинг";
+                else if(measured.mbps>0) delay+=" · "+TunTraffic.speedLabel(measured.mbps)
+                        +(measured.verdict==ScanPolicy.Verdict.SLOW?" · медленно":"");
+                else if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
+                    delay+=measured.ms>=0?" · скорость не измерена":" · не проверен";
+            } else if(ms!=null && ms<0) delay+=" · Нет подключения";
             Double connectedSpeed=app.connectedSpeeds.get(index);
             if(connectedSpeed!=null) delay+=" · TUN "+TunTraffic.speedLabel(connectedSpeed);
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";

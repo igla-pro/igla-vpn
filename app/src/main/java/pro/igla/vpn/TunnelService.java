@@ -35,6 +35,7 @@ public final class TunnelService extends VpnService {
     private volatile long speedGeneration;
     private volatile XrayScanProxy activeSpeedProxy;
     private volatile XrayScanProxy activeScanProxy;
+    private volatile java.util.concurrent.FutureTask<?> activeRoutedRequest;
     private java.util.concurrent.Future<?> speedTask;
     private static final long SCAN_PING_BUDGET_MS=18000;
     private static final long SCAN_SPEED_BUDGET_MS=4000;
@@ -131,8 +132,45 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    private static final class ConnectionFailure extends Exception {
+        final boolean networkOnly;
+        ConnectionFailure(String diagnostic,boolean networkOnly) { super(diagnostic); this.networkOnly=networkOnly; }
+    }
     private static String safeReason(Throwable failure) {
-        return failure instanceof VerificationFailure ? failure.getMessage() : Checks.reason(failure);
+        return failure instanceof VerificationFailure || failure instanceof ConnectionFailure
+                ? failure.getMessage() : Checks.reason(failure);
+    }
+    private static boolean noConnection(Throwable failure) {
+        return failure instanceof ConnectionFailure ? ((ConnectionFailure)failure).networkOnly
+                : Checks.isNetworkFailure(safeReason(failure));
+    }
+
+    // Java-only, VPN-bound HTTPS requests can be cancelled without waiting
+    // for remote reads or DNS. Native start/stop stays on the serial worker.
+    private <T> T routedRequest(java.util.concurrent.Callable<T> request) throws Exception {
+        if(stopping) throw new IOException("cancelled");
+        java.util.concurrent.FutureTask<T> task=new java.util.concurrent.FutureTask<>(request);
+        activeRoutedRequest=task;
+        Thread thread=new Thread(task,"igla-routed-request");
+        thread.setDaemon(true);
+        try {
+            if(stopping) throw new IOException("cancelled");
+            thread.start();
+            while(!stopping) {
+                try { return task.get(100,java.util.concurrent.TimeUnit.MILLISECONDS); }
+                catch(java.util.concurrent.TimeoutException waiting) { }
+                catch(java.util.concurrent.ExecutionException failed) {
+                    Throwable cause=failed.getCause();
+                    if(cause instanceof Exception) throw (Exception)cause;
+                    if(cause instanceof LinkageError) throw (LinkageError)cause;
+                    throw new IOException("routed request failed",cause);
+                }
+            }
+            throw new IOException("cancelled");
+        } finally {
+            if(!task.isDone()) task.cancel(true);
+            if(activeRoutedRequest==task) activeRoutedRequest=null;
+        }
     }
 
     private void stage(State state, String detail) {
@@ -161,7 +199,7 @@ public final class TunnelService extends VpnService {
         if (activeAdapter.usesHostTun() && !BuildConfig.SINGLE_APK_TUN) return "TUN не проверен";
         stage(state, "Проверка обычного HTTPS через TUN…");
         TunTraffic traffic = new TunTraffic(this, () -> stopping);
-        Checks.Result routed=traffic.verify();
+        Checks.Result routed=routedRequest(traffic::verify);
         if(routed.ms<0 && BuildConfig.SINGLE_APK_TUN && activeAdapter.usesHostTun())
             routed=new Checks.Result(-1,"Исходящее соединение работает; отказ TUN/DNS\n"+routed.errors+"\n"+core.connectionDiagnostic(),routed.valid);
         Checks.Result result = requireVerified(routed, "TUN не пропускает HTTPS");
@@ -317,7 +355,7 @@ public final class TunnelService extends VpnService {
             TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping);
             // Measure the actual routed connection whenever our UID is in the VPN.
             // The native proxy probe is not a prerequisite for a working TUN.
-            Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
+            Checks.Result checked = traffic!=null ? routedRequest(traffic::verify) : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
                 rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,completedNetworkProbe(checked,core.connectionDiagnostic()));
@@ -330,7 +368,7 @@ public final class TunnelService extends VpnService {
             stage(State.SCANNING,"Задержка "+ms+" мс · измерение скорости через TUN");
             try {
                 double speed = xray && !BuildConfig.SINGLE_APK_TUN ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
-                        : traffic.download(TunTraffic.AUTO_BYTES);
+                        : routedRequest(()->traffic.download(TunTraffic.AUTO_BYTES));
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.
@@ -448,7 +486,8 @@ public final class TunnelService extends VpnService {
                     if (stopping || app.state != State.SCANNING) return;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED)
-                        app.error("#"+(index+1)+" "+original.get(index).protocol+" · проверка не подтверждена · "+measured.note);
+                        app.error("#"+(index+1)+" "+original.get(index).protocol+
+                            (measured.noConnection()?" · Нет подключения · ":" · проверка не подтверждена · ")+measured.note);
                     app.scanMeasured(original,index,measured,deleteBad);
                 });
             }
@@ -473,7 +512,68 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    // Reuse the batch scanner's authenticated loopback proxy. No system TUN,
+    // no direct traffic fallback. Failed candidates never establish a VPN.
+    private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state) throws Exception {
+        if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
+        if(tun!=null) throw new IllegalStateException("preflight requires ordinary default network");
+        awaitOrdinary();
+        stage(state,"Проверка сервера без VPN · "+c.engine.name());
+        XrayScanProxy proxy=new XrayScanProxy(this);
+        activeScanProxy=proxy;
+        try {
+            if(stopping) throw new IOException("cancelled");
+            core=c.engine.open(this,()->{},code->{});
+            core.startProxyScan(proxy.configureStandalone(c.config,c.engine.usesHostTun()));
+            if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
+            ensureOrdinaryNetwork();
+            android.util.Log.i("IglaConnect","PREFLIGHT_START engine="+c.engine.name()+" system_vpn=false");
+            Checks.Result result=proxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
+            if(stopping) throw new IOException("cancelled");
+            ensureOrdinaryNetwork();
+            if(result.ms<0 && !core.connectionDiagnostic().isEmpty())
+                result=new Checks.Result(-1,result.errors+"\n"+core.connectionDiagnostic(),result.valid);
+            requireVerified(result,"Проверка сервера без VPN · "+c.engine.name());
+            android.util.Log.i("IglaConnect","PREFLIGHT_PASS engine="+c.engine.name()+" system_vpn=false https_ms="+result.ms);
+            return result;
+        } finally {
+            proxy.close();
+            if(activeScanProxy==proxy) activeScanProxy=null;
+            closeScanSession();
+        }
+    }
+
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
+        if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
+        long startedAt=android.os.SystemClock.elapsedRealtime();
+        Checks.Result preflight=probeBeforeTun(c,state);
+        if(checkOnly) return new Verified(c,preflight,"");
+        if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
+        ensureOrdinaryNetwork();
+        activeAdapter=c.engine;
+        String engine=c.engine.name();
+        stage(state,"Сервер доступен · включение VPN · "+engine);
+        long token=++sessionGeneration;
+        core=c.engine.open(this,()->{
+            if(!restarting && !stopping && sessionGeneration==token) app.main.post(()->{
+                if(!restarting && !stopping && sessionGeneration==token) stopTunnel("Ядро "+engine+" остановлено");
+            });
+        },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
+        if(stopping) throw new IOException("cancelled");
+        android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
+        int fd=c.engine.usesHostTun()?hostTun():-1;
+        core.start(c.config,fd);
+        if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
+        String traffic=verifyTraffic(state);
+        if(stopping || !core.isRunning()) throw new IOException("cancelled");
+        android.util.Log.i("IglaConnect","OUTBOUND_VERIFIED engine="+engine);
+        android.util.Log.i("IglaConnect","TUN_VERIFICATION_COMPLETE engine="+engine);
+        android.util.Log.i("IglaConnect",engine+" CONNECT_TIMING total_ms="+
+                (android.os.SystemClock.elapsedRealtime()-startedAt));
+        return new Verified(c,preflight,traffic);
+    }
+
+    private Verified attemptLegacy(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         activeAdapter=c.engine;
         String engine=c.engine.name();
@@ -561,22 +661,24 @@ public final class TunnelService extends VpnService {
     }
 
     private Verified connectCandidates(Profile p,State state,boolean checkOnly) throws Exception {
-        String last="Нет совместимого ядра";
+        StringBuilder failures=new StringBuilder();
+        boolean networkOnly=true;
         for(EngineManager.Candidate c:app.engines.candidates(p)) {
-            if(stopping || cleanupFailed || prepare(this)!=null) break;
-            try {
-                return attempt(c,p,state,checkOnly);
-            } catch(Exception | LinkageError e) {
-                last=c.engine.name()+" · "+safeReason(e);
-                android.util.Log.w("IglaConnect", "candidate failed: "+last);
-                final String error=last;
-                app.main.post(()->app.error(error));
-                // Dispose the old consumer but retain the original VPN interface
-                // until the next attempt or explicit shutdown.
-                disposeCore();
+            if(stopping) throw new IOException("cancelled");
+            if(cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked or engine cleanup failed");
+            try { return attempt(c,p,state,checkOnly); }
+            catch(Exception | LinkageError e) {
+                if(stopping) throw new IOException("cancelled");
+                String reason=c.engine.name()+" · "+safeReason(e);
+                if(failures.length()>0) failures.append("\n");
+                failures.append(reason);
+                networkOnly &= noConnection(e);
+                android.util.Log.w("IglaConnect","candidate failed: "+reason);
+                if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
             }
         }
-        throw new VerificationFailure("Предварительная проверка",new Checks.Result(-1,last,true));
+        if(failures.length()==0) throw new ConnectionFailure("Нет совместимого ядра",false);
+        throw new ConnectionFailure(failures.toString(),networkOnly);
     }
 
     private void startTunnel(int index,Profile profile,boolean checkOnly) {
@@ -597,7 +699,14 @@ public final class TunnelService extends VpnService {
         } catch(Exception | LinkageError e) {
             if(!stopping) {
                 String reason=(checkOnly?"Проверка · ":"")+safeReason(e);
-                app.main.post(()->stopTunnel(reason));
+                boolean unavailable=noConnection(e);
+                app.main.post(()->{
+                    if(stopping) return;
+                    if(unavailable) {
+                        app.latency.put(index,-1L);
+                        stopTunnel("Нет подключения · "+reason,"Нет подключения");
+                    } else stopTunnel(reason);
+                });
             }
         } finally { restarting=false; }
     }
@@ -608,28 +717,40 @@ public final class TunnelService extends VpnService {
         EngineManager.Candidate prior=current;
         Profile original=app.profiles.get(previous);
         try {
-            disposeCore();
+            if(BuildConfig.SINGLE_APK_TUN) {
+                app.main.post(()->{
+                    if(!stopping && app.state==State.SWITCHING) {
+                        app.active=-1; app.activeEngine=""; app.activeHostTun=false; app.refresh();
+                    }
+                });
+                closeScanSession();
+            } else disposeCore();
             Verified verified=connectCandidates(target,State.SWITCHING,false);
             current=verified.candidate;
             app.main.post(()->onVerified(next,target,verified));
         } catch(Exception | LinkageError e) {
             if(stopping) return;
             String reason=safeReason(e);
-            app.main.post(()->app.error("Переключение · "+reason));
+            boolean unavailable=noConnection(e);
+            app.main.post(()->app.error((unavailable?"Нет подключения · ":"Переключение · ")+reason));
             try {
                 if(cleanupFailed || prior==null) throw new IOException("rollback unavailable");
-                disposeCore();
+                if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
                 Verified restored=attempt(prior,original,State.SWITCHING,false);
                 current=prior;
                 app.main.post(()->{
                     if(stopping) return;
                     app.select(previous);
                     onVerified(previous,original,restored);
-                    app.detail="Смена не удалась · прежний сервер активен";
+                    app.detail=unavailable?"Нет подключения к выбранному серверу · прежний активен":"Смена не удалась · прежний сервер активен";
                     app.refresh();
                 });
             } catch(Exception | LinkageError rollback) {
-                if(!stopping) app.main.post(()->stopTunnel("Не удалось восстановить VPN · "+safeReason(rollback)));
+                if(!stopping) app.main.post(()->{
+                    String diagnostic="Не удалось восстановить VPN · "+safeReason(rollback);
+                    if(noConnection(rollback)) stopTunnel("Нет подключения · "+diagnostic,"Нет подключения");
+                    else stopTunnel(diagnostic);
+                });
             }
         } finally { restarting=false; }
     }
@@ -657,6 +778,10 @@ public final class TunnelService extends VpnService {
         cancelSpeed();
         XrayScanProxy scan=activeScanProxy;
         if(scan!=null) scan.cancel();
+        XrayScanProxy connectedProbe=activeSpeedProxy;
+        if(connectedProbe!=null) connectedProbe.cancel();
+        java.util.concurrent.FutureTask<?> routed=activeRoutedRequest;
+        if(routed!=null) routed.cancel(true);
         final long stopStarted=android.os.SystemClock.elapsedRealtime();
         if (reason != null) app.error(reason);
         app.update(State.STOPPING, "Отключение…");

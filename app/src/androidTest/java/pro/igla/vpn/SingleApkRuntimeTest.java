@@ -48,6 +48,62 @@ public class SingleApkRuntimeTest {
             Log.i("SingleApkQA","CLIPBOARD_FILTER_EXPORT PASS");
         });
     }
+    @Test public void failedPreflightAndFastCancelDoNotEnableVpn() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+        try {
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle");
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1084#QA-REJECT\nsocks://10.0.2.2:1085#QA-STALL");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA reject");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                awaitOrdinaryIdle(ins,app,cm,30000);
+                ins.runOnMainSync(()->assertEquals("Нет подключения",app.detail));
+                Log.i("SingleApkQA","PREFLIGHT_REJECT_NO_TUN PASS engine="+engine);
+                ins.runOnMainSync(()->{
+                    app.select(1);app.update(IglaApp.State.STARTING,"QA stall");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.STARTING&&app.detail.startsWith("Проверка сервера без VPN"),15000,"preflight started");
+                SystemClock.sleep(600);
+                assertOrdinary(cm);
+                long start=SystemClock.elapsedRealtime();
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                awaitOrdinaryIdle(ins,app,cm,3500);
+                Log.i("SingleApkQA","FAST_CANCEL_NO_TUN PASS engine="+engine+" ms="+(SystemClock.elapsedRealtime()-start));
+            }
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE) activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+    private static void assertOrdinary(ConnectivityManager cm) {
+        Network n=cm.getActiveNetwork();
+        NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+        assertTrue("preflight must never activate VPN",caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+    }
+    private static void awaitOrdinaryIdle(android.app.Instrumentation ins,IglaApp app,ConnectivityManager cm,long max) {
+        long end=SystemClock.elapsedRealtime()+max;
+        while(SystemClock.elapsedRealtime()<end) {
+            assertOrdinary(cm);
+            AtomicBoolean idle=new AtomicBoolean();
+            ins.runOnMainSync(()->idle.set(app.state==IglaApp.State.IDLE));
+            if(idle.get()) return;
+            SystemClock.sleep(50);
+        }
+        fail("ordinary idle deadline");
+    }
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

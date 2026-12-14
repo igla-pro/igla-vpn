@@ -25,6 +25,7 @@ final class ScanPolicy {
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.
         boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted); }
+        boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
     // HTTPS response latency via the selected engine, not ICMP to the endpoint.
     // null means the profile may proceed to the download phase.

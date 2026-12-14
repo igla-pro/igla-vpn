@@ -34,6 +34,25 @@ final class Checks {
         return "неизвестная ошибка ядра (" + e.getClass().getSimpleName() + ")";
     }
 
+    // Keep infrastructure failures distinct from ordinary connection failures.
+    static boolean isNetworkFailure(String reason) {
+        String m=String.valueOf(reason).toLowerCase(Locale.ROOT);
+        if(m.contains("защита сокета") || m.contains("разрешение") || m.contains("permission")
+                || m.contains("android отклонил") || m.contains("интерфейс")
+                || m.contains("vpn-сеть недоступна") || m.contains("ядро не готово")
+                || m.contains("библиотека vpn недоступна") || m.contains("ядро отклонило")
+                || m.contains("нет совместимого ядра") || m.contains("некорректный формат")
+                || m.contains("engine cleanup failed")
+                || m.matches("(?s).*(?:dns ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*"))
+            return false;
+        return m.contains("тайм-аут") || m.contains("нет ответа") || m.contains("соединение закрыто")
+                || m.contains("соединение отклонено") || m.contains("сервер сбросил соединение")
+                || m.contains("ошибка dns") || m.contains("сеть недоступна")
+                || m.contains("ошибка tls") || m.contains("ошибка сертификата tls")
+                || m.contains("неожиданный http-ответ") || m.contains("ошибка авторизации/шифрования")
+                || m.contains("ошибка маршрутизации/исходящего соединения");
+    }
+
     // Only fixed, allowlisted categories may leave native messages.
     static String classify(String message) {
         String m = String.valueOf(message).toLowerCase(Locale.ROOT);
@@ -49,7 +68,7 @@ final class Checks {
         if (m.contains("operation not permitted") || m.contains("permission denied")) return "Android отклонил сетевую операцию";
         if (m.contains("no such host") || m.contains("lookup ") || m.contains("dns")) return "ошибка DNS";
         if (m.contains("deadline") || m.contains("timeout") || m.contains("timed out")) return "тайм-аут";
-        if (m.contains("refused")) return "соединение отклонено";
+        if (m.contains("refused") || m.contains("failed to connect") || m.contains("unexpected response code for connect")) return "соединение отклонено";
         if (m.contains("unreachable") || m.contains("no route")) return "сеть недоступна";
         if (m.contains("reset by peer") || m.contains("connection reset")) return "сервер сбросил соединение";
         if (m.contains("certificate") || m.contains("x509")) return "ошибка сертификата TLS";
@@ -58,7 +77,7 @@ final class Checks {
         if (m.contains("http 403") || m.contains("http 429") || m.contains("http 5") || m.contains("invalid status")) return "неожиданный HTTP-ответ";
         if (m.contains("config") || m.contains("invalid") || m.contains("failed to build"))
             return "ядро отклонило параметры профиля";
-        if (m.contains("eof") || m.contains("closed") || m.contains("broken pipe")) return "соединение закрыто";
+        if (m.contains("eof") || m.contains("closed") || m.contains("broken pipe") || m.contains("unexpected end of stream")) return "соединение закрыто";
         if (m.contains("route connection") || m.contains("outbound")) return "ошибка маршрутизации/исходящего соединения";
         if (m.contains("wait for service")) return "ядро не готово";
         return null;

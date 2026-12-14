@@ -6,6 +6,15 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class ChecksTest {
+    @Test public void connectionFailurePresentationDoesNotMaskInfrastructure() {
+        assertTrue(Checks.isNetworkFailure("Google · тайм-аут"));
+        assertTrue(Checks.isNetworkFailure("Cloudflare · сервер сбросил соединение"));
+        assertTrue(Checks.isNetworkFailure("Google · соединение закрыто\nXray socket: DNS ok=3 fail=0, protect+bind ok=3 protect fail=0 bind/network fail=0"));
+        assertFalse(Checks.isNetworkFailure("Google · тайм-аут\nXray socket: DNS ok=0 fail=1, protect+bind ok=0 protect fail=0 bind/network fail=0"));
+        assertFalse(Checks.isNetworkFailure("библиотека VPN недоступна"));
+        assertFalse(Checks.isNetworkFailure("нет совместимого ядра"));
+        assertFalse(Checks.isNetworkFailure("защита сокета VPN · тайм-аут"));
+    }
     @Test public void fallbackUsesDifferentHostAndRecordsLatency() {
         List<String> attempts = new ArrayList<>();
         Checks.Result result = Checks.run(url -> {

@@ -70,6 +70,10 @@ public class ChecksTest {
         assertFalse(Checks.reason(new Exception("private credential")).contains("private"));
         assertEquals("ошибка DNS", Checks.reason(new Exception("opaque", new Exception("lookup secret failed"))));
     }
+    @Test public void unknownHostIsDnsEvenWithoutEnglishMessage() {
+        assertEquals("ошибка DNS", Checks.reason(new java.net.UnknownHostException("private.example")));
+        assertEquals("ошибка DNS", Checks.reason(new Exception(new java.net.UnknownHostException())));
+    }
     @Test public void initialNetworkErrorsHaveSpecificCategories() {
         assertEquals("предварительная проверка: нет обычной сети или активен другой VPN",
                 Checks.classify("preflight requires ordinary default network"));

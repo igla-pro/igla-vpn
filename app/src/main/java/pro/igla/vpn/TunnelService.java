@@ -36,7 +36,7 @@ public final class TunnelService extends VpnService {
     private volatile XrayScanProxy activeSpeedProxy;
     private volatile XrayScanProxy activeScanProxy;
     private java.util.concurrent.Future<?> speedTask;
-    private static final long SCAN_PING_BUDGET_MS=2000;
+    private static final long SCAN_PING_BUDGET_MS=6000;
     private static final long SCAN_SPEED_BUDGET_MS=4000;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
@@ -68,7 +68,7 @@ public final class TunnelService extends VpnService {
             if (app.state == State.ACTIVE && app.selected != app.active) {
                 app.report="Сначала переключитесь на выбранный сервер";
                 app.refresh();
-            } else if(app.state==State.ACTIVE) beginSpeed();
+            } else if(app.state==State.ACTIVE) beginSpeed(true);
             else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             cancelSpeed();
@@ -165,7 +165,7 @@ public final class TunnelService extends VpnService {
     }
 
     // Automatic measurement is independent of the serialized connection lifecycle.
-    private void beginSpeed() {
+    private void beginSpeed(boolean manual) {
         if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed
                 || app.active<0 || app.selected!=app.active) return;
         final int measuredIndex=app.active;
@@ -173,10 +173,11 @@ public final class TunnelService extends VpnService {
         app.speedChecking=true;
         final long token=++speedGeneration;
         final boolean host=app.activeHostTun;
-        app.report="Измерение через TUN (256 КиБ)"
+        final int bytes=manual?TunTraffic.MANUAL_BYTES:TunTraffic.AUTO_BYTES;
+        app.report="Измерение через TUN ("+(bytes/1024)+" КиБ)"
                 +" · #"+(measuredIndex+1)+"…";
         app.refresh();
-        speedTask=speedWorker.submit(()->measureActiveSpeed(token,host,measuredIndex));
+        speedTask=speedWorker.submit(()->measureActiveSpeed(token,host,measuredIndex,bytes));
     }
 
     private void cancelSpeed() {
@@ -191,7 +192,7 @@ public final class TunnelService extends VpnService {
         app.report="";
     }
 
-    private void measureActiveSpeed(long token,boolean host,int measuredIndex) {
+    private void measureActiveSpeed(long token,boolean host,int measuredIndex,int bytes) {
         String detail;
         double measuredSpeed=-1;
         String path=host ? "Xray · TUN" : "sing-box · TUN";
@@ -200,11 +201,11 @@ public final class TunnelService extends VpnService {
             if(cancelled.getAsBoolean()) return;
             double speed;
             if(host && !BuildConfig.SINGLE_APK_TUN) {
-                speed=TunSpeedClient.download(this,TunTraffic.AUTO_BYTES,cancelled);
+                speed=TunSpeedClient.download(this,bytes,cancelled);
             } else {
                 // A failed download is not proof of a failed VPN. No redundant
                 // latency probe before an explicit download.
-                speed=new TunTraffic(this,cancelled).download(TunTraffic.AUTO_BYTES);
+                speed=new TunTraffic(this,cancelled).download(bytes);
             }
             measuredSpeed=speed;
             detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
@@ -296,20 +297,16 @@ public final class TunnelService extends VpnService {
             if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
             core.start(sessionConfig, fd);
             if (!core.isRunning()) throw new IllegalStateException("core not running");
-            Checks.Result checked = core.verify(() -> stopping);
+            TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping);
+            // Measure the actual routed connection whenever our UID is in the VPN.
+            // The native proxy probe is not a prerequisite for a working TUN.
+            Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
             }
             ms = checked.ms;
-            TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping);
-            if (traffic!=null) {
-                Checks.Result routed = traffic.verify();
-                rejected=ScanPolicy.ping(routed.ms,maxPing);
-                if(rejected!=null) return rejected;
-                ms = routed.ms;
-            }
             android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed=false");
             stage(State.SCANNING,"Задержка "+ms+" мс · измерение скорости через TUN");
             try {
@@ -609,7 +606,7 @@ public final class TunnelService extends VpnService {
         if(!verified.result.errors.isEmpty()) app.error(app.tag(index)+" · "+engine.name()+"\n"+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
-        beginSpeed();
+        beginSpeed(false);
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }

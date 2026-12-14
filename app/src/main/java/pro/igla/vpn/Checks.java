@@ -24,6 +24,7 @@ final class Checks {
         if (e instanceof LinkageError) return "библиотека VPN недоступна";
         for (Throwable current = e, previous = null; current != null && current != previous;
                 previous = current, current = current.getCause()) {
+            if (current instanceof java.net.UnknownHostException) return "ошибка DNS";
             if (current instanceof java.net.SocketTimeoutException) return "тайм-аут";
             if (current instanceof java.io.EOFException) return "соединение закрыто до получения ответа";
             String reason = classify(current.getMessage());

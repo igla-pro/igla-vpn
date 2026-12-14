@@ -157,6 +157,7 @@ final class XrayScanProxy {
     Checks.Result quickVerify(BooleanSupplier cancelled) { return quickVerify(cancelled,6000); }
     Checks.Result quickVerify(BooleanSupplier cancelled,long budgetMs) {
         long deadline=android.os.SystemClock.elapsedRealtime()+budgetMs;
+        final long perTarget=Math.max(1,budgetMs/2);
         return Checks.runHttp200(url->{
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
@@ -164,7 +165,7 @@ final class XrayScanProxy {
             Request request=new Request.Builder().url(url).header("Cache-Control","no-cache")
                     .header("Accept-Encoding","identity").header("Connection","close").build();
             Call call=client.newCall(request);
-            call.timeout().timeout(Math.min(3000,left),TimeUnit.MILLISECONDS);
+            call.timeout().timeout(Math.min(perTarget,left),TimeUnit.MILLISECONDS);
             attach(call,cancelled);
             long start=System.nanoTime();
             try(Response response=call.execute()) {

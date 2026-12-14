@@ -472,7 +472,11 @@ public final class TunnelService extends VpnService {
                 });
             },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
         }
-        if(!c.engine.supportsProbe()) checked=sessionPreflight(c.config);
+        // For a real one-APK connection, use the actual system TUN as the
+        // authority, not a separate libbox preflight service or routed pipe.
+        // Check-only and legacy variants retain the previous path.
+        if(!c.engine.supportsProbe() && (checkOnly || !BuildConfig.SINGLE_APK_TUN))
+            checked=sessionPreflight(c.config);
         if(checked!=null) requireVerified(checked,"Предварительная проверка "+engine);
         if(checkOnly) return new Verified(c,checked,"");
         if(stopping) throw new IOException("cancelled");
@@ -486,7 +490,17 @@ public final class TunnelService extends VpnService {
         long coreReady=android.os.SystemClock.elapsedRealtime();
         stage(state,"HTTPS · "+engine);
         Checks.Result result;
-        if(proxy!=null) {
+        if(BuildConfig.SINGLE_APK_TUN) {
+            stage(state,"HTTPS через системный TUN · "+engine);
+            result=new TunTraffic(this,()->stopping).verify();
+            if(result.ms<0 && !stopping && proxy!=null) {
+                Checks.Result diagnostic=proxy.quickVerify(()->stopping,2000);
+                String detail=diagnostic.ms>=0
+                    ?"Исходящее соединение ядра работает, ошибка на пути TUN/DNS"
+                    :"Исходящее соединение ядра не подтверждено";
+                result=new Checks.Result(-1,result.errors+"\n"+detail,true);
+            }
+        } else if(proxy!=null) {
             // A single short HTTPS request through the running outbound avoids
             // the native measureDelay implementation's two sequential GETs.
             // If it fails, retain the established native verification fallback.
@@ -499,9 +513,9 @@ public final class TunnelService extends VpnService {
         } else {
             result=core.verify(()->stopping);
         }
-        requireVerified(result,"Проверка после запуска "+engine);
+        requireVerified(result,(BuildConfig.SINGLE_APK_TUN?"Системный TUN / HTTPS ":"Проверка после запуска ")+engine);
         long httpsReady=android.os.SystemClock.elapsedRealtime();
-        String traffic=verifyTraffic(state);
+        String traffic=BuildConfig.SINGLE_APK_TUN?"TUN подтверждён":verifyTraffic(state);
         if(stopping || !core.isRunning()) throw new IOException("cancelled");
         long ready=android.os.SystemClock.elapsedRealtime();
         android.util.Log.i("IglaConnect",engine+" CONNECT_TIMING network_ms="+(networkReady-startedAt)

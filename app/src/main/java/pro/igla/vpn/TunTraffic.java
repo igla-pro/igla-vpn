@@ -57,8 +57,8 @@ final class TunTraffic {
     private HttpURLConnection connection(Network network, String url) throws IOException {
         check(network);
         HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(url), Proxy.NO_PROXY);
-        c.setConnectTimeout(5000);
-        c.setReadTimeout(5000);
+        c.setConnectTimeout(3000);
+        c.setReadTimeout(3000);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Accept-Encoding", "identity");
@@ -67,7 +67,7 @@ final class TunTraffic {
     }
 
     Checks.Result verify() {
-        return Checks.runHttp200(url -> {
+        Checks.Result domain=Checks.runHttp200(url -> {
             Network n = awaitVpn();
             long start = SystemClock.elapsedRealtime();
             boolean fixture=BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE;
@@ -83,6 +83,26 @@ final class TunTraffic {
                 return Math.max(1, SystemClock.elapsedRealtime() - start);
             } finally { c.disconnect(); }
         }, cancelled);
+        if(domain.ms>=0 || cancelled.getAsBoolean() || !BuildConfig.SINGLE_APK_TUN || BuildConfig.QA_PROXY_FIXTURE)
+            return domain;
+        // Numeric-IP TLS is diagnostic only. A success must never hide a DNS
+        // failure or mark the VPN as working when domain HTTPS failed.
+        String note;
+        try {
+            Network n=awaitVpn();
+            HttpURLConnection c=connection(n,"https://1.1.1.1/cdn-cgi/trace");
+            try {
+                if(c.getResponseCode()!=200) throw new IOException("invalid status");
+                try(InputStream in=c.getInputStream()) {
+                    if(in.read()<0) throw new IOException("empty response");
+                }
+                check(n);
+                note="TUN: HTTPS по IP работает, доменные HTTPS-запросы не прошли";
+            } finally { c.disconnect(); }
+        } catch(Exception e) {
+            note="TUN: HTTPS по IP также не прошёл · "+Checks.reason(e);
+        }
+        return new Checks.Result(-1,domain.errors+"\n"+note,domain.valid);
     }
 
     double download(int bytes) throws Exception {

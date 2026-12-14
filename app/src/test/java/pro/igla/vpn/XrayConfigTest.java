@@ -28,9 +28,9 @@ public class XrayConfigTest {
         assertEquals(XrayConfig.MTU, tun.getJSONObject("settings").getInt("mtu"));
         org.json.JSONArray outbounds = root.getJSONArray("outbounds");
         assertEquals("proxy", outbounds.getJSONObject(0).getString("tag"));
-        boolean shadowsocks = "ss".equals(Profile.parse(raw).protocol);
-        assertEquals(shadowsocks ? 2 : 1, outbounds.length());
-        if (shadowsocks) {
+        boolean tunneledDns = java.util.Arrays.asList("ss","vless").contains(Profile.parse(raw).protocol);
+        assertEquals(tunneledDns ? 2 : 1, outbounds.length());
+        if (tunneledDns) {
             JSONObject dnsOutbound = outbounds.getJSONObject(1);
             assertEquals("dns", dnsOutbound.getString("protocol"));
             assertEquals("vpn-dns", dnsOutbound.getString("tag"));

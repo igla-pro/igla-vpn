@@ -37,8 +37,10 @@ final class XrayConfig {
                     .put("log", new JSONObject().put("loglevel", "none"))
                     .put("inbounds", new JSONArray().put(tun))
                     .put("outbounds", outbounds);
-            if (tunnel && "ss".equals(profile.protocol)) {
-                // Some Shadowsocks servers accept TCP but do not relay UDP DNS.
+            if (tunnel && ("ss".equals(profile.protocol) || "vless".equals(profile.protocol))) {
+                // VLESS over HTTP/WS and some Shadowsocks servers may carry TCP
+                // while UDP DNS fails. Use DNS-over-HTTPS through the selected
+                // outbound rather than directly querying the underlying network.
                 outbounds.put(new JSONObject().put("protocol", "dns").put("tag", "vpn-dns"));
                 config.put("dns", new JSONObject().put("servers", new JSONArray()
                         .put("https://1.1.1.1/dns-query").put("https://1.0.0.1/dns-query")));

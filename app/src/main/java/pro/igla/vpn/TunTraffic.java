@@ -67,16 +67,17 @@ final class TunTraffic {
     }
 
     Checks.Result verify() {
-        Checks.Result domain=Checks.runHttp200(url -> {
+        Checks.Result domain=Checks.run(url -> {
             Network n = awaitVpn();
             long start = SystemClock.elapsedRealtime();
             boolean fixture=BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE;
             HttpURLConnection c = connection(n, fixture?"https://198.51.100.42/check":url);
             try {
                 if(fixture) ((javax.net.ssl.HttpsURLConnection)c).setSSLSocketFactory(qaTls());
-                if (c.getResponseCode() != 200) throw new IOException("invalid status");
-                // Require at least one response byte, not merely HTTP headers.
-                try (InputStream in = c.getInputStream()) {
+                int code=c.getResponseCode();
+                if (fixture ? code!=200 : !Checks.validProbeStatus(url,code)) throw new IOException("invalid status");
+                // Only the explicit generate_204 endpoint is expected to have no body.
+                if(code!=204) try (InputStream in = c.getInputStream()) {
                     if (in.read() < 0) throw new IOException("empty response");
                 }
                 check(n);

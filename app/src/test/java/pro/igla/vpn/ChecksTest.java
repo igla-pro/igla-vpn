@@ -62,6 +62,12 @@ public class ChecksTest {
         assertFalse(attempts.get(0).contains("generate_204"));
         assertNotEquals(java.net.URI.create(attempts.get(0)).getHost(), java.net.URI.create(attempts.get(1)).getHost());
     }
+    @Test public void onlyExplicitNoContentEndpointAccepts204() {
+        assertTrue(Checks.validProbeStatus("https://www.gstatic.com/generate_204",204));
+        assertFalse(Checks.validProbeStatus("https://www.gstatic.com/generate_204",200));
+        assertFalse(Checks.validProbeStatus("https://www.google.com/robots.txt",204));
+        assertTrue(Checks.validProbeStatus("https://www.google.com/robots.txt",200));
+    }
     @Test public void nativeErrorsExposeOnlyKnownCategories() {
         assertEquals("защита сокета VPN", Checks.classify("secret socket protection failed"));
         assertEquals("ошибка авторизации/шифрования", Checks.classify("decrypt failed: private credential"));

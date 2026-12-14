@@ -84,9 +84,10 @@ class Handler(socketserver.BaseRequestHandler):
                         t.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK')
                         print(f'TLS TUN check port={listener}',flush=True)
                         return
-                    if 'range: bytes=0-262143\r\n' not in header:
+                    ranges = {262144, 1048576}
+                    size = next((n for n in ranges if f'range: bytes=0-{n-1}\r\n' in header), None)
+                    if size is None:
                         raise OSError("unexpected range")
-                    size = 262144
                     t.sendall(f'HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes 0-{size-1}/104857600\r\nConnection: close\r\n\r\n'.encode())
                     if listener == 1082:
                         print(f"TLS TUN speed timeout port={listener}",flush=True)

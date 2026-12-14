@@ -157,8 +157,8 @@ final class XrayScanProxy {
     Checks.Result quickVerify(BooleanSupplier cancelled) { return quickVerify(cancelled,6000); }
     Checks.Result quickVerify(BooleanSupplier cancelled,long budgetMs) {
         long deadline=android.os.SystemClock.elapsedRealtime()+budgetMs;
-        final long perTarget=Math.max(1,budgetMs/2);
-        return Checks.runHttp200(url->{
+        final long perTarget=Math.max(1,budgetMs/3);
+        return Checks.run(url->{
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
@@ -170,7 +170,8 @@ final class XrayScanProxy {
             long start=System.nanoTime();
             try(Response response=call.execute()) {
                 ResponseBody body=response.body();
-                if(response.code()!=200 || body==null || body.byteStream().read()<0)
+                if(!Checks.validProbeStatus(url,response.code()) ||
+                        (response.code()!=204 && (body==null || body.byteStream().read()<0)))
                     throw new IOException("invalid status or empty response");
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled");
                 return Math.max(1,(System.nanoTime()-start)/1_000_000L);

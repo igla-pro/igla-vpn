@@ -302,6 +302,8 @@ public final class TunnelService extends VpnService {
             // The native proxy probe is not a prerequisite for a working TUN.
             Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
+            if(checked.ms<0 && !checked.errors.isEmpty())
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.FAILED,-1,-1,checked.errors);
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
@@ -342,6 +344,8 @@ public final class TunnelService extends VpnService {
             if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
+            if(ms<0 && !ping.errors.isEmpty())
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.FAILED,-1,-1,ping.errors);
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
@@ -422,7 +426,7 @@ public final class TunnelService extends VpnService {
                     app.scanResults.put(index, measured);
                     app.latency.put(index, measured.ms);
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
-                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
+                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED)
                         app.error(app.tag(index)+" · проверка не подтверждена · "+measured.note);
                     app.refresh();
                 });
@@ -529,6 +533,7 @@ public final class TunnelService extends VpnService {
                 return attempt(c,p,state,checkOnly);
             } catch(Exception | LinkageError e) {
                 last=c.engine.name()+" · "+safeReason(e);
+                android.util.Log.w("IglaConnect", "candidate failed: "+last);
                 final String error=last;
                 app.main.post(()->app.error(error));
                 // Dispose the old consumer but retain the original VPN interface

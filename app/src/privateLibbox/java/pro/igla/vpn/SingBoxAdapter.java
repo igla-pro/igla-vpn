@@ -110,6 +110,9 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             if (platform.openedThisStart() != expectTun) throw new IllegalStateException("Unexpected libbox TUN state");
             running = true;
         } catch (Exception | LinkageError failure) {
+            // QA uses synthetic endpoints only. Preserve precise native errors
+            // there; production continues to redact potentially sensitive input.
+            if(BuildConfig.QA_PROXY_FIXTURE) android.util.Log.w("IglaConnect","LIBBOX_START_ERROR "+stage+" · "+failure.getMessage());
             try {
                 stop();
             } catch (Exception | LinkageError cleanup) {

@@ -81,7 +81,11 @@ final class DnsManager {
                 if("bootstrap".equals(server.optString("tag")))servers.put(server);
             }
             servers.put(sserver(settings.remote,"vpn-dns","proxy"));
-            if(settings.split)servers.put(sserver(settings.domestic,"domestic-dns","direct"));
+            // The pinned sing-box rejects detour to an empty direct outbound at
+            // DNS transport startup. Omit detour: NewRemoteDialer uses the
+            // default protected direct dialer (auto_detect_interface=true).
+            // Remote DNS must retain its explicit proxy detour.
+            if(settings.split)servers.put(sserver(settings.domestic,"domestic-dns",null));
             JSONArray rules=new JSONArray();
             for(RoutingSettings.Rule rule:routing.effectiveRules())if(rule.action==RoutingSettings.Action.BLOCK &&
                     (rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT))

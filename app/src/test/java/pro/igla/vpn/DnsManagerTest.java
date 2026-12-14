@@ -34,7 +34,16 @@ public class DnsManagerTest {
                     // accidentally override that behavior.
                     assertFalse(dnsOutbound.has("settings"));
                     assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-domestic":"dns-remote",dns.getJSONArray("servers").getJSONObject(1).getString("tag"));
-                } else assertEquals(m==RoutingSettings.Mode.SELECTED?"domestic-dns":"vpn-dns",dns.getString("final"));
+                } else {
+                    assertEquals(m==RoutingSettings.Mode.SELECTED?"domestic-dns":"vpn-dns",dns.getString("final"));
+                    JSONArray servers=dns.getJSONArray("servers");
+                    JSONObject remote=servers.getJSONObject(0), domestic=servers.getJSONObject(1);
+                    assertEquals("vpn-dns",remote.getString("tag"));
+                    assertEquals("proxy",remote.getString("detour"));
+                    assertEquals("domestic-dns",domestic.getString("tag"));
+                    assertFalse("Native direct DNS dialer must not detour to empty direct",domestic.has("detour"));
+                    assertTrue(j.getJSONObject("route").getBoolean("auto_detect_interface"));
+                }
             }
         }
     }

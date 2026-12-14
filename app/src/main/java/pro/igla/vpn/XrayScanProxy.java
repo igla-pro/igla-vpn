@@ -162,15 +162,15 @@ final class XrayScanProxy implements AutoCloseable {
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
-            Request request=new Request.Builder().url(url).header("Cache-Control","no-cache")
+            Request request=new Request.Builder().url(qaFixture?"https://198.51.100.42/check":url).header("Cache-Control","no-cache")
                     .header("Accept-Encoding","identity").header("Connection","close").build();
-            Call call=client.newCall(request);
+            Call call=(qaFixture?speedClient:client).newCall(request);
             call.timeout().timeout(Math.min(perTarget,left),TimeUnit.MILLISECONDS);
             attach(call,cancelled);
             long start=System.nanoTime();
             try(Response response=call.execute()) {
                 ResponseBody body=response.body();
-                if(!Checks.validProbeStatus(url,response.code()) ||
+                if((qaFixture?response.code()!=200:!Checks.validProbeStatus(url,response.code())) ||
                         (response.code()!=204 && (body==null || body.byteStream().read()<0)))
                     throw new IOException("invalid status or empty response");
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled");

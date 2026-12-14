@@ -45,6 +45,56 @@ final class ProfileList {
         }
         return new ArrayList<>(groups.values());
     }
+    static String displayName(Profile profile) {
+        String full=XrayConfig.label(profile);
+        int separator=full.indexOf("  ·  ");
+        return separator<0?full:full.substring(separator+5);
+    }
+    static List<String> names(List<Profile> profiles) {
+        List<String> names=new ArrayList<>(profiles.size());
+        for(Profile p:profiles) names.add(displayName(p));
+        return names;
+    }
+    // Keep the relative order of surviving groups, even when their first
+    // profile was removed. New groups are appended in import order.
+    static List<String> reconcileGroupOrder(List<String> previous,List<String> names) {
+        Set<String> remaining=new LinkedHashSet<>();
+        for(String name:names) remaining.add(groupKey(name));
+        List<String> order=new ArrayList<>();
+        for(String key:previous) if(remaining.remove(key)) order.add(key);
+        order.addAll(remaining);
+        return order;
+    }
+    static List<NameGroup> orderedGroups(List<String> names,List<Integer> visible,List<String> order) {
+        Map<String,Integer> rank=new HashMap<>();
+        for(int i=0;i<order.size();i++) rank.put(order.get(i),i);
+        List<NameGroup> groups=groupByName(names,visible);
+        groups.sort(Comparator.comparingInt(g->rank.getOrDefault(g.key,Integer.MAX_VALUE)));
+        return groups;
+    }
+    static final class ScanItem {
+        final int sourceIndex, groupPosition, groupSize, totalPosition, totalSize;
+        final String groupName;
+        ScanItem(int sourceIndex,String groupName,int groupPosition,int groupSize,int totalPosition,int totalSize) {
+            this.sourceIndex=sourceIndex; this.groupName=groupName;
+            this.groupPosition=groupPosition; this.groupSize=groupSize;
+            this.totalPosition=totalPosition; this.totalSize=totalSize;
+        }
+        String progress() {
+            return groupName+" · "+groupPosition+"/"+groupSize+" · всего "+totalPosition+"/"+totalSize;
+        }
+    }
+    // Snapshot every profile, regardless of UI search, protocol or collapse.
+    static List<ScanItem> scanPlan(List<Profile> original,List<String> order) {
+        List<Integer> all=new ArrayList<>(original.size());
+        for(int i=0;i<original.size();i++) all.add(i);
+        List<ScanItem> plan=new ArrayList<>(original.size());
+        for(NameGroup group:orderedGroups(names(original),all,order)) {
+            for(int i=0;i<group.indices.size();i++)
+                plan.add(new ScanItem(group.indices.get(i),group.name,i+1,group.indices.size(),plan.size()+1,original.size()));
+        }
+        return Collections.unmodifiableList(plan);
+    }
     // Ignore display-only names, but preserve credentials and transport settings.
     // Hash the normalized identity; never store a second copy of credentials.
     static String identity(Profile profile) {

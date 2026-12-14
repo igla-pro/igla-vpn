@@ -207,6 +207,67 @@ public class SingleApkRuntimeTest {
             });
         }
     }
+    @Test public void groupedBatchFinishesGroupBeforeNextEvenAfterRemoval() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before grouped scan");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        java.util.List<String> reports=new java.util.ArrayList<>();
+        Runnable[] previous={null};
+        boolean[] wrapped={false};
+        String[] original={null};
+        try {
+            ins.runOnMainSync(()->{
+                app.engines.mode(EngineManager.XRAY);
+                if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:1084#Germany\nsocks://10.0.2.2:1081#Japan\nsocks://10.0.2.2:1086#germany");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"group scan import");
+            ins.runOnMainSync(()->{
+                original[0]=app.exportProfiles();
+                android.widget.ListView list=findList(activity.getWindow().getDecorView());
+                assertNotNull(list);
+                android.widget.ListAdapter rows=list.getAdapter();
+                list.performItemClick(null,1,rows.getItemId(1)); // hide Germany children
+                assertEquals(3,rows.getCount());
+                previous[0]=app.listener;
+                app.listener=()->{
+                    if(previous[0]!=null) previous[0].run();
+                    if(app.state==IglaApp.State.SCANNING && app.report.startsWith("Проверено ")
+                            && (reports.isEmpty() || !reports.get(reports.size()-1).equals(app.report)))
+                        reports.add(app.report);
+                };
+                wrapped[0]=true;
+                app.update(IglaApp.State.SCANNING,"QA grouped scan");
+                activity.startForegroundService(new Intent(activity,TunnelService.class)
+                        .setAction(TunnelService.SCAN).putExtra("minimum",0.1)
+                        .putExtra("maximum_ping",3000L).putExtra("scan_tun",false).putExtra("scan_delete_bad",true));
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,100000,"grouped scan completed");
+            ins.runOnMainSync(()->{
+                assertEquals(3,reports.size());
+                assertTrue(reports.get(0),reports.get(0).startsWith("Проверено Germany · 1/2 · всего 1/3"));
+                assertTrue(reports.get(1),reports.get(1).startsWith("Проверено Germany · 2/2 · всего 2/3"));
+                assertTrue(reports.get(2),reports.get(2).startsWith("Проверено Japan · 1/1 · всего 3/3"));
+                assertEquals(2,app.profiles.size());
+                assertEquals(2,app.verifiedCount());
+                android.widget.ListAdapter rows=findList(activity.getWindow().getDecorView()).getAdapter();
+                assertEquals("germany",ProfileList.displayName((Profile)rows.getItem(1)));
+                assertEquals("Japan",ProfileList.displayName((Profile)rows.getItem(2)));
+                app.restoreBackup();
+                assertEquals(original[0],app.exportProfiles());
+                Log.i("SingleApkQA","GROUP_SCAN_ORDER_DELETE_BACKUP PASS");
+            });
+        } finally {
+            ins.runOnMainSync(()->{
+                if(wrapped[0]) app.listener=previous[0];
+                if(app.state!=IglaApp.State.IDLE) activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                else if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                activity.finish();
+            });
+        }
+    }
+
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

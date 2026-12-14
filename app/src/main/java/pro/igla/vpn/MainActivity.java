@@ -520,11 +520,7 @@ public final class MainActivity extends Activity {
         if (displayed != app.profiles) {
             displayed = app.profiles;
             adapter.names.clear();
-            for (Profile p : displayed) {
-                String full = XrayConfig.label(p);
-                int separator = full.indexOf("  ·  ");
-                adapter.names.add(separator < 0 ? full : full.substring(separator + 5));
-            }
+            adapter.names.addAll(ProfileList.names(displayed));
             adapter.rebuild();
         }
         boolean connected = app.active >= 0;
@@ -606,7 +602,7 @@ public final class MainActivity extends Activity {
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
             indices.clear(); headers.clear();
-            List<ProfileList.NameGroup> groups=ProfileList.groupByName(names,visible);
+            List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
             // Drop collapse state only when the group has disappeared from the
             // actual list, not when it is hidden by search or protocol filter.
             java.util.Set<String> existing=new java.util.HashSet<>();

@@ -83,6 +83,26 @@ public class ProfileListTest {
         assertEquals(Arrays.asList(0,1),groups.get(0).indices);
         assertEquals(Arrays.asList(2),groups.get(1).indices);
     }
+    @Test public void groupedScanPlanMatchesDisplayAndPreservesSnapshot() {
+        List<Profile> original=Subscription.decode("socks://192.0.2.1:1080#Germany\nsocks://192.0.2.2:1080#Japan\nsocks://192.0.2.3:1080#germany\nsocks://192.0.2.4:1080#USA\nsocks://192.0.2.5:1080#Japan");
+        List<String> order=ProfileList.reconcileGroupOrder(java.util.Collections.emptyList(),ProfileList.names(original));
+        List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,order);
+        List<Integer> visited=new java.util.ArrayList<>();
+        for(ProfileList.ScanItem item:plan) visited.add(item.sourceIndex);
+        assertEquals(Arrays.asList(0,2,1,4,3),visited);
+        assertEquals("Germany · 2/2 · всего 2/5",plan.get(1).progress());
+        assertEquals("Japan · 1/2 · всего 3/5",plan.get(2).progress());
+        List<Profile> remaining=new java.util.ArrayList<>(original);
+        remaining.remove(0);
+        List<String> stable=ProfileList.reconcileGroupOrder(order,ProfileList.names(remaining));
+        assertEquals(order,stable);
+        List<ProfileList.NameGroup> visible=ProfileList.orderedGroups(ProfileList.names(remaining),Arrays.asList(0,1,2,3),stable);
+        assertEquals("germany",visible.get(0).key);
+        assertEquals(Arrays.asList(1),visible.get(0).indices);
+        assertEquals(5,original.size());
+        assertEquals(5,plan.size());
+        assertSame(original.get(2),remaining.get(1));
+    }
     @Test public void deletionRemapsSelection() {
         assertEquals(1,ProfileList.afterDelete(2,0,2));
         assertEquals(0,ProfileList.afterDelete(0,0,2));

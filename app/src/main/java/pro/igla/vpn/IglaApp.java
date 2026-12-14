@@ -62,21 +62,39 @@ public final class IglaApp extends Application {
             List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
             prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
                     .remove("scan_backup").apply();
-            profiles = restored; selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
+            profiles = restored; resetGroupOrder(); selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
             verifiedIds.clear(); persistVerified();
             update(State.IDLE, "Список восстановлен: " + restored.size());
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
     }
 
+    private List<String> groupOrder=Collections.emptyList();
+    private List<Profile> groupOrderSource;
+    // Main-thread only. Do not change actual profile indices.
+    List<String> groupOrder() {
+        if(groupOrderSource!=profiles) {
+            groupOrder=ProfileList.reconcileGroupOrder(groupOrder,ProfileList.names(profiles));
+            groupOrderSource=profiles;
+        }
+        return groupOrder;
+    }
+    private void resetGroupOrder() {
+        groupOrder=Collections.emptyList();
+        groupOrderSource=null;
+    }
     private int scanRemoved;
     void beginScan() {
         scanRemoved=0;
+        groupOrder();
         scanResults.clear(); latency.clear(); connectedSpeeds.clear();
         // Export during scanning must reflect the current scan, not stale results.
         verifiedIds.clear(); persistVerified();
     }
 
     void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad) {
+        scanMeasured(original,sourceIndex,result,deleteBad,(sourceIndex+1)+"/"+original.size());
+    }
+    void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad,String progress) {
         if(state!=State.SCANNING || sourceIndex<0 || sourceIndex>=original.size()) return;
         Profile profile=original.get(sourceIndex);
         int index=profiles.indexOf(profile);
@@ -96,6 +114,7 @@ public final class IglaApp extends Application {
             edit.putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen)
                 .putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
             profiles=next; selected=chosen; scanRemoved++;
+            groupOrder();
             Map<Integer,Long> keptLatency=new HashMap<>();
             for(Map.Entry<Integer,Long> item:latency.entrySet())
                 if(item.getKey()!=index) keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
@@ -105,7 +124,7 @@ public final class IglaApp extends Application {
                 if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
             scanResults.clear(); scanResults.putAll(keptResults);
         } else persistVerified();
-        report="Проверено "+(sourceIndex+1)+"/"+original.size()+" · удалено "+scanRemoved
+        report="Проверено "+progress+" · удалено "+scanRemoved
             +" · для экспорта "+verifiedIds.size();
         refresh();
     }
@@ -256,6 +275,7 @@ public final class IglaApp extends Application {
                     if(added>0) {
                         prefs.edit().putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected).apply();
                         profiles=merged;
+                        groupOrder();
                     }
                     importing=false;
                     String message="Добавлено: "+added+" · дубликатов: "+(result.size()-added)+" · всего: "+profiles.size();
@@ -300,6 +320,7 @@ public final class IglaApp extends Application {
         prefs.edit().putString("scan_backup",ScanPolicy.serialize(previous))
                 .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).apply();
         profiles=next;
+        if(clear) resetGroupOrder(); else groupOrder();
         selected=chosen;
         connectedSpeeds.clear();
         if(clear) verifiedIds.clear(); else verifiedIds.remove(ProfileList.identity(target));

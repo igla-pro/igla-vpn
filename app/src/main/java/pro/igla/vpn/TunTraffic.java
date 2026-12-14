@@ -57,8 +57,8 @@ final class TunTraffic {
     private HttpURLConnection connection(Network network, String url) throws IOException {
         check(network);
         HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(url), Proxy.NO_PROXY);
-        c.setConnectTimeout(5000);
-        c.setReadTimeout(5000);
+        c.setConnectTimeout(3000);
+        c.setReadTimeout(3000);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Accept-Encoding", "identity");
@@ -67,24 +67,62 @@ final class TunTraffic {
     }
 
     Checks.Result verify() {
-        return Checks.runHttp200(url -> {
+        Checks.Result domain=Checks.run(url -> {
             Network n = awaitVpn();
             long start = SystemClock.elapsedRealtime();
-            HttpURLConnection c = connection(n, url);
+            boolean fixture=BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE;
+            HttpURLConnection c = connection(n, fixture?"https://198.51.100.42/check":url);
             try {
-                if (c.getResponseCode() != 200) throw new IOException("invalid status");
-                // Require at least one response byte, not merely HTTP headers.
-                try (InputStream in = c.getInputStream()) {
+                if(fixture) ((javax.net.ssl.HttpsURLConnection)c).setSSLSocketFactory(qaTls());
+                int code=c.getResponseCode();
+                if (fixture ? code!=200 : !Checks.validProbeStatus(url,code)) throw new IOException("invalid status");
+                // Only the explicit generate_204 endpoint is expected to have no body.
+                if(code!=204) try (InputStream in = c.getInputStream()) {
                     if (in.read() < 0) throw new IOException("empty response");
                 }
                 check(n);
                 return Math.max(1, SystemClock.elapsedRealtime() - start);
             } finally { c.disconnect(); }
         }, cancelled);
+        if(domain.ms>=0 || cancelled.getAsBoolean() || !BuildConfig.SINGLE_APK_TUN || BuildConfig.QA_PROXY_FIXTURE)
+            return domain;
+        // Numeric-IP TLS is diagnostic only. A success must never hide a DNS
+        // failure or mark the VPN as working when domain HTTPS failed.
+        String note;
+        try {
+            Network n=awaitVpn();
+            HttpURLConnection c=connection(n,"https://1.1.1.1/cdn-cgi/trace");
+            try {
+                if(c.getResponseCode()!=200) throw new IOException("invalid status");
+                try(InputStream in=c.getInputStream()) {
+                    if(in.read()<0) throw new IOException("empty response");
+                }
+                check(n);
+                note="TUN: HTTPS по IP работает, доменные HTTPS-запросы не прошли";
+            } finally { c.disconnect(); }
+        } catch(Exception e) {
+            note="TUN: HTTPS по IP также не прошёл · "+Checks.reason(e);
+        }
+        return new Checks.Result(-1,domain.errors+"\n"+note,domain.valid);
     }
 
     double download(int bytes) throws Exception {
+        if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE)
+            return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled,new String[]{"https://198.51.100.42/100MB.bin"},qaTls());
         return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
+    }
+
+    private javax.net.ssl.SSLSocketFactory qaTls() throws Exception {
+            java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            ks.load(null,null);
+            try(InputStream in=context.getAssets().open("qa-tun.crt")) {
+                ks.setCertificateEntry("fixture",java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+            }
+            javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(ks);
+            javax.net.ssl.SSLContext ssl=javax.net.ssl.SSLContext.getInstance("TLS");
+            ssl.init(null,tm.getTrustManagers(),null);
+            return ssl.getSocketFactory();
     }
 
     static double mbps(long bytes, long millis) {

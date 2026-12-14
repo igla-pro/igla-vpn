@@ -28,25 +28,50 @@ class Handler(socketserver.BaseRequestHandler):
         s = self.request
         s.settimeout(15)
         try:
-            version, n = readn(s, 2)
-            if version != 5 or 0 not in readn(s, n):
-                return
-            s.sendall(b'\x05\x00')
-            version, cmd, _, atyp = readn(s, 4)
-            if version != 5 or cmd != 1:
-                return
-            if atyp == 1:
-                host = socket.inet_ntop(socket.AF_INET, readn(s, 4))
-            elif atyp == 4:
-                host = socket.inet_ntop(socket.AF_INET6, readn(s, 16))
-            elif atyp == 3:
-                host = readn(s, readn(s, 1)[0]).decode("ascii")
-            else:
-                return
-            port = struct.unpack("!H", readn(s, 2))[0]
             listener = self.server.server_address[1]
+            if listener == 1083:
+                # Loopback test-only VLESS TCP, no authentication material
+                # other than the fixed synthetic test UUID. No public listener.
+                import uuid
+                if readn(s, 1) != b'\x00' or readn(s, 16) != uuid.UUID('c05badbe-df6d-4bd9-841d-71bbf05db5ad').bytes:
+                    return
+                readn(s, readn(s, 1)[0])  # optional VLESS addons
+                if readn(s, 1) != b'\x01':  # only TCP CONNECT
+                    return
+                port = struct.unpack("!H", readn(s, 2))[0]
+                atyp = readn(s, 1)[0]
+                if atyp == 1:
+                    host = socket.inet_ntop(socket.AF_INET, readn(s, 4))
+                elif atyp == 2:
+                    host = readn(s, readn(s, 1)[0]).decode("ascii")
+                elif atyp == 3:
+                    host = socket.inet_ntop(socket.AF_INET6, readn(s, 16))
+                else:
+                    return
+                ok = b'\x00\x00'
+                # Only the deterministic reserved HTTPS target is accepted.
+                if host != "198.51.100.42" or port != 443:
+                    return
+                print("VLESS TCP handshake PASS", flush=True)
+            else:
+                version, n = readn(s, 2)
+                if version != 5 or 0 not in readn(s, n):
+                    return
+                s.sendall(b'\x05\x00')
+                version, cmd, _, atyp = readn(s, 4)
+                if version != 5 or cmd != 1:
+                    return
+                if atyp == 1:
+                    host = socket.inet_ntop(socket.AF_INET, readn(s, 4))
+                elif atyp == 4:
+                    host = socket.inet_ntop(socket.AF_INET6, readn(s, 16))
+                elif atyp == 3:
+                    host = readn(s, readn(s, 1)[0]).decode("ascii")
+                else:
+                    return
+                port = struct.unpack("!H", readn(s, 2))[0]
+                ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
             print(f"port={listener} target={host}:{port}", flush=True)
-            ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
             # Reserved destination: only the proxy can return these bytes.
             if host in ("198.51.100.42", "2001:db8::42") and port == 80:
                 s.sendall(ok)
@@ -80,9 +105,14 @@ class Handler(socketserver.BaseRequestHandler):
                             return
                         request.extend(chunk)
                     header = request.decode('ascii').lower()
-                    if 'range: bytes=0-262143\r\n' not in header:
+                    if header.startswith('get /check '):
+                        t.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK')
+                        print(f'TLS TUN check port={listener}',flush=True)
+                        return
+                    ranges = {262144, 1048576}
+                    size = next((n for n in ranges if f'range: bytes=0-{n-1}\r\n' in header), None)
+                    if size is None:
                         raise OSError("unexpected range")
-                    size = 262144
                     t.sendall(f'HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes 0-{size-1}/104857600\r\nConnection: close\r\n\r\n'.encode())
                     if listener == 1082:
                         print(f"TLS TUN speed timeout port={listener}",flush=True)
@@ -121,7 +151,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082)]
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)

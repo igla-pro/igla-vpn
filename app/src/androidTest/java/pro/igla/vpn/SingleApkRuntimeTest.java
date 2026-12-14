@@ -1,0 +1,111 @@
+package pro.igla.vpn;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.SystemClock;
+import android.util.Log;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public class SingleApkRuntimeTest {
+    @Test public void speedInsideMainUidWithoutHelper() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        assertTrue(BuildConfig.DUAL_ENGINE);
+        assertTrue(BuildConfig.SINGLE_APK_TUN);
+        try {
+            app.getPackageManager().getPackageInfo("pro.igla.tunspeed",0);
+            fail("helper must not be installed");
+        } catch(android.content.pm.PackageManager.NameNotFoundException expected) {}
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            ins.runOnMainSync(()->{
+                app.engines.mode(EngineManager.XRAY);
+                if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:1081#QA-A\nsocks://10.0.2.2:1082#QA-B");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"import");
+            ins.runOnMainSync(()->{
+                app.select(0); app.update(IglaApp.State.STARTING,"QA");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+            });
+            await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==0,45000,"Xray connected");
+            ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+            Network n=cm.getActiveNetwork();
+            NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+            assertNotNull(caps); assertTrue("main UID must be routed into TUN",caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+            await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(0)!=null,22000,"same UID TUN speed");
+            ins.runOnMainSync(()->Log.i("SingleApkQA","SAME_UID_TUN_SPEED PASS mbps="+app.connectedSpeeds.get(0)));
+            ins.runOnMainSync(()->{
+                app.select(1); app.update(IglaApp.State.SWITCHING,"QA switch");
+                activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SWITCH));
+            });
+            await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==1,45000,"switch");
+            ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+            await(ins,()->app.state==IglaApp.State.IDLE,10000,"disconnect");
+            Log.i("SingleApkQA","ONE_APK_NO_HELPER PASS");
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)
+                    activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+    @Test public void vlessXrayTcpThroughActualTun() throws Exception { vless(EngineManager.XRAY); }
+    @Test public void vlessSingBoxTcpThroughActualTun() throws Exception { vless(EngineManager.SING); }
+
+    private void vless(String engine) throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        assertTrue(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE);
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before VLESS");
+            ins.runOnMainSync(()->{
+                app.engines.mode(engine);
+                if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                app.importServers("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1083?encryption=none&security=none&type=tcp#QA-VLESS");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"VLESS import");
+            ins.runOnMainSync(()->{
+                app.select(0); app.update(IglaApp.State.STARTING,"QA VLESS");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+            });
+            await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==0,65000,"VLESS "+engine+" connected");
+            ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+            Network n=cm.getActiveNetwork();
+            NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+            assertNotNull(caps); assertTrue(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+            await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(0)!=null,25000,"VLESS "+engine+" speed");
+            Log.i("SingleApkQA","VLESS_TUN PASS engine="+engine);
+            ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"VLESS disconnect");
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)
+                    activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+
+    private static void await(android.app.Instrumentation ins,java.util.function.BooleanSupplier ready,long max,String label) {
+        long end=SystemClock.elapsedRealtime()+max;
+        while(SystemClock.elapsedRealtime()<end) {
+            AtomicBoolean ok=new AtomicBoolean();
+            ins.runOnMainSync(()->ok.set(ready.getAsBoolean()));
+            if(ok.get()) {Log.i("SingleApkQA",label+" PASS");return;}
+            SystemClock.sleep(100);
+        }
+        fail(label+" deadline");
+    }
+}

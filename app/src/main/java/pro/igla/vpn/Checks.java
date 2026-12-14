@@ -24,6 +24,7 @@ final class Checks {
         if (e instanceof LinkageError) return "библиотека VPN недоступна";
         for (Throwable current = e, previous = null; current != null && current != previous;
                 previous = current, current = current.getCause()) {
+            if (current instanceof java.net.UnknownHostException) return "ошибка DNS";
             if (current instanceof java.net.SocketTimeoutException) return "тайм-аут";
             if (current instanceof java.io.EOFException) return "соединение закрыто до получения ответа";
             String reason = classify(current.getMessage());
@@ -68,6 +69,11 @@ final class Checks {
                 "https://www.cloudflare.com/cdn-cgi/trace", "https://www.gstatic.com/generate_204");
     }
 
+    // A normal HTTPS probe may also use the explicit no-content endpoint.
+    static boolean validProbeStatus(String url,int code) {
+        return url.equals("https://www.gstatic.com/generate_204") ? code==204 : code==200;
+    }
+
     // libbox HTTPRequest.Execute accepts HTTP 200, not 204.
     static Result runHttp200(Request request, BooleanSupplier cancelled) {
         return runUrls(request, cancelled, "https://www.google.com/robots.txt",
@@ -85,7 +91,7 @@ final class Checks {
                 throw new IllegalStateException();
             } catch (Exception e) {
                 if (errors.length() > 0) errors.append("\n");
-                errors.append(url.contains("cloudflare") ? "Cloudflare · " : "Google · ").append(reason(e));
+                errors.append(url.contains("cloudflare") ? "Cloudflare · " : url.contains("gstatic") ? "Gstatic · " : "Google · ").append(reason(e));
             }
         }
         return new Result(-1, errors.toString(), true);

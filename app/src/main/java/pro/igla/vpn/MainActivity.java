@@ -378,7 +378,8 @@ public final class MainActivity extends Activity {
         long mib=(app.profiles.size()+3L)/4L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
                 .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
-                        +"Если включить TUN, VPN будет переподключаться, а для Xray нужен igLA TUN Speed. "
+                        +"Если включить TUN, VPN будет переподключаться."
+                        +(BuildConfig.SINGLE_APK_TUN?" ":" Для Xray нужен igLA TUN Speed. ")
                         +"Нет ответа — не работает. Один проход на ядро. По умолчанию плохие серверы остаются с отметкой; удаление по выбору. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
                         +"Ядро: "+app.engines.mode()+"."

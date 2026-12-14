@@ -62,6 +62,12 @@ public class ChecksTest {
         assertFalse(attempts.get(0).contains("generate_204"));
         assertNotEquals(java.net.URI.create(attempts.get(0)).getHost(), java.net.URI.create(attempts.get(1)).getHost());
     }
+    @Test public void onlyExplicitNoContentEndpointAccepts204() {
+        assertTrue(Checks.validProbeStatus("https://www.gstatic.com/generate_204",204));
+        assertFalse(Checks.validProbeStatus("https://www.gstatic.com/generate_204",200));
+        assertFalse(Checks.validProbeStatus("https://www.google.com/robots.txt",204));
+        assertTrue(Checks.validProbeStatus("https://www.google.com/robots.txt",200));
+    }
     @Test public void nativeErrorsExposeOnlyKnownCategories() {
         assertEquals("защита сокета VPN", Checks.classify("secret socket protection failed"));
         assertEquals("ошибка авторизации/шифрования", Checks.classify("decrypt failed: private credential"));
@@ -69,6 +75,10 @@ public class ChecksTest {
         assertNull(Checks.classify("ss://private-credential@example.org"));
         assertFalse(Checks.reason(new Exception("private credential")).contains("private"));
         assertEquals("ошибка DNS", Checks.reason(new Exception("opaque", new Exception("lookup secret failed"))));
+    }
+    @Test public void unknownHostIsDnsEvenWithoutEnglishMessage() {
+        assertEquals("ошибка DNS", Checks.reason(new java.net.UnknownHostException("private.example")));
+        assertEquals("ошибка DNS", Checks.reason(new Exception(new java.net.UnknownHostException())));
     }
     @Test public void initialNetworkErrorsHaveSpecificCategories() {
         assertEquals("предварительная проверка: нет обычной сети или активен другой VPN",

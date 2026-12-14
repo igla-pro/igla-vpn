@@ -21,7 +21,7 @@ import org.json.*;
 /** Authenticated per-session loopback HTTP CONNECT inlet. All measured bytes
  * travel through the active Xray outbound. Never use a direct connection or
  * a process-wide Authenticator. Let OkHttp handle TLS, SNI and HTTP framing. */
-final class XrayScanProxy {
+final class XrayScanProxy implements AutoCloseable {
     private static final String HOST = "fsn1-speed.hetzner.com";
     private static final String[] SPEED_HOSTS = {HOST,"nbg1-speed.hetzner.com","hel1-speed.hetzner.com"};
     private static final long SPEED_BUDGET_MS = 15000;
@@ -60,9 +60,9 @@ final class XrayScanProxy {
                         android.util.Log.i("IglaSpeed","Xray phase="+phase+" error="+failure.getClass().getSimpleName());
                     }
                 })
-                .connectTimeout(5,TimeUnit.SECONDS)
-                .readTimeout(5,TimeUnit.SECONDS)
-                .writeTimeout(5,TimeUnit.SECONDS)
+                .connectTimeout(8,TimeUnit.SECONDS)
+                .readTimeout(8,TimeUnit.SECONDS)
+                .writeTimeout(8,TimeUnit.SECONDS)
                 .callTimeout(15,TimeUnit.SECONDS)
                 .build();
         if(qaFixture) {
@@ -138,7 +138,7 @@ final class XrayScanProxy {
     }
 
     synchronized void cancel() { if(activeCall!=null) activeCall.cancel(); }
-    synchronized void close() {
+    public synchronized void close() {
         closed=true;
         cancel();
         client.connectionPool().evictAll();
@@ -157,19 +157,21 @@ final class XrayScanProxy {
     Checks.Result quickVerify(BooleanSupplier cancelled) { return quickVerify(cancelled,6000); }
     Checks.Result quickVerify(BooleanSupplier cancelled,long budgetMs) {
         long deadline=android.os.SystemClock.elapsedRealtime()+budgetMs;
-        return Checks.runHttp200(url->{
+        final long perTarget=Math.max(1,budgetMs/3);
+        return Checks.run(url->{
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             Request request=new Request.Builder().url(url).header("Cache-Control","no-cache")
                     .header("Accept-Encoding","identity").header("Connection","close").build();
             Call call=client.newCall(request);
-            call.timeout().timeout(Math.min(3000,left),TimeUnit.MILLISECONDS);
+            call.timeout().timeout(Math.min(perTarget,left),TimeUnit.MILLISECONDS);
             attach(call,cancelled);
             long start=System.nanoTime();
             try(Response response=call.execute()) {
                 ResponseBody body=response.body();
-                if(response.code()!=200 || body==null || body.byteStream().read()<0)
+                if(!Checks.validProbeStatus(url,response.code()) ||
+                        (response.code()!=204 && (body==null || body.byteStream().read()<0)))
                     throw new IOException("invalid status or empty response");
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled");
                 return Math.max(1,(System.nanoTime()-start)/1_000_000L);

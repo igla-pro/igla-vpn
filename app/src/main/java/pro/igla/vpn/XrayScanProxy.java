@@ -92,6 +92,32 @@ final class XrayScanProxy implements AutoCloseable {
         return root.toString();
     }
 
+    /** Diagnostic inlet on a live tunnel. Always proxy, independent of user rules. */
+    String configureLive(String config,boolean xray) throws JSONException {
+        JSONObject root;
+        if(xray) {
+            root=new JSONObject(configure(config));
+            JSONObject route=root.optJSONObject("routing");
+            if(route==null) {route=new JSONObject();root.put("routing",route);}
+            JSONArray previous=route.optJSONArray("rules");
+            JSONArray rules=new JSONArray().put(new JSONObject().put("type","field")
+                .put("inboundTag",new JSONArray().put("scan-http")).put("outboundTag","proxy"));
+            if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
+            route.put("rules",rules);
+        } else {
+            root=new JSONObject(config);
+            root.getJSONArray("inbounds").put(new JSONObject().put("type","http").put("tag","scan-http")
+                .put("listen","127.0.0.1").put("listen_port",port).put("users",new JSONArray()
+                .put(new JSONObject().put("username",user).put("password",pass))));
+            JSONObject route=root.getJSONObject("route");
+            JSONArray previous=route.optJSONArray("rules");
+            JSONArray rules=new JSONArray().put(new JSONObject().put("inbound","scan-http").put("action","route").put("outbound","proxy"));
+            if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
+            route.put("rules",rules);
+        }
+        return root.toString();
+    }
+
     // Build a loopback-only authenticated listener, with no TUN or direct route.
     String configureStandalone(String config,boolean xray) throws JSONException {
         JSONObject root=new JSONObject(config);

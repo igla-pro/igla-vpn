@@ -85,10 +85,14 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             initialize(service);
             JSONObject root=new JSONObject(config);
             JSONArray outbounds=root.getJSONArray("outbounds");
-            if(outbounds.length()==1) {
-                JSONObject outbound=outbounds.getJSONObject(0);
-                endpointHost=outbound.getString("server");
-                endpointPort=outbound.optInt("server_port",0);
+            JSONObject primary=null;
+            for(int i=0;i<outbounds.length();i++) {
+                JSONObject outbound=outbounds.getJSONObject(i);
+                if("proxy".equals(outbound.optString("tag"))) {primary=outbound;break;}
+            }
+            if(primary!=null) {
+                endpointHost=primary.getString("server");
+                endpointPort=primary.optInt("server_port",0);
             } else {
                 JSONObject peer=root.getJSONArray("endpoints").getJSONObject(0).getJSONArray("peers").getJSONObject(0);
                 endpointHost=peer.getString("address"); endpointPort=peer.getInt("port");

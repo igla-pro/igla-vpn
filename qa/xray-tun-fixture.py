@@ -175,5 +175,21 @@ class Server(socketserver.ThreadingTCPServer):
 servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
+class DirectHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            req = bytearray()
+            while b'\r\n\r\n' not in req and len(req)<8192:
+                chunk=self.request.recv(4096)
+                if not chunk: return
+                req.extend(chunk)
+            self.request.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nDIRECT_OK')
+            print(f"DIRECT_ROUTING_FIXTURE port={self.server.server_address[1]}",flush=True)
+        except OSError:
+            pass
+direct_servers=[Server(("127.0.0.1",p),DirectHandler) for p in (18080,18081)]
+for server in direct_servers:
+    threading.Thread(target=server.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)
 threading.Event().wait()

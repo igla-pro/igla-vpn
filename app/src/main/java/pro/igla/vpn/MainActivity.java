@@ -250,6 +250,11 @@ public final class MainActivity extends Activity {
         protocolChoice.setSingleLine(true);
         engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
         header.addView(choices,-1,dp(42));
+        if(BuildConfig.SINGLE_APK_TUN) {
+            Button routing=button("Маршрутизация",BLUE,PANEL);
+            routing.setOnClickListener(v->showRouting());
+            header.addView(routing,-1,dp(42));
+        }
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -357,6 +362,77 @@ public final class MainActivity extends Activity {
             });
         });
         d.show();
+    }
+
+    private void showRouting() {
+        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
+            Toast.makeText(this,"Отключите VPN перед изменением маршрутов",Toast.LENGTH_SHORT).show(); return;
+        }
+        SettingsRepository repo=new SettingsRepository(this);
+        RoutingSettings old;
+        try { old=repo.routing(); }
+        catch(IllegalArgumentException e) { old=RoutingSettings.defaults(); }
+        final RoutingSettings initial=old;
+        LinearLayout wrap=box(true); wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
+        android.widget.Spinner mode=new android.widget.Spinner(this);
+        mode.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила"}));
+        mode.setSelection(initial.mode.ordinal()); wrap.addView(mode);
+        wrap.addView(text("Домены и поддомены (по одному на строку)",14,INK,false));
+        EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
+        sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
+        wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port)",14,INK,false));
+        EditText rules=field("proxy domain example.org"); rules.setSingleLine(false); rules.setMinLines(3);
+        rules.setText(initial.ruleText()); wrap.addView(rules,-1,-2);
+        wrap.addView(text("Приложения",14,INK,false));
+        android.widget.Spinner apps=new android.widget.Spinner(this);
+        apps.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Все приложения","Только выбранные приложения","Кроме выбранных приложений"}));
+        apps.setSelection(initial.apps.ordinal()); wrap.addView(apps);
+        EditText packages=field("Пакеты приложений"); packages.setSingleLine(false); packages.setMinLines(2);
+        packages.setText(String.join("\n",initial.packages)); wrap.addView(packages,-1,-2);
+        Button choose=button("Выбрать приложения",BLUE,PANEL);
+        choose.setOnClickListener(v->chooseRoutingApps(packages)); wrap.addView(choose);
+        CheckBox ad=new CheckBox(this); ad.setText("Блокировать указанные рекламные домены"); ad.setChecked(initial.blockAds); wrap.addView(ad);
+        EditText ads=field("Рекламные домены"); ads.setSingleLine(false); ads.setMinLines(2);
+        ads.setText(String.join("\n",initial.ads)); wrap.addView(ads,-1,-2);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this); scroll.addView(wrap);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Маршрутизация")
+            .setMessage("Direct означает выход без VPN. Доменные правила зависят от распознавания домена; скрытый DNS/ECH и IP-only соединения могут не совпасть. DNS пока через существующий VPN-маршрут. igLA остаётся в TUN для диагностики. Приоритет Block → Proxy → Direct.")
+            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
+            if(app.state!=State.IDLE || app.importing) {d.dismiss();return;}
+            try {
+                RoutingSettings value=new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
+                    RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
+                    RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
+                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()));
+                repo.saveRouting(value); d.dismiss(); app.refresh();
+            } catch(Exception e) { Toast.makeText(this,"Настройки не сохранены: "+e.getMessage(),Toast.LENGTH_LONG).show(); }
+        }));
+        d.show();
+    }
+
+    private void chooseRoutingApps(EditText packages) {
+        java.util.Map<String,String> available=new java.util.TreeMap<>();
+        android.content.pm.PackageManager pm=getPackageManager();
+        Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for(android.content.pm.ResolveInfo info:pm.queryIntentActivities(launcher,0)) {
+            String pkg=info.activityInfo.packageName;
+            if(!pkg.equals(getPackageName())) available.put(pkg,info.loadLabel(pm)+" · "+pkg);
+        }
+        java.util.Set<String> selected=new java.util.LinkedHashSet<>(RoutingSettings.lines(packages.getText().toString()));
+        for(String pkg:selected) if(!available.containsKey(pkg)) available.put(pkg,pkg);
+        String[] keys=available.keySet().toArray(new String[0]);
+        String[] labels=available.values().toArray(new String[0]);
+        boolean[] checked=new boolean[keys.length];
+        for(int i=0;i<keys.length;i++) checked[i]=selected.contains(keys[i]);
+        new AlertDialog.Builder(this).setTitle("Приложения").setMultiChoiceItems(labels,checked,(dialog,i,value)->checked[i]=value)
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(dialog,w)->{
+                java.util.List<String> chosen=new java.util.ArrayList<>();
+                for(int i=0;i<keys.length;i++) if(checked[i]) chosen.add(keys[i]);
+                packages.setText(String.join("\n",chosen));
+            }).show();
     }
 
     private void showScan() {

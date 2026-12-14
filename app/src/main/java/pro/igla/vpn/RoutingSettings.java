@@ -1,0 +1,126 @@
+package pro.igla.vpn;
+
+import java.net.IDN;
+import java.net.InetAddress;
+import java.util.*;
+import org.json.*;
+
+/** Immutable, versioned, engine-independent routing settings. No arbitrary JSON. */
+final class RoutingSettings {
+    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM }
+    enum Apps { ALL, INCLUDE, EXCLUDE }
+    enum Action { BLOCK, PROXY, DIRECT }
+    enum Kind { DOMAIN, EXACT, IP, PORT }
+    static final class Rule {
+        final Action action; final Kind kind; final String value;
+        Rule(Action action,Kind kind,String value) {
+            this.action=Objects.requireNonNull(action); this.kind=Objects.requireNonNull(kind);
+            this.value=normalize(kind,value);
+        }
+    }
+    final Mode mode; final Apps apps;
+    final List<String> sites, packages;
+    final List<Rule> rules;
+    final boolean blockAds;
+    final List<String> ads;
+    RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads) {
+        this.mode=Objects.requireNonNull(mode); this.apps=Objects.requireNonNull(apps);
+        this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
+        if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
+        this.rules=Collections.unmodifiableList(new ArrayList<>(rules));
+        Set<String> pkgs=new LinkedHashSet<>();
+        for(String p:packages) {
+            p=p.trim();
+            if(!p.matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+") || p.equals("pro.igla.vpn"))
+                throw new IllegalArgumentException("Некорректный пакет приложения");
+            pkgs.add(p);
+        }
+        this.packages=Collections.unmodifiableList(new ArrayList<>(pkgs));
+        if(mode==Mode.SELECTED&&this.sites.isEmpty()) throw new IllegalArgumentException("Добавьте хотя бы один сайт");
+        if(apps==Apps.INCLUDE&&this.packages.isEmpty()) throw new IllegalArgumentException("Выберите хотя бы одно приложение");
+        this.blockAds=blockAds;
+    }
+    static RoutingSettings defaults() { return new RoutingSettings(Mode.GLOBAL,Apps.ALL,Collections.emptyList(),Collections.emptyList(),Collections.emptyList(),false,Collections.emptyList()); }
+    boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds; }
+    boolean custom() { return customRoutes() || apps!=Apps.ALL; }
+    Action fallback() { return mode==Mode.SELECTED?Action.DIRECT:Action.PROXY; }
+    List<Rule> effectiveRules() {
+        List<Rule> all=new ArrayList<>();
+        if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
+        if(mode==Mode.CUSTOM) all.addAll(rules);
+        if(mode==Mode.SELECTED || mode==Mode.EXCLUDED)
+            for(String domain:sites) all.add(new Rule(mode==Mode.SELECTED?Action.PROXY:Action.DIRECT,Kind.DOMAIN,domain));
+        all.sort(Comparator.comparingInt(r->r.action.ordinal())); // stable Block > Proxy > Direct
+        return all;
+    }
+    static List<String> lines(String text) {
+        List<String> out=new ArrayList<>();
+        if(text.length()>100000) throw new IllegalArgumentException("Список слишком длинный");
+        for(String line:text.split("\\r?\\n")) {
+            String v=line.trim(); if(!v.isEmpty()&&!v.startsWith("#")) out.add(v);
+        }
+        return out;
+    }
+    static List<Rule> parseRules(String text) {
+        List<Rule> out=new ArrayList<>();
+        for(String line:lines(text)) {
+            String[] fields=line.split("\\s+",3);
+            if(fields.length!=3) throw new IllegalArgumentException("Правило: proxy domain example.org");
+            try { out.add(new Rule(Action.valueOf(fields[0].toUpperCase(Locale.ROOT)),Kind.valueOf(fields[1].toUpperCase(Locale.ROOT)),fields[2])); }
+            catch(IllegalArgumentException e) { throw new IllegalArgumentException("Некорректное правило (action / kind / value)"); }
+        }
+        return out;
+    }
+    String ruleText() {
+        List<String> out=new ArrayList<>();
+        for(Rule r:rules) out.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value);
+        return String.join("\n",out);
+    }
+    private static List<String> normalized(Kind kind,List<String> items) {
+        if(items.size()>1000) throw new IllegalArgumentException("Не более 1000 записей");
+        Set<String> out=new LinkedHashSet<>(); for(String item:items) out.add(normalize(kind,item));
+        return Collections.unmodifiableList(new ArrayList<>(out));
+    }
+    static String normalize(Kind kind,String raw) {
+        String v=raw.trim().toLowerCase(Locale.ROOT);
+        if(kind==Kind.DOMAIN||kind==Kind.EXACT) {
+            if(v.startsWith("*.")) v=v.substring(2);
+            if(v.endsWith(".")) v=v.substring(0,v.length()-1);
+            v=IDN.toASCII(v,IDN.USE_STD3_ASCII_RULES);
+            if(v.length()>253 || !v.contains(".") || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+") || v.matches("[0-9.]+"))
+                throw new IllegalArgumentException("Некорректный домен");
+            return v;
+        }
+        if(kind==Kind.PORT) {
+            if(!v.matches("[0-9]{1,5}")) throw new IllegalArgumentException("Некорректный порт");
+            int p=Integer.parseInt(v); if(p<1||p>65535) throw new IllegalArgumentException("Некорректный порт");
+            return Integer.toString(p);
+        }
+        String[] p=v.split("/",-1);
+        if(p.length>2 || (!p[0].contains(":")&&!p[0].matches("[0-9]{1,3}(?:\\.[0-9]{1,3}){3}")) ||
+                (p[0].contains(":")&&!p[0].matches("[0-9a-f:.]+")))
+            throw new IllegalArgumentException("Некорректный IP/CIDR");
+        try {
+            InetAddress ip=InetAddress.getByName(p[0]); int max=ip.getAddress().length*8;
+            int prefix=p.length==2?Integer.parseInt(p[1]):max;
+            if(prefix<0||prefix>max) throw new IllegalArgumentException("Некорректный CIDR");
+            return p[0]+"/"+prefix;
+        } catch(Exception e) { throw new IllegalArgumentException("Некорректный IP/CIDR"); }
+    }
+    private static JSONArray array(List<String> items) { JSONArray a=new JSONArray(); for(String x:items)a.put(x); return a; }
+    private static List<String> strings(JSONArray a) throws JSONException {
+        List<String> out=new ArrayList<>(); for(int i=0;i<a.length();i++)out.add(a.getString(i)); return out;
+    }
+    String serialize() throws JSONException {
+        return new JSONObject().put("version",1).put("mode",mode.name()).put("apps",apps.name())
+            .put("sites",array(sites)).put("packages",array(packages)).put("rules",ruleText())
+            .put("blockAds",blockAds).put("ads",array(ads)).toString();
+    }
+    static RoutingSettings deserialize(String value) throws JSONException {
+        JSONObject j=new JSONObject(value);
+        if(j.getInt("version")!=1) throw new JSONException("routing version");
+        return new RoutingSettings(Mode.valueOf(j.getString("mode")),Apps.valueOf(j.getString("apps")),
+            strings(j.getJSONArray("sites")),strings(j.getJSONArray("packages")),parseRules(j.getString("rules")),
+            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")));
+    }
+}

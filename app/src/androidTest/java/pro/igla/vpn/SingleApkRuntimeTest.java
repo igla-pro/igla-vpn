@@ -268,6 +268,57 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void routingDirectProxyBlockThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before routing");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();
+        try {
+            repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
+                java.util.Collections.emptyList(),java.util.Collections.emptyList(),
+                RoutingSettings.parseRules("block port 18081\nproxy domain chosen.example\ndirect ip 10.0.2.2"),false,java.util.Collections.emptyList()));
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#routing");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"routing import");
+                ins.runOnMainSync(()->{
+                    app.select(0); app.update(IglaApp.State.STARTING,"QA routing");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE,45000,"routing connected");
+                assertTrue("direct fixture",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
+                assertTrue("domain proxy fixture",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                boolean blocked=false;
+                try {blocked=!routingHttp("10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
+                catch(java.io.IOException expected) {blocked=true;}
+                assertTrue("blocked port must not connect",blocked);
+                Log.i("SingleApkQA","ROUTING_PROXY_DIRECT_BLOCK PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"routing disconnected");
+            }
+        } finally {
+            repo.saveRouting(old);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE) activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                else if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                activity.finish();
+            });
+        }
+    }
+    private static String routingHttp(String ip,int port,String host,String path) throws java.io.IOException {
+        try(java.net.Socket s=new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress(ip,port),5000); s.setSoTimeout(5000);
+            s.getOutputStream().write(("GET "+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            byte[] response=new byte[4096]; int n=s.getInputStream().read(response);
+            return n<0?"":new String(response,0,n,java.nio.charset.StandardCharsets.US_ASCII);
+        }
+    }
+
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

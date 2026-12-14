@@ -300,7 +300,7 @@ public final class TunnelService extends VpnService {
             && !message.contains("TUN: VPN-сеть недоступна")
             && !message.contains("ядро не готово")
             && !message.contains("библиотека VPN недоступна")
-            && !message.matches("(?s).*\\b(?:dnsFail|protectFail|bindFail)=[1-9][0-9]*.*");
+            && !message.matches("(?s).*(?:DNS ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*");
     }
 
     private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing) throws Exception {

@@ -29,7 +29,7 @@ final class ProfileList {
     }
     static String groupKey(String name) {
         return java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFC)
-                .replaceAll("(?U)\\s+"," ").trim().toLowerCase(Locale.ROOT);
+                .replaceAll("[\\s\\p{Z}]+"," ").trim().toLowerCase(Locale.ROOT);
     }
     static List<NameGroup> groupByName(List<String> names,List<Integer> visibleIndices) {
         Map<String,NameGroup> groups=new LinkedHashMap<>();

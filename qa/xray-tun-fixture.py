@@ -169,6 +169,14 @@ class Handler(socketserver.BaseRequestHandler):
                         t.sendall(b'Q'*8192)
                         time.sleep(.005)
                     print(f"TLS TUN speed port={listener} bytes={size}",flush=True)
+                    # Complete the TLS stream gracefully on successful samples.
+                    # The intentional first truncated response above stays truncated.
+                    try:
+                        t.settimeout(2)
+                        raw=t.unwrap()
+                        raw.close()
+                    except (OSError,EOFError):
+                        pass
                 return
             if host.lower() not in ALLOWED or port != 443:
                 s.sendall(b'\x05\x02'+ok[2:])

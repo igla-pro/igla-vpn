@@ -27,6 +27,10 @@ public class DnsManagerTest {
                     assertEquals("proxy",rules.getJSONObject(0).getString("outboundTag"));
                     assertEquals("direct",rules.getJSONObject(1).getString("outboundTag"));
                     assertEquals("vpn-dns",rules.getJSONObject(2).getString("outboundTag"));
+                    JSONArray out=j.getJSONArray("outbounds");
+                    JSONObject dnsOutbound=out.getJSONObject(out.length()-1);
+                    JSONArray dnsRules=dnsOutbound.getJSONObject("settings").getJSONArray("rules");
+                    assertEquals("1,28",dnsRules.getJSONObject(0).getString("qType"));
                     assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-domestic":"dns-remote",dns.getJSONArray("servers").getJSONObject(1).getString("tag"));
                 } else assertEquals(m==RoutingSettings.Mode.SELECTED?"domestic-dns":"vpn-dns",dns.getString("final"));
             }

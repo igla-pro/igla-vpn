@@ -355,7 +355,8 @@ public class SingleApkRuntimeTest {
                     app.select(0);app.update(IglaApp.State.STARTING,"QA DNS");
                     activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
                 });
-                await(ins,()->app.state==IglaApp.State.ACTIVE,45000,"DNS connected");
+                await(ins,()->app.state==IglaApp.State.ACTIVE || app.state==IglaApp.State.IDLE,45000,"DNS connected "+engine);
+                assertEquals("DNS connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
                 assertDns("chosen.example",71);
                 assertDns("other.example",72);
                 assertDns("static.example",44);

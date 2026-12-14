@@ -105,7 +105,8 @@ public final class TunDownload {
             } catch(IOException e) {
                 check(cm,n,cancelled);
                 last=e;
-                android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+e.getClass().getSimpleName());
+                android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+e.getClass().getSimpleName()
+                        +(testTls!=null?" · "+String.valueOf(e.getMessage()):""));
             } finally { if(c!=null) c.disconnect(); }
         }
         throw last;

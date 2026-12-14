@@ -54,7 +54,7 @@ final class DnsManager {
                     (rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT))
                 dnsRules.put(new JSONObject().put("action","return").put("rCode",3)
                     .put("domain",arr((rule.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+rule.value)));
-            dnsRules.put(new JSONObject().put("action","hijack").put("qType",new JSONArray().put(1).put(28)));
+            dnsRules.put(new JSONObject().put("action","hijack").put("qType","1,28"));
             // Never forward unknown query types to the original resolver.
             dnsRules.put(new JSONObject().put("action","return").put("rCode",0));
             kept.put(new JSONObject().put("protocol","dns").put("tag","vpn-dns")

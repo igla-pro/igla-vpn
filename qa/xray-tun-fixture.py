@@ -13,6 +13,8 @@ TLS.load_cert_chain(os.path.join(os.environ['RUNNER_TEMP'],'qa-tun.crt'),os.path
 
 SPEED_HOSTS = {"fsn1-speed.hetzner.com", "nbg1-speed.hetzner.com", "hel1-speed.hetzner.com"}
 ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com"} | SPEED_HOSTS
+SPEED_RETRY_LOCK = threading.Lock()
+SPEED_RETRY_COUNT = 0
 
 def readn(sock, n):
     result = bytearray()
@@ -121,6 +123,18 @@ class Handler(socketserver.BaseRequestHandler):
                     if size is None:
                         raise OSError("unexpected range")
                     t.sendall(f'HTTP/1.1 206 Partial Content\r\nContent-Length: {size}\r\nContent-Range: bytes 0-{size-1}/104857600\r\nConnection: close\r\n\r\n'.encode())
+                    if listener == 1087:
+                        global SPEED_RETRY_COUNT
+                        with SPEED_RETRY_LOCK:
+                            SPEED_RETRY_COUNT += 1
+                            attempt = SPEED_RETRY_COUNT
+                        if attempt % 2 == 1:
+                            print("BATCH_SPEED_RETRY_FIRST_FAIL",flush=True)
+                            return
+                        print("BATCH_SPEED_RETRY_SECOND_PASS",flush=True)
+                    if listener == 1086:
+                        print("BATCH_SPEED_DELAY_3S",flush=True)
+                        time.sleep(3)
                     if listener == 1082:
                         print(f"TLS TUN speed timeout port={listener}",flush=True)
                         time.sleep(14)
@@ -158,7 +172,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085)]
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)

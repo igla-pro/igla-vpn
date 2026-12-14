@@ -187,18 +187,28 @@ final class XrayScanProxy implements AutoCloseable {
 
     double download(int size,BooleanSupplier cancelled) throws Exception { return download(size,cancelled,SPEED_BUDGET_MS); }
     double download(int size,BooleanSupplier cancelled,long budgetMs) throws Exception {
+        return download(size,cancelled,budgetMs,false);
+    }
+    double downloadBatch(int size,BooleanSupplier cancelled) throws Exception {
+        return download(size,cancelled,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS,true);
+    }
+    private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budgetMs);
         IOException last=new IOException("speed endpoint unavailable");
         // An independent service avoids treating a Hetzner-specific EOF as a slow VPN.
         String[] targets=qaFixture?new String[]{"198.51.100.42"}:
                 new String[]{"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
-        for(String host:targets) {
+        for(int attempt=0;attempt<pro.igla.tunspeed.SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
+            String host=targets[attempt%targets.length];
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(left<=0) break;
             try {
-                double result=downloadFrom(host,size,Math.min(budgetMs<=4500?2000:5000,left),cancelled);
+                long timeout=pro.igla.tunspeed.SpeedProbePolicy.timeout(left,batch
+                        ?pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS:budgetMs<=4500?2000:5000);
+                android.util.Log.i("IglaSpeed","speed attempt="+(attempt+1)+" target="+host+" budget_ms="+timeout+" batch="+batch);
+                double result=downloadFrom(host,size,timeout,cancelled);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
                 return result;
             } catch(IOException failure) {

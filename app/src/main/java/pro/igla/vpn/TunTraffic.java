@@ -114,6 +114,13 @@ final class TunTraffic {
         return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled);
     }
 
+    double downloadBatch(int bytes) throws Exception {
+        if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE)
+            return pro.igla.tunspeed.TunDownload.downloadBatch(context,bytes,cancelled,
+                    new String[]{"https://198.51.100.42/100MB.bin"},qaTls());
+        return pro.igla.tunspeed.TunDownload.downloadBatch(context,bytes,cancelled);
+    }
+
     private javax.net.ssl.SSLSocketFactory qaTls() throws Exception {
             java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
             ks.load(null,null);

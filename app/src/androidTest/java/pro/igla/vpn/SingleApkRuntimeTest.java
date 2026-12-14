@@ -167,6 +167,46 @@ public class SingleApkRuntimeTest {
         return null;
     }
 
+    @Test public void batchSpeedAllowsSlowHeadersAndRetriesForBothEngines() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before batch speed");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
+                for(boolean tun:new boolean[]{false,true}) {
+                    ins.runOnMainSync(()->{
+                        app.engines.mode(engine);
+                        if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                        app.importServers("socks://10.0.2.2:1086#slow-response\nsocks://10.0.2.2:1087#retry\nsocks://10.0.2.2:1082#no-speed");
+                    });
+                    await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"batch speed import");
+                    ins.runOnMainSync(()->{
+                        app.update(IglaApp.State.SCANNING,"QA speed");
+                        activity.startForegroundService(new Intent(activity,TunnelService.class)
+                                .setAction(TunnelService.SCAN).putExtra("minimum",0.1)
+                                .putExtra("maximum_ping",3000L).putExtra("scan_tun",tun).putExtra("scan_delete_bad",true));
+                    });
+                    await(ins,()->app.state==IglaApp.State.IDLE,100000,"batch speed finished");
+                    ins.runOnMainSync(()->{
+                        assertEquals("All three profiles must survive; HTTPS worked",3,app.profiles.size());
+                        assertEquals(2,app.verifiedCount());
+                        assertTrue(app.scanResults.get(0).mbps>0);
+                        assertTrue(app.scanResults.get(1).mbps>0);
+                        assertTrue(app.scanResults.get(2).speedUnmeasured());
+                        assertFalse(app.scanResults.get(2).unsuitable());
+                        Log.i("SingleApkQA","BATCH_SPEED_RETRY_KEEP PASS engine="+engine+" tun="+tun);
+                    });
+                }
+            }
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE) activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                else if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                activity.finish();
+            });
+        }
+    }
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

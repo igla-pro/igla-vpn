@@ -4,6 +4,7 @@ import java.util.List;
 
 /** Filtering is distinct from proving a server is dead. Preserve untested profiles and infrastructure failures; back up removals. */
 final class ScanPolicy {
+    static final long DEFAULT_MAX_PING_MS=3000;
     enum Verdict { GOOD, SLOW, HIGH_PING, FAILED, UNKNOWN }
     static final class Result {
         final Verdict verdict;
@@ -24,7 +25,8 @@ final class ScanPolicy {
         boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED; }
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.
-        boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted); }
+        boolean speedUnmeasured() { return verdict==Verdict.UNKNOWN && ms>=0 && !(mbps>0); }
+        boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
     // HTTPS response latency via the selected engine, not ICMP to the endpoint.

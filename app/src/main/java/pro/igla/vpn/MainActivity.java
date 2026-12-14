@@ -31,7 +31,7 @@ public final class MainActivity extends Activity {
     private Button load, stop, scan, export, engineChoice, clear, protocolChoice;
     private boolean checkOnly, scanPending, scanAfterStop;
     private double scanMinimum = 2.0;
-    private long scanMaxPing=500;
+    private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
     private boolean scanThroughTun=false;
     private boolean scanDeleteBad=true;
     private String protocolFilter="";
@@ -112,7 +112,13 @@ public final class MainActivity extends Activity {
         try { savedMinimum=Double.parseDouble(getPreferences(MODE_PRIVATE).getString("scanMinimum","2.0")); }
         catch(NumberFormatException ignored) {}
         scanMinimum = saved == null ? savedMinimum : saved.getDouble("scanMinimum", savedMinimum);
-        scanMaxPing=saved==null?getPreferences(MODE_PRIVATE).getLong("scanMaxPing",500):saved.getLong("scanMaxPing",500);
+        long storedMaxPing=getPreferences(MODE_PRIVATE).getLong("scanMaxPing",ScanPolicy.DEFAULT_MAX_PING_MS);
+        // Migrate the former 500 ms default once; retain other explicit settings.
+        if(!getPreferences(MODE_PRIVATE).getBoolean("scanPingV3",false)) {
+            if(storedMaxPing==500) storedMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
+            getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",storedMaxPing).putBoolean("scanPingV3",true).apply();
+        }
+        scanMaxPing=saved==null?storedMaxPing:saved.getLong("scanMaxPing",storedMaxPing);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
@@ -377,13 +383,14 @@ public final class MainActivity extends Activity {
         deleteBad.setText("Удалять не прошедшие проверку сразу");
         deleteBad.setChecked(scanDeleteBad);
         wrap.addView(deleteBad);
-        long mib=(app.profiles.size()+3L)/4L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
+        long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
                 .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
                         +"Если включить TUN, VPN будет переподключаться."
                         +(BuildConfig.SINGLE_APK_TUN?" ":" Для Xray нужен igLA TUN Speed. ")
                         +"По умолчанию серверы, не прошедшие сетевую проверку или пороги, удаляются сразу. Ошибки инфраструктуры и непроверенные серверы сохраняются. Исходный список можно восстановить. "
-                        +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
+                        +"Замер скорости: до 20 с на ядро, 8 с на ресурс, повтор в пределах бюджета. Если HTTPS работает, а скорость не измерена, сервер сохраняется. "
+                        +"До "+mib+" МиБ тестовых данных с учётом повторов плюс служебный трафик. "
                         +"Ядро: "+app.engines.mode()+"."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setView(wrap).setNegativeButton("Отмена",null).setPositiveButton("Проверить все",null).create();

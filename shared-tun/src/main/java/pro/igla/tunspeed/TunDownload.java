@@ -28,24 +28,39 @@ public final class TunDownload {
     }
     public static double download(Context context,int size,BooleanSupplier cancelled,
                                   String[] targets, SSLSocketFactory testTls) throws Exception {
+        return download(context,size,cancelled,targets,testTls,false);
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled) throws Exception {
+        return downloadBatch(context,size,cancelled,TARGETS,null);
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
+                                        String[] targets, SSLSocketFactory testTls) throws Exception {
+        return download(context,size,cancelled,targets,testTls,true);
+    }
+    private static double download(Context context,int size,BooleanSupplier cancelled,
+                                   String[] targets, SSLSocketFactory testTls,boolean batch) throws Exception {
         if(size<=0 || size>1048576) throw new IllegalArgumentException("sample size");
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
-        long deadline=SystemClock.elapsedRealtime()+15000;
+        long startBudget=SystemClock.elapsedRealtime();
+        long deadline=startBudget+(batch?SpeedProbePolicy.BATCH_BUDGET_MS:15000);
         Network n;
         while(true) {
-            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+            if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("cancelled");
             n=cm.getActiveNetwork();
             NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
             if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) break;
-            if(SystemClock.elapsedRealtime()+11500>=deadline) throw new IOException("TUN default network unavailable");
+            if(SystemClock.elapsedRealtime()-startBudget>=3500) throw new IOException("TUN default network unavailable");
             Thread.sleep(100);
         }
         IOException last=new IOException("speed endpoint unavailable");
-        for(String target:targets) {
+        for(int attempt=0;attempt<SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
+            String target=targets[attempt%targets.length];
             check(cm,n,cancelled);
             long remaining=deadline-SystemClock.elapsedRealtime();
             if(remaining<=0) throw new SocketTimeoutException("speed timeout");
-            long attemptEnd=Math.min(deadline,SystemClock.elapsedRealtime()+(targets.length==1?10000:5000));
+            long timeout=SpeedProbePolicy.timeout(remaining,batch?SpeedProbePolicy.BATCH_TARGET_MS:(targets.length==1?10000:5000));
+            long attemptEnd=SystemClock.elapsedRealtime()+timeout;
+            android.util.Log.i("TunSpeed","speed attempt="+(attempt+1)+" budget_ms="+timeout+" batch="+batch);
             HttpURLConnection c=null;
             try {
                 boolean cloudflare=target.contains("speed.cloudflare.com/__down");
@@ -96,7 +111,7 @@ public final class TunDownload {
         throw last;
     }
     private static void check(ConnectivityManager cm,Network expected,BooleanSupplier cancelled) throws IOException {
-        if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+        if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("cancelled");
         Network current=cm.getActiveNetwork();
         NetworkCapabilities caps=current==null?null:cm.getNetworkCapabilities(current);
         if(!expected.equals(current) || caps==null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))

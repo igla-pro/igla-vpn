@@ -38,6 +38,22 @@ public class ScanPolicyTest {
         assertEquals(ScanPolicy.Verdict.GOOD,ScanPolicy.speed(20,2,2,"TUN").verdict);
         assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.speed(20,Double.NaN,2,"TUN").verdict);
     }
+    @Test public void verifiedLatencyWithoutSpeedIsNeverPruned() {
+        ScanPolicy.Result r=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,2400,-1,"timeout",true);
+        assertTrue(r.speedUnmeasured());
+        assertFalse(r.unsuitable());
+        assertFalse(r.noConnection());
+        assertNull(ScanPolicy.ping(2400,ScanPolicy.DEFAULT_MAX_PING_MS));
+        assertEquals(3000,ScanPolicy.DEFAULT_MAX_PING_MS);
+    }
+    @Test public void retryBudgetIsBoundedAndShared() {
+        assertEquals(20000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
+        assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
+        assertEquals(8,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,true));
+        assertEquals(4,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,false));
+        assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.timeout(20000,8000));
+        assertEquals(1500,pro.igla.tunspeed.SpeedProbePolicy.timeout(1500,8000));
+    }
     @Test public void exportRoundTrip() {
         java.util.List<Profile> items=Subscription.decode("ss://aes-256-gcm:test@192.0.2.1:1234#one\nss://aes-256-gcm:test@192.0.2.2:4321#two");
         assertEquals(items.get(0).raw,Subscription.decode(ScanPolicy.serialize(items)).get(0).raw);

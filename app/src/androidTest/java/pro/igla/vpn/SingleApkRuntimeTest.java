@@ -357,9 +357,19 @@ public class SingleApkRuntimeTest {
                 });
                 await(ins,()->app.state==IglaApp.State.ACTIVE || app.state==IglaApp.State.IDLE,45000,"DNS connected "+engine);
                 assertEquals("DNS connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
-                assertDns("chosen.example",71);
-                assertDns("other.example",72);
-                assertDns("static.example",44);
+                android.net.Network network=new TunTraffic(app,()->false).awaitVpn();
+                android.net.ConnectivityManager cm=app.getSystemService(android.net.ConnectivityManager.class);
+                android.net.LinkProperties lp=cm.getLinkProperties(network);
+                assertNotNull("VPN link properties",lp);
+                assertFalse("VPN DNS address",lp.getDnsServers().isEmpty());
+                java.net.InetAddress resolver=lp.getDnsServers().get(0);
+                if(engine.equals(EngineManager.XRAY))assertEquals(DnsManager.XRAY_TUN_DNS,resolver.getHostAddress());
+                Log.i("SingleApkQA","DNS_BOUND_TUN engine="+engine+" resolver="+resolver.getHostAddress());
+                for(boolean tcp:new boolean[]{false,true}) {
+                    assertDns(network,resolver,"chosen.example",71,tcp);
+                    assertDns(network,resolver,"other.example",72,tcp);
+                    assertDns(network,resolver,"static.example",44,tcp);
+                }
                 Log.i("SingleApkQA","DNS_SPLIT_HOSTS PASS engine="+engine);
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
                 await(ins,()->app.state==IglaApp.State.IDLE,30000,"dns disconnected");
@@ -373,24 +383,45 @@ public class SingleApkRuntimeTest {
             });
         }
     }
-    private static void assertDns(String name,int lastOctet) throws Exception {
+    private static void assertDns(android.net.Network network,java.net.InetAddress resolver,String name,int lastOctet,boolean tcp) throws Exception {
         java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream q=new java.io.DataOutputStream(bytes);
         q.writeShort(0x1234);q.writeShort(0x0100);q.writeShort(1);q.writeShort(0);q.writeShort(0);q.writeShort(0);
         for(String label:name.split("\\.")){q.writeByte(label.length());q.writeBytes(label);}q.writeByte(0);q.writeShort(1);q.writeShort(1);
         byte[] query=bytes.toByteArray();
-        try(java.net.DatagramSocket socket=new java.net.DatagramSocket()) {
-            socket.setSoTimeout(10000);
-            socket.send(new java.net.DatagramPacket(query,query.length,java.net.InetAddress.getByName("1.1.1.1"),53));
-            byte[] buf=new byte[4096];java.net.DatagramPacket packet=new java.net.DatagramPacket(buf,buf.length);
-            socket.receive(packet);
-            assertTrue(name+" answer length="+packet.getLength(),packet.getLength()>=query.length+16);
-            assertEquals(0x12,buf[0]&255);assertEquals(0x34,buf[1]&255);
-            assertTrue("DNS answer present",((buf[6]&255)*256+(buf[7]&255))>0);
-            boolean found=false;
-            for(int i=12;i+3<packet.getLength();i++)if((buf[i]&255)==192 && (buf[i+1]&255)==0 && (buf[i+2]&255)==2 && (buf[i+3]&255)==lastOctet)found=true;
-            assertTrue(name+" expected 192.0.2."+lastOctet,found);
+        byte[] buf;
+        int length;
+        if(tcp) {
+            try(java.net.Socket socket=network.getSocketFactory().createSocket()) {
+                socket.connect(new java.net.InetSocketAddress(resolver,53),5000);socket.setSoTimeout(10000);
+                java.io.DataOutputStream out=new java.io.DataOutputStream(socket.getOutputStream());
+                out.writeShort(query.length);out.write(query);out.flush();
+                java.io.DataInputStream in=new java.io.DataInputStream(socket.getInputStream());
+                length=in.readUnsignedShort();
+                assertTrue("DNS TCP response size",length>=12&&length<=4096);
+                buf=new byte[length];in.readFully(buf);
+            }
+        } else {
+            try(java.net.DatagramSocket socket=new java.net.DatagramSocket(null)) {
+                network.bindSocket(socket);
+                socket.connect(resolver,53);socket.setSoTimeout(10000);
+                socket.send(new java.net.DatagramPacket(query,query.length));
+                buf=new byte[4096];java.net.DatagramPacket packet=new java.net.DatagramPacket(buf,buf.length);
+                socket.receive(packet);length=packet.getLength();
+            }
         }
+        String context=name+" via "+(tcp?"TCP":"UDP");
+        assertTrue(context+" header length="+length,length>=12);
+        assertEquals(context+" ID high",0x12,buf[0]&255);assertEquals(context+" ID low",0x34,buf[1]&255);
+        assertTrue(context+" response bit",(buf[2]&128)!=0);
+        int rcode=buf[3]&15, answers=((buf[6]&255)*256+(buf[7]&255));
+        Log.i("SingleApkQA","DNS_ANSWER "+context+" rcode="+rcode+" answers="+answers+" bytes="+length);
+        assertEquals(context+" RCODE",0,rcode);
+        assertTrue(context+" DNS answer present",answers>0);
+        assertTrue(context+" answer length="+length,length>=query.length+16);
+        boolean found=false;
+        for(int i=12;i+3<length;i++)if((buf[i]&255)==192 && (buf[i+1]&255)==0 && (buf[i+2]&255)==2 && (buf[i+3]&255)==lastOctet)found=true;
+        assertTrue(context+" expected 192.0.2."+lastOctet,found);
     }
 
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {

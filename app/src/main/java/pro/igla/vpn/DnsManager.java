@@ -4,6 +4,7 @@ import java.util.*;
 
 /** Live DNS only: scanner/preflight keep their existing known-good configs. */
 final class DnsManager {
+    static final String XRAY_TUN_DNS="192.0.2.53"; // synthetic address, never a real resolver
     private DnsManager() {}
     private static JSONArray arr(String value) {return new JSONArray().put(value);}
     private static JSONObject xroute(String inbound,String target) throws JSONException {
@@ -54,11 +55,14 @@ final class DnsManager {
                     (rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT))
                 dnsRules.put(new JSONObject().put("action","return").put("rCode",3)
                     .put("domain",arr((rule.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+rule.value)));
-            dnsRules.put(new JSONObject().put("action","hijack").put("qType","1,28"));
-            // Never forward unknown query types to the original resolver.
-            dnsRules.put(new JSONObject().put("action","return").put("rCode",0));
-            kept.put(new JSONObject().put("protocol","dns").put("tag","vpn-dns")
-                .put("settings",new JSONObject().put("rules",dnsRules)));
+            // Xray's built-in default already hijacks A/AAAA and returns an
+            // empty answer for other types. Use that native default rather
+            // than duplicating it with a catch-all rule.
+            // Explicit block rules above remain in effect.
+            JSONObject dnsOutbound=new JSONObject().put("protocol","dns").put("tag","vpn-dns");
+            if(dnsRules.length()>0) dnsOutbound.put("settings",new JSONObject().put("rules",dnsRules));
+            kept.put(dnsOutbound);
+            if(BuildConfig.QA_PROXY_FIXTURE) root.put("log",new JSONObject().put("loglevel","debug"));
             root.put("outbounds",kept);
             JSONObject route=root.optJSONObject("routing");
             if(route==null){route=new JSONObject();root.put("routing",route);}

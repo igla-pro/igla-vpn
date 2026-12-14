@@ -37,8 +37,8 @@ final class TunTraffic {
         return active;
     }
 
-    private Network awaitVpn() throws Exception {
-        long end = SystemClock.elapsedRealtime() + 3500;
+    Network awaitVpn() throws Exception {
+        long end = SystemClock.elapsedRealtime() + 5000;
         do {
             if (cancelled.getAsBoolean()) throw new IOException("cancelled");
             try { return vpn(); }

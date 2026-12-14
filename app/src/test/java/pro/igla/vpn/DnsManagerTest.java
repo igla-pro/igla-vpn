@@ -29,8 +29,10 @@ public class DnsManagerTest {
                     assertEquals("vpn-dns",rules.getJSONObject(2).getString("outboundTag"));
                     JSONArray out=j.getJSONArray("outbounds");
                     JSONObject dnsOutbound=out.getJSONObject(out.length()-1);
-                    JSONArray dnsRules=dnsOutbound.getJSONObject("settings").getJSONArray("rules");
-                    assertEquals("1,28",dnsRules.getJSONObject(0).getString("qType"));
+                    assertEquals("dns",dnsOutbound.getString("protocol"));
+                    // Native default hijacks A/AAAA. No catch-all rule may
+                    // accidentally override that behavior.
+                    assertFalse(dnsOutbound.has("settings"));
                     assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-domestic":"dns-remote",dns.getJSONArray("servers").getJSONObject(1).getString("tag"));
                 } else assertEquals(m==RoutingSettings.Mode.SELECTED?"domestic-dns":"vpn-dns",dns.getString("final"));
             }

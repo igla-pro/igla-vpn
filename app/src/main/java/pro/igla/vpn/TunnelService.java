@@ -335,8 +335,11 @@ public final class TunnelService extends VpnService {
     private int hostTun() throws Exception {
         Builder builder=new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
                 .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
-                .addAddress("fd83:1::2", 126).addRoute("::", 0)
-                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
+                .addAddress("fd83:1::2", 126).addRoute("::", 0);
+        // Custom DNS is served by Xray's DNS outbound, not by an external
+        // resolver address advertised to Android. Port 53 is intercepted in-core.
+        if(dns.enabled) builder.addDnsServer(DnsManager.XRAY_TUN_DNS);
+        else builder.addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
         if(!BuildConfig.SINGLE_APK_TUN) builder.addDisallowedApplication(getPackageName());
         return engineTun(builder,true);
     }
@@ -620,6 +623,10 @@ public final class TunnelService extends VpnService {
             Checks.Result live=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
             requireVerified(live,"Проверка выбранного прокси");
             if(tun==null) throw new IOException("TUN не установлен");
+            // Establish() and a successful loopback proxy do not guarantee
+            // ConnectivityService has made the VPN the app's active network.
+            // Do not report ACTIVE while ordinary-network traffic is possible.
+            routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
             traffic="Правила активны · прокси подтверждён";
         } else traffic=verifyTraffic(state);
         if(stopping || !core.isRunning()) throw new IOException("cancelled");

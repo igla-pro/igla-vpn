@@ -36,7 +36,7 @@ public final class TunnelService extends VpnService {
     private volatile XrayScanProxy activeSpeedProxy;
     private volatile XrayScanProxy activeScanProxy;
     private java.util.concurrent.Future<?> speedTask;
-    private static final long SCAN_PING_BUDGET_MS=6000;
+    private static final long SCAN_PING_BUDGET_MS=18000;
     private static final long SCAN_SPEED_BUDGET_MS=4000;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
@@ -303,7 +303,7 @@ public final class TunnelService extends VpnService {
             Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.FAILED,-1,-1,checked.errors);
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors);
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
@@ -345,7 +345,7 @@ public final class TunnelService extends VpnService {
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             if(ms<0 && !ping.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.FAILED,-1,-1,ping.errors);
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors);
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
@@ -495,10 +495,10 @@ public final class TunnelService extends VpnService {
             stage(state,"HTTPS через системный TUN · "+engine);
             result=new TunTraffic(this,()->stopping).verify();
             if(result.ms<0 && !stopping && proxy!=null) {
-                Checks.Result diagnostic=proxy.quickVerify(()->stopping,2000);
+                Checks.Result diagnostic=proxy.quickVerify(()->stopping,18000);
                 String detail=diagnostic.ms>=0
                     ?"Исходящее соединение ядра работает, ошибка на пути TUN/DNS"
-                    :"Исходящее соединение ядра не подтверждено";
+                    :"Исходящее соединение ядра не подтверждено · "+diagnostic.errors;
                 result=new Checks.Result(-1,result.errors+"\n"+detail,true);
             }
         } else if(proxy!=null) {

@@ -60,6 +60,44 @@ public class SingleApkRuntimeTest {
             });
         }
     }
+    @Test public void vlessXrayTcpThroughActualTun() throws Exception { vless(EngineManager.XRAY); }
+    @Test public void vlessSingBoxTcpThroughActualTun() throws Exception { vless(EngineManager.SING); }
+
+    private void vless(String engine) throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        assertTrue(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE);
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before VLESS");
+            ins.runOnMainSync(()->{
+                app.engines.mode(engine);
+                if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+                app.importServers("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1083?encryption=none&security=none&type=tcp#QA-VLESS");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"VLESS import");
+            ins.runOnMainSync(()->{
+                app.select(0); app.update(IglaApp.State.STARTING,"QA VLESS");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+            });
+            await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==0,65000,"VLESS "+engine+" connected");
+            ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+            Network n=cm.getActiveNetwork();
+            NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+            assertNotNull(caps); assertTrue(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+            await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(0)!=null,25000,"VLESS "+engine+" speed");
+            Log.i("SingleApkQA","VLESS_TUN PASS engine="+engine);
+            ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"VLESS disconnect");
+        } finally {
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)
+                    activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+
     private static void await(android.app.Instrumentation ins,java.util.function.BooleanSupplier ready,long max,String label) {
         long end=SystemClock.elapsedRealtime()+max;
         while(SystemClock.elapsedRealtime()<end) {

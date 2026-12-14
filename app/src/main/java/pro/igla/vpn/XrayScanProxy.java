@@ -60,9 +60,9 @@ final class XrayScanProxy {
                         android.util.Log.i("IglaSpeed","Xray phase="+phase+" error="+failure.getClass().getSimpleName());
                     }
                 })
-                .connectTimeout(5,TimeUnit.SECONDS)
-                .readTimeout(5,TimeUnit.SECONDS)
-                .writeTimeout(5,TimeUnit.SECONDS)
+                .connectTimeout(8,TimeUnit.SECONDS)
+                .readTimeout(8,TimeUnit.SECONDS)
+                .writeTimeout(8,TimeUnit.SECONDS)
                 .callTimeout(15,TimeUnit.SECONDS)
                 .build();
         if(qaFixture) {

@@ -19,6 +19,32 @@ final class ProfileList {
         for(Profile p:imported) if(known.add(identity(p))) result.add(p);
         return result;
     }
+    // Presentation grouping must never mutate the profile list: its indices
+    // identify the active VPN, selected server and scan/speed measurements.
+    static final class NameGroup {
+        final String key;
+        final String name;
+        final List<Integer> indices=new ArrayList<>();
+        NameGroup(String key,String name) { this.key=key; this.name=name; }
+    }
+    static String groupKey(String name) {
+        return java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFC)
+                .replaceAll("(?U)\\s+"," ").trim().toLowerCase(Locale.ROOT);
+    }
+    static List<NameGroup> groupByName(List<String> names,List<Integer> visibleIndices) {
+        Map<String,NameGroup> groups=new LinkedHashMap<>();
+        for(int index:visibleIndices) {
+            String name=names.get(index);
+            String key=groupKey(name);
+            NameGroup group=groups.get(key);
+            if(group==null) {
+                group=new NameGroup(key,name);
+                groups.put(key,group);
+            }
+            group.indices.add(index);
+        }
+        return new ArrayList<>(groups.values());
+    }
     // Ignore display-only names, but preserve credentials and transport settings.
     // Hash the normalized identity; never store a second copy of credentials.
     static String identity(Profile profile) {

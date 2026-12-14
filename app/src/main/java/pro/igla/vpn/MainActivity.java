@@ -156,11 +156,13 @@ public final class MainActivity extends Activity {
         adapter = new ServerList();
         servers.setAdapter(adapter);
         servers.setOnItemClickListener((parent, view, position, id) -> {
-            if (position > 0 && position-1<adapter.indices.size()) chooseServer(adapter.indices.get(position-1));
+            if(position>0) adapter.activate(position-1);
         });
         servers.setOnItemLongClickListener((parent,view,position,id)->{
-            if(position>0 && position-1<adapter.indices.size())
-                confirmDelete(adapter.getItem(position-1),false);
+            if(position>0 && position-1<adapter.getCount()) {
+                Profile item=adapter.getItem(position-1);
+                if(item!=null) confirmDelete(item,false);
+            }
             return true;
         });
         root.addView(servers, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -582,19 +584,50 @@ public final class MainActivity extends Activity {
     }
 
     private final class ServerList extends BaseAdapter {
+        // A header is represented by -1; actual profile indices are untouched.
         final List<Integer> indices = new ArrayList<>();
         final List<String> names = new ArrayList<>();
+        final java.util.Map<Integer,ProfileList.NameGroup> headers=new java.util.HashMap<>();
+        final java.util.Set<String> collapsed=new java.util.HashSet<>();
 
         void rebuild() {
-            String query = filter.getText().toString().trim().toLowerCase(Locale.ROOT);
-            indices.clear();
-            for (int i = 0; i < names.size(); i++) {
-                if (ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
+            String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            List<Integer> visible=new ArrayList<>();
+            for(int i=0;i<names.size();i++) {
+                if(ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
-                        || displayed.get(i).protocol.contains(query))) indices.add(i);
+                        || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
-            count.setText(getString(R.string.count, indices.size()));
+            indices.clear(); headers.clear();
+            List<ProfileList.NameGroup> groups=ProfileList.groupByName(names,visible);
+            // Drop collapse state only when the group has disappeared from the
+            // actual list, not when it is hidden by search or protocol filter.
+            java.util.Set<String> existing=new java.util.HashSet<>();
+            for(String name:names) existing.add(ProfileList.groupKey(name));
+            collapsed.retainAll(existing);
+            for(ProfileList.NameGroup group:groups) {
+                if(group.indices.size()>1) {
+                    headers.put(indices.size(),group);
+                    indices.add(-1);
+                    // Searching reveals matching rows even for collapsed groups.
+                    if(query.isEmpty() && collapsed.contains(group.key)) continue;
+                }
+                indices.addAll(group.indices);
+            }
+            count.setText(getString(R.string.count,visible.size()));
             notifyDataSetChanged();
+        }
+
+        void toggle(ProfileList.NameGroup group) {
+            if(!collapsed.add(group.key)) collapsed.remove(group.key);
+            rebuild();
+        }
+
+        void activate(int position) {
+            if(position<0 || position>=indices.size()) return;
+            ProfileList.NameGroup group=headers.get(position);
+            if(group!=null) toggle(group);
+            else chooseServer(indices.get(position));
         }
 
         void refreshVisibleRows() {
@@ -602,21 +635,63 @@ public final class MainActivity extends Activity {
             for(int child=0;child<servers.getChildCount();child++) {
                 int position=first+child-1;
                 View view=servers.getChildAt(child);
-                if(position>=0 && position<indices.size() && view.getTag() instanceof Row) {
-                    Row row=(Row)view.getTag();
-                    if(row.boundIndex==indices.get(position)) row.bind(row.boundIndex);
+                if(position>=0 && position<indices.size()) {
+                    if(view.getTag() instanceof Row) {
+                        Row row=(Row)view.getTag();
+                        if(row.boundIndex==indices.get(position) && row.boundIndex>=0) row.bind(row.boundIndex);
+                    } else if(view.getTag() instanceof GroupRow && headers.containsKey(position)) {
+                        ((GroupRow)view.getTag()).bind(headers.get(position));
+                    }
                 }
             }
         }
 
         public int getCount() { return indices.size(); }
-        public Profile getItem(int position) { return displayed.get(indices.get(position)); }
-        public long getItemId(int position) { return indices.get(position); }
+        public Profile getItem(int position) {
+            int index=indices.get(position);
+            return index<0?null:displayed.get(index);
+        }
+        public long getItemId(int position) {
+            return indices.get(position)<0?-1L-position:indices.get(position);
+        }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int position) { return indices.get(position)<0?1:0; }
         public View getView(int position, View recycled, ViewGroup parent) {
-            Row row = recycled == null ? new Row() : (Row) recycled.getTag();
-            int i = indices.get(position);
-            row.bind(i);
+            ProfileList.NameGroup group=headers.get(position);
+            if(group!=null) {
+                GroupRow row=recycled==null?new GroupRow():(GroupRow)recycled.getTag();
+                row.bind(group);
+                return row.outer;
+            }
+            Row row=recycled==null?new Row():(Row)recycled.getTag();
+            row.bind(indices.get(position));
             return row.outer;
+        }
+    }
+
+    private final class GroupRow {
+        final LinearLayout outer=box(false);
+        final TextView label=text("",14,BLUE,true);
+        final TextView countLabel=text("",12,MUTED,false);
+        GroupRow() {
+            outer.setTag(this);
+            outer.setGravity(Gravity.CENTER_VERTICAL);
+            outer.setPadding(dp(12),dp(9),dp(12),dp(5));
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            outer.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            outer.addView(countLabel,new LinearLayout.LayoutParams(-2,-2));
+            outer.setFocusable(false);
+        }
+        void bind(ProfileList.NameGroup group) {
+            boolean folded=adapter.collapsed.contains(group.key)
+                    && filter.getText().toString().trim().isEmpty();
+            label.setText((folded?"▸  ":"▾  ")+group.name);
+            countLabel.setText(group.indices.size()+"  "+(group.indices.contains(app.active)?"· ●":""));
+            outer.setContentDescription(group.name+", серверов: "+group.indices.size()
+                    +(group.indices.contains(app.active)?", активное подключение":"")
+                    +(folded?", раскрыть":", свернуть"));
+            outer.setOnClickListener(v->adapter.toggle(group));
         }
     }
 

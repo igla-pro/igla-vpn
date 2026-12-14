@@ -398,7 +398,7 @@ public final class MainActivity extends Activity {
         ads.setText(String.join("\n",initial.ads)); wrap.addView(ads,-1,-2);
         android.widget.ScrollView scroll=new android.widget.ScrollView(this); scroll.addView(wrap);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Маршрутизация")
-            .setMessage("Direct означает выход без VPN. Доменные правила зависят от распознавания домена; скрытый DNS/ECH и IP-only соединения могут не совпасть. DNS пока через существующий VPN-маршрут. igLA остаётся в TUN для диагностики. Приоритет Block → Proxy → Direct.")
+            .setMessage("Direct означает выход без VPN. Доменные правила зависят от распознавания домена; скрытый DNS/ECH и IP-only соединения могут не совпасть. Обычные DNS-запросы сохраняют VPN-маршрут; отдельный DNS приложений и скрытые домены могут не распознаваться. igLA остаётся в TUN для диагностики. Приоритет Block → Proxy → Direct.")
             .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
             if(app.state!=State.IDLE || app.importing) {d.dismiss();return;}

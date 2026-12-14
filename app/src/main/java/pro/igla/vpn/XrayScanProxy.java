@@ -100,9 +100,11 @@ final class XrayScanProxy implements AutoCloseable {
             JSONObject route=root.optJSONObject("routing");
             if(route==null) {route=new JSONObject();root.put("routing",route);}
             JSONArray previous=route.optJSONArray("rules");
-            JSONArray rules=new JSONArray().put(new JSONObject().put("type","field")
-                .put("inboundTag",new JSONArray().put("scan-http")).put("outboundTag","proxy"));
+            JSONArray rules=new JSONArray();
             if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
+            // Existing rules match only TUN or the dedicated SS speed target.
+            rules.put(new JSONObject().put("type","field")
+                .put("inboundTag",new JSONArray().put("scan-http")).put("outboundTag","proxy"));
             route.put("rules",rules);
         } else {
             root=new JSONObject(config);

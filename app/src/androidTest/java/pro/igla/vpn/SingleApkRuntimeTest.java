@@ -278,7 +278,7 @@ public class SingleApkRuntimeTest {
         try {
             repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
                 java.util.Collections.emptyList(),java.util.Collections.emptyList(),
-                RoutingSettings.parseRules("block port 18081\nproxy domain chosen.example\ndirect ip 10.0.2.2"),false,java.util.Collections.emptyList()));
+                RoutingSettings.parseRules("block port 18081\nproxy domain chosen.example\ndirect ip 10.0.2.2\ndirect ip 198.51.100.42"),false,java.util.Collections.emptyList()));
             for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
                 ins.runOnMainSync(()->{
                     app.engines.mode(engine);
@@ -293,6 +293,11 @@ public class SingleApkRuntimeTest {
                 await(ins,()->app.state==IglaApp.State.ACTIVE,45000,"routing connected");
                 assertTrue("direct fixture",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
                 assertTrue("domain proxy fixture",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                // A non-matching host on the reserved destination must not be proxied.
+                boolean nonMatching=false;
+                try {nonMatching=!routingHttp("198.51.100.42",80,"not-chosen.example","/sample").contains("200 OK");}
+                catch(java.io.IOException expected) {nonMatching=true;}
+                assertTrue("domain match must override IP direct",nonMatching);
                 boolean blocked=false;
                 try {blocked=!routingHttp("10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
                 catch(java.io.IOException expected) {blocked=true;}
@@ -314,8 +319,16 @@ public class SingleApkRuntimeTest {
         try(java.net.Socket s=new java.net.Socket()) {
             s.connect(new java.net.InetSocketAddress(ip,port),5000); s.setSoTimeout(5000);
             s.getOutputStream().write(("GET "+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            byte[] response=new byte[4096]; int n=s.getInputStream().read(response);
-            return n<0?"":new String(response,0,n,java.nio.charset.StandardCharsets.US_ASCII);
+            java.io.ByteArrayOutputStream response=new java.io.ByteArrayOutputStream();
+            byte[] buf=new byte[1024];
+            while(response.size()<4096) {
+                int n=s.getInputStream().read(buf,0,Math.min(buf.length,4096-response.size()));
+                if(n<0) break;
+                response.write(buf,0,n);
+                String partial=response.toString("US-ASCII");
+                if(partial.contains("DIRECT_OK")||partial.contains("200 OK")&&path.equals("/sample")) break;
+            }
+            return response.toString("US-ASCII");
         }
     }
 

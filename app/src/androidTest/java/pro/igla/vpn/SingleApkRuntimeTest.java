@@ -332,6 +332,66 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void splitDnsAndHostsThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before DNS");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();
+        try {
+            repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.SELECTED,RoutingSettings.Apps.ALL,
+                java.util.Arrays.asList("chosen.example"),java.util.Collections.emptyList(),java.util.Collections.emptyList(),false,java.util.Collections.emptyList()));
+            repo.saveDns(new DnsSettings(true,true,false,"tcp://198.51.100.53:53","tcp://10.0.2.2:15353",
+                DnsSettings.Strategy.IPV4,"static.example 192.0.2.44"));
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#dns");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"dns import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA DNS");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE,45000,"DNS connected");
+                assertDns("chosen.example",71);
+                assertDns("other.example",72);
+                assertDns("static.example",44);
+                Log.i("SingleApkQA","DNS_SPLIT_HOSTS PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"dns disconnected");
+            }
+        }finally {
+            repo.saveDns(DnsSettings.defaults());repo.saveRouting(oldRoute);repo.saveDns(oldDns);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                else if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                activity.finish();
+            });
+        }
+    }
+    private static void assertDns(String name,int lastOctet) throws Exception {
+        java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream q=new java.io.DataOutputStream(bytes);
+        q.writeShort(0x1234);q.writeShort(0x0100);q.writeShort(1);q.writeShort(0);q.writeShort(0);q.writeShort(0);
+        for(String label:name.split("\\.")){q.writeByte(label.length());q.writeBytes(label);}q.writeByte(0);q.writeShort(1);q.writeShort(1);
+        byte[] query=bytes.toByteArray();
+        try(java.net.DatagramSocket socket=new java.net.DatagramSocket()) {
+            socket.setSoTimeout(10000);
+            socket.send(new java.net.DatagramPacket(query,query.length,java.net.InetAddress.getByName("1.1.1.1"),53));
+            byte[] buf=new byte[4096];java.net.DatagramPacket packet=new java.net.DatagramPacket(buf,buf.length);
+            socket.receive(packet);
+            assertTrue(name+" answer length="+packet.getLength(),packet.getLength()>=query.length+16);
+            assertEquals(0x12,buf[0]&255);assertEquals(0x34,buf[1]&255);
+            assertTrue("DNS answer present",((buf[6]&255)*256+(buf[7]&255))>0);
+            boolean found=false;
+            for(int i=12;i+3<packet.getLength();i++)if((buf[i]&255)==192 && (buf[i+1]&255)==0 && (buf[i+2]&255)==2 && (buf[i+3]&255)==lastOctet)found=true;
+            assertTrue(name+" expected 192.0.2."+lastOctet,found);
+        }
+    }
+
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

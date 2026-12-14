@@ -42,6 +42,7 @@ public final class TunnelService extends VpnService {
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
     private RoutingSettings routing=RoutingSettings.defaults();
+    private DnsSettings dns=DnsSettings.defaults();
     private String scanProgress="";
     private volatile boolean restarting;
     private EngineManager.Candidate current;
@@ -94,6 +95,7 @@ public final class TunnelService extends VpnService {
                     if (SCAN.equals(intent.getAction())) {
                         scanning = true;
                         routing=RoutingSettings.defaults();
+                        dns=DnsSettings.defaults();
                         double minimum = intent.getDoubleExtra("minimum", 2.0);
                         if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
                             throw new IllegalArgumentException("speed threshold");
@@ -109,7 +111,10 @@ public final class TunnelService extends VpnService {
                         int index = app.selected;
                         Profile profile = app.profiles.get(index);
                         boolean checkOnly = CHECK.equals(intent.getAction());
-                        routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():new SettingsRepository(this).routing();
+                        SettingsRepository settings=new SettingsRepository(this);
+                        routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
+                        dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
+                        dns.validate(routing);
                         worker.execute(() -> startTunnel(index, profile, checkOnly));
                     }
                 }
@@ -227,7 +232,7 @@ public final class TunnelService extends VpnService {
         final long token=++speedGeneration;
         final boolean host=app.activeHostTun;
         final int bytes=manual?TunTraffic.MANUAL_BYTES:TunTraffic.AUTO_BYTES;
-        app.report=(routing.custom()?"Измерение через прокси (":"Измерение через TUN (")+(bytes/1024)+" КиБ)"
+        app.report=((routing.custom() || dns.enabled)?"Измерение через прокси (":"Измерение через TUN (")+(bytes/1024)+" КиБ)"
                 +" · #"+(measuredIndex+1)+"…";
         app.refresh();
         speedTask=speedWorker.submit(()->measureActiveSpeed(token,host,measuredIndex,bytes));
@@ -248,12 +253,12 @@ public final class TunnelService extends VpnService {
     private void measureActiveSpeed(long token,boolean host,int measuredIndex,int bytes) {
         String detail;
         double measuredSpeed=-1;
-        String path=(host?"Xray":"sing-box")+(routing.custom()?" · прокси":" · TUN");
+        String path=(host?"Xray":"sing-box")+((routing.custom() || dns.enabled)?" · прокси":" · TUN");
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
             if(cancelled.getAsBoolean()) return;
             double speed;
-            if(routing.custom()) {
+            if(routing.custom() || dns.enabled) {
                 XrayScanProxy probe=activeSpeedProxy;
                 if(probe==null) throw new IOException("Диагностический прокси недоступен");
                 speed=probe.download(bytes,cancelled);
@@ -601,7 +606,8 @@ public final class TunnelService extends VpnService {
         if(stopping) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing);
-        if(routing.custom()) {
+        liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns);
+        if(routing.custom() || dns.enabled) {
             activeSpeedProxy=new XrayScanProxy(this);
             liveConfig=activeSpeedProxy.configureLive(liveConfig,c.engine.usesHostTun());
         }
@@ -609,7 +615,7 @@ public final class TunnelService extends VpnService {
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
         String traffic;
-        if(routing.custom()) {
+        if(routing.custom() || dns.enabled) {
             // A direct-routed public test URL must never count as VPN verification.
             Checks.Result live=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
             requireVerified(live,"Проверка выбранного прокси");
@@ -715,6 +721,11 @@ public final class TunnelService extends VpnService {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true;
         for(EngineManager.Candidate c:app.engines.candidates(p)) {
+            if(!checkOnly&&!dns.supports(c.engine.usesHostTun())) {
+                if(failures.length()>0)failures.append("\n");
+                failures.append(c.engine.name()+" · DNS: DoT/FakeDNS не поддерживается");
+                networkOnly=false;continue;
+            }
             if(stopping) throw new IOException("cancelled");
             if(cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked or engine cleanup failed");
             try { return attempt(c,p,state,checkOnly); }

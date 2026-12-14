@@ -253,7 +253,11 @@ public final class MainActivity extends Activity {
         if(BuildConfig.SINGLE_APK_TUN) {
             Button routing=button("Маршрутизация",BLUE,PANEL);
             routing.setOnClickListener(v->showRouting());
-            header.addView(routing,-1,dp(42));
+            LinearLayout network=box(false);
+            flex(network,routing);
+            Space gap=new Space(this);network.addView(gap,dp(6),1);
+            Button dns=button("DNS",BLUE,PANEL);dns.setOnClickListener(v->showDns());flex(network,dns);
+            header.addView(network,-1,dp(42));
         }
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
@@ -362,6 +366,43 @@ public final class MainActivity extends Activity {
             });
         });
         d.show();
+    }
+
+    private void showDns() {
+        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
+            Toast.makeText(this,"Отключите VPN перед изменением DNS",Toast.LENGTH_SHORT).show();return;
+        }
+        SettingsRepository repo=new SettingsRepository(this);
+        DnsSettings initial;
+        try{initial=repo.dns();}catch(IllegalArgumentException e){initial=DnsSettings.defaults();}
+        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
+        CheckBox enabled=new CheckBox(this);enabled.setText("Пользовательские DNS");enabled.setChecked(initial.enabled);wrap.addView(enabled);
+        wrap.addView(text("Remote DNS (через VPN)",14,INK,false));
+        EditText remote=field("https://1.1.1.1/dns-query");remote.setText(initial.remote.address());wrap.addView(remote,-1,-2);
+        CheckBox split=new CheckBox(this);split.setText("Раздельный DNS по списку сайтов");split.setChecked(initial.split);wrap.addView(split);
+        wrap.addView(text("Domestic DNS (напрямую)",14,INK,false));
+        EditText domestic=field("https://1.0.0.1/dns-query");domestic.setText(initial.domestic.address());wrap.addView(domestic,-1,-2);
+        android.widget.Spinner strategy=new android.widget.Spinner(this);
+        strategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));
+        strategy.setSelection(initial.strategy.ordinal());wrap.addView(strategy);
+        CheckBox fake=new CheckBox(this);fake.setText("FakeDNS (эксперимент, sing-box)");fake.setChecked(initial.fake);wrap.addView(fake);
+        wrap.addView(text("DNS Hosts: домен IP, по одному на строку",14,INK,false));
+        EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts,-1,-2);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(wrap);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("DNS")
+            .setMessage("Поддерживаются IP-адреса DNS: HTTPS, TCP, UDP; TLS только sing-box. Раздельный DNS явно отправляет запросы прямых сайтов вне VPN. FakeDNS пока только sing-box в глобальном режиме. Private DNS и собственный DoH приложений могут обходить этот DNS. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.")
+            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
+            if(app.state!=State.IDLE || app.importing){d.dismiss();return;}
+            try {
+                DnsSettings value=new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
+                    remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString());
+                if(EngineManager.XRAY.equals(app.engines.mode())&&!value.supports(true))
+                    throw new IllegalArgumentException("Выберите sing-box или Оба для DoT/FakeDNS");
+                repo.saveDns(value);d.dismiss();app.refresh();
+            }catch(Exception e){Toast.makeText(this,"DNS не сохранён: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+        }));d.show();
     }
 
     private void showRouting() {

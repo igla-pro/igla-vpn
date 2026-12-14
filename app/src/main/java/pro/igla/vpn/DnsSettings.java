@@ -1,0 +1,84 @@
+package pro.igla.vpn;
+import java.net.URI;
+import java.net.InetAddress;
+import java.util.*;
+import org.json.*;
+
+/** DNS addresses are explicit, validated and never silently downgraded. */
+final class DnsSettings {
+    enum Strategy { AUTO, IPV4, IPV6 }
+    static final class Endpoint {
+        final String type,host,path;
+        final int port;
+        Endpoint(String text) {
+            try {
+                URI u=URI.create(text.trim());
+                type=u.getScheme().toLowerCase(Locale.ROOT);
+                if(!Arrays.asList("https","tls","tcp","udp").contains(type) || u.getHost()==null ||
+                    u.getUserInfo()!=null || u.getQuery()!=null || u.getFragment()!=null) throw new IllegalArgumentException();
+                host=u.getHost().replace("[","").replace("]","");
+                // Literal IP upstreams avoid DNS bootstrap loops and resolver-name leaks.
+                String normalized=RoutingSettings.normalize(RoutingSettings.Kind.IP,host);
+                if(normalized.isEmpty()) throw new IllegalArgumentException();
+                int defaultPort=type.equals("https")?443:type.equals("tls")?853:53;
+                port=u.getPort()==-1?defaultPort:u.getPort();
+                if(port<1||port>65535) throw new IllegalArgumentException();
+                String p=u.getRawPath();
+                if(type.equals("https")) path=p==null||p.isEmpty()?"/dns-query":p;
+                else {
+                    if(p!=null&&!p.isEmpty()) throw new IllegalArgumentException();
+                    path="";
+                }
+            } catch(Exception e) { throw new IllegalArgumentException("DNS: https://1.1.1.1/dns-query, tls://1.1.1.1, tcp://IP:53 или udp://IP:53"); }
+        }
+        String address() {return type+"://"+(host.contains(":")?"["+host+"]":host)+":"+port+path;}
+    }
+    final boolean enabled,split,fake;
+    final Endpoint remote,domestic;
+    final Strategy strategy;
+    final Map<String,List<String>> hosts;
+    DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText) {
+        this.enabled=enabled;this.split=split;this.fake=fake;
+        this.remote=new Endpoint(remote);this.domestic=new Endpoint(domestic);
+        this.strategy=Objects.requireNonNull(strategy);
+        Map<String,List<String>> map=new LinkedHashMap<>();
+        for(String line:RoutingSettings.lines(hostText)) {
+            String[] p=line.split("\\s+");
+            if(p.length!=2) throw new IllegalArgumentException("Hosts: example.org 192.0.2.1");
+            String name=RoutingSettings.normalize(RoutingSettings.Kind.EXACT,p[0]);
+            if(p[1].contains("/")) throw new IllegalArgumentException("Hosts: укажите IP без CIDR");
+            String ip=RoutingSettings.normalize(RoutingSettings.Kind.IP,p[1]).split("/")[0];
+            List<String> ips=map.computeIfAbsent(name,k->new ArrayList<>());
+            if(!ips.contains(ip))ips.add(ip);
+        }
+        if(map.size()>1000) throw new IllegalArgumentException("Не более 1000 доменов Hosts");
+        Map<String,List<String>> immutable=new LinkedHashMap<>();
+        for(Map.Entry<String,List<String>> e:map.entrySet()) immutable.put(e.getKey(),Collections.unmodifiableList(e.getValue()));
+        hosts=Collections.unmodifiableMap(immutable);
+        if(split&&fake) throw new IllegalArgumentException("FakeDNS и раздельный DNS пока несовместимы");
+    }
+    static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,""); }
+    boolean supports(boolean xray) {return !enabled||!xray||(!remote.type.equals("tls")&&(!split||!domestic.type.equals("tls"))&&!fake);}
+    void validate(RoutingSettings routing) {
+        if(!enabled)return;
+        if(split && routing.mode!=RoutingSettings.Mode.SELECTED && routing.mode!=RoutingSettings.Mode.EXCLUDED)
+            throw new IllegalArgumentException("Раздельный DNS: выберите режим только выбранных сайтов или исключения сайтов");
+        if(fake && (routing.mode!=RoutingSettings.Mode.GLOBAL || routing.blockAds))
+            throw new IllegalArgumentException("FakeDNS пока доступен только в глобальном режиме без блокировки");
+    }
+    String hostText() {
+        List<String> lines=new ArrayList<>();
+        for(Map.Entry<String,List<String>> e:hosts.entrySet())for(String ip:e.getValue())lines.add(e.getKey()+" "+ip);
+        return String.join("\n",lines);
+    }
+    String serialize() throws JSONException {
+        return new JSONObject().put("version",1).put("enabled",enabled).put("split",split).put("fake",fake)
+            .put("remote",remote.address()).put("domestic",domestic.address()).put("strategy",strategy.name()).put("hosts",hostText()).toString();
+    }
+    static DnsSettings deserialize(String text) throws JSONException {
+        JSONObject j=new JSONObject(text);
+        if(j.getInt("version")!=1)throw new JSONException("DNS version");
+        return new DnsSettings(j.getBoolean("enabled"),j.getBoolean("split"),j.getBoolean("fake"),
+            j.getString("remote"),j.getString("domestic"),Strategy.valueOf(j.getString("strategy")),j.getString("hosts"));
+    }
+}

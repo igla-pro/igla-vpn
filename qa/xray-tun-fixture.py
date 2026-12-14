@@ -25,6 +25,28 @@ def readn(sock, n):
         result.extend(chunk)
     return bytes(result)
 
+def dns_reply(query, octet):
+    # Strictly synthetic A records. Never relay DNS to a public resolver.
+    if len(query)<17: raise EOFError()
+    i=12
+    labels=[]
+    while query[i]:
+        n=query[i];i+=1
+        labels.append(query[i:i+n].decode("ascii"));i+=n
+    end=i+5
+    if end>len(query):raise EOFError()
+    name=".".join(labels)
+    print(f"DNS_FIXTURE path={octet} name={name}",flush=True)
+    header=query[:2]+b'\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00'
+    answer=b'\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x1e\x00\x04'+bytes([192,0,2,octet])
+    return header+query[12:end]+answer
+
+def dns_tcp(s, octet):
+    s.settimeout(10)
+    size=struct.unpack("!H",readn(s,2))[0]
+    reply=dns_reply(readn(s,size),octet)
+    s.sendall(struct.pack("!H",len(reply))+reply)
+
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
@@ -81,6 +103,10 @@ class Handler(socketserver.BaseRequestHandler):
                 port = struct.unpack("!H", readn(s, 2))[0]
                 ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
             print(f"port={listener} target={host}:{port}", flush=True)
+            if host=="198.51.100.53" and port==53:
+                s.sendall(ok)
+                dns_tcp(s,71)
+                return
             # Reserved destination: only the proxy can return these bytes.
             if host in ("198.51.100.42", "2001:db8::42") and port == 80:
                 s.sendall(ok)
@@ -191,5 +217,11 @@ class DirectHandler(socketserver.BaseRequestHandler):
 direct_servers=[Server(("127.0.0.1",p),DirectHandler) for p in (18080,18081)]
 for server in direct_servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
+class DomesticDnsHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        try: dns_tcp(self.request,72)
+        except (OSError,EOFError,IndexError,UnicodeError):pass
+domestic_dns=Server(("127.0.0.1",15353),DomesticDnsHandler)
+threading.Thread(target=domestic_dns.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)
 threading.Event().wait()

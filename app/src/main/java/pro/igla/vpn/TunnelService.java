@@ -345,7 +345,7 @@ public final class TunnelService extends VpnService {
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             if(ms<0 && !ping.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors);
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors+"\n"+core.connectionDiagnostic());
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
@@ -513,6 +513,11 @@ public final class TunnelService extends VpnService {
             }
         } else {
             result=core.verify(()->stopping);
+        }
+        if(result.ms<0 && !core.connectionDiagnostic().isEmpty()) {
+            String diagnostic=core.connectionDiagnostic();
+            android.util.Log.i("IglaConnect",diagnostic);
+            result=new Checks.Result(-1,result.errors+"\n"+diagnostic,result.valid);
         }
         requireVerified(result,(BuildConfig.SINGLE_APK_TUN?"Системный TUN / HTTPS ":"Проверка после запуска ")+engine);
         long httpsReady=android.os.SystemClock.elapsedRealtime();

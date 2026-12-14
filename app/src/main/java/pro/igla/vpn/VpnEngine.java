@@ -29,6 +29,7 @@ interface VpnEngine {
         }
         void stop() throws Exception;
         default void dispose() throws Exception { stop(); }
+        default String connectionDiagnostic() { return ""; }
         boolean isRunning();
         long measure(String url) throws Exception;
     }

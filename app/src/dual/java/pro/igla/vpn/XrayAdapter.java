@@ -61,6 +61,7 @@ final class XrayAdapter implements VpnEngine {
                 try { controller.stopLoop(); }
                 finally { if(BuildConfig.SINGLE_APK_TUN) XraySocketBridge.clear(); }
             }
+            @Override public String connectionDiagnostic() { return BuildConfig.SINGLE_APK_TUN?XraySocketBridge.diagnostic():""; }
             @Override public boolean isRunning() { return controller.getIsRunning(); }
             @Override public long measure(String url) throws Exception {
                 return controller.measureDelay(url);

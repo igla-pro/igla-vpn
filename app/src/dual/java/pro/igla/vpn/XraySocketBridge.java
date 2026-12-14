@@ -11,7 +11,16 @@ import java.util.ArrayList;
 final class XraySocketBridge {
     private static final String PREFIX="io.nekohasekai.libv2ray.";
     private XraySocketBridge(){}
+    private static final class Stats {
+        final java.util.concurrent.atomic.AtomicInteger dnsOk=new java.util.concurrent.atomic.AtomicInteger(), dnsFail=new java.util.concurrent.atomic.AtomicInteger(), protectOk=new java.util.concurrent.atomic.AtomicInteger(), protectFail=new java.util.concurrent.atomic.AtomicInteger(), bindFail=new java.util.concurrent.atomic.AtomicInteger();
+        volatile String last="—";
+        String summary() { return "Xray socket: DNS ok="+dnsOk.get()+" fail="+dnsFail.get()+", protect+bind ok="+protectOk.get()+" protect fail="+protectFail.get()+" bind/network fail="+bindFail.get()+" · "+last; }
+    }
+    private static volatile Stats stats=new Stats();
+    static String diagnostic() { return stats.summary(); }
     static void install(VpnService service) {
+        final Stats current=new Stats();
+        stats=current;
         try {
             Class<?> callback=Class.forName(PREFIX+"SocketProtector");
             Class<?> lib=Class.forName(PREFIX+"Libv2ray");
@@ -24,19 +33,30 @@ final class XraySocketBridge {
                             Network n=owner.coreUnderlyingNetwork();
                             // Binding the duplicate pins ONLY the core socket to
                             // the underlying network, leaving the app UID in TUN.
-                            if(!service.protect(fd)) return false;
+                            if(!service.protect(fd)) {
+                                current.protectFail.incrementAndGet(); current.last="protect rejected";
+                                return false;
+                            }
                             try(ParcelFileDescriptor copy=ParcelFileDescriptor.fromFd(fd)) {
                                 n.bindSocket(copy.getFileDescriptor());
                             }
-                            return true;
-                        } catch(Exception e) { return false; }
+                            current.protectOk.incrementAndGet(); return true;
+                        } catch(Exception e) {
+                            current.bindFail.incrementAndGet(); current.last="network/protect/bind: "+e.getClass().getSimpleName();
+                            return false;
+                        }
                     case "resolveHost":
                         try {
                             InetAddress[] addresses=owner.coreUnderlyingNetwork().getAllByName((String)args[0]);
                             ArrayList<String> result=new ArrayList<>();
                             for(InetAddress address:addresses) result.add(address.getHostAddress());
+                            if(result.isEmpty()) { current.dnsFail.incrementAndGet(); current.last="endpoint DNS empty"; }
+                            else current.dnsOk.incrementAndGet();
                             return String.join(",",result);
-                        } catch(Exception e) { return ""; }
+                        } catch(Exception e) {
+                            current.dnsFail.incrementAndGet(); current.last="endpoint DNS: "+e.getClass().getSimpleName();
+                            return "";
+                        }
                     case "toString": return "igLA protected Xray sockets";
                     case "hashCode": return System.identityHashCode(p);
                     case "equals": return p==args[0];

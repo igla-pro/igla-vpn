@@ -27,6 +27,13 @@ public class ScanPolicyTest {
         assertTrue(ScanPolicy.combine(ScanPolicy.ping(501,500),ScanPolicy.ping(700,500)).bad());
         assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.combine(ScanPolicy.ping(501,500),r(ScanPolicy.Verdict.UNKNOWN)).verdict);
     }
+    @Test public void strictFilterOnlyRemovesCompletedUnsuitableResults() {
+        assertTrue(r(ScanPolicy.Verdict.FAILED).unsuitable());
+        assertTrue(r(ScanPolicy.Verdict.SLOW).unsuitable());
+        assertFalse(r(ScanPolicy.Verdict.GOOD).unsuitable());
+        assertFalse(r(ScanPolicy.Verdict.UNKNOWN).unsuitable());
+        assertTrue(new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"network probe completed",true).unsuitable());
+    }
     @Test public void thresholdAndUnknown() {
         assertEquals(ScanPolicy.Verdict.GOOD,ScanPolicy.speed(20,2,2,"TUN").verdict);
         assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.speed(20,Double.NaN,2,"TUN").verdict);

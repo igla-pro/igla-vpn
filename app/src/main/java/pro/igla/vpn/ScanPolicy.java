@@ -2,8 +2,7 @@ package pro.igla.vpn;
 
 import java.util.List;
 
-/** A failed measurement is not necessarily a failed VPN. Never prune untested
- * or uncertain profiles, or prune after an incomplete scan. Confirmed bad results are backed up. */
+/** Filtering is distinct from proving a server is dead. Preserve untested profiles and infrastructure failures; back up removals. */
 final class ScanPolicy {
     enum Verdict { GOOD, SLOW, HIGH_PING, FAILED, UNKNOWN }
     static final class Result {
@@ -11,13 +10,21 @@ final class ScanPolicy {
         final long ms;
         final double mbps;
         final String note;
+        final boolean measurementCompleted;
         Result(Verdict verdict, long ms, double mbps, String note) {
+            this(verdict,ms,mbps,note,false);
+        }
+        Result(Verdict verdict, long ms, double mbps, String note, boolean measurementCompleted) {
             this.verdict = verdict;
             this.ms = ms;
             this.mbps = mbps;
             this.note = note;
+            this.measurementCompleted=measurementCompleted;
         }
         boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED; }
+        // A completed unsuccessful network measurement fails the user's filter,
+        // even though it does not prove that the remote server itself is dead.
+        boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted); }
     }
     // HTTPS response latency via the selected engine, not ICMP to the endpoint.
     // null means the profile may proceed to the download phase.

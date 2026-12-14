@@ -4,13 +4,35 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 public final class Subscription {
+ private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
+     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh)://");
+ private static void addProfile(List<Profile> profiles,String value){
+  try{profiles.add(Profile.parse(value));}catch(IllegalArgumentException ignored){}
+ }
  public static List<Profile> decode(String body){
  String s=body.trim().replace("\uFEFF","");
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
  if(s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("JSON subscription not supported yet");
  if(!s.contains("://")){try{s=new String(decodeBase64(s),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IllegalArgumentException("Unsupported subscription format");}}
  List<Profile> profiles=new ArrayList<>();
- for(String line:s.split("\\r?\\n")){try{profiles.add(Profile.parse(line));}catch(IllegalArgumentException ignored){}}
+ // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
+ s=s.replace("\\r\\n","\n").replace("\\n","\n").replace("\\r","\n");
+ for(String line:s.split("\\R")){
+  java.util.regex.Matcher m=PROFILE_START.matcher(line);
+  int start=-1;
+  while(m.find()){
+   int at=m.start();
+   if(start<0){start=at;continue;}
+   // A second link after whitespace or within a display fragment is a new profile.
+   // Do not split embedded scheme strings inside query parameters.
+   if(Character.isWhitespace(line.charAt(at-1)) || Character.isSpaceChar(line.charAt(at-1))
+       || line.substring(start,at).indexOf('#')>=0){
+    addProfile(profiles,line.substring(start,at));
+    start=at;
+   }
+  }
+  if(start>=0)addProfile(profiles,line.substring(start));
+ }
  if(profiles.isEmpty())throw new IllegalArgumentException("No supported profiles");
  return profiles;
  }

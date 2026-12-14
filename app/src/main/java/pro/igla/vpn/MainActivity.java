@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
     private double scanMinimum = 2.0;
     private long scanMaxPing=500;
     private boolean scanThroughTun=false;
-    private boolean scanDeleteBad=false;
+    private boolean scanDeleteBad=true;
     private String protocolFilter="";
     private ListView servers;
     private ServerList adapter;
@@ -115,7 +115,7 @@ public final class MainActivity extends Activity {
         scanMaxPing=saved==null?getPreferences(MODE_PRIVATE).getLong("scanMaxPing",500):saved.getLong("scanMaxPing",500);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
-        scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanDeleteBad",false):saved.getBoolean("scanDeleteBad");
+        scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
@@ -266,7 +266,7 @@ public final class MainActivity extends Activity {
         if(clip==null || clip.getItemCount()==0) { showImport(); return; }
         StringBuilder value=new StringBuilder();
         for(int i=0;i<clip.getItemCount();i++) {
-            CharSequence text=clip.getItemAt(i).getText();
+            CharSequence text=clip.getItemAt(i).coerceToText(this);
             if(text!=null) {
                 if(value.length()>0) value.append('\n');
                 value.append(text);
@@ -372,7 +372,7 @@ public final class MainActivity extends Activity {
         useTun.setChecked(scanThroughTun);
         wrap.addView(useTun);
         CheckBox deleteBad=new CheckBox(this);
-        deleteBad.setText("Удалять нерабочие и медленные серверы");
+        deleteBad.setText("Удалять не прошедшие проверку сразу");
         deleteBad.setChecked(scanDeleteBad);
         wrap.addView(deleteBad);
         long mib=(app.profiles.size()+3L)/4L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
@@ -380,7 +380,7 @@ public final class MainActivity extends Activity {
                 .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
                         +"Если включить TUN, VPN будет переподключаться."
                         +(BuildConfig.SINGLE_APK_TUN?" ":" Для Xray нужен igLA TUN Speed. ")
-                        +"Нет ответа — не работает. Один проход на ядро. По умолчанию плохие серверы остаются с отметкой; удаление по выбору. "
+                        +"По умолчанию серверы, не прошедшие сетевую проверку или пороги, удаляются сразу. Ошибки инфраструктуры и непроверенные серверы сохраняются. Исходный список можно восстановить. "
                         +"До "+mib+" МиБ тестовых данных плюс служебный трафик. "
                         +"Ядро: "+app.engines.mode()+"."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
@@ -397,7 +397,7 @@ public final class MainActivity extends Activity {
             if(!canChoose()) { d.dismiss(); return; }
             scanMinimum=value; scanMaxPing=max; scanThroughTun=useTun.isChecked(); scanDeleteBad=deleteBad.isChecked(); scanPending=true; checkOnly=false;
             getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",max)
-                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanDeleteBad",scanDeleteBad).apply();
+                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanPruneV2",scanDeleteBad).apply();
             app.cancelChecks(); app.scanResults.clear();
             d.dismiss();
             if(app.state==State.ACTIVE) { scanAfterStop=true; disconnect(); }
@@ -413,17 +413,20 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(a,b)->app.restoreBackup()).show();
     }
 
+    private boolean canExport() { return !app.importing && !app.profiles.isEmpty()
+            && (canChoose() || app.state==State.SCANNING); }
+
     private void showExport() {
-        if(!canChoose() || app.profiles.isEmpty()) return;
+        if(!canExport()) return;
         int verified=app.verifiedCount();
         String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+app.profiles.size()+")"};
         new AlertDialog.Builder(this).setTitle("Экспорт серверов")
                 .setItems(labels,(dialog,which)->{
-                    if(!canChoose()) return;
+                    if(!canExport()) return;
                     String snapshot=app.exportProfiles(which==0);
                     if(snapshot.isEmpty()) {
                         new AlertDialog.Builder(this).setTitle("Нет проверенных серверов")
-                            .setMessage("Проверенными считаются только серверы с успешной задержкой и замером скорости. Если скорость не измерена, сервер остаётся в списке, но не считается проверенным. Последний результат: "+app.detail)
+                            .setMessage("Проверенными считаются только серверы с успешной задержкой и замером скорости. Экспортируются только серверы, прошедшие оба порога. Последний результат: "+app.detail)
                             .setPositiveButton("OK",null).show();
                         return;
                     }
@@ -531,7 +534,7 @@ public final class MainActivity extends Activity {
         scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Проверить все");
         scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
-        export.setEnabled(canChoose() && !empty);
+        export.setEnabled(canExport());
         export.setAlpha(export.isEnabled() ? 1 : .5f);
         load.setEnabled(canChoose() && !app.speedChecking);
         load.setAlpha(load.isEnabled() ? 1 : .45f);

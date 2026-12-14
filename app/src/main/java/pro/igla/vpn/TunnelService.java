@@ -80,7 +80,7 @@ public final class TunnelService extends VpnService {
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
-            stopTunnel(null, scanning ? "Проверка отменена · список сохранён" : null);
+            stopTunnel(null, scanning ? "Проверка отменена · непроверенные сохранены · удалённые в резервной копии" : null);
         } else if (!started && !stopping) {
             started = true;
             try {
@@ -97,7 +97,8 @@ public final class TunnelService extends VpnService {
                         if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                         java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                         boolean throughTun=intent.getBooleanExtra("scan_tun",false);
-                        boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",false);
+                        boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
+                        app.beginScan();
                         worker.execute(() -> scanAll(original, minimum, maxPing,throughTun,deleteBad));
                     } else {
                         int index = app.selected;
@@ -306,7 +307,7 @@ public final class TunnelService extends VpnService {
             Checks.Result checked = traffic!=null ? traffic.verify() : core.verify(() -> stopping);
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors);
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,false);
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
@@ -348,7 +349,7 @@ public final class TunnelService extends VpnService {
             ms=ping.ms;
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             if(ms<0 && !ping.errors.isEmpty())
-                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors+"\n"+core.connectionDiagnostic());
+                rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ping.errors+"\n"+core.connectionDiagnostic(),true);
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
             stage(State.SCANNING,"Задержка "+ms+" мс · скорость через локальный прокси");
@@ -403,7 +404,7 @@ public final class TunnelService extends VpnService {
                 final int index = i;
                 stage(State.SCANNING, "Проверка " + (i+1) + " из " + original.size() + " · " + results.size() + " готово");
                 ScanPolicy.Result result=null;
-                boolean uncertain=false;
+                boolean uncertain=false, allUnsuitable=true;
                 for (EngineManager.Candidate candidate: app.engines.candidates(original.get(i))) {
                     if(stopping) break;
                     stage(State.SCANNING,"Проверка "+(i+1)+" из "+original.size()+" · задержка · "+candidate.engine.name());
@@ -411,6 +412,7 @@ public final class TunnelService extends VpnService {
                     ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun);
                     // One bounded attempt per eligible core. Do not repeat dead endpoints.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
+                    allUnsuitable &= attempt.unsuitable();
                     if(result==null || (attempt.verdict==ScanPolicy.Verdict.GOOD
                             && (result.verdict!=ScanPolicy.Verdict.GOOD || attempt.mbps>result.mbps))) {
                         result=attempt;
@@ -418,20 +420,19 @@ public final class TunnelService extends VpnService {
                     }
                     if(cleanupFailed) throw new IOException("engine cleanup failed");
                 }
-                if(result==null || (result.verdict!=ScanPolicy.Verdict.GOOD && uncertain))
-                    result=result!=null && result.verdict==ScanPolicy.Verdict.UNKNOWN?result:
-                        new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Не все ядра подтверждены");
+                if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра");
+                else if(result.verdict!=ScanPolicy.Verdict.GOOD && uncertain)
+                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
+                        result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
                 if (stopping) break;
                 results.add(result);
                 final ScanPolicy.Result measured=result;
                 app.main.post(() -> {
                     if (stopping || app.state != State.SCANNING) return;
-                    app.scanResults.put(index, measured);
-                    app.latency.put(index, measured.ms);
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED)
-                        app.error(app.tag(index)+" · проверка не подтверждена · "+measured.note);
-                    app.refresh();
+                        app.error("#"+(index+1)+" "+original.get(index).protocol+" · проверка не подтверждена · "+measured.note);
+                    app.scanMeasured(original,index,measured,deleteBad);
                 });
             }
             if (!stopping && results.size() == original.size()) app.main.post(() -> {
@@ -442,7 +443,7 @@ public final class TunnelService extends VpnService {
                 app.scanFinished(original, results,deleteBad);
             });
         } catch (Exception | LinkageError e) {
-            if (!stopping) app.main.post(() -> stopTunnel("Проверка прервана · список сохранён"));
+            if (!stopping) app.main.post(() -> stopTunnel("Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
         } finally { restarting = false; }
     }
 

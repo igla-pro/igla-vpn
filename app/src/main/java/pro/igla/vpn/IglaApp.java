@@ -68,40 +68,58 @@ public final class IglaApp extends Application {
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
     }
 
+    private int scanRemoved;
+    void beginScan() {
+        scanRemoved=0;
+        scanResults.clear(); latency.clear(); connectedSpeeds.clear();
+        // Export during scanning must reflect the current scan, not stale results.
+        verifiedIds.clear(); persistVerified();
+    }
+
+    void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad) {
+        if(state!=State.SCANNING || sourceIndex<0 || sourceIndex>=original.size()) return;
+        Profile profile=original.get(sourceIndex);
+        int index=profiles.indexOf(profile);
+        if(index<0) return;
+        String id=ProfileList.identity(profile);
+        if(result.verdict==ScanPolicy.Verdict.GOOD) verifiedIds.add(id);
+        else verifiedIds.remove(id);
+        scanResults.put(index,result);
+        latency.put(index,result.ms);
+        if(deleteBad && result.unsuitable()) {
+            List<Profile> next=new java.util.ArrayList<>(profiles);
+            next.remove(index);
+            int chosen=ProfileList.afterDelete(selected,index,next.size());
+            SharedPreferences.Editor edit=prefs.edit();
+            // Preserve the complete pre-scan list only on the first deletion.
+            if(scanRemoved==0) edit.putString("scan_backup",ScanPolicy.serialize(original));
+            edit.putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen)
+                .putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
+            profiles=next; selected=chosen; scanRemoved++;
+            Map<Integer,Long> keptLatency=new HashMap<>();
+            for(Map.Entry<Integer,Long> item:latency.entrySet())
+                if(item.getKey()!=index) keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            latency.clear(); latency.putAll(keptLatency);
+            Map<Integer,ScanPolicy.Result> keptResults=new HashMap<>();
+            for(Map.Entry<Integer,ScanPolicy.Result> item:scanResults.entrySet())
+                if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            scanResults.clear(); scanResults.putAll(keptResults);
+        } else persistVerified();
+        report="Проверено "+(sourceIndex+1)+"/"+original.size()+" · удалено "+scanRemoved
+            +" · для экспорта "+verifiedIds.size();
+        refresh();
+    }
+
     void scanFinished(List<Profile> original, List<ScanPolicy.Result> results,boolean deleteBad) {
-        if (state != State.SCANNING || original.size() != profiles.size()) return;
-        boolean prune = deleteBad && ScanPolicy.mayPrune(results, original.size());
-        List<Profile> kept = new java.util.ArrayList<>();
-        Map<Integer, ScanPolicy.Result> remapped = new HashMap<>();
-        int good = 0, bad = 0, unknown = 0, newSelected = 0;
-        for (int i = 0; i < original.size(); i++) {
-            ScanPolicy.Result r = results.get(i);
-            if (r.verdict == ScanPolicy.Verdict.GOOD) { good++; verifiedIds.add(ProfileList.identity(original.get(i))); }
-            else if (r.bad()) { bad++; verifiedIds.remove(ProfileList.identity(original.get(i))); }
+        if(state!=State.SCANNING || results.size()!=original.size()) return;
+        int good=0, bad=0, unknown=0;
+        for(ScanPolicy.Result result:results) {
+            if(result.verdict==ScanPolicy.Verdict.GOOD) good++;
+            else if(result.unsuitable()) bad++;
             else unknown++;
-            if (prune && r.bad()) continue;
-            if (i == selected) newSelected = kept.size();
-            remapped.put(kept.size(), r);
-            kept.add(original.get(i));
         }
-        if (prune && bad > 0) {
-            // Persist the previous list and replacement in one preferences edit.
-            prefs.edit().putString("scan_backup", ScanPolicy.serialize(original))
-                    .putString("profiles", ScanPolicy.serialize(kept))
-                    .putInt("index", kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1)).apply();
-            profiles = kept; selected = kept.isEmpty() ? 0 : Math.min(newSelected,kept.size()-1);
-            prefs.edit().putInt("index", selected).apply();
-        }
-        // A measurement infrastructure error must not erase previous successful checks.
-        verifiedIds.retainAll(profiles.stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()));
-        persistVerified();
-        connectedSpeeds.clear();
-        scanResults.clear(); scanResults.putAll(remapped);
-        latency.clear();
-        for (Map.Entry<Integer,ScanPolicy.Result> item: remapped.entrySet())
-            latency.put(item.getKey(), item.getValue().ms);
-        update(State.IDLE, "Готово: рабочих " + good + " · удалено " + (prune ? bad : 0)
-                + " · не работает/медленно "+bad+" · не подтверждено " + unknown + " · для экспорта "+verifiedCount()+(prune ? "" : " · список сохранён"));
+        update(State.IDLE,"Готово: рабочих "+good+" · удалено "+scanRemoved
+            +" · не прошли "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount());
     }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;

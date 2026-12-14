@@ -16,6 +16,38 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class SingleApkRuntimeTest {
+    @Test public void clipboardFilterAndExportState() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before import");
+        ins.runOnMainSync(()->{
+            if(!app.profiles.isEmpty()) app.queueListEdit(null,true);
+            app.importServers("socks://192.0.2.1:1080#One socks://192.0.2.2:1080#Two socks://192.0.2.3:1080#Three");
+        });
+        await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"flattened clipboard list");
+        ins.runOnMainSync(()->{
+            java.util.List<Profile> original=new java.util.ArrayList<>(app.profiles);
+            app.update(IglaApp.State.SCANNING,"QA");
+            app.beginScan();
+            ScanPolicy.Result good=new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,100,3,"QA");
+            ScanPolicy.Result bad=new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,100,1,"QA");
+            ScanPolicy.Result unknown=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Infrastructure");
+            app.scanMeasured(original,0,bad,true);
+            assertEquals(2,app.profiles.size());
+            app.scanMeasured(original,1,good,true);
+            assertEquals(1,app.verifiedCount());
+            assertEquals(original.get(1).raw+"\n",app.exportProfiles(true));
+            app.scanMeasured(original,2,unknown,true);
+            app.scanFinished(original,java.util.Arrays.asList(bad,good,unknown),true);
+            assertEquals(IglaApp.State.IDLE,app.state);
+            assertEquals(2,app.profiles.size());
+            assertTrue(app.hasBackup());
+            app.restoreBackup();
+            assertEquals(3,app.profiles.size());
+            app.queueListEdit(null,true);
+            Log.i("SingleApkQA","CLIPBOARD_FILTER_EXPORT PASS");
+        });
+    }
     @Test public void speedInsideMainUidWithoutHelper() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

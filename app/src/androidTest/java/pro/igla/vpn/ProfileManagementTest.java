@@ -125,6 +125,46 @@ public class ProfileManagementTest {
         }finally{main(()->{app.clearSubscriptionHistory();activity.finish();});}
     }
 
+    @Test public void routingOfferPreviewRequiresConfirmation() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();
+        String oldEngine=app.engines.mode();
+        String json="{\"Name\":\"QA routing\",\"GlobalProxy\":\"true\",\"RouteOrder\":\"block-proxy-direct\","
+            +"\"DomainStrategy\":\"IPIfNonMatch\",\"RemoteDNSType\":\"DoU\",\"RemoteDNSIP\":\"8.8.8.8\","
+            +"\"DomesticDNSType\":\"DoU\",\"DomesticDNSIP\":\"77.88.8.8\",\"DirectSites\":[\"example.org\"],\"FakeDNS\":\"false\"}";
+        String encoded=java.util.Base64.getEncoder().encodeToString(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try{
+            await("routing import idle",10000,()->app.state==IglaApp.State.IDLE);
+            main(()->{if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.clearSubscriptionHistory();app.engines.mode(EngineManager.XRAY);});
+            clipboard("socks://10.0.2.2:1081#routing\nincy://routing/onadd/"+encoded);
+            await("routing receipt",15000,()->app.state==IglaApp.State.IDLE&&!app.importing&&app.routingOffers().size()==1);
+            assertEquals(oldRoute.serialize(),repo.routing().serialize());assertEquals(oldDns.serialize(),repo.dns().serialize());
+            AtomicReference<android.app.AlertDialog> dialog=new AtomicReference<>();
+            main(()->dialog.set(((MainActivity)activity).previewRoutingOffer(app.routingOffers().get(0))));
+            ins.waitForIdleSync();
+            main(()->dialog.get().getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick());
+            ins.waitForIdleSync();
+            assertEquals(oldRoute.serialize(),repo.routing().serialize());assertEquals(oldDns.serialize(),repo.dns().serialize());
+            main(()->dialog.set(((MainActivity)activity).previewRoutingOffer(app.routingOffers().get(0))));
+            ins.waitForIdleSync();
+            main(()->dialog.get().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick());
+            ins.waitForIdleSync();
+            assertEquals(RoutingSettings.Mode.CUSTOM,repo.routing().mode);
+            assertEquals(RoutingSettings.DomainStrategy.IP_IF_NON_MATCH,repo.routing().domainStrategy);
+            assertEquals("direct domain example.org",repo.routing().ruleText());
+            assertEquals(oldRoute.apps,repo.routing().apps);assertEquals(oldRoute.packages,repo.routing().packages);
+            assertEquals("udp://8.8.8.8:53",repo.dns().remote.address());
+            assertEquals("udp://77.88.8.8:53",repo.dns().domestic.address());
+            assertTrue(repo.dns().split);assertEquals(1,app.profiles.size());
+            Log.i("ListQA","ROUTING_OFFER_CONSENT PASS");
+        }finally{
+            main(()->{app.engines.mode(oldEngine);app.clearSubscriptionHistory();activity.finish();});
+            repo.saveAll(repo.connection(),oldRoute,oldDns);
+        }
+    }
+
     @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

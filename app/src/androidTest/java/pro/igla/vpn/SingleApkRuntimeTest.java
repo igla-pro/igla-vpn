@@ -16,6 +16,76 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class SingleApkRuntimeTest {
+    @Test public void settingsFooterHelpSaveCancel() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before settings UI");
+        MainActivity activity=(MainActivity)ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings oldRoute=repo.routing(); DnsSettings oldDns=repo.dns();
+        java.util.concurrent.atomic.AtomicReference<android.app.Dialog> dialog=new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            repo.saveDns(DnsSettings.defaults());repo.saveRouting(RoutingSettings.defaults());
+            for(boolean dns:new boolean[]{false,true}) {
+                ins.runOnMainSync(()->dialog.set(dns?activity.showDns():activity.showRouting()));
+                ins.waitForIdleSync();
+                ins.runOnMainSync(()->{
+                    android.app.Dialog d=dialog.get();
+                    assertNotNull(d);assertTrue(d.isShowing());
+                    android.view.View root=d.getWindow().getDecorView();
+                    android.view.View scroll=root.findViewWithTag("settings-scroll");
+                    android.view.View footer=root.findViewWithTag("settings-footer");
+                    android.view.View help=root.findViewWithTag("settings-help");
+                    android.view.View save=root.findViewWithTag("settings-save");
+                    android.view.View cancel=root.findViewWithTag("settings-cancel");
+                    assertNotNull(scroll);assertNotNull(footer);assertNotNull(help);
+                    assertNotNull(save);assertNotNull(cancel);
+                    assertNotSame(scroll,footer.getParent());
+                    android.graphics.Rect visible=new android.graphics.Rect();
+                    assertTrue("Save is visible",save.getGlobalVisibleRect(visible));
+                    assertEquals("Save fully visible",save.getHeight(),visible.height());
+                    assertTrue("Cancel is visible",cancel.getGlobalVisibleRect(visible));
+                    assertEquals("Cancel fully visible",cancel.getHeight(),visible.height());
+                    help.performClick();
+                });
+                ins.waitForIdleSync();
+                ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                ins.waitForIdleSync();
+                ins.runOnMainSync(()->{
+                    android.app.Dialog d=dialog.get();assertTrue("help closes without discarding form",d.isShowing());
+                    android.view.View root=d.getWindow().getDecorView();
+                    if(dns) ((android.widget.EditText)root.findViewWithTag("settings-remote-dns")).setText("tcp://192.0.2.53:53");
+                    else ((android.widget.EditText)root.findViewWithTag("settings-routing-sites")).setText("cancel.example");
+                    root.findViewWithTag("settings-cancel").performClick();
+                    assertFalse(d.isShowing());
+                });
+                assertTrue(repo.routing().sites.isEmpty());
+                assertEquals(DnsSettings.defaults().remote.address(),repo.dns().remote.address());
+                ins.runOnMainSync(()->dialog.set(dns?activity.showDns():activity.showRouting()));
+                ins.waitForIdleSync();
+                ins.runOnMainSync(()->{
+                    android.app.Dialog d=dialog.get();android.view.View root=d.getWindow().getDecorView();
+                    if(dns) ((android.widget.EditText)root.findViewWithTag("settings-remote-dns")).setText("tcp://192.0.2.53:53");
+                    else {
+                        ((android.widget.Spinner)root.findViewWithTag("settings-routing-mode")).setSelection(RoutingSettings.Mode.SELECTED.ordinal());
+                        ((android.widget.EditText)root.findViewWithTag("settings-routing-sites")).setText("saved.example");
+                    }
+                    root.findViewWithTag("settings-save").performClick();
+                    assertFalse("valid save closes dialog",d.isShowing());
+                });
+                if(dns) assertEquals("tcp://192.0.2.53:53",repo.dns().remote.address());
+                else {
+                    assertEquals(java.util.Collections.singletonList("saved.example"),repo.routing().sites);
+                    repo.saveRouting(RoutingSettings.defaults());
+                }
+            }
+            Log.i("SingleApkQA","SETTINGS_FOOTER_HELP_SAVE_CANCEL PASS");
+        } finally {
+            repo.saveDns(DnsSettings.defaults());repo.saveRouting(oldRoute);repo.saveDns(oldDns);
+            ins.runOnMainSync(()->{if(dialog.get()!=null)dialog.get().dismiss();activity.finish();});
+        }
+    }
+
     @Test public void clipboardFilterAndExportState() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

@@ -368,9 +368,82 @@ public final class MainActivity extends Activity {
         d.show();
     }
 
-    private void showDns() {
+    /** Scroll only the form; header and actions stay outside it, above the IME. */
+    private android.app.Dialog settingsDialog(String title,String help,LinearLayout content,Runnable save) {
+        android.app.Dialog d=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
+        d.setOwnerActivity(this);
+        LinearLayout root=box(true);
+        root.setBackgroundColor(BG);
+        root.setFocusableInTouchMode(true);
+        LinearLayout header=box(false);
+        header.setPadding(dp(16),dp(8),dp(12),dp(8));
+        TextView heading=text(title,22,INK,true);
+        flex(header,heading);
+        Button question=button("?",BLUE,PANEL);
+        question.setContentDescription("Справка: "+title);
+        question.setTag("settings-help");
+        header.addView(question,dp(48),dp(48));
+        question.setOnClickListener(v->new AlertDialog.Builder(this)
+            .setTitle(title+" — справка").setMessage(help)
+            .setPositiveButton("Закрыть",null).show());
+        root.addView(header,-1,-2);
+        ScrollView scroll=new ScrollView(this);
+        scroll.setTag("settings-scroll");
+        scroll.setFillViewport(true);
+        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout footer=box(false);
+        footer.setTag("settings-footer");
+        footer.setBackgroundColor(BG);
+        footer.setPadding(dp(16),dp(8),dp(16),dp(8));
+        Button cancel=button("Отмена",INK,PANEL);
+        cancel.setTag("settings-cancel");
+        flex(footer,cancel);
+        footer.addView(new Space(this),dp(8),1);
+        Button apply=button("Сохранить",BG,MINT);
+        apply.setTag("settings-save");
+        flex(footer,apply);
+        root.addView(footer,-1,-2);
+        cancel.setOnClickListener(v->d.dismiss());
+        apply.setOnClickListener(v->{
+            if(app.state!=State.IDLE || app.importing || app.checking) {
+                Toast.makeText(this,"Отключите VPN и завершите проверки перед сохранением",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                save.run();
+                d.dismiss();
+                app.refresh();
+                Toast.makeText(this,"Настройки сохранены",Toast.LENGTH_SHORT).show();
+            } catch(Exception e) {
+                Toast.makeText(this,"Настройки не сохранены: "+e.getMessage(),Toast.LENGTH_LONG).show();
+            }
+        });
+        d.setContentView(root);
+        Window window=d.getWindow();
+        if(window!=null) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                |WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            if(Build.VERSION.SDK_INT>=30) {
+                window.setDecorFitsSystemWindows(false);
+                root.setOnApplyWindowInsetsListener((v,insets)->{
+                    android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                    android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
+                    v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));
+                    return insets;
+                });
+            }
+        }
+        d.show();
+        if(window!=null) window.setLayout(-1,-1);
+        root.requestFocus();
+        root.requestApplyInsets();
+        return d;
+    }
+
+    android.app.Dialog showDns() {
         if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN перед изменением DNS",Toast.LENGTH_SHORT).show();return;
+            Toast.makeText(this,"Отключите VPN перед изменением DNS",Toast.LENGTH_SHORT).show();return null;
         }
         SettingsRepository repo=new SettingsRepository(this);
         DnsSettings initial;
@@ -389,25 +462,22 @@ public final class MainActivity extends Activity {
         CheckBox fake=new CheckBox(this);fake.setText("FakeDNS (эксперимент, sing-box)");fake.setChecked(initial.fake);wrap.addView(fake);
         wrap.addView(text("DNS Hosts: домен IP, по одному на строку",14,INK,false));
         EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts,-1,-2);
-        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(wrap);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("DNS")
-            .setMessage("Поддерживаются IP-адреса DNS: HTTPS, TCP, UDP; TLS только sing-box. Раздельный DNS явно отправляет запросы прямых сайтов вне VPN. FakeDNS пока только sing-box в глобальном режиме. Private DNS и собственный DoH приложений могут обходить этот DNS. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.")
-            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
-            if(app.state!=State.IDLE || app.importing){d.dismiss();return;}
-            try {
+        remote.setTag("settings-remote-dns");
+        enabled.setTag("settings-dns-enabled");
+        return settingsDialog("DNS",
+            "Remote DNS — запросы через VPN.\n\nDomestic DNS — запросы напрямую. Раздельный DNS работает со списком выбранных или исключённых сайтов и отправляет DNS прямых сайтов вне VPN.\n\nФормат: IP-адрес DNS, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. FakeDNS экспериментальный, только глобальный режим без блокировки; несовместим с раздельным DNS.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
+            wrap,()->{
                 DnsSettings value=new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
                     remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString());
                 if(EngineManager.XRAY.equals(app.engines.mode())&&!value.supports(true))
                     throw new IllegalArgumentException("Выберите sing-box или Оба для DoT/FakeDNS");
-                repo.saveDns(value);d.dismiss();app.refresh();
-            }catch(Exception e){Toast.makeText(this,"DNS не сохранён: "+e.getMessage(),Toast.LENGTH_LONG).show();}
-        }));d.show();
+                repo.saveDns(value);
+            });
     }
 
-    private void showRouting() {
+    android.app.Dialog showRouting() {
         if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN перед изменением маршрутов",Toast.LENGTH_SHORT).show(); return;
+            Toast.makeText(this,"Отключите VPN перед изменением маршрутов",Toast.LENGTH_SHORT).show(); return null;
         }
         SettingsRepository repo=new SettingsRepository(this);
         RoutingSettings old;
@@ -437,21 +507,17 @@ public final class MainActivity extends Activity {
         CheckBox ad=new CheckBox(this); ad.setText("Блокировать указанные рекламные домены"); ad.setChecked(initial.blockAds); wrap.addView(ad);
         EditText ads=field("Рекламные домены"); ads.setSingleLine(false); ads.setMinLines(2);
         ads.setText(String.join("\n",initial.ads)); wrap.addView(ads,-1,-2);
-        android.widget.ScrollView scroll=new android.widget.ScrollView(this); scroll.addView(wrap);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Маршрутизация")
-            .setMessage("Direct означает выход без VPN. Доменные правила зависят от распознавания домена; скрытый DNS/ECH и IP-only соединения могут не совпасть. Обычные DNS-запросы сохраняют VPN-маршрут; отдельный DNS приложений и скрытые домены могут не распознаваться. igLA остаётся в TUN для диагностики. Приоритет Block → Proxy → Direct.")
-            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
-            if(app.state!=State.IDLE || app.importing) {d.dismiss();return;}
-            try {
+        mode.setTag("settings-routing-mode");
+        sites.setTag("settings-routing-sites");
+        return settingsDialog("Маршрутизация",
+            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
+            wrap,()->{
                 RoutingSettings value=new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
                     ad.isChecked(),RoutingSettings.lines(ads.getText().toString()));
-                repo.saveRouting(value); d.dismiss(); app.refresh();
-            } catch(Exception e) { Toast.makeText(this,"Настройки не сохранены: "+e.getMessage(),Toast.LENGTH_LONG).show(); }
-        }));
-        d.show();
+                repo.saveRouting(value);
+            });
     }
 
     private void chooseRoutingApps(EditText packages) {

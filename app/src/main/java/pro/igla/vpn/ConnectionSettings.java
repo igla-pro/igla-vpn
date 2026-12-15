@@ -4,33 +4,42 @@ import org.json.*;
 /** Live TUN settings. Scans and isolated checks retain baseline settings. */
 final class ConnectionSettings {
     final int mtu,probeSeconds;
-    final boolean sniff,keepAlive,tfo,mux;
+    enum IpMode { DUAL, IPV4, IPV6 }
+    final boolean sniff,keepAlive,tfo,mux,fragment,noise,allowUdp;
     final int keepIdle,keepInterval;
+    final IpMode ipMode;
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff) {
         this(mtu,probeSeconds,sniff,false,60,15,false,false);
     }
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux) {
+        this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,false,false,IpMode.DUAL,true);
+    }
+    ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp) {
         if(mtu<1280||mtu>1500)throw new IllegalArgumentException("MTU: от 1280 до 1500");
         if(probeSeconds<6||probeSeconds>60)throw new IllegalArgumentException("HTTPS-проверка: от 6 до 60 секунд");
         if(keepIdle<5||keepIdle>3600||keepInterval<1||keepInterval>300)throw new IllegalArgumentException("Keep Alive: ожидание 5–3600, интервал 1–300 секунд");
         this.mtu=mtu;this.probeSeconds=probeSeconds;this.sniff=sniff;
         this.keepAlive=keepAlive;this.keepIdle=keepIdle;this.keepInterval=keepInterval;this.tfo=tfo;this.mux=mux;
+        this.fragment=fragment;this.noise=noise;this.ipMode=java.util.Objects.requireNonNull(ipMode);this.allowUdp=allowUdp;
+        if(noise&&(fragment||keepAlive||tfo||mux))throw new IllegalArgumentException("Noise для UDP-транспорта несовместим с выбранными TCP/Mux/TLS-параметрами");
     }
     static ConnectionSettings defaults(){return new ConnectionSettings(XrayConfig.MTU,18,false);}
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mtu",mtu).put("probeSeconds",probeSeconds).put("sniff",sniff)
-            .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux).toString();
+            .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux)
+            .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).toString();
     }
     static ConnectionSettings deserialize(String saved) throws JSONException {
         JSONObject j=new JSONObject(saved);
         if(j.getInt("version")!=1)throw new JSONException("connection settings version");
         return new ConnectionSettings(j.getInt("mtu"),j.getInt("probeSeconds"),j.getBoolean("sniff"),
-            j.optBoolean("keepAlive",false),j.optInt("keepIdle",60),j.optInt("keepInterval",15),j.optBoolean("tfo",false),j.optBoolean("mux",false));
+            j.optBoolean("keepAlive",false),j.optInt("keepIdle",60),j.optInt("keepInterval",15),j.optBoolean("tfo",false),j.optBoolean("mux",false),
+            j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true));
     }
     /** Apply outbound options before BOTH preflight and real tunnel. Reject unsupported
      * combinations rather than silently connecting without the requested options. */
     static String compileOutbound(String base,boolean xray,ConnectionSettings o) throws JSONException,XrayConfig.InvalidProfile {
-        if(!o.keepAlive&&!o.tfo&&!o.mux)return base;
+        if(!o.keepAlive&&!o.tfo&&!o.mux&&!o.fragment&&!o.noise)return base;
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");
         JSONObject proxy=null;
@@ -42,9 +51,30 @@ final class ConnectionSettings {
         String protocol=proxy.optString(xray?"protocol":"type");
         JSONObject stream=xray?proxy.optJSONObject("streamSettings"):proxy.optJSONObject("transport");
         String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
+        if(o.noise) {
+            if(!xray||!"hysteria".equals(protocol)||!"hysteria".equals(network))
+                throw new XrayConfig.InvalidProfile("Noise пока только для Hysteria2 в Xray");
+            if(stream.has("finalmask"))throw new XrayConfig.InvalidProfile("Noise: транспорт уже содержит маску");
+            stream.put("finalmask",new JSONObject().put("udp",new JSONArray().put(new JSONObject().put("type","noise")
+                .put("settings",new JSONObject().put("noise",new JSONArray().put(new JSONObject().put("rand","32-64").put("delay","0")))))));
+            return root.toString();
+        }
         if(!java.util.Arrays.asList("vless","vmess","trojan","shadowsocks","socks","ssh").contains(protocol)
             ||!java.util.Arrays.asList("tcp","raw","ws","websocket","grpc","httpupgrade","http","h2").contains(network))
             throw new XrayConfig.InvalidProfile("TCP/Mux: выбранный транспорт не поддерживается");
+        if(o.fragment) {
+            if(xray) {
+                if(!"tls".equals(stream.optString("security"))||!java.util.Arrays.asList("tcp","raw","ws","grpc","httpupgrade").contains(network)||stream.has("finalmask"))
+                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: требуется обычный TLS поверх TCP без существующей маски");
+                stream.put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject().put("type","fragment")
+                    .put("settings",new JSONObject().put("packets","tlshello").put("length","100-200").put("delay","0")))));
+            } else {
+                JSONObject tls=proxy.optJSONObject("tls");
+                if(tls==null||!tls.optBoolean("enabled")||tls.has("reality")||tls.has("utls"))
+                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: пока только стандартный TLS sing-box без REALITY/uTLS");
+                tls.put("record_fragment",true);
+            }
+        }
         if(o.mux) {
             if(!"vless".equals(protocol)&&!"vmess".equals(protocol))
                 throw new XrayConfig.InvalidProfile("Mux пока только VLESS/VMess без Vision; требуется поддержка сервера");
@@ -67,7 +97,7 @@ final class ConnectionSettings {
         return root.toString();
     }
     static String compile(String base,boolean xray,ConnectionSettings options) throws JSONException {
-        if(options.mtu==XrayConfig.MTU&&!options.sniff)return base;
+        if(options.mtu==XrayConfig.MTU&&!options.sniff&&options.ipMode==IpMode.DUAL&&options.allowUdp)return base;
         JSONObject root=new JSONObject(base);
         JSONArray inbounds=root.getJSONArray("inbounds");
         JSONObject tun=null;
@@ -97,6 +127,52 @@ final class ConnectionSettings {
                 }
             }
         }
+        if(options.ipMode!=IpMode.DUAL||!options.allowUdp)applyNetworkPolicy(root,xray,options);
         return root.toString();
     }
+    void validateDns(DnsSettings dns) {
+        if(ipMode!=IpMode.DUAL && (!dns.enabled||dns.fake||dns.strategy!=(ipMode==IpMode.IPV4?DnsSettings.Strategy.IPV4:DnsSettings.Strategy.IPV6)))
+            throw new IllegalArgumentException("Один IP-протокол требует включённого DNS с той же IP-стратегией, без FakeDNS");
+    }
+    /** Both Android default routes remain installed. Reject in-core rather than
+     * dropping a route and potentially sending a disabled family outside VPN. */
+    private static void applyNetworkPolicy(JSONObject root,boolean xray,ConnectionSettings o) throws JSONException {
+        JSONObject route=root.optJSONObject(xray?"routing":"route");
+        if(route==null){route=new JSONObject();root.put(xray?"routing":"route",route);}
+        JSONArray previous=route.optJSONArray("rules");
+        JSONArray rules=new JSONArray();
+        if(xray) {
+            JSONArray out=root.getJSONArray("outbounds");
+            boolean exists=false;
+            for(int i=0;i<out.length();i++)if("network-block".equals(out.getJSONObject(i).optString("tag")))exists=true;
+            if(!exists)out.put(new JSONObject().put("tag","network-block").put("protocol","blackhole"));
+            // Preserve pre-existing DNS handling before rejecting user traffic.
+            // The custom DNS synthetic resolver is IPv4 even in IPv6 mode.
+            if(previous!=null)for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                if("53".equals(rule.optString("port"))&&"vpn-dns".equals(rule.optString("outboundTag")))rules.put(rule);
+            }
+            if(o.ipMode!=IpMode.DUAL)rules.put(xBlock().put("ip",new JSONArray().put(o.ipMode==IpMode.IPV4?"::/0":"0.0.0.0/0")));
+            if(!o.allowUdp)rules.put(xBlock().put("network","udp").put("port","1-52,54-65535"));
+            if(previous!=null)for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                if(!("53".equals(rule.optString("port"))&&"vpn-dns".equals(rule.optString("outboundTag"))))rules.put(rule);
+            }
+        }else{
+            // Port 53 stays hijacked by the configured DNS engine, not direct.
+            if(previous!=null)for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                if("hijack-dns".equals(rule.optString("action"))&&rule.has("port"))rules.put(rule);
+            }
+            if(o.ipMode!=IpMode.DUAL)rules.put(sBlock().put("ip_version",o.ipMode==IpMode.IPV4?6:4));
+            if(!o.allowUdp)rules.put(sBlock().put("network","udp"));
+            if(previous!=null)for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                if(!("hijack-dns".equals(rule.optString("action"))&&rule.has("port")))rules.put(rule);
+            }
+        }
+        route.put("rules",rules);
+    }
+    private static JSONObject xBlock() throws JSONException {return new JSONObject().put("type","field").put("inboundTag",new JSONArray().put("tun")).put("outboundTag","network-block");}
+    private static JSONObject sBlock() throws JSONException {return new JSONObject().put("inbound","tun").put("action","reject");}
 }

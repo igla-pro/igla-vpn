@@ -53,6 +53,41 @@ public class ConnectionSettingsTest {
             }
         }
     }
+    @Test public void networkPolicyAndExperimentalTransport() throws Exception {
+        ConnectionSettings p=new ConnectionSettings(1500,18,false,false,60,15,false,false,false,false,ConnectionSettings.IpMode.IPV4,false);
+        ConnectionSettings restored=ConnectionSettings.deserialize(p.serialize());
+        assertEquals(ConnectionSettings.IpMode.IPV4,restored.ipMode);assertFalse(restored.allowUdp);
+        try {p.validateDns(DnsSettings.defaults());fail("single stack requires matching DNS");}catch(IllegalArgumentException expected){}
+        DnsSettings d=new DnsSettings(true,false,false,"tcp://192.0.2.53:53","tcp://192.0.2.54:53",DnsSettings.Strategy.IPV4,"");
+        p.validateDns(d);
+        Profile socks=Profile.parse("socks://192.0.2.1:1080");
+        Profile tls=Profile.parse("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@192.0.2.1:443?encryption=none&security=tls&sni=example.org");
+        ConnectionSettings fragment=new ConnectionSettings(1500,18,false,false,60,15,false,false,true,false,ConnectionSettings.IpMode.DUAL,true);
+        for(boolean xray:new boolean[]{true,false}){
+            String base=xray?XrayConfig.create(socks):SingBoxConfig.create(socks);
+            String dns=DnsManager.compile(base,xray,RoutingSettings.defaults(),d);
+            JSONObject configured=new JSONObject(ConnectionSettings.compile(dns,xray,p));
+            JSONArray rules=configured.getJSONObject(xray?"routing":"route").getJSONArray("rules");
+            if(xray){
+                assertEquals("vpn-dns",rules.getJSONObject(0).getString("outboundTag"));
+                assertEquals("::/0",rules.getJSONObject(1).getJSONArray("ip").getString(0));
+                assertEquals("udp",rules.getJSONObject(2).getString("network"));
+            }else{
+                assertEquals("hijack-dns",rules.getJSONObject(0).getString("action"));
+                assertEquals(6,rules.getJSONObject(1).getInt("ip_version"));
+                assertEquals("udp",rules.getJSONObject(2).getString("network"));
+            }
+            JSONObject out=new JSONObject(ConnectionSettings.compileOutbound(xray?XrayConfig.create(tls):SingBoxConfig.create(tls),xray,fragment)).getJSONArray("outbounds").getJSONObject(0);
+            if(xray)assertEquals("fragment",out.getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("tcp").getJSONObject(0).getString("type"));
+            else assertTrue(out.getJSONObject("tls").getBoolean("record_fragment"));
+            try{ConnectionSettings.compileOutbound(base,xray,fragment);fail("TLS required");}catch(XrayConfig.InvalidProfile expected){}
+        }
+        ConnectionSettings noise=new ConnectionSettings(1500,18,false,false,60,15,false,false,false,true,ConnectionSettings.IpMode.DUAL,true);
+        Profile hy=Profile.parse("hysteria2://test@192.0.2.1:443?sni=example.org");
+        JSONObject n=new JSONObject(ConnectionSettings.compileOutbound(XrayConfig.create(hy),true,noise)).getJSONArray("outbounds").getJSONObject(0);
+        assertEquals("noise",n.getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp").getJSONObject(0).getString("type"));
+        try{ConnectionSettings.compileOutbound(SingBoxConfig.create(hy),false,noise);fail("sing-box noise unsupported");}catch(XrayConfig.InvalidProfile expected){}
+    }
     @Test(expected=IllegalArgumentException.class) public void rejectSmallMtu(){new ConnectionSettings(1200,18,false);}
     @Test(expected=IllegalArgumentException.class) public void rejectBadTimeout(){new ConnectionSettings(1500,61,false);}
 }

@@ -398,7 +398,9 @@ public final class MainActivity extends Activity {
                 ConnectionSettings c=connection.read.get();
                 RoutingSettings r=routing.read.get();
                 DnsSettings n=dns.read.get();
-                n.validate(r);
+                n.validate(r);c.validateDns(n);
+                if(EngineManager.SING.equals(engine)&&c.noise)
+                    throw new IllegalArgumentException("Noise: требуется Xray или Оба");
                 if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
                     throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
                 repo.saveAll(c,r,n);
@@ -574,10 +576,17 @@ public final class MainActivity extends Activity {
         keepAlive.setOnCheckedChangeListener((v,on)->{idle.setEnabled(on);interval.setEnabled(on);});
         CheckBox tfo=new CheckBox(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
         CheckBox mux=new CheckBox(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
+        wrap.addView(text("TLS и сетевые параметры",16,INK,true));
+        CheckBox fragment=new CheckBox(this);fragment.setText("TLS Fragmentation (эксперимент)");fragment.setChecked(initial.fragment);wrap.addView(fragment);
+        CheckBox noise=new CheckBox(this);noise.setText("Noise · Hysteria2 / Xray (эксперимент)");noise.setChecked(initial.noise);wrap.addView(noise);
+        wrap.addView(text("IP-протокол трафика в VPN",14,INK,false));
+        Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);
+        CheckBox udp=new CheckBox(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
         return new SettingsPage<>("Подключение",
-            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.",
+            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — экспериментальное разбиение TLS-рукопожатия. В Xray используется TCP-маска fragment, в sing-box — record_fragment. Пока только стандартный TLS, не REALITY; в sing-box без uTLS. Noise — экспериментальные дополнительные UDP-пакеты Hysteria2 в Xray, не совместим с TCP-настройками.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN.",
             wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
-                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked()));
+                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked(),fragment.isChecked(),noise.isChecked(),ConnectionSettings.IpMode.values()[ip.getSelectedItemPosition()],udp.isChecked()));
     }
 
     private SettingsPage<DnsSettings> dnsPage(SettingsRepository repo) {

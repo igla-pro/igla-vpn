@@ -118,6 +118,7 @@ public final class TunnelService extends VpnService {
                         dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
                         connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
                         dns.validate(routing);
+                        connection.validateDns(dns);
                         worker.execute(() -> startTunnel(index, profile, checkOnly));
                     }
                 }

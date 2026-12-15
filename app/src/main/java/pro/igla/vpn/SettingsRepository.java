@@ -22,7 +22,7 @@ final class SettingsRepository {
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
     }
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns) {
-        dns.validate(routing);
+        dns.validate(routing);connection.validateDns(dns);
         try {
             if(!prefs.edit().putString("connection_v1",connection.serialize())
                 .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).commit())

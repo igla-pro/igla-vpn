@@ -354,7 +354,9 @@ public class SingleApkRuntimeTest {
         Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SettingsRepository repo=new SettingsRepository(app);
         RoutingSettings old=repo.routing();
+        ConnectionSettings oldConnection=repo.connection();
         try {
+            repo.saveConnection(new ConnectionSettings(1360,45,true));
             repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
                 java.util.Collections.emptyList(),java.util.Collections.emptyList(),
                 RoutingSettings.parseRules("block port 18081\nproxy domain chosen.example\ndirect ip 10.0.2.2\ndirect ip 198.51.100.42"),false,java.util.Collections.emptyList()));
@@ -369,7 +371,11 @@ public class SingleApkRuntimeTest {
                     app.select(0); app.update(IglaApp.State.STARTING,"QA routing");
                     activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
                 });
-                await(ins,()->app.state==IglaApp.State.ACTIVE,45000,"routing connected");
+                await(ins,()->app.state==IglaApp.State.ACTIVE,60000,"routing connected");
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                android.net.LinkProperties link=app.getSystemService(ConnectivityManager.class).getLinkProperties(vpn);
+                assertNotNull(link);assertEquals("custom VPN MTU",1360,link.getMtu());
+                Log.i("SingleApkQA","CONNECTION_CUSTOM_MTU PASS engine="+engine);
                 assertTrue("direct fixture",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
                 assertTrue("domain proxy fixture",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
                 // A non-matching host on the reserved destination must not be proxied.
@@ -387,6 +393,7 @@ public class SingleApkRuntimeTest {
             }
         } finally {
             repo.saveRouting(old);
+            repo.saveConnection(oldConnection);
             ins.runOnMainSync(()->{
                 if(app.state!=IglaApp.State.IDLE) activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
                 else if(!app.profiles.isEmpty()) app.queueListEdit(null,true);

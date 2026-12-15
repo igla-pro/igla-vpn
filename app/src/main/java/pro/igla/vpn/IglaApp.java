@@ -36,6 +36,7 @@ public final class IglaApp extends Application {
     int active = -1;
     String activeEngine = "";
     boolean activeHostTun;
+    boolean systemAlwaysOn,systemLockdown;
     boolean speedChecking;
     boolean importing;
     private Profile pendingDelete;
@@ -357,6 +358,10 @@ public final class IglaApp extends Application {
         try{GeoUpdateWorker.reconcile(this);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
     }
 
+    int alwaysOnProfileIndex(){return AlwaysOnPolicy.savedIndex(profiles,prefs.getString("always_on_verified_id",""));}
+    boolean rememberAlwaysOnProfile(Profile profile){
+        return prefs.edit().putString("always_on_verified_id",ProfileList.identity(profile)).commit();
+    }
     void select(int index) {
         cancelChecks();
         remember(index);

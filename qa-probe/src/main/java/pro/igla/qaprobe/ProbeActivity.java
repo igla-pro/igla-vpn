@@ -21,6 +21,8 @@ public final class ProbeActivity extends Activity {
         super.onCreate(state);
         String token=getIntent().getStringExtra("token");
         if(token==null || !token.matches("[a-z0-9]+")) { finish(); return; }
+        String mode=getIntent().getStringExtra("mode");
+        if(mode!=null){new Thread(()->policyProbe(token,mode)).start();return;}
         new Thread(()->{
             StringBuilder out=new StringBuilder();
             check(out,"IPv4","198.51.100.42",false);
@@ -33,6 +35,60 @@ public final class ProbeActivity extends Activity {
             } catch(IOException e) { Log.e("TunSpeedProbe","report write failed",e); }
             runOnUiThread(this::finish);
         }).start();
+    }
+    private void policyProbe(String token,String mode){
+        String result;
+        try{
+            if("policy_on".equals(mode)||"policy_off".equals(mode)){
+                android.app.admin.DevicePolicyManager dpm=getSystemService(android.app.admin.DevicePolicyManager.class);
+                android.content.ComponentName admin=new android.content.ComponentName(this,QaAdmin.class);
+                if(!dpm.isDeviceOwnerApp(getPackageName()))throw new IOException("not device owner");
+                boolean on="policy_on".equals(mode);
+                dpm.setAlwaysOnVpnPackage(admin,on?"pro.igla.vpn":null,on);
+                if(on!=("pro.igla.vpn".equals(dpm.getAlwaysOnVpnPackage(admin))))throw new IOException("policy mismatch");
+                if(android.os.Build.VERSION.SDK_INT>=29&&on!=dpm.isAlwaysOnVpnLockdownEnabled(admin))throw new IOException("lockdown mismatch");
+                result=on?"POLICY_ON":"POLICY_OFF";
+            }else if("vpn".equals(mode)||"trip".equals(mode)){
+                String path="trip".equals(mode)?"/geo-recovery-trip-"+token:"/geo-lockdown-"+token;
+                if(!"GEO_PROXY_OK".equals(http(null,"198.51.100.42",80,path)))throw new IOException("IPv4 proxy response");
+                if(!"trip".equals(mode)&&!"GEO_PROXY_OK".equals(http(null,"2001:db8::42",80,path)))throw new IOException("IPv6 proxy response");
+                result="VPN_PASS";
+            }else if("direct".equals(mode)||"blocked".equals(mode)){
+                boolean direct=reachable(null,token);
+                ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+                int checked=0;boolean bound=false;
+                for(Network network:cm.getAllNetworks()){
+                    NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+                    if(caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
+                    checked++;bound|=reachable(network,token);
+                }
+                if("direct".equals(mode))result=direct&&bound?"DIRECT_PASS":"DIRECT_FAIL";
+                else result=!direct&&!bound?"BLOCKED_PASS":"BLOCKED_FAIL";
+                result+=" ordinary_networks="+checked;
+            }else throw new IOException("unknown test mode");
+        }catch(Exception e){result="FAIL "+e.getClass().getSimpleName()+" "+e.getMessage();}
+        try{
+            File tmp=new File(getFilesDir(),token+".tmp");
+            try(FileOutputStream out=new FileOutputStream(tmp)){out.write(result.getBytes(StandardCharsets.US_ASCII));}
+            if(!tmp.renameTo(new File(getFilesDir(),token+".txt")))throw new IOException("rename");
+        }catch(IOException e){Log.e("TunSpeedProbe","policy report failed",e);}
+        Log.i("TunSpeedProbe","LOCKDOWN_QA "+token+" "+result);
+        runOnUiThread(this::finish);
+    }
+    private boolean reachable(Network network,String token){
+        try{return "DIRECT_OK".equals(http(network,"10.0.2.2",18080,"/geo-lockdown-direct-"+token));}
+        catch(IOException|RuntimeException denied){return false;}
+    }
+    private String http(Network network,String ip,int port,String path)throws IOException{
+        try(Socket socket=new Socket()){
+            if(network!=null)network.bindSocket(socket);
+            socket.connect(new InetSocketAddress(ip,port),3000);socket.setSoTimeout(3000);
+            socket.getOutputStream().write(("GET "+path+" HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            ByteArrayOutputStream response=new ByteArrayOutputStream();byte[] buf=new byte[512];
+            while(response.size()<4096){int n=socket.getInputStream().read(buf);if(n<0)break;response.write(buf,0,n);
+                String s=response.toString("US-ASCII");if(s.endsWith("\r\n\r\nDIRECT_OK")||s.endsWith("\r\n\r\nGEO_PROXY_OK"))return s.substring(s.indexOf("\r\n\r\n")+4);}
+            throw new IOException("unexpected response");
+        }
     }
     private void check(StringBuilder out,String label,String host,boolean stall) {
         String result;

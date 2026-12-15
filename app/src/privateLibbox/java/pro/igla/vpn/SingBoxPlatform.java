@@ -100,6 +100,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         if (!preflight || owner.hasEngineTun()) return null;
         if (VpnService.prepare(service) != null)
             throw new IOException("VPN permission revoked");
+        if(owner.systemLockdown())return owner.coreUnderlyingNetwork();
         Network active = connectivity.getActiveNetwork();
         NetworkCapabilities caps = active == null ? null : connectivity.getNetworkCapabilities(active);
         if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -112,6 +113,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     @Override public void autoDetectInterfaceControl(int fd) throws IOException {
         Network network = initialProbeNetwork();
         if (network != null) {
+            if(owner.systemLockdown()&&!service.protect(fd))throw new IOException("lockdown socket protection failed");
             // Duplicate for Java ownership; close only the duplicate, not the Go fd.
             try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
                 network.bindSocket(duplicate.getFileDescriptor());
@@ -125,7 +127,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         // Ensure the Java socket has a real fd before either Android API is called.
         socket.bind(null);
         Network network = initialProbeNetwork();
-        if (network != null) network.bindSocket(socket);
+        if (network != null) {if(owner.systemLockdown()&&!service.protect(socket))throw new IOException("lockdown socket protection failed");network.bindSocket(socket);}
         else if (!service.protect(socket)) throw new IOException("socket protection failed");
     }
 

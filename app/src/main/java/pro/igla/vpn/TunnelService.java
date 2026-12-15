@@ -77,7 +77,53 @@ public final class TunnelService extends VpnService {
                 new NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW));
     }
 
+    private boolean systemAlwaysOn(){
+        return BuildConfig.SINGLE_APK_TUN&&android.os.Build.VERSION.SDK_INT>=29&&isAlwaysOn();
+    }
+    boolean systemLockdown(){
+        return BuildConfig.SINGLE_APK_TUN&&android.os.Build.VERSION.SDK_INT>=29&&isLockdownEnabled();
+    }
+    private void updateSystemPolicy(){
+        app.systemAlwaysOn=systemAlwaysOn();
+        app.systemLockdown=systemLockdown();
+    }
     @Override public int onStartCommand(Intent intent, int flags, int id) {
+        updateSystemPolicy();
+        String action=intent==null?null:intent.getAction();
+        boolean systemRequest=action==null||SERVICE_INTERFACE.equals(action);
+        if(systemRequest){
+            if(!AlwaysOnPolicy.systemStart(action,BuildConfig.SINGLE_APK_TUN,app.systemAlwaysOn,prepare(this)==null)){
+                if(!started)stopSelf();
+                return START_NOT_STICKY;
+            }
+            if(started){
+                app.refresh();
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
+                return START_STICKY;
+            }
+            // Android has selected this VPN. Never substitute a browsed or
+            // unrelated profile for the last verified stable identity.
+            int saved=app.alwaysOnProfileIndex();
+            if(saved<0){
+                started=true;
+                startForeground(NOTIFICATION,notification("Always-on: нет сохранённого сервера"));
+                stopTunnel("Always-on: сначала подключите выбранный сервер вручную");
+                return START_NOT_STICKY;
+            }
+            app.select(saved);
+            app.update(State.STARTING,"Android Always-on · восстановление");
+            android.util.Log.i("IglaConnect","ALWAYS_ON_SYSTEM_START lockdown="+app.systemLockdown);
+            intent=new Intent(this,TunnelService.class).setAction(CONNECT);
+        }
+        if(intent!=null&&DISCONNECT.equals(intent.getAction())&&app.systemAlwaysOn&&started&&!scanning){
+            app.refresh();
+            return START_STICKY;
+        }
+        if(intent!=null&&(SCAN.equals(intent.getAction())||CHECK.equals(intent.getAction()))&&app.systemAlwaysOn){
+            if(!started){app.fail("Отключите Always-on в настройках Android перед автономной проверкой");stopSelf();}
+            else app.refresh();
+            return started?START_STICKY:START_NOT_STICKY;
+        }
         if(intent!=null&&SHARE_START.equals(intent.getAction())){
             startSharing(intent.getStringExtra("lan"),intent.getIntExtra("port",ShareGateway.DEFAULT_PORT),intent.getBooleanExtra("udp",false));
             if(!started)stopSelf();
@@ -160,18 +206,19 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
             }
         }
-        return START_NOT_STICKY;
+        return app.systemAlwaysOn&&started&&!stopping&&!scanning?START_STICKY:START_NOT_STICKY;
     }
 
     private Notification notification(String text) {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent stop = PendingIntent.getService(this, 1,
-                new Intent(this, TunnelService.class).setAction(DISCONNECT), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = app.systemAlwaysOn
+                ?PendingIntent.getActivity(this,1,new Intent(android.provider.Settings.ACTION_VPN_SETTINGS),PendingIntent.FLAG_IMMUTABLE)
+                :PendingIntent.getService(this,1,new Intent(this,TunnelService.class).setAction(DISCONNECT),PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_lock_lock).setContentTitle("igLA VPN")
                 .setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null, getString(R.string.disconnect), stop).build()).build();
+                .addAction(new Notification.Action.Builder(null, app.systemAlwaysOn?"Настройки VPN":getString(R.string.disconnect), stop).build()).build();
     }
 
     private static final class VerificationFailure extends Exception {
@@ -329,6 +376,21 @@ public final class TunnelService extends VpnService {
         android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
         android.net.Network n = cm.getActiveNetwork();
         android.net.NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+        // Lockdown can hide the ordinary default from this VPN provider
+        // before the TUN exists. Only our own system lockdown can authorize
+        // this narrowly scoped core bootstrap, never a foreign VPN.
+        if(n==null&&systemLockdown()&&!scanning&&prepare(this)==null){
+            android.net.Network unique=null;
+            for(android.net.Network candidate:cm.getAllNetworks()){
+                android.net.NetworkCapabilities c=cm.getNetworkCapabilities(candidate);
+                if(c==null||!c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||
+                   !c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||
+                   c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))continue;
+                if(unique!=null){unique=null;break;}
+                unique=candidate;
+            }
+            n=unique;caps=n==null?null:cm.getNetworkCapabilities(n);
+        }
         if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
             throw new IOException("scan needs ordinary network");
@@ -1143,6 +1205,9 @@ public final class TunnelService extends VpnService {
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
         app.engines.remember(profile,engine);
+        if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
+        updateSystemPolicy();
+        if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
@@ -1229,7 +1294,7 @@ public final class TunnelService extends VpnService {
 
     @Override public void onRevoke() {
         stopSharing();
-        app.main.post(() -> stopTunnel("Система отозвала разрешение VPN"));
+        app.main.post(() -> {app.systemAlwaysOn=false;app.systemLockdown=false;stopTunnel("Система отозвала разрешение VPN");});
     }
 
     @Override public void onDestroy() {

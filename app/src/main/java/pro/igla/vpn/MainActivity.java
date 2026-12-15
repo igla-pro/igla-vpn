@@ -206,6 +206,7 @@ public final class MainActivity extends Activity {
         actions.addView(gap,dp(8),1);
         stop = button("Отключить VPN", BG, MINT);
         stop.setOnClickListener(v -> {
+            if(app.systemAlwaysOn){openVpnSettings();return;}
             if(app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING) {
                 scanAfterStop=false; scanPending=false;
                 disconnect();
@@ -531,9 +532,11 @@ public final class MainActivity extends Activity {
         wrap.addView(interval,-1,-2);
         backup.setEnabled(initial.enabled);retries.setEnabled(initial.enabled);handover.setEnabled(initial.enabled);interval.setEnabled(initial.enabled);
         enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);handover.setEnabled(on);interval.setEnabled(on);});
-        TextView note=text("При выключенном экране или энергосбережении интервал не менее 60 секунд. При переподключении возможен прямой трафик. Системный Always-on / Kill Switch пока не поддерживается этой сборкой.",14,MUTED,false);
+        Button systemVpn=button("Android Always-on / Kill Switch",BLUE,PANEL);
+        systemVpn.setOnClickListener(v->openVpnSettings());wrap.addView(systemVpn,-1,-2);
+        TextView note=text("Сначала успешно подключите сервер. В настройках Android включите постоянный VPN и «Блокировать подключения без VPN». Android блокирует выход вне TUN при остановке. Исключённые приложения теряют сеть; явные правила DIRECT внутри ядра по-прежнему работают напрямую. Это не защита системных исключений Android или раздачи LAN. Без системной блокировки при восстановлении возможен прямой трафик. При выключенном экране интервал проверки не менее 60 секунд.",14,MUTED,false);
         note.setSingleLine(false);wrap.addView(note);
-        return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS, остановка ядра или потеря исходной сети запускают восстановление. Ожидание сети ограничено 30 секундами; задержки повторных попыток 1/2/4 секунды. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются; это не Kill Switch. Отключение вручную отменяет восстановление.",wrap,
+        return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS, остановка ядра или потеря исходной сети запускают восстановление. Ожидание сети ограничено 30 секундами; задержки повторных попыток 1/2/4 секунды. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются. Защита от прямого выхода обеспечивается только системным режимом блокировки Android. Always-on восстанавливает последний подтверждённый профиль, а не выделенную строку. Управляйте отключением Always-on в настройках Android.",wrap,
             ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim()),intervals[interval.getSelectedItemPosition()],handover.isChecked()));
     }
     private SettingsPage<BalanceSettings> balancePage(SettingsRepository repo) {
@@ -1170,14 +1173,14 @@ public final class MainActivity extends Activity {
         share.setEnabled(BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
-        badge.setText(connected ? "●  VPN ВКЛЮЧЁН" : "○  igLA  /  " + BuildConfig.VERSION_NAME);
+        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : "Выберите сервер");
         scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
-        scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
+        scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         export.setEnabled(canExport());
         export.setAlpha(export.isEnabled() ? 1 : .5f);
@@ -1205,8 +1208,8 @@ public final class MainActivity extends Activity {
         report.setMinLines(2);
         if(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")) report.setText("");
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
-        stop.setText("Отключить VPN");
-        stop.setEnabled(!stopping && canStop);
+        stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
+        stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
         adapter.refreshVisibleRows();
         // Row taps are the only user-facing connection action.
@@ -1465,7 +1468,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void openVpnSettings(){
+        try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
+        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA VPN.").setPositiveButton("Закрыть",null).show();}
+    }
     private void disconnect() {
+        if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}
         app.cancelChecks();
         State previous = app.state;
         app.update(State.STOPPING, "Отключение…");

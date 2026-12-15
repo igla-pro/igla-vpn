@@ -1734,6 +1734,31 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void prepareAlwaysOnVerifiedProfile() throws Exception{
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        String engine=InstrumentationRegistry.getArguments().getString("engine","Xray");
+        assertTrue(engine.equals(EngineManager.XRAY)||engine.equals(EngineManager.SING));
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"always-on preparation idle");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        int port=engine.equals(EngineManager.XRAY)?1089:1090;
+        try{
+            ins.runOnMainSync(()->{app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:"+port+"#always-on\nsocks://10.0.2.2:1#do-not-select");});
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"always-on import");
+            repo.saveAll(new ConnectionSettings(1500,6,false),RoutingSettings.defaults(),DnsSettings.defaults(),RecoverySettings.defaults(),BalanceSettings.defaults(),ChainSettings.defaults());
+            ins.runOnMainSync(()->{app.select(0);app.update(IglaApp.State.STARTING,"QA always-on profile");activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));});
+            await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==0,60000,"always-on verified baseline");
+            assertEquals(0,app.alwaysOnProfileIndex());
+            ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+            await(ins,()->app.state==IglaApp.State.IDLE,60000,"always-on setup stop");
+            ins.runOnMainSync(()->app.select(1));
+            assertEquals(0,app.alwaysOnProfileIndex());
+            Log.i("SingleApkQA","ALWAYS_ON_PREPARED engine="+engine);
+        }finally{ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});}
+    }
+
     @Test public void activeRecoveryAfterRemoteFailureBothCores() throws Exception{
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

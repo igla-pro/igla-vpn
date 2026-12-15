@@ -77,7 +77,14 @@ public final class TunnelService extends VpnService {
                 new NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW));
     }
 
-    // Only set by the explicit system start on this non-exported VPN service.
+    // A null Intent can only be delivered by Android when restarting a started service.
+    // Persist a marker only for a verified system-owned VPN; clear it on orderly stop.
+    private boolean stickySystemSession(){return getSharedPreferences("vpn_service_lifecycle",MODE_PRIVATE).getBoolean("system_session",false);}
+    private void setStickySystemSession(boolean enabled){
+        if(!getSharedPreferences("vpn_service_lifecycle",MODE_PRIVATE).edit().putBoolean("system_session",enabled).commit())
+            android.util.Log.w("IglaConnect","ALWAYS_ON_SESSION_PERSIST_FAILED");
+    }
+    // Only set by an authorized system start or Android sticky restoration.
     private volatile boolean systemBootstrap;
     private boolean systemAlwaysOn(){
         return BuildConfig.SINGLE_APK_TUN&&android.os.Build.VERSION.SDK_INT>=29&&isAlwaysOn();
@@ -93,17 +100,18 @@ public final class TunnelService extends VpnService {
         updateSystemPolicy();
         String action=intent==null?null:intent.getAction();
         boolean systemRequest=action==null||SERVICE_INTERFACE.equals(action);
+        boolean stickyRestart=intent==null&&stickySystemSession();
         if(systemRequest){
             boolean prepared=prepare(this)==null;
-            android.util.Log.i("IglaConnect","ALWAYS_ON_REQUEST explicit="+SERVICE_INTERFACE.equals(action)+" reported="+app.systemAlwaysOn+" prepared="+prepared+" supported="+BuildConfig.SINGLE_APK_TUN);
-            if(!AlwaysOnPolicy.systemStart(action,BuildConfig.SINGLE_APK_TUN,app.systemAlwaysOn,prepared)){
+            android.util.Log.i("IglaConnect","ALWAYS_ON_REQUEST explicit="+SERVICE_INTERFACE.equals(action)+" reported="+app.systemAlwaysOn+" prepared="+prepared+" supported="+BuildConfig.SINGLE_APK_TUN+" sticky="+stickyRestart+" flags="+flags);
+            if(!AlwaysOnPolicy.systemStart(action,BuildConfig.SINGLE_APK_TUN,app.systemAlwaysOn,prepared,stickyRestart)){
                 if(!started)stopSelf();
                 return START_NOT_STICKY;
             }
             if(started){
                 app.refresh();
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
-                return SERVICE_INTERFACE.equals(action)?START_REDELIVER_INTENT:START_STICKY;
+                return START_STICKY;
             }
             // Android has selected this VPN. Never substitute a browsed or
             // unrelated profile for the last verified stable identity.
@@ -115,7 +123,7 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Always-on: сначала подключите выбранный сервер вручную");
                 return START_NOT_STICKY;
             }
-            systemBootstrap=SERVICE_INTERFACE.equals(action);
+            systemBootstrap=SERVICE_INTERFACE.equals(action)||stickyRestart;
             app.select(saved);
             app.update(State.STARTING,"Android Always-on · восстановление");
             android.util.Log.i("IglaConnect","ALWAYS_ON_SYSTEM_START lockdown="+app.systemLockdown);
@@ -212,10 +220,10 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
             }
         }
-        // Keep the explicit system intent for process-death recovery; a null
-        // sticky restart cannot establish ownership before the TUN exists.
-        if(SERVICE_INTERFACE.equals(action)&&started&&!stopping&&!scanning)return START_REDELIVER_INTENT;
-        return app.systemAlwaysOn&&started&&!stopping&&!scanning?START_STICKY:START_NOT_STICKY;
+        // Continuous foreground service: let Android restore the service itself.
+        boolean keep=(systemBootstrap||app.systemAlwaysOn)&&started&&!stopping&&!scanning;
+        android.util.Log.i("IglaConnect","VPN_START_RESULT sticky="+keep+" id="+id);
+        return keep?START_STICKY:START_NOT_STICKY;
     }
 
     private Notification notification(String text) {
@@ -1217,6 +1225,7 @@ public final class TunnelService extends VpnService {
         if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
         updateSystemPolicy();
         systemBootstrap=false;
+        setStickySystemSession(app.systemAlwaysOn);
         if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
@@ -1266,6 +1275,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        setStickySystemSession(false);
         systemBootstrap=false;
         recovering=false;
         stopSharing();

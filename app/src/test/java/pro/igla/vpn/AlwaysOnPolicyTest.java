@@ -14,6 +14,13 @@ public class AlwaysOnPolicyTest {
   assertFalse(AlwaysOnPolicy.systemStart(null,false,true,true));
   assertFalse(AlwaysOnPolicy.systemStart("pro.igla.vpn.DISCONNECT",true,true,true));
  }
+ @Test public void onlyAuthorizedStickyRestart(){
+  assertTrue(AlwaysOnPolicy.systemStart(null,true,false,true,true));
+  assertFalse(AlwaysOnPolicy.systemStart(null,true,false,false,true));
+  assertFalse(AlwaysOnPolicy.systemStart(null,false,false,true,true));
+  assertFalse(AlwaysOnPolicy.systemStart("pro.igla.vpn.DISCONNECT",true,false,true,true));
+  assertFalse(AlwaysOnPolicy.systemStart(null,true,false,true,false));
+ }
  @Test public void noUnverifiedFallback(){
   assertEquals(-1,AlwaysOnPolicy.savedIndex(java.util.Collections.emptyList(),""));
   assertEquals(-1,AlwaysOnPolicy.savedIndex(java.util.Collections.emptyList(),"a".repeat(64)));

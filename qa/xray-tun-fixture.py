@@ -231,5 +231,13 @@ class DomesticDnsHandler(socketserver.BaseRequestHandler):
         except (OSError,EOFError,IndexError,UnicodeError):pass
 domestic_dns=Server(("127.0.0.1",15353),DomesticDnsHandler)
 threading.Thread(target=domestic_dns.serve_forever,daemon=True).start()
+class UdpEchoHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        if data == b"IGLA-QA-UDP":
+            sock.sendto(data, self.client_address)
+            print("DIRECT_UDP_ECHO", flush=True)
+udp_echo=socketserver.ThreadingUDPServer(("127.0.0.1",18082),UdpEchoHandler)
+threading.Thread(target=udp_echo.serve_forever,daemon=True).start()
 print("fixture ready",flush=True)
 threading.Event().wait()

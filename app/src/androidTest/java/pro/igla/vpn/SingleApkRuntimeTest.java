@@ -386,6 +386,9 @@ public class SingleApkRuntimeTest {
                 Log.i("SingleApkQA","CONNECTION_CUSTOM_MTU PASS engine="+engine);
                 assertTrue("direct fixture",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
                 assertTrue("domain proxy fixture",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("IPv6 proxy baseline",routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("UDP direct baseline",udpEcho(vpn));
+                Log.i("SingleApkQA","NETWORK_POLICY_BASELINE PASS engine="+engine);
                 // A non-matching host on the reserved destination must not be proxied.
                 boolean nonMatching=false;
                 try {nonMatching=!routingHttp("198.51.100.42",80,"not-chosen.example","/sample").contains("200 OK");}
@@ -409,6 +412,19 @@ public class SingleApkRuntimeTest {
                 activity.finish();
             });
         }
+    }
+    private static boolean udpEcho(Network network) throws java.io.IOException {
+        try(java.net.DatagramSocket socket=new java.net.DatagramSocket(null)) {
+            network.bindSocket(socket);
+            socket.connect(java.net.InetAddress.getByName("10.0.2.2"),18082);
+            socket.setSoTimeout(4500);
+            byte[] message="IGLA-QA-UDP".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            socket.send(new java.net.DatagramPacket(message,message.length));
+            byte[] buffer=new byte[128];
+            java.net.DatagramPacket packet=new java.net.DatagramPacket(buffer,buffer.length);
+            socket.receive(packet);
+            return new String(buffer,0,packet.getLength(),java.nio.charset.StandardCharsets.US_ASCII).equals("IGLA-QA-UDP");
+        } catch(java.net.SocketTimeoutException|java.net.PortUnreachableException blocked) {return false;}
     }
     private static String routingHttp(String ip,int port,String host,String path) throws java.io.IOException {
         try(java.net.Socket s=new java.net.Socket()) {
@@ -434,11 +450,13 @@ public class SingleApkRuntimeTest {
         Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         SettingsRepository repo=new SettingsRepository(app);
         RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();
+        ConnectionSettings oldConnection=repo.connection();
         try {
             repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.SELECTED,RoutingSettings.Apps.ALL,
                 java.util.Arrays.asList("chosen.example"),java.util.Collections.emptyList(),java.util.Collections.emptyList(),false,java.util.Collections.emptyList()));
             repo.saveDns(new DnsSettings(true,true,false,"tcp://198.51.100.53:53","tcp://10.0.2.2:15353",
                 DnsSettings.Strategy.IPV4,"static.example 192.0.2.44"));
+            repo.saveConnection(new ConnectionSettings(1500,18,false,false,60,15,false,false,false,false,ConnectionSettings.IpMode.IPV4,false));
             for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}) {
                 ins.runOnMainSync(()->{
                     app.engines.mode(engine);
@@ -466,10 +484,20 @@ public class SingleApkRuntimeTest {
                     assertDns(network,resolver,"static.example",44,tcp);
                 }
                 Log.i("SingleApkQA","DNS_SPLIT_HOSTS PASS engine="+engine);
+                assertFalse("non-DNS UDP must be blocked",udpEcho(network));
+                assertTrue("IPv4 proxy still works",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                boolean ipv6Blocked=false;
+                try {ipv6Blocked=!routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK");}
+                catch(java.io.IOException expected){ipv6Blocked=true;}
+                assertTrue("IPv6 must be blocked in IPv4 mode",ipv6Blocked);
+                assertTrue("IPv4 default route retained",lp.getRoutes().stream().anyMatch(route->route.isDefaultRoute()&&route.getDestination().getAddress() instanceof java.net.Inet4Address));
+                assertTrue("IPv6 default route retained",lp.getRoutes().stream().anyMatch(route->route.isDefaultRoute()&&route.getDestination().getAddress() instanceof java.net.Inet6Address));
+                Log.i("SingleApkQA","NETWORK_IPV4_UDP_POLICY PASS engine="+engine);
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
                 await(ins,()->app.state==IglaApp.State.IDLE,30000,"dns disconnected");
             }
         }finally {
+            repo.saveConnection(oldConnection);
             repo.saveDns(DnsSettings.defaults());repo.saveRouting(oldRoute);repo.saveDns(oldDns);
             ins.runOnMainSync(()->{
                 if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));

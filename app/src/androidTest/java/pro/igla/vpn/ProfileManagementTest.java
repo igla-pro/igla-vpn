@@ -84,6 +84,47 @@ public class ProfileManagementTest {
             assertTrue("row "+position,view.performItemClick(new View(activity),position,position));
         });
     }
+    @Test public void subscriptionMetadataHistoryFromClipboard() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String profile="socks://10.0.2.2:1081#QA-metadata";
+        try{
+            await("metadata idle",10000,()->app.state==IglaApp.State.IDLE);
+            main(()->{if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.clearSubscriptionHistory();});
+            clipboard("#profile-title: QA subscription\n#subscription-userinfo: upload=1;download=2;total=1000;expire=1900000000\n"+
+                "#profile-update-interval: 12\n#routing-geo-update-interval: 24\n#UseChunkFiles: true\n"+
+                "://autorouting/onadd/https://example.org/secret-token\n"+profile);
+            await("metadata import",15000,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1);
+            main(()->{
+                assertEquals(profile,app.profiles.get(0).raw);
+                String history=app.subscriptionHistory();
+                assertTrue(history.contains("QA subscription"));
+                assertTrue(history.contains("Лимит: 1000 Б"));
+                assertTrue(history.contains("Интервал подписки: 12 ч"));
+                assertTrue(history.contains("Интервал геобаз: 24 ч"));
+                assertTrue(history.contains("UseChunkFiles проигнорирован"));
+                assertTrue(history.contains("НЕ применены"));
+                assertFalse(history.contains("secret-token"));
+                assertFalse(history.contains(profile));
+                assertNotNull(button(activity.getWindow().getDecorView(),"Подписки"));
+            });
+            click("Подписки");
+            ins.waitForIdleSync();
+            ins.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            ins.waitForIdleSync();
+            clipboard("#profile-title: QA updated\n"+profile);
+            await("metadata reimport",15000,()->app.state==IglaApp.State.IDLE&&!app.importing&&app.subscriptionHistory().contains("QA updated"));
+            main(()->{
+                assertEquals(1,app.profiles.size());
+                assertFalse(app.subscriptionHistory().contains("QA subscription"));
+                app.clearSubscriptionHistory();
+                assertEquals(1,app.profiles.size());
+                assertTrue(app.subscriptionHistory().contains("пуста"));
+            });
+            Log.i("ListQA","SUBSCRIPTION_METADATA_HISTORY PASS");
+        }finally{main(()->{app.clearSubscriptionHistory();activity.finish();});}
+    }
+
     @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

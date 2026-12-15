@@ -20,9 +20,10 @@ public final class Subscription {
    sourceId=SubscriptionMetadata.hash(source==null?"paste:"+String.join(",",ids):"url:"+source);
   }
  }
- public static List<Profile> decode(String body){return decodeResult(body,Collections.emptyMap(),null).profiles;}
- static Result decodeResult(String body,Map<String,List<String>> headers,String source){
- if(body.length()>LIMIT||body.getBytes(StandardCharsets.UTF_8).length>LIMIT)throw new IllegalArgumentException("Subscription too large");
+ public static List<Profile> decode(String body){return new ArrayList<>(decodeInternal(body,Collections.emptyMap(),null,false).profiles);}
+ static Result decodeResult(String body,Map<String,List<String>> headers,String source){return decodeInternal(body,headers,source,true);}
+ private static Result decodeInternal(String body,Map<String,List<String>> headers,String source,boolean bounded){
+ if(bounded&&(body.length()>LIMIT||body.getBytes(StandardCharsets.UTF_8).length>LIMIT))throw new IllegalArgumentException("Subscription too large");
  SubscriptionMetadata.Builder meta=new SubscriptionMetadata.Builder(headers);
  String s=body.trim().replace("\uFEFF","");
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
@@ -37,6 +38,10 @@ public final class Subscription {
   if(meta.command(trimmed))continue;
   if(!PROFILE_START.matcher(trimmed).lookingAt()){meta.ignored++;continue;}
   for(String line:trimmed.replace("\\r\\n","\n").replace("\\n","\n").replace("\\r","\n").split("\\R")){
+  line=line.trim();
+  if(line.startsWith("#")){meta.comment(line);continue;}
+  if(meta.command(line))continue;
+  if(!PROFILE_START.matcher(line).lookingAt()){if(!line.isEmpty())meta.ignored++;continue;}
   java.util.regex.Matcher m=PROFILE_START.matcher(line);
   int start=-1;
   while(m.find()){
@@ -52,7 +57,7 @@ public final class Subscription {
   }
   if(start>=0)addProfile(profiles,line.substring(start));
   }
-  if(profiles.size()>20000)throw new IllegalArgumentException("Too many profiles");
+  if(bounded&&profiles.size()>20000)throw new IllegalArgumentException("Too many profiles");
  }
  if(profiles.isEmpty())throw new IllegalArgumentException("No supported profiles");
  return new Result(profiles,meta.build(),source);
@@ -72,7 +77,7 @@ public final class Subscription {
  static boolean publicAddress(InetAddress a){
   if(a.isAnyLocalAddress()||a.isLoopbackAddress()||a.isLinkLocalAddress()||a.isSiteLocalAddress()||a.isMulticastAddress())return false;
   byte[] b=a.getAddress();int x=b[0]&255,y=b[1]&255;
-  if(b.length==4)return x!=0&&x!=127&&x<224&&!(x==100&&y>=64&&y<=127)&&!(x==192&&y==0)&&!(x==198&&(y==18||y==19));
+  if(b.length==4)return x!=0&&x!=127&&x<224&&!(x==100&&y>=64&&y<=127)&&!(x==192&&y==0)&&!(x==198&&(y==18||y==19||y==51&&(b[2]&255)==100))&&!(x==203&&y==0&&(b[2]&255)==113)&&!(x==192&&y==88&&(b[2]&255)==99);
   return (x&224)==32&&!(x==32&&y==2)&&!(x==32&&y==1&&(b[2]&255)==13&&(b[3]&255)==184);
  }
  static URL redirect(URL current,String location)throws IOException{

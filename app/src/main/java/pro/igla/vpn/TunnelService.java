@@ -719,6 +719,14 @@ public final class TunnelService extends VpnService {
         }
         shareUpstream=new ShareUpstream();
         liveConfig=shareUpstream.configure(liveConfig,c.engine.usesHostTun());
+        // No production activation path. Even an injected intent cannot enable it.
+        if(BuildConfig.QA_WIREGUARD&&BuildConfig.QA_PROXY_FIXTURE){
+            WireguardExperiment experiment=app.qaWireguard;
+            if(experiment!=null){
+                if(c.engine.usesHostTun())throw new IOException("WireGuard QA is sing-box only");
+                liveConfig=experiment.compile(liveConfig);
+            }
+        }
         int fd=c.engine.usesHostTun()?hostTun():-1;
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");

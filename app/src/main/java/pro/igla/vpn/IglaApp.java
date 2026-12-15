@@ -45,6 +45,7 @@ public final class IglaApp extends Application {
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
+    volatile WireguardExperiment qaWireguard; // only read with the dedicated QA build flag
 
     private final java.util.Set<String> verifiedIds=new java.util.HashSet<>();
     private ScanCheckpoint checkpoint;

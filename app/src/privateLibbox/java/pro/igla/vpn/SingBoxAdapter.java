@@ -112,7 +112,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         } catch (Exception | LinkageError failure) {
             // QA uses synthetic endpoints only. Preserve precise native errors
             // there; production continues to redact potentially sensitive input.
-            if(BuildConfig.QA_PROXY_FIXTURE) android.util.Log.w("IglaConnect","LIBBOX_START_ERROR "+stage+" · "+failure.getMessage());
+            if(BuildConfig.QA_PROXY_FIXTURE) android.util.Log.w("IglaConnect","LIBBOX_START_ERROR "+stage+" · "+(BuildConfig.QA_WIREGUARD&&config.contains(WireguardExperiment.TAG)?failure.getClass().getSimpleName():failure.getMessage()));
             try {
                 stop();
             } catch (Exception | LinkageError cleanup) {

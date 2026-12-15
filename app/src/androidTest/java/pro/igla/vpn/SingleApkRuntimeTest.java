@@ -16,6 +16,65 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class SingleApkRuntimeTest {
+    @Test public void wireguardExperimentWithExternalPeer() throws Exception{
+        assertTrue("Dedicated isolated WireGuard QA build",BuildConfig.QA_WIREGUARD&&BuildConfig.QA_PROXY_FIXTURE);
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle WG experiment");
+        java.io.File dir=app.getFilesDir(),input=new java.io.File(dir,"qa-wg-input.json");
+        org.json.JSONObject keys;
+        try(java.io.InputStream in=new java.io.FileInputStream(input)){
+            java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream();byte[] buf=new byte[512];int n;
+            while((n=in.read(buf))!=-1){if(b.size()+n>2048)throw new java.io.IOException("QA input too large");b.write(buf,0,n);}
+            keys=new org.json.JSONObject(b.toString("UTF-8"));
+        }finally{input.delete();}
+        String privateKey=keys.getString("server"),first=keys.getString("first"),second=keys.getString("second");
+        assertNotEquals(first,second);
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();DnsSettings oldDns=repo.dns();ConnectionSettings oldConn=repo.connection();
+        try{
+            repo.saveAll(new ConnectionSettings(1500,18,false),new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
+                java.util.Collections.emptyList(),java.util.Collections.emptyList(),RoutingSettings.parseRules("direct ip 198.51.100.42/32\ndirect ip 2001:db8::42/128"),false,java.util.Collections.emptyList()),DnsSettings.defaults());
+            ins.runOnMainSync(()->{app.engines.mode(EngineManager.SING);if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.importServers("socks://10.0.2.2:1081#wg-qa");});
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"WG fixture imported");
+            int phase=0;
+            for(String publicKey:new String[]{first,second}){
+                phase++;
+                ins.runOnMainSync(()->{
+                    app.qaWireguard=new WireguardExperiment(privateKey,publicKey);app.select(0);
+                    app.update(IglaApp.State.STARTING,"QA WireGuard");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"WG native session "+phase);
+                assertEquals(app.detail,IglaApp.State.ACTIVE,app.state);assertEquals(EngineManager.SING,app.activeEngine);
+                writeWgPhase(dir,"ready"+phase);
+                Log.i("SingleApkQA","WG_QA_ACTIVE phase="+phase);
+                final int current=phase;
+                await(ins,()->new java.io.File(dir,"qa-wg-done"+current).isFile()||app.state!=IglaApp.State.ACTIVE,120000,"WG external peer phase "+phase);
+                assertEquals(app.detail,IglaApp.State.ACTIVE,app.state);assertTrue(new java.io.File(dir,"qa-wg-done"+phase).delete());
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,60000,"WG stop "+phase);
+                app.qaWireguard=null;writeWgPhase(dir,"stopped"+phase);
+                Log.i("SingleApkQA","WG_QA_STOPPED phase="+phase);
+            }
+            // Host leaves the peer and reserved destination routes installed
+            // to prove they fail after the Android native endpoint closes.
+            await(ins,()->new java.io.File(dir,"qa-wg-final").isFile(),30000,"WG post-stop peer check");
+            assertTrue(new java.io.File(dir,"qa-wg-final").delete());
+            Log.i("SingleApkQA","WG_QA_LIFECYCLE PASS");
+        }finally{
+            app.qaWireguard=null;
+            ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
+            repo.saveAll(oldConn,old,oldDns);
+        }
+    }
+    private static void writeWgPhase(java.io.File dir,String phase)throws Exception{
+        java.io.File tmp=new java.io.File(dir,"qa-wg-phase.tmp"),target=new java.io.File(dir,"qa-wg-phase");
+        try(java.io.FileOutputStream out=new java.io.FileOutputStream(tmp)){out.write(phase.getBytes(java.nio.charset.StandardCharsets.US_ASCII));out.getFD().sync();}
+        if(!tmp.renameTo(target))throw new java.io.IOException("QA phase publication");
+    }
+
     @Test public void shareLanThroughBothActiveCores() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

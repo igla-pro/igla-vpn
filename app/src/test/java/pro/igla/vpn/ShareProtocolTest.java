@@ -23,10 +23,34 @@ public class ShareProtocolTest {
   assertEquals("1.2.3.4:443",ShareProtocol.socks(new ByteArrayInputStream(auth),out,"u","p"));
   assertArrayEquals(new byte[]{5,2,1,0},out.toByteArray());
   auth[9]=3;out.reset();
-  try{ShareProtocol.socks(new ByteArrayInputStream(auth),out,"u","p");fail();}catch(IOException expected){}
-  assertEquals(7,out.toByteArray()[5]);
+  ByteArrayInputStream disabled=new ByteArrayInputStream(auth);
+  try{ShareProtocol.socks(disabled,out,"u","p");fail();}catch(IOException expected){}
+  assertEquals(0,disabled.available());
+  assertArrayEquals(new byte[]{5,2,1,0,5,7,0,1,0,0,0,0,0,0},out.toByteArray());
   out.reset();try{ShareProtocol.socks(new ByteArrayInputStream(new byte[]{5,1,0}),out,"u","p");fail();}catch(IOException expected){}
   assertArrayEquals(new byte[]{5,(byte)255},out.toByteArray());
+ }
+ @Test public void disabledUdpConsumesFragmentedRequestAndReturnsFullReply()throws Exception{
+  InetAddress loop=InetAddress.getByName("127.0.0.1");
+  try(ServerSocket server=new ServerSocket(0,1,loop);Socket client=new Socket(loop,server.getLocalPort());Socket peer=server.accept()){
+   client.setSoTimeout(3000);peer.setSoTimeout(3000);
+   java.util.concurrent.FutureTask<Boolean> serverTask=new java.util.concurrent.FutureTask<>(()->{
+    try{ShareProtocol.socks(peer.getInputStream(),peer.getOutputStream(),"u","p");return false;}
+    catch(IOException expected){return "Unsupported SOCKS command".equals(expected.getMessage());}
+    finally{peer.close();}
+   });
+   new Thread(serverTask).start();
+   OutputStream o=client.getOutputStream();InputStream i=client.getInputStream();
+   o.write(new byte[]{5,1,2});o.flush();assertArrayEquals(new byte[]{5,2},ShareProtocol.bytes(i,2));
+   o.write(new byte[]{1,1,'u',1,'p'});o.flush();assertArrayEquals(new byte[]{1,0},ShareProtocol.bytes(i,2));
+   o.write(new byte[]{5,3,0,1});o.flush();
+   // Give the server time to process the first fragment. It must not reject before reading the rest.
+   Thread.sleep(100);
+   assertFalse(serverTask.isDone());
+   o.write(new byte[]{0,0,0,0,0,0});o.flush();
+   assertArrayEquals(new byte[]{5,7,0,1,0,0,0,0,0,0},ShareProtocol.bytes(i,10));
+   assertTrue(serverTask.get(3,java.util.concurrent.TimeUnit.SECONDS));
+  }
  }
  @Test public void targetAndLanValidation()throws Exception{
   assertEquals("[2001:db8::42]:80",ShareProtocol.parseAuthority("[2001:db8::42]:80"));

@@ -74,13 +74,16 @@ final class ShareProtocol {
   out.write(new byte[]{1,(byte)(ok?0:1)});out.flush();if(!ok)throw new IOException("Authentication");
   if(read(in)!=5)throw new IOException("SOCKS version");
   int cmd=read(in),reserved=read(in),atyp=read(in);
-  if((cmd!=1&&!(udp&&cmd==3))||reserved!=0){reply(out,false,7);throw new IOException("Unsupported SOCKS command");}
+  // Consume the complete bounded request before rejecting a disabled command.
+  // Otherwise unread TCP bytes can reset the socket and discard the REP reply.
   String host;
   if(atyp==1)host=InetAddress.getByAddress(bytes(in,4)).getHostAddress();
   else if(atyp==4)host=InetAddress.getByAddress(bytes(in,16)).getHostAddress();
   else if(atyp==3)host=new String(bytes(in,read(in)),StandardCharsets.US_ASCII);
   else{reply(out,false,8);throw new IOException("Address type");}
-  int port=(read(in)<<8)|read(in);if(cmd==1)authority(host,port);else if(atyp!=1){reply(out,false,8);throw new IOException("IPv4 LAN association required");}return new Request(cmd,host,port);
+  int port=(read(in)<<8)|read(in);
+  if((cmd!=1&&!(udp&&cmd==3))||reserved!=0){reply(out,false,7);throw new IOException("Unsupported SOCKS command");}
+  if(cmd==1)authority(host,port);else if(atyp!=1){reply(out,false,8);throw new IOException("IPv4 LAN association required");}return new Request(cmd,host,port);
  }
  static void relayReply(OutputStream out,Inet4Address address,int port)throws IOException{
   out.write(new byte[]{5,0,0,1});out.write(address.getAddress());out.write(port>>8);out.write(port&255);out.flush();

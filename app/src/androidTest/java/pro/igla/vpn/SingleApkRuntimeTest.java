@@ -64,7 +64,8 @@ public class SingleApkRuntimeTest {
                     shareSocks(s,g,"2001:db8::42",80,1);
                     shareResponse(s,"/geo-share-"+tag+"-socks");
                 }
-                try(java.net.Socket s=shareClient(g)){shareSocks(s,g,"198.51.100.42",80,3);}
+                try(java.net.Socket s=shareClient(g)){shareSocks(s,g,"0.0.0.0",0,3);}
+                Log.i("SingleApkQA","SHARE_UDP_DISABLED PASS engine="+engine);
                 Log.i("SingleApkQA","SHARE_AUTH_ROUTE PASS engine="+engine);
                 assertTrue(g.status().contains("↓"));assertFalse(g.clientIds().isEmpty());
                 java.net.Socket held=shareClient(g);shareHttp(held,g,"198.51.100.42:80");
@@ -173,8 +174,10 @@ public class SingleApkRuntimeTest {
         out.write(1);out.write(user.length);out.write(user);out.write(pass.length);out.write(pass);out.flush();
         assertArrayEquals(new byte[]{1,0},ShareProtocol.bytes(in,2));
         byte[] ip=java.net.InetAddress.getByName(host).getAddress();
-        out.write(new byte[]{5,(byte)cmd,0,(byte)(ip.length==4?1:4)});out.write(ip);out.write(port>>8);out.write(port&255);out.flush();
-        byte[] reply=ShareProtocol.bytes(in,10);assertEquals(cmd==1?0:7,reply[1]);
+        java.io.ByteArrayOutputStream request=new java.io.ByteArrayOutputStream();
+        request.write(new byte[]{5,(byte)cmd,0,(byte)(ip.length==4?1:4)});request.write(ip);request.write(port>>8);request.write(port&255);
+        out.write(request.toByteArray());out.flush();
+        byte[] reply=ShareProtocol.bytes(in,10);assertEquals(5,reply[0]);assertEquals(cmd==1?0:7,reply[1]);
     }
     private static void shareResponse(java.net.Socket s,String path)throws Exception{
         ShareProtocol.write(s.getOutputStream(),"GET "+path+" HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n");

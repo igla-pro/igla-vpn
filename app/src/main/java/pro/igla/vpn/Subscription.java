@@ -69,6 +69,7 @@ public final class Subscription {
    if(!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||u.getRawUserInfo()!=null||u.getRawFragment()!=null||
       (u.getPort()!=-1&&u.getPort()!=443)||value.length()>8192)throw new IOException("Unsafe subscription URL");
    String host=u.getHost().toLowerCase(Locale.ROOT);
+   if(host.matches("[0-9.]+")&&!host.matches("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}"))throw new IOException("Unsafe subscription URL");
    if(!host.contains(".")||host.endsWith(".localhost")||host.endsWith(".local")||host.endsWith(".internal"))
     throw new IOException("Unsafe subscription URL");
    return u.toURL();
@@ -78,7 +79,7 @@ public final class Subscription {
   if(a.isAnyLocalAddress()||a.isLoopbackAddress()||a.isLinkLocalAddress()||a.isSiteLocalAddress()||a.isMulticastAddress())return false;
   byte[] b=a.getAddress();int x=b[0]&255,y=b[1]&255;
   if(b.length==4)return x!=0&&x!=127&&x<224&&!(x==100&&y>=64&&y<=127)&&!(x==192&&y==0)&&!(x==198&&(y==18||y==19||y==51&&(b[2]&255)==100))&&!(x==203&&y==0&&(b[2]&255)==113)&&!(x==192&&y==88&&(b[2]&255)==99);
-  return (x&224)==32&&!(x==32&&y==2)&&!(x==32&&y==1&&(b[2]&255)==13&&(b[3]&255)==184);
+  return (x&224)==32&&!(x==32&&y==2)&&!(x==32&&y==1&&((b[2]&255)<2||(b[2]&255)==13&&(b[3]&255)==184))&&!(x==63&&y==255);
  }
  static URL redirect(URL current,String location)throws IOException{
   if(location==null)throw new IOException("Redirect without Location");
@@ -87,20 +88,51 @@ public final class Subscription {
   return next;
  }
  public static List<Profile> fetch(String address)throws IOException{return fetchResult(address).profiles;}
- static Result fetchResult(String address)throws IOException{
- URL url=validateUrl(address);
- long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
- for(int hop=0;hop<6;hop++){
- for(InetAddress a:InetAddress.getAllByName(url.getHost()))if(!publicAddress(a))throw new IOException("Unsafe subscription address");
- if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
- HttpURLConnection c=(HttpURLConnection)url.openConnection();
- c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);c.setUseCaches(false);c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","igLA-VPN/0.9.4");
- try{int code=c.getResponseCode();if(code>=300&&code<400){url=redirect(url,c.getHeaderField("Location"));continue;}if(code!=200)throw new IOException("HTTP "+code);
- try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
- byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(System.nanoTime()>=deadline)throw new SocketTimeoutException();if(out.size()+n>LIMIT)throw new IOException("Subscription too large");out.write(b,0,n);}
- return decodeResult(new String(out.toByteArray(),StandardCharsets.UTF_8),c.getHeaderFields(),address);}
- }finally{c.disconnect();}
+ static List<InetAddress> checkedAddresses(String host,okhttp3.Dns resolver)throws UnknownHostException{
+  List<InetAddress> addresses=resolver.lookup(host);
+  if(addresses==null||addresses.isEmpty())throw new UnknownHostException("No subscription address");
+  for(InetAddress a:addresses)if(!publicAddress(a))throw new UnknownHostException("Unsafe subscription address");
+  return Collections.unmodifiableList(new ArrayList<>(addresses));
  }
- throw new IOException("Too many redirects");
+ static Result fetchResult(String address)throws IOException{
+  URL url=validateUrl(address);
+  okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
+   .dns(host->checkedAddresses(host,okhttp3.Dns.SYSTEM))
+   .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
+   .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+   .connectTimeout(15,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
+   .callTimeout(90,java.util.concurrent.TimeUnit.SECONDS).build();
+  try{return fetchWithClient(address,url,client);}finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
+ }
+ static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client)throws IOException{
+  long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
+  for(int hop=0;hop<6;hop++){
+   if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
+   // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
+   String host=url.getHost();
+   if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
+   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/0.9.4.2")
+    .header("Accept-Encoding","identity").get().build();
+   okhttp3.Call call=client.newCall(request);
+   call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);
+   try(okhttp3.Response response=call.execute()){
+    int code=response.code();
+    if(code>=300&&code<400){url=redirect(url,response.header("Location"));continue;}
+    if(code!=200)throw new IOException("HTTP "+code);
+    okhttp3.ResponseBody body=response.body();
+    if(body==null)throw new IOException("Empty subscription");
+    if(body.contentLength()>LIMIT)throw new IOException("Subscription too large");
+    try(InputStream in=body.byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+     byte[] bytes=new byte[8192];int n;
+     while((n=in.read(bytes))!=-1){
+      if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
+      if(out.size()+n>LIMIT)throw new IOException("Subscription too large");
+      out.write(bytes,0,n);
+     }
+     return decodeResult(new String(out.toByteArray(),StandardCharsets.UTF_8),response.headers().toMultimap(),address);
+    }
+   }
+  }
+  throw new IOException("Too many redirects");
  }
 }

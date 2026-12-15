@@ -257,32 +257,66 @@ public final class IglaApp extends Application {
 
     }
 
-    void importServers(String input) {
+    void importServers(String input){runImport(input,null,false);}
+    void registerSubscription(String input){runImport(input,null,true);}
+    void refreshSubscription(String sourceId){runImport("",sourceId,false);}
+    java.util.List<SubscriptionSources.Entry> subscriptionSources(){
+        try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
+        catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
+    }
+    void removeSubscriptionSource(String id){
+        if(importing||checking||speedChecking||state!=State.IDLE)return;
+        try{
+            if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),null,id)).commit())
+                throw new IllegalStateException();
+            report="Источник удалён; серверы сохранены";refresh();
+        }catch(Exception e){error("Не удалось удалить источник");refresh();}
+    }
+    private void runImport(String input,String sourceId,boolean register) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking) return;
+        if((register||sourceId!=null)&&(state!=State.IDLE||checking))return;
         final String value=input.trim();
-        if(value.isEmpty()) return;
+        if(value.isEmpty()&&sourceId==null) return;
+        final SubscriptionSources.Entry previous;
+        try{
+            previous=sourceId!=null?SubscriptionSources.find(subscriptionSources(),sourceId):
+                register?SubscriptionSources.find(subscriptionSources(),SubscriptionSources.id(value)):null;
+            if(sourceId!=null&&previous==null)throw new IllegalArgumentException();
+            if(register){Subscription.validateUrl(value);if(previous==null&&subscriptionSources().size()>=SubscriptionSources.MAX_SOURCES)throw new IllegalArgumentException();}
+        }catch(Exception invalid){error("Некорректный или недоступный источник подписки");refresh();return;}
         cancelChecks();
         importing=true;
         if(state==State.IDLE) update(State.IMPORTING,"Импорт из буфера…");
         else { report="Импорт из буфера…"; refresh(); }
         imports.execute(() -> {
             try {
-                Subscription.Result imported=value.startsWith("https://") && !value.contains("\n")
-                        ? Subscription.fetchResult(value) : Subscription.decodeResult(value,Collections.emptyMap(),null);
+                boolean savedSource=register||sourceId!=null;
+                String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
+                Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
+                        ? Subscription.fetchResult(source) : Subscription.decodeResult(source,Collections.emptyMap(),null);
+                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,previous!=null?previous.cipher:
+                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis()):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
-                    List<Profile> merged=ProfileList.append(profiles,result);
+                    List<Profile> merged=ProfileList.append(profiles,plan==null?result:plan.candidates);
                     int added=merged.size()-profiles.size();
                     SharedPreferences.Editor edit=prefs.edit();
                     if(added>0)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected);
                     try {
                         edit.putString("subscription_receipts_v1",SubscriptionMetadata.store(
                             prefs.getString("subscription_receipts_v1","[]"),imported.metadata.receipt(imported,added,System.currentTimeMillis())));
-                    } catch(org.json.JSONException e){error("Не удалось сохранить метаданные подписки");}
-                    edit.apply();
+                        if(plan!=null){
+                            edit.putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),plan.entry,null));
+                            if(!edit.commit())throw new IllegalStateException("Не удалось записать источник");
+                        }else edit.apply();
+                    } catch(Exception e){
+                        importing=false;error("Не удалось сохранить импорт");
+                        if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else refresh();
+                        return;
+                    }
                     if(added>0){profiles=merged;groupOrder();}
                     importing=false;
-                    String message="Добавлено: "+added+" · дубликатов: "+(result.size()-added)+" · всего: "+profiles.size();
+                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+" · пропущено: "+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                 });

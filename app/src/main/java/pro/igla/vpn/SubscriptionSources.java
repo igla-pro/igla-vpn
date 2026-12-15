@@ -1,0 +1,68 @@
+package pro.igla.vpn;
+import org.json.*;
+import java.util.*;
+
+/** Source registry stores encrypted URLs and stable hashed membership only. */
+final class SubscriptionSources {
+ static final String KEY="subscription_sources_v1";
+ static final int MAX_SOURCES=16,MAX_IDS=40000;
+ static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
+ static final class Entry {
+  final String id,cipher,title;
+  final Set<String> seen,members;
+  final long updatedAt;
+  Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt){
+   if(!id.matches("[0-9a-f]{64}")||cipher.isEmpty()||cipher.length()>24000||title.length()>100||seen.size()>MAX_IDS||members.size()>MAX_IDS||!seen.containsAll(members))
+    throw new IllegalArgumentException("Invalid subscription source");
+   this.id=id;this.cipher=cipher;this.title=title;
+   this.seen=Collections.unmodifiableSet(new LinkedHashSet<>(seen));
+   this.members=Collections.unmodifiableSet(new LinkedHashSet<>(members));
+   this.updatedAt=updatedAt;
+  }
+  JSONObject serialize()throws JSONException{
+   return new JSONObject().put("id",id).put("cipher",cipher).put("title",title).put("seen",new JSONArray(seen))
+    .put("members",new JSONArray(members)).put("updatedAt",updatedAt);
+  }
+  static Entry parse(JSONObject j)throws JSONException{
+   return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"));
+  }
+  private static Set<String> ids(JSONArray a)throws JSONException{
+   if(a.length()>MAX_IDS)throw new JSONException("Too many source members");
+   Set<String> ids=new LinkedHashSet<>();
+   for(int i=0;i<a.length();i++){String id=a.getString(i);if(!id.matches("[0-9a-f]{64}"))throw new JSONException("Invalid source member");ids.add(id);}
+   return ids;
+  }
+ }
+ static List<Entry> read(String raw)throws JSONException{
+  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES)throw new JSONException("Too many sources");
+  List<Entry> result=new ArrayList<>();Set<String> ids=new HashSet<>();
+  for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
+  return result;
+ }
+ static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
+ static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
+  List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);
+  for(Entry e:entries)if(!e.id.equals(remove)&&(update==null||!e.id.equals(update.id)))next.add(e);
+  if(next.size()>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
+  JSONArray a=new JSONArray();for(Entry e:next)a.put(e.serialize());return a.toString();
+ }
+ static final class Plan{
+  final Entry entry;final List<Profile> candidates;
+  Plan(Entry entry,List<Profile> candidates){this.entry=entry;this.candidates=Collections.unmodifiableList(candidates);}
+ }
+ static Plan plan(Entry previous,String cipher,Subscription.Result result,long now){
+  if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
+  Set<String> seen=new LinkedHashSet<>(),members=new LinkedHashSet<>();
+  if(previous!=null)seen.addAll(previous.seen);
+  List<Profile> candidates=new ArrayList<>();
+  for(Profile p:result.profiles){
+   String id=ProfileList.identity(p);
+   if(members.add(id)&&!seen.contains(id))candidates.add(p);
+  }
+  seen.addAll(members);
+  if(seen.size()>MAX_IDS)throw new IllegalArgumentException("Too many historical source members");
+  Object name=result.metadata.values.get("profile-title");
+  String title=name instanceof String?(String)name:previous==null?"Подписка "+result.sourceId.substring(0,8):previous.title;
+  return new Plan(new Entry(result.sourceId,cipher,title,seen,members,now),candidates);
+ }
+}

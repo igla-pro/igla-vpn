@@ -242,7 +242,7 @@ public final class MainActivity extends Activity {
         subscriptions.setTag("subscription-history");subscriptions.setTextSize(12);
         subscriptions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("История подписок")
             .setMessage(app.subscriptionHistory()).setPositiveButton("Закрыть",null)
-            .setNegativeButton("Правила",(d,w)->showRoutingImport())
+            .setNegativeButton("Управление",(d,w)->showSubscriptionActions())
             .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?")
                 .setMessage("Список серверов не изменится.").setNegativeButton("Отмена",null)
                 .setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show());
@@ -282,6 +282,46 @@ public final class MainActivity extends Activity {
         return header;
     }
 
+    private void showSubscriptionActions(){
+        new AlertDialog.Builder(this).setTitle("Управление подписками")
+            .setItems(new String[]{"Правила маршрутизации","Сохранённые источники"},(d,i)->{if(i==0)showRoutingImport();else showSubscriptionSources();})
+            .setNegativeButton("Закрыть",null).show();
+    }
+    private void showSubscriptionSources(){
+        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
+            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+        }
+        try{
+            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            java.util.List<String> titles=new java.util.ArrayList<>();
+            for(SubscriptionSources.Entry e:entries)titles.add(e.title+" · "+e.members.size()+" серверов · "+new java.util.Date(e.updatedAt));
+            new AlertDialog.Builder(this).setTitle("Сохранённые источники")
+                .setItems(titles.toArray(new String[0]),(d,i)->sourceActions(entries.get(i)))
+                .setPositiveButton("Добавить из буфера",(d,w)->registerSourceClipboard())
+                .setNegativeButton("Закрыть",null).show();
+        }catch(Exception e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_LONG).show();}
+    }
+    private void registerSourceClipboard(){
+        try{
+            android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+            android.content.ClipData clip=cm==null?null:cm.getPrimaryClip();
+            CharSequence raw=clip==null||clip.getItemCount()!=1?null:clip.getItemAt(0).getText();
+            if(raw==null)throw new IllegalArgumentException();
+            String url=raw.toString().trim();Subscription.validateUrl(url);
+            new AlertDialog.Builder(this).setTitle("Сохранить источник?")
+                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление пока выключено. Новые серверы добавляются, существующие не удаляются, удалённые ранее не возвращаются.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить и загрузить",(d,w)->app.registerSubscription(url)).show();
+        }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
+    }
+    private void sourceActions(SubscriptionSources.Entry entry){
+        new AlertDialog.Builder(this).setTitle(entry.title)
+            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nОбновление не меняет действующие правила и не удаляет серверы. Запрос может идти напрямую.")
+            .setPositiveButton("Обновить",(d,w)->app.refreshSubscription(entry.id))
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Удалить источник",(d,w)->new AlertDialog.Builder(this).setTitle("Удалить источник?")
+                .setMessage("Список серверов сохранится.").setNegativeButton("Отмена",null)
+                .setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show()).show();
+    }
     private void showRoutingImport(){
         if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
             Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;

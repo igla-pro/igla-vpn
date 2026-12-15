@@ -13,7 +13,12 @@ final class RoutingManager {
         return new JSONObject().put("action","route").put("outbound",target);
     }
     static String compile(String base,boolean xray,RoutingSettings settings) throws JSONException {
+        try{return compile(base,xray,settings,null);}
+        catch(java.io.IOException e){throw new IllegalArgumentException(e.getMessage(),e);}
+    }
+    static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
         if(!settings.customRoutes()) return base;
+        if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");
         List<RoutingSettings.Rule> list=settings.effectiveRules();
@@ -36,6 +41,8 @@ final class RoutingManager {
                     case EXACT: item.put("domain",arr("full:"+r.value));break;
                     case IP: item.put("ip",arr(r.value));break;
                     case PORT: item.put("port",r.value);break;
+                    case GEOIP: item.put("ip",arr(geo.reference(r,true)));break;
+                    case GEOSITE: item.put("domain",arr(geo.reference(r,true)));break;
                 }
                 rules.put(item);
             }
@@ -46,6 +53,8 @@ final class RoutingManager {
             JSONObject route=root.getJSONObject("route");
             JSONArray rules=new JSONArray();
             JSONArray previous=route.optJSONArray("rules");
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            JSONArray sets=new JSONArray();
             rules.put(new JSONObject().put("inbound","tun").put("action","sniff"));
             if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
             rules.put(new JSONObject().put("inbound","tun").put("protocol","dns").put("action","hijack-dns"));
@@ -57,12 +66,18 @@ final class RoutingManager {
                     case EXACT: item.put("domain",arr(r.value));break;
                     case IP: item.put("ip_cidr",arr(r.value));break;
                     case PORT: item.put("port",Integer.parseInt(r.value));break;
+                    case GEOIP: case GEOSITE:
+                        String tag=r.kind.name().toLowerCase(java.util.Locale.ROOT)+"-"+r.value;
+                        if(seen.add(tag))sets.put(new JSONObject().put("type","local").put("tag",tag)
+                            .put("format",geo.format()).put("path",geo.reference(r,false)));
+                        item.put("rule_set",arr(tag));break;
                 }
                 rules.put(item);
             }
             // Explicit TUN fallback; keep non-TUN diagnostic traffic on proxy.
             rules.put(sroute(settings.fallback().name().toLowerCase(java.util.Locale.ROOT)).put("inbound","tun"));
             route.put("final","proxy").put("rules",rules);
+            if(sets.length()>0)route.put("rule_set",sets);
         }
         return root.toString();
     }

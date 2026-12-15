@@ -641,7 +641,8 @@ public final class TunnelService extends VpnService {
         },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
         if(stopping) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
-        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing);
+        GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
+        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo);
         liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns);
         liveConfig=ConnectionSettings.compile(liveConfig,c.engine.usesHostTun(),connection);
         if(routing.custom() || dns.enabled) {

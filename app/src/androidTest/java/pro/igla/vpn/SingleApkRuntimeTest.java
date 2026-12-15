@@ -355,6 +355,88 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    private static byte[] pbVar(int n){
+        java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream();
+        while(n>127){b.write((n&127)|128);n>>>=7;}b.write(n);return b.toByteArray();
+    }
+    private static byte[] pbBytes(int field,byte[] value)throws Exception{
+        java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream();
+        b.write(pbVar((field<<3)|2));b.write(pbVar(value.length));b.write(value);return b.toByteArray();
+    }
+    private static byte[] pbInt(int field,int value)throws Exception{
+        return pbJoin(pbVar(field<<3),pbVar(value));
+    }
+    private static byte[] pbJoin(byte[]... parts)throws Exception{
+        java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream();
+        for(byte[] p:parts)b.write(p);return b.toByteArray();
+    }
+    private static byte[] pbText(int field,String value)throws Exception{
+        return pbBytes(field,value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    private static void writeGeoQa(java.io.File dir)throws Exception{
+        dir.mkdirs();
+        byte[] ip1=pbJoin(pbBytes(1,new byte[]{10,0,2,2}),pbInt(2,32));
+        byte[] ip2=pbJoin(pbBytes(1,new byte[]{(byte)198,51,100,42}),pbInt(2,32));
+        byte[] ip3=pbJoin(pbBytes(1,java.net.InetAddress.getByName("2001:db8::42").getAddress()),pbInt(2,128));
+        byte[] country=pbJoin(pbText(1,"DE"),pbBytes(2,ip1),pbBytes(2,ip2),pbBytes(2,ip3));
+        java.nio.file.Files.write(new java.io.File(dir,"geoip.dat").toPath(),pbBytes(1,country));
+        byte[] chosen=pbJoin(pbText(1,"YOUTUBE"),pbBytes(2,pbJoin(pbInt(1,2),pbText(2,"chosen.example"))));
+        byte[] ads=pbJoin(pbText(1,"CATEGORY-ADS-ALL"),pbBytes(2,pbJoin(pbInt(1,2),pbText(2,"blocked.example"))));
+        java.nio.file.Files.write(new java.io.File(dir,"geosite.dat").toPath(),pbJoin(pbBytes(1,chosen),pbBytes(1,ads)));
+        java.nio.file.Files.write(new java.io.File(dir,"geoip-de.json").toPath(),
+            "{\"version\":1,\"rules\":[{\"ip_cidr\":[\"10.0.2.2/32\",\"198.51.100.42/32\",\"2001:db8::42/128\"]}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(new java.io.File(dir,"geosite-youtube.json").toPath(),
+            "{\"version\":1,\"rules\":[{\"domain_suffix\":[\"chosen.example\"]}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(new java.io.File(dir,"geosite-category-ads-all.json").toPath(),
+            "{\"version\":1,\"rules\":[{\"domain_suffix\":[\"blocked.example\"]}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    @Test public void geoRulesThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before geo rules");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();ConnectionSettings oldConnection=repo.connection();DnsSettings oldDns=repo.dns();
+        java.io.File dir=new java.io.File(app.getFilesDir(),GeoStore.QA);
+        try{
+            writeGeoQa(dir);
+            repo.saveAll(new ConnectionSettings(1500,18,false),new RoutingSettings(RoutingSettings.Mode.CUSTOM,
+                RoutingSettings.Apps.ALL,java.util.Collections.emptyList(),java.util.Collections.emptyList(),
+                RoutingSettings.parseRules("block geosite category-ads-all\nproxy geosite youtube\ndirect geoip de"),false,java.util.Collections.emptyList()),DnsSettings.defaults());
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#geo");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"geo import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA geo");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"geo connected "+engine);
+                assertEquals("geo connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
+                assertTrue("geoip direct",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
+                assertTrue("geosite proxy before geoip direct",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("geosite IPv6 proxy",routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
+                boolean blocked=false;
+                try{blocked=!routingHttp("10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
+                catch(java.io.IOException expected){blocked=true;}
+                assertTrue("geosite blocked",blocked);
+                Log.i("SingleApkQA","GEO_RULE_TUN PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"geo disconnected");
+            }
+        }finally{
+            repo.saveAll(oldConnection,old,oldDns);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+            java.io.File[] files=dir.listFiles();if(files!=null)for(java.io.File file:files)file.delete();dir.delete();
+        }
+    }
+
     @Test public void routingDirectProxyBlockThroughRealTun() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
@@ -527,10 +609,19 @@ public class SingleApkRuntimeTest {
         } else {
             try(java.net.DatagramSocket socket=new java.net.DatagramSocket(null)) {
                 network.bindSocket(socket);
-                socket.connect(resolver,53);socket.setSoTimeout(10000);
-                socket.send(new java.net.DatagramPacket(query,query.length));
+                socket.connect(resolver,53);socket.setSoTimeout(4000);
                 buf=new byte[4096];java.net.DatagramPacket packet=new java.net.DatagramPacket(buf,buf.length);
-                socket.receive(packet);length=packet.getLength();
+                // DNS over UDP is lossy: retry the same query on the same
+                // bound VPN socket; every answer must still match the oracle.
+                for(int attempt=0;;attempt++){
+                    socket.send(new java.net.DatagramPacket(query,query.length));
+                    try{socket.receive(packet);break;}
+                    catch(java.net.SocketTimeoutException timeout){
+                        Log.w("SingleApkQA","DNS_UDP_TIMEOUT name="+name+" attempt="+(attempt+1));
+                        if(attempt>=2)throw timeout;
+                    }
+                }
+                length=packet.getLength();
             }
         }
         String context=name+" via "+(tcp?"TCP":"UDP");

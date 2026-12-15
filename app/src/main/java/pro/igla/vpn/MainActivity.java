@@ -702,9 +702,29 @@ public final class MainActivity extends Activity {
         wrap.addView(text("Домены и поддомены (по одному на строку)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
-        wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port)",14,INK,false));
+        wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
         EditText rules=field("proxy domain example.org"); rules.setSingleLine(false); rules.setMinLines(3);
         rules.setText(initial.ruleText()); wrap.addView(rules,-1,-2);
+        wrap.addView(text("GeoIP: cn, de, ru, ua, us. GeoSite: cn, category-ru, category-ads-all, google, telegram, youtube.",13,MUTED,false));
+        TextView geoStatus=text(GeoStore.status(this),13,MUTED,false);wrap.addView(geoStatus);
+        Button geoDownload=button("Установить геобазы (около 26 МБ)",BLUE,PANEL);
+        geoDownload.setTag("settings-geo-install");
+        geoDownload.setOnClickListener(v->new AlertDialog.Builder(this)
+            .setTitle("Установить геобазы")
+            .setMessage("Полные DAT и наборы SRS фиксированных версий будут загружены напрямую по HTTPS, без VPN. Установка проверяет SHA-256. Продолжить?")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Загрузить",(d,w)->{
+                if(app.state!=State.IDLE||app.checking||app.importing)return;
+                geoDownload.setEnabled(false);geoStatus.setText("Загрузка и проверка…");
+                new Thread(()->{
+                    String result;
+                    try{GeoStore.install(getApplicationContext());result=GeoStore.status(this);}
+                    catch(Exception e){result="Не установлено: "+e.getMessage();}
+                    final String message=result;
+                    runOnUiThread(()->{geoDownload.setEnabled(true);geoStatus.setText(message);});
+                },"geo-download").start();
+            }).show());
+        wrap.addView(geoDownload);
         wrap.addView(text("Приложения",14,INK,false));
         android.widget.Spinner apps=new android.widget.Spinner(this);
         apps.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -720,7 +740,7 @@ public final class MainActivity extends Activity {
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
         return new SettingsPage<>("Маршрутизация",
-            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
+            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. Геоправила пока применяются к трафику, а не к split DNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
             wrap,()->new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),

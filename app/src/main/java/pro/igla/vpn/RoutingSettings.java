@@ -10,7 +10,7 @@ final class RoutingSettings {
     enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum Action { BLOCK, PROXY, DIRECT }
-    enum Kind { DOMAIN, EXACT, IP, PORT }
+    enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE }
     static final class Rule {
         final Action action; final Kind kind; final String value;
         Rule(Action action,Kind kind,String value) {
@@ -89,6 +89,11 @@ final class RoutingSettings {
             v=IDN.toASCII(v,IDN.USE_STD3_ASCII_RULES);
             if(v.length()>253 || !v.contains(".") || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+") || v.matches("[0-9.]+"))
                 throw new IllegalArgumentException("Некорректный домен");
+            return v;
+        }
+        if(kind==Kind.GEOIP||kind==Kind.GEOSITE) {
+            if(!v.matches("[a-z0-9][a-z0-9-]{0,63}")||!GeoStore.supported(kind,v))
+                throw new IllegalArgumentException("Неизвестная геокатегория");
             return v;
         }
         if(kind==Kind.PORT) {

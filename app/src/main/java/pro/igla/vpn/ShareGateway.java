@@ -35,9 +35,15 @@ final class ShareGateway implements AutoCloseable {
  ShareGateway(ShareLan lan,int port,ShareUpstream upstream,BooleanSupplier valid,Predicate<Socket> protect,Runnable ended)throws IOException{
   if(port<1024||port>65535||!lan.current()||!valid.getAsBoolean())throw new IOException("LAN or VPN unavailable");
   this.lan=lan;this.port=port;this.upstream=upstream;this.valid=valid;this.localProtect=protect;this.ended=ended;
-  server=new ServerSocket();
-  try{server.setReuseAddress(false);server.bind(new InetSocketAddress(lan.address,port),MAX_CONNECTIONS);}
-  catch(IOException e){try{server.close();}catch(IOException ignored){}workers.shutdownNow();pumps.shutdownNow();monitor.shutdownNow();throw e;}
+  try{server=bindListener(lan.address,port);}
+  catch(IOException e){workers.shutdownNow();pumps.shutdownNow();monitor.shutdownNow();throw e;}
+ }
+ static ServerSocket bindListener(InetAddress address,int port)throws IOException{
+  ServerSocket listener=new ServerSocket();
+  // SO_REUSEADDR allows a new session on the same local port after TCP TIME_WAIT.
+  // Never enable SO_REUSEPORT or bind wildcard addresses.
+  try{listener.setReuseAddress(true);listener.bind(new InetSocketAddress(address,port),MAX_CONNECTIONS);return listener;}
+  catch(IOException e){try{listener.close();}catch(IOException ignored){}throw e;}
  }
  void start(){
   Thread t=new Thread(this::accept,"igla-share-accept");t.start();

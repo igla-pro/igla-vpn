@@ -86,7 +86,8 @@ public class SingleApkRuntimeTest {
                 assertShareListenerClosed(g);
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",10809)));
                 await(ins,()->app.shareGateway!=null&&app.shareGateway.running(),10000,"share restart");
-                ShareGateway next=app.shareGateway;assertNotEquals(g.password,next.password);
+                ShareGateway next=app.shareGateway;assertNotEquals(g.password,next.password);assertEquals(g.port,next.port);
+                Log.i("SingleApkQA","SHARE_REBIND PASS engine="+engine+" port="+next.port);
                 java.net.Socket open=shareClient(next);shareHttp(open,next,"198.51.100.42:80");
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
                 await(ins,()->app.state==IglaApp.State.IDLE,60000,"share disconnected");

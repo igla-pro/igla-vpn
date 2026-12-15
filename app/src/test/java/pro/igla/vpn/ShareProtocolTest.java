@@ -38,6 +38,23 @@ public class ShareProtocolTest {
   assertFalse(ShareLan.eligible("tun0",ip,24));assertFalse(ShareLan.eligible("wlan0",ip,8));
   assertFalse(ShareLan.eligible("eth0",InetAddress.getByName("8.8.8.8"),24));
  }
+ @Test public void listenerRebindAfterServerActiveClose()throws Exception{
+  InetAddress loop=InetAddress.getByName("127.0.0.1");
+  int port;
+  try(ServerSocket first=ShareGateway.bindListener(loop,0)){
+   port=first.getLocalPort();
+   try(ServerSocket duplicate=ShareGateway.bindListener(loop,port)){fail("Simultaneous duplicate listener");}
+   catch(BindException expected){}
+   try(Socket client=new Socket(loop,port);Socket accepted=first.accept()){
+    accepted.shutdownOutput();assertEquals(-1,client.getInputStream().read());
+    client.shutdownOutput();assertEquals(-1,accepted.getInputStream().read());
+   }
+  }
+  try(ServerSocket second=ShareGateway.bindListener(loop,port);
+      Socket client=new Socket(loop,port);Socket accepted=second.accept()){
+   client.getOutputStream().write(42);client.getOutputStream().flush();assertEquals(42,accepted.getInputStream().read());
+  }
+ }
  @Test public void privateInletPrecedesDirectRule()throws Exception{
   ShareUpstream u=new ShareUpstream();
   for(boolean xray:new boolean[]{true,false}){

@@ -1094,13 +1094,14 @@ public final class TunnelService extends VpnService {
         scheduleHealth();
     }
 
-    private void startSharing(String label,int port){
+    private synchronized void startSharing(String label,int port){
         if(!BuildConfig.SINGLE_APK_TUN||!started||stopping||app.state!=State.ACTIVE||shareUpstream==null||tun==null){
+            android.util.Log.w("IglaShare","SHARE_START_REJECT state="+app.state+" started="+started+" stopping="+stopping+" inlet="+(shareUpstream!=null)+" tun="+(tun!=null));
             app.error("Раздача доступна только при активном VPN");app.refresh();return;
         }
         if(sharing!=null&&sharing.running())return;
         ShareLan selected=null;for(ShareLan n:ShareLan.list())if(n.label().equals(label))selected=n;
-        if(selected==null){app.error("Выбранный LAN-интерфейс недоступен");app.refresh();return;}
+        if(selected==null){android.util.Log.w("IglaShare","SHARE_LAN_UNAVAILABLE");app.error("Выбранный LAN-интерфейс недоступен");app.refresh();return;}
         final android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
         final android.net.Network vpn=cm.getActiveNetwork();
         final long token=sessionGeneration;
@@ -1116,7 +1117,8 @@ public final class TunnelService extends VpnService {
                 if(sharing==ref.get()){sharing=null;app.shareGateway=null;app.refresh();}
             }));
             ref.set(g);sharing=g;app.shareGateway=g;g.start();app.refresh();
-        }catch(Exception e){app.error("Не удалось открыть раздачу · "+e.getClass().getSimpleName());app.refresh();}
+            android.util.Log.i("IglaShare","SHARE_LISTEN_READY port="+port+" session="+token);
+        }catch(Exception e){android.util.Log.w("IglaShare","SHARE_START_FAILED type="+e.getClass().getSimpleName()+" port="+port+" vpn="+valid.getAsBoolean());app.error("Не удалось открыть раздачу · "+e.getClass().getSimpleName());app.refresh();}
     }
     private synchronized void stopSharing(){
         ShareGateway g=sharing;sharing=null;

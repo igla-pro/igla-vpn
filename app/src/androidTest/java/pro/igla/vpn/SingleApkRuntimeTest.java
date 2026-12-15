@@ -297,6 +297,65 @@ public class SingleApkRuntimeTest {
         fail("Process should have been killed after first committed real measurement");
     }
 
+    @Test public void scanNetworkChangeInvalidatesCheckpoint() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle network checkpoint");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            ins.runOnMainSync(()->{
+                app.engines.mode(EngineManager.XRAY);
+                if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:1082#network-removed\nsocks://10.0.2.2:1081#network-good\nsocks://10.0.2.2:1086#network-pending");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"network import");
+            ins.runOnMainSync(()->{
+                try{
+                    String current=ScanNetwork.current(app);
+                    assertTrue("real ordinary network identity",current.matches("[0-9a-f]{64}"));
+                    java.util.List<Profile> original=new java.util.ArrayList<>(app.profiles);
+                    app.update(IglaApp.State.SCANNING,"QA network");
+                    app.beginScan(0.1,60000L,false,true,false);
+                    app.scanMeasured(original,0,new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,50,0.01,"QA",true),true);
+                    app.scanMeasured(original,1,new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,20,10,"QA",true),true);
+                    app.update(IglaApp.State.IDLE,"QA network pause");
+                    assertEquals(1,app.checkpointRemoved());assertEquals(1,app.verifiedCount());
+                    android.content.SharedPreferences prefs=app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE);
+                    String raw=prefs.getString(ScanCheckpoint.KEY,"");
+                    org.json.JSONObject saved=new org.json.JSONObject(raw);
+                    assertEquals(current,saved.getString("network"));
+                    // Inject a different previous network fingerprint, not a
+                    // change to the real emulator network or a fake current provider.
+                    String other=ScanNetwork.fingerprint(123,456L,2);
+                    assertNotEquals(current,other);saved.put("network",other);
+                    assertTrue(prefs.edit().putString(ScanCheckpoint.KEY,saved.toString()).commit());
+                    app.restoreScanCheckpoint();
+                    assertTrue(app.checkpointNetworkChanged());assertEquals(0,app.verifiedCount());
+                    assertTrue(app.exportProfiles(true).isEmpty());assertTrue(app.freshScanResults().isEmpty());
+                    assertNotNull(app.resumableScan());assertEquals(1,app.checkpointRemoved());
+                    java.util.List<Profile> remaining=new java.util.ArrayList<>(app.profiles);
+                    app.update(IglaApp.State.SCANNING,"QA stale result");
+                    try{
+                        app.scanMeasured(remaining,1,new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,50,0.01,"QA",true),true);
+                        fail("Stale network must not prune a server");
+                    }catch(IllegalStateException expected){}
+                    assertEquals(2,app.profiles.size());assertEquals(1,app.checkpointRemoved());
+                    assertEquals(3,Subscription.decode(prefs.getString("scan_backup","")).size());
+                    assertTrue(app.beginScan(0.1,60000L,false,true,true).isEmpty());
+                    assertFalse(app.checkpointNetworkChanged());assertEquals(current,app.checkpointNetwork());
+                    assertEquals(0,app.checkpointCount());assertEquals(1,app.checkpointRemoved());
+                    app.update(IglaApp.State.IDLE,"QA network recheck");
+                    Log.i("SingleApkQA","SCAN_NETWORK_INVALIDATION PASS kept=2 removed=1");
+                    app.restoreBackup();assertEquals(3,app.profiles.size());assertFalse(app.checkpointScan());
+                    Log.i("SingleApkQA","SCAN_NETWORK_BACKUP PASS restored=3");
+                }catch(org.json.JSONException e){throw new AssertionError(e);}
+            });
+        }finally{ins.runOnMainSync(()->{
+            if(app.state!=IglaApp.State.IDLE)app.update(IglaApp.State.IDLE,"QA cleanup");
+            activity.finish();
+        });}
+    }
+
     @Test public void scanCheckpointAfterProcessDeath() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -235,6 +235,9 @@ public final class MainActivity extends Activity {
         card.addView(labels, -1, -2);
         card.setMinimumHeight(dp(compact ? 104 : 130));
         header.addView(card, -1, -2);
+        share=button("Раздача VPN",MINT,PANEL);share.setTag("share-vpn");
+        share.setOnClickListener(v->showSharing());
+        header.addView(share,-1,dp(44));
         LinearLayout bar = box(false);
         bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
         count = text("", 18, INK, true);
@@ -899,6 +902,53 @@ public final class MainActivity extends Activity {
             }).show();
     }
 
+    private void showSharing(){
+        if(app.state!=State.ACTIVE)return;
+        ShareGateway g=app.shareGateway;
+        if(g!=null&&g.running()){
+            String info="IP: "+g.lan.address.getHostAddress()+"\nПорт HTTP CONNECT / SOCKS5: "+g.port+"\nЛогин: "+g.user+"\nПароль: "+g.password;
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Раздача VPN")
+                .setMessage(info+"\n\n"+g.status()+"\nНа клиенте укажите прокси и авторизацию. Только TCP; не весь трафик устройства. Пароль передаётся без TLS в доверенной LAN.")
+                .setPositiveButton("Закрыть",null).setNeutralButton("Копировать",(d,w)->{
+                    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                    android.content.ClipData clip=android.content.ClipData.newPlainText("igLA LAN",info);
+                    if(Build.VERSION.SDK_INT>=33){android.os.PersistableBundle extra=new android.os.PersistableBundle();extra.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extra);}
+                    cm.setPrimaryClip(clip);
+                }).setNegativeButton("Выключить",(d,w)->startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_STOP))).create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnLongClickListener(v->{dialog.dismiss();showSharingClients(g);return true;});
+            return;
+        }
+        List<ShareLan> lans=ShareLan.list();
+        if(lans.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("Раздача VPN").setMessage("Включите Wi-Fi точку доступа или USB-модем в системных настройках. Подключите клиент, затем вернитесь сюда. Нет подходящего IPv4 LAN-интерфейса.")
+                .setPositiveButton("Закрыть",null).setNeutralButton("Настройки сети",(d,w)->startActivity(new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))).show();return;
+        }
+        String[] names=new String[lans.size()];for(int i=0;i<names.length;i++)names[i]=lans.get(i).label();
+        new AlertDialog.Builder(this).setTitle("Выберите LAN для раздачи").setItems(names,(d,w)->{
+            ShareLan lan=lans.get(w);
+            LinearLayout content=box(true);content.setPadding(dp(16),dp(8),dp(16),dp(8));
+            EditText port=field("Порт");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText(Integer.toString(ShareGateway.DEFAULT_PORT));content.addView(port);
+            TextView help=text("HTTP CONNECT и SOCKS5 с паролем. Весь прокси-трафик через выбранный VPN-сервер независимо от локальных правил. Только TCP; не полноценный VPN клиента. Включайте только в доверенной LAN. Для отключения клиента удерживайте кнопку «Закрыть» в окне раздачи.",13,MUTED,false);
+            help.setSingleLine(false);content.addView(help);
+            AlertDialog confirm=new AlertDialog.Builder(this).setTitle(lan.label()).setView(content).setNegativeButton("Отмена",null).setPositiveButton("Включить",null).create();
+            confirm.show();confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                try{int p=Integer.parseInt(port.getText().toString());if(p<1024||p>65535)throw new NumberFormatException();
+                    if(app.state==State.ACTIVE)startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",p));
+                    confirm.dismiss();
+                }catch(NumberFormatException e){port.setError("1024–65535");}
+            });
+        }).setNegativeButton("Отмена",null).show();
+    }
+    private void showSharingClients(ShareGateway gateway){
+        if(app.shareGateway!=gateway||!gateway.running())return;
+        List<String> ids=gateway.clientIds();
+        new AlertDialog.Builder(this).setTitle("Отключить и заблокировать клиента до конца сессии")
+            .setItems(ids.toArray(new String[0]),(d,w)->startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_REVOKE).putExtra("client",ids.get(w))))
+            .setNegativeButton("Закрыть",null).show();
+    }
+
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         ScanCheckpoint saved=app.resumableScan();
@@ -1085,6 +1135,10 @@ public final class MainActivity extends Activity {
         boolean same = connected && app.selected == app.active;
         boolean stopping = app.state == State.STOPPING;
         boolean canStop = app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING;
+        ShareGateway gateway=app.shareGateway;
+        share.setText(gateway!=null&&gateway.running()?"Раздача VPN · включена":"Раздача VPN");
+        share.setEnabled(BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
+        share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
         badge.setText(connected ? "●  VPN ВКЛЮЧЁН" : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);

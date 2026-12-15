@@ -17,6 +17,7 @@ import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
+    static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
     static final String SPEED = "pro.igla.vpn.SPEED";
     static final String CANCEL_SPEED = "pro.igla.vpn.CANCEL_SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
@@ -62,6 +63,8 @@ public final class TunnelService extends VpnService {
     private VpnEngine.Session core;
     private volatile TunLease tun;
     private volatile android.net.Network ordinaryNetwork;
+    private volatile ShareUpstream shareUpstream;
+    private volatile ShareGateway sharing;
     private volatile String scanNetwork="";
     private ScanCheckpoint scanOwner;
 
@@ -73,7 +76,15 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
-        if(intent!=null && CANCEL_SPEED.equals(intent.getAction())) {
+        if(intent!=null&&SHARE_START.equals(intent.getAction())){
+            startSharing(intent.getStringExtra("lan"),intent.getIntExtra("port",ShareGateway.DEFAULT_PORT));
+            if(!started)stopSelf();
+        }else if(intent!=null&&SHARE_STOP.equals(intent.getAction())){
+            stopSharing();if(!started)stopSelf();
+        }else if(intent!=null&&SHARE_REVOKE.equals(intent.getAction())){
+            ShareGateway g=sharing;if(g!=null)g.revoke(intent.getStringExtra("client"));
+            if(!started)stopSelf();
+        }else if(intent!=null && CANCEL_SPEED.equals(intent.getAction())) {
             if(app.state==State.ACTIVE && measuringSpeed) {
                 cancelSpeed();
                 app.report="Замер отменён · VPN подключён";
@@ -86,7 +97,7 @@ public final class TunnelService extends VpnService {
             } else if(app.state==State.ACTIVE) beginSpeed(true);
             else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
-            cancelHealth();
+            stopSharing();cancelHealth();
             cancelSpeed();
             int next = app.selected;
             int previous = app.active;
@@ -372,6 +383,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
+        stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
         activeSpeedProxy=null;
@@ -705,6 +717,8 @@ public final class TunnelService extends VpnService {
             activeSpeedProxy=new XrayScanProxy(this);
             liveConfig=activeSpeedProxy.configureLive(liveConfig,c.engine.usesHostTun());
         }
+        shareUpstream=new ShareUpstream();
+        liveConfig=shareUpstream.configure(liveConfig,c.engine.usesHostTun());
         int fd=c.engine.usesHostTun()?hostTun():-1;
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
@@ -891,7 +905,7 @@ public final class TunnelService extends VpnService {
         java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
         java.util.List<Integer> attempts=recovery.attempts(profiles,previous);
         if(attempts.isEmpty()){stopTunnel(reason);return;}
-        cancelHealth();cancelSpeed();
+        stopSharing();cancelHealth();cancelSpeed();
         app.error(reason);
         app.active=-1;app.activeEngine="";app.activeHostTun=false;
         app.update(State.SWITCHING,"Восстановление VPN…");
@@ -1080,11 +1094,42 @@ public final class TunnelService extends VpnService {
         scheduleHealth();
     }
 
+    private void startSharing(String label,int port){
+        if(!BuildConfig.SINGLE_APK_TUN||!started||stopping||app.state!=State.ACTIVE||shareUpstream==null||tun==null){
+            app.error("Раздача доступна только при активном VPN");app.refresh();return;
+        }
+        if(sharing!=null&&sharing.running())return;
+        ShareLan selected=null;for(ShareLan n:ShareLan.list())if(n.label().equals(label))selected=n;
+        if(selected==null){app.error("Выбранный LAN-интерфейс недоступен");app.refresh();return;}
+        final android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        final android.net.Network vpn=cm.getActiveNetwork();
+        final long token=sessionGeneration;
+        final ShareUpstream inlet=shareUpstream;
+        java.util.function.BooleanSupplier valid=()->{
+            android.net.NetworkCapabilities caps=vpn==null?null:cm.getNetworkCapabilities(vpn);
+            return !stopping&&sessionGeneration==token&&shareUpstream==inlet&&tun!=null&&vpn!=null
+                &&vpn.equals(cm.getActiveNetwork())&&caps!=null&&caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN);
+        };
+        try{
+            final java.util.concurrent.atomic.AtomicReference<ShareGateway> ref=new java.util.concurrent.atomic.AtomicReference<>();
+            ShareGateway g=new ShareGateway(selected,port,inlet,valid,this::protect,()->app.main.post(()->{
+                if(sharing==ref.get()){sharing=null;app.shareGateway=null;app.refresh();}
+            }));
+            ref.set(g);sharing=g;app.shareGateway=g;g.start();app.refresh();
+        }catch(Exception e){app.error("Не удалось открыть раздачу · "+e.getClass().getSimpleName());app.refresh();}
+    }
+    private synchronized void stopSharing(){
+        ShareGateway g=sharing;sharing=null;
+        if(g!=null)g.close();
+        if(app!=null)app.main.post(()->{if(app.shareGateway==g){app.shareGateway=null;app.refresh();}});
+    }
+
     private void stopTunnel(String reason) { stopTunnel(reason, null); }
 
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        stopSharing();
         cancelHealth();
         cancelSpeed();
         XrayScanProxy scan=activeScanProxy;
@@ -1120,6 +1165,7 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public void onRevoke() {
+        stopSharing();
         app.main.post(() -> stopTunnel("Система отозвала разрешение VPN"));
     }
 

@@ -251,6 +251,93 @@ public class SingleApkRuntimeTest {
         return null;
     }
 
+    // Phase 1 is intentionally killed after the durable commit. The external
+    // runner must see the death and run phase 2 in a different Android process.
+    @Test public void scanCheckpointKillProcessAfterCommit() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before process death");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ins.runOnMainSync(()->{
+            app.engines.mode(EngineManager.XRAY);
+            if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+            app.importServers("socks://10.0.2.2:1082#death-removed\nsocks://10.0.2.2:1081#death-first\nsocks://10.0.2.2:1086#death-pending");
+        });
+        await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"process death import");
+        ins.runOnMainSync(()->{
+            java.util.List<Profile> original=new java.util.ArrayList<>(app.profiles);
+            app.update(IglaApp.State.SCANNING,"QA prepare removal");
+            app.beginScan(0.1,60000L,false,true,false);
+            // Deterministic unsuitable verdict; the real production transaction
+            // must write the removed profile and original backup atomically.
+            app.scanMeasured(original,0,new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,50,0.01,"QA",true),true);
+            assertEquals(1,app.checkpointRemoved());assertEquals(2,app.profiles.size());
+            app.update(IglaApp.State.IDLE,"QA prepare actual scan");
+            Runnable previous=app.listener;
+            app.listener=()->{
+                if(previous!=null)previous.run();
+                if(app.state!=IglaApp.State.SCANNING||app.checkpointCount()!=1)return;
+                assertEquals(1,app.verifiedCount());assertEquals(1,app.checkpointRemoved());
+                assertTrue(app.exportProfiles(true).contains("#death-first"));
+                assertFalse(app.exportProfiles(true).contains("#death-pending"));
+                assertEquals(3,Subscription.decode(app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE)
+                    .getString("scan_backup","")).size());
+                // No stopService, pause, Activity finish, or lifecycle cleanup.
+                // Called inside the synchronous result publication callback;
+                // the next server has not been measured.
+                Log.i("SingleApkQA","SCAN_PROCESS_KILL_READY pid="+android.os.Process.myPid()+" completed=1 removed=1");
+                android.os.Process.killProcess(android.os.Process.myPid());
+            };
+            app.update(IglaApp.State.SCANNING,"QA actual scan before kill");
+            activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false)
+                .putExtra("scan_delete_bad",true).putExtra("scan_resume",true));
+        });
+        Thread.sleep(120000);
+        fail("Process should have been killed after first committed real measurement");
+    }
+
+    @Test public void scanCheckpointAfterProcessDeath() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"fresh process idle");
+        int oldPid=Integer.parseInt(InstrumentationRegistry.getArguments().getString("old_pid","-1"));
+        assertTrue(oldPid>0);assertNotEquals(oldPid,android.os.Process.myPid());
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            ins.runOnMainSync(()->{
+                // Assert startup restoration, do not invoke the reload helper.
+                assertEquals(2,app.profiles.size());assertEquals(1,app.checkpointRemoved());
+                assertEquals(1,app.checkpointCount());assertEquals(1,app.verifiedCount());
+                assertTrue(app.hasBackup());assertNotNull(app.resumableScan());assertTrue(app.resumableScan().deleteBad);
+                assertFalse(app.exportProfiles().contains("#death-removed"));
+                assertTrue(app.exportProfiles(true).contains("#death-first"));
+                assertFalse(app.exportProfiles(true).contains("#death-pending"));
+                assertEquals(3,Subscription.decode(app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE)
+                    .getString("scan_backup","")).size());
+                Log.i("SingleApkQA","SCAN_PROCESS_RESTART PASS pid="+android.os.Process.myPid()+" old_pid="+oldPid+" completed=1 removed=1");
+                app.update(IglaApp.State.SCANNING,"QA resume after process death");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                    .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false)
+                    .putExtra("scan_delete_bad",true).putExtra("scan_resume",true));
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,120000,"process death resumed scan");
+            ins.runOnMainSync(()->{
+                assertEquals(2,app.profiles.size());assertEquals(1,app.checkpointRemoved());
+                assertEquals(2,app.checkpointCount());assertEquals(2,app.verifiedCount());
+                assertNull(app.resumableScan());assertTrue(app.exportProfiles(true).contains("#death-pending"));
+                Log.i("SingleApkQA","SCAN_PROCESS_RESUME PASS completed=2 removed=1");
+                app.restoreBackup();assertEquals(3,app.profiles.size());assertFalse(app.checkpointScan());
+                assertFalse(app.hasBackup());assertEquals(0,app.verifiedCount());
+                assertTrue(app.exportProfiles().contains("#death-removed"));
+                Log.i("SingleApkQA","SCAN_PROCESS_BACKUP PASS restored=3");
+            });
+        }finally{ins.runOnMainSync(()->{
+            if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+            activity.finish();
+        });}
+    }
+
     @Test public void destructiveCheckpointPreservesBackupAcrossResume() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

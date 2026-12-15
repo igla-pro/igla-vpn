@@ -1884,7 +1884,20 @@ public class SingleApkRuntimeTest {
             Log.i("SingleApkQA","PROTOCOL_TUN PASS scenario="+scenario);
             ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
             await(ins,()->app.state==IglaApp.State.IDLE,30000,"protocol disconnect");
-            assertOrdinary(app.getSystemService(ConnectivityManager.class));
+            // The app's stop callback and Android's default-network publication
+            // are asynchronous. Require a real ordinary network and removal
+            // of the previous VPN network, within a bounded observation window.
+            ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+            await(ins,()->{
+                Network ordinary=cm.getActiveNetwork();
+                NetworkCapabilities caps=ordinary==null?null:cm.getNetworkCapabilities(ordinary);
+                return caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    &&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    &&cm.getNetworkCapabilities(vpn)==null;
+            },15000,"protocol ordinary network restored");
+            assertOrdinary(cm);
+            Log.i("SingleApkQA","PROTOCOL_DISCONNECT PASS scenario="+scenario);
         }finally{
             ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
         }

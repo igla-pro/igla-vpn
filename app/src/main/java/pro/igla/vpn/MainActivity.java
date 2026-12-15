@@ -523,11 +523,18 @@ public final class MainActivity extends Activity {
         backup.setSelection(Math.max(0,ids.indexOf(initial.backupId)));backup.setTag("settings-recovery-backup");wrap.addView(backup,-1,-2);
         wrap.addView(text("Попытки восстановить текущий сервер (1–3)",14,INK,false));
         EditText retries=field("2");retries.setInputType(InputType.TYPE_CLASS_NUMBER);retries.setText(String.valueOf(initial.retries));retries.setTag("settings-recovery-retries");wrap.addView(retries,-1,-2);
-        backup.setEnabled(initial.enabled);retries.setEnabled(initial.enabled);
-        enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);});
-        wrap.addView(text("При восстановлении VPN может временно отключаться. Для блокировки обычного трафика используйте системные настройки Android, если устройство их поддерживает.",14,MUTED,false));
-        return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS либо остановка ядра запускают восстановление. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются; это не Kill Switch. Отключение вручную отменяет восстановление.",wrap,
-            ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim())));
+        CheckBox handover=new CheckBox(this);handover.setText("Восстановление при потере исходной сети");handover.setChecked(initial.monitorHandover);wrap.addView(handover);
+        wrap.addView(text("Интервал проверки подключения",14,INK,false));
+        int[] intervals={15,30,60,120};
+        Spinner interval=new Spinner(this);interval.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"15 секунд","30 секунд","60 секунд","120 секунд"}));
+        for(int i=0;i<intervals.length;i++)if(intervals[i]==initial.healthSeconds)interval.setSelection(i);
+        wrap.addView(interval,-1,-2);
+        backup.setEnabled(initial.enabled);retries.setEnabled(initial.enabled);handover.setEnabled(initial.enabled);interval.setEnabled(initial.enabled);
+        enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);handover.setEnabled(on);interval.setEnabled(on);});
+        TextView note=text("При выключенном экране или энергосбережении интервал не менее 60 секунд. При переподключении возможен прямой трафик. Системный Always-on / Kill Switch пока не поддерживается этой сборкой.",14,MUTED,false);
+        note.setSingleLine(false);wrap.addView(note);
+        return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS, остановка ядра или потеря исходной сети запускают восстановление. Ожидание сети ограничено 30 секундами; задержки повторных попыток 1/2/4 секунды. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются; это не Kill Switch. Отключение вручную отменяет восстановление.",wrap,
+            ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim()),intervals[interval.getSelectedItemPosition()],handover.isChecked()));
     }
     private SettingsPage<BalanceSettings> balancePage(SettingsRepository repo) {
         BalanceSettings initial=repo.balance();

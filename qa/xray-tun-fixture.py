@@ -15,6 +15,8 @@ SPEED_HOSTS = {"fsn1-speed.hetzner.com", "nbg1-speed.hetzner.com", "hel1-speed.h
 ALLOWED = {"www.google.com", "www.cloudflare.com", "www.gstatic.com"} | SPEED_HOSTS
 SPEED_RETRY_LOCK = threading.Lock()
 SPEED_RETRY_COUNT = 0
+RECOVERY_LOCK = threading.Lock()
+RECOVERY_FAILED = set()
 
 def readn(sock, n):
     result = bytearray()
@@ -99,6 +101,11 @@ class Handler(socketserver.BaseRequestHandler):
         s.settimeout(15)
         try:
             listener = self.server.server_address[1]
+            with RECOVERY_LOCK:
+                failed = listener in RECOVERY_FAILED
+            if failed:
+                print(f"RECOVERY_PRIMARY_REJECT port={listener}",flush=True)
+                return
             if listener == 1084:
                 print("PREFLIGHT_REJECT_FIXTURE",flush=True)
                 return
@@ -187,6 +194,10 @@ class Handler(socketserver.BaseRequestHandler):
                 if path.startswith(b'/geo-') or path.startswith(b'/matrix-'):
                     s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nGEO_PROXY_OK')
                     print(f"GEO_PROXY_FIXTURE target={host} path={path.decode('ascii')}",flush=True)
+                    if listener in (1089,1090) and path.startswith(b'/geo-recovery-trip-'):
+                        with RECOVERY_LOCK:
+                            RECOVERY_FAILED.add(listener)
+                        print(f"RECOVERY_PRIMARY_TRIPPED port={listener}",flush=True)
                     return
                 if path == b'/stall':
                     s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 262144\r\nConnection: close\r\n\r\n')
@@ -288,7 +299,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087,1088)]
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087,1088,1089,1090)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
 class DirectHandler(socketserver.BaseRequestHandler):

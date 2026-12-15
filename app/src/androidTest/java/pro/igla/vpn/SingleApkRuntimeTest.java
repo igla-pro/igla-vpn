@@ -1734,6 +1734,46 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void activeRecoveryAfterRemoteFailureBothCores() throws Exception{
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RecoverySettings old=repo.recovery();ConnectionSettings oldConn=repo.connection();
+        RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();
+        try{
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle active recovery");
+                String tag=EngineManager.XRAY.equals(engine)?"xray":"sing";
+                int port=EngineManager.XRAY.equals(engine)?1089:1090;
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:"+port+"#primary\nsocks://10.0.2.2:1081#backup");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"active recovery import");
+                repo.saveAll(new ConnectionSettings(1500,6,false),
+                    new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,java.util.Collections.emptyList(),java.util.Collections.emptyList(),RoutingSettings.parseRules("block domain blocked.example"),false,java.util.Collections.emptyList()),
+                    DnsSettings.defaults(),new RecoverySettings(true,ProfileList.identity(app.profiles.get(1)),1,15,true));
+                ins.runOnMainSync(()->{app.select(0);app.update(IglaApp.State.STARTING,"QA recovery");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));});
+                await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==0,60000,"active primary "+engine);
+                await(ins,()->!app.speedChecking,30000,"primary speed finished");
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertGeoResponse(app,vpn,"198.51.100.42",80,"fixture","/geo-recovery-trip-"+tag,"GEO_PROXY_OK");
+                await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==1&&app.selected==1,210000,"active backup "+engine);
+                Network backup=new TunTraffic(app,()->false).awaitVpn();
+                assertGeoResponse(app,backup,"198.51.100.42",80,"fixture","/geo-recovery-restored-"+tag,"GEO_PROXY_OK");
+                Log.i("SingleApkQA","ACTIVE_RECOVERY_PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,60000,"recovery manual stop");
+                SystemClock.sleep(2000);assertEquals(IglaApp.State.IDLE,app.state);
+                Log.i("SingleApkQA","RECOVERY_MANUAL_STOP_PASS engine="+engine);
+            }
+        }finally{
+            ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
+            repo.saveAll(oldConn,oldRoute,oldDns,old);
+        }
+    }
     @Test public void backupAfterFailedPrimaryThroughActualTun() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

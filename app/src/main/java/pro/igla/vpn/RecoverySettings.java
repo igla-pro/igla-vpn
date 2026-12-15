@@ -7,19 +7,22 @@ import org.json.*;
 final class RecoverySettings {
     final boolean enabled;
     final String backupId;
-    final int retries;
-    RecoverySettings(boolean enabled,String backupId,int retries) {
+    final int retries,healthSeconds;
+    final boolean monitorHandover;
+    RecoverySettings(boolean enabled,String backupId,int retries) {this(enabled,backupId,retries,15,true);}
+    RecoverySettings(boolean enabled,String backupId,int retries,int healthSeconds,boolean monitorHandover) {
+        if(!Arrays.asList(15,30,60,120).contains(healthSeconds))throw new IllegalArgumentException("Некорректный интервал проверки");
         if(retries<1||retries>3)throw new IllegalArgumentException("Повторные попытки: от 1 до 3");
-        this.enabled=enabled;this.backupId=Objects.requireNonNull(backupId);this.retries=retries;
+        this.enabled=enabled;this.backupId=Objects.requireNonNull(backupId);this.retries=retries;this.healthSeconds=healthSeconds;this.monitorHandover=monitorHandover;
     }
     static RecoverySettings defaults(){return new RecoverySettings(false,"",2);}
     String serialize() throws JSONException {
-        return new JSONObject().put("version",1).put("enabled",enabled).put("backupId",backupId).put("retries",retries).toString();
+        return new JSONObject().put("version",1).put("enabled",enabled).put("backupId",backupId).put("retries",retries).put("healthSeconds",healthSeconds).put("monitorHandover",monitorHandover).toString();
     }
     static RecoverySettings deserialize(String raw) throws JSONException {
         JSONObject j=new JSONObject(raw);
         if(j.getInt("version")!=1)throw new JSONException("recovery settings version");
-        return new RecoverySettings(j.getBoolean("enabled"),j.getString("backupId"),j.getInt("retries"));
+        return new RecoverySettings(j.getBoolean("enabled"),j.getString("backupId"),j.getInt("retries"),j.optInt("healthSeconds",15),j.optBoolean("monitorHandover",true));
     }
     int backupIndex(List<Profile> profiles,int primary) {
         if(!enabled||backupId.isEmpty())return -1;

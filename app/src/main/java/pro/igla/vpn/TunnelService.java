@@ -51,7 +51,9 @@ public final class TunnelService extends VpnService {
     private Profile chainEntry;
     // Main-thread-only timer state; all probes and native transitions use worker.
     private int healthFailures;
-    private long healthEpoch;
+    private volatile long healthEpoch;
+    private android.net.ConnectivityManager.NetworkCallback recoveryNetworkCallback;
+    private boolean recovering;
     private final Runnable healthTimer=this::checkHealth;
     private String scanProgress="";
     private volatile boolean restarting;
@@ -521,8 +523,9 @@ public final class TunnelService extends VpnService {
         return confirmed;
     }
 
-    private void awaitOrdinary() throws Exception {
-        long end=android.os.SystemClock.elapsedRealtime()+5000;
+    private void awaitOrdinary() throws Exception {awaitOrdinary(5000);}
+    private void awaitOrdinary(long budget) throws Exception {
+        long end=android.os.SystemClock.elapsedRealtime()+budget;
         while(!stopping) {
             try { ensureOrdinaryNetwork(); return; }
             catch(IOException e) { if(android.os.SystemClock.elapsedRealtime()>=end) throw e; Thread.sleep(200); }
@@ -872,11 +875,46 @@ public final class TunnelService extends VpnService {
         healthEpoch++;
         healthFailures=0;
         app.main.removeCallbacks(healthTimer);
+        android.net.ConnectivityManager.NetworkCallback callback=recoveryNetworkCallback;
+        recoveryNetworkCallback=null;
+        if(callback!=null)try{
+            getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(callback);
+        }catch(IllegalArgumentException ignored){}
+    }
+    private void watchUnderlyingLoss(){
+        if(!recovery.enabled||!recovery.monitorHandover||stopping||app.state!=State.ACTIVE||ordinaryNetwork==null)return;
+        final long session=sessionGeneration,epoch=healthEpoch;
+        final android.net.Network expected=ordinaryNetwork;
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        android.net.ConnectivityManager.NetworkCallback callback=new android.net.ConnectivityManager.NetworkCallback(){
+            @Override public void onLost(android.net.Network network){
+                if(recoveryNetworkCallback!=this||healthEpoch!=epoch||!RecoveryPolicy.lostCurrent(
+                    recovery.enabled&&recovery.monitorHandover,app.state==State.ACTIVE,stopping,session,sessionGeneration,expected,network))return;
+                android.util.Log.i("IglaConnect","RECOVERY_UNDERLYING_LOST");
+                beginRecovery("Исходная сеть недоступна");
+            }
+        };
+        recoveryNetworkCallback=callback;
+        try{
+            cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback,app.main);
+            android.util.Log.i("IglaConnect","RECOVERY_NETWORK_WATCH_READY");
+            android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(expected);
+            if(caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                app.main.post(()->callback.onLost(expected));
+        }catch(RuntimeException e){
+            recoveryNetworkCallback=null;android.util.Log.w("IglaConnect","RECOVERY_NETWORK_WATCH_UNAVAILABLE "+e.getClass().getSimpleName());
+        }
     }
     private void scheduleHealth() {
         app.main.removeCallbacks(healthTimer);
-        if(recovery.enabled&&!stopping&&app.state==State.ACTIVE)
-            app.main.postDelayed(healthTimer,15000);
+        if(recovery.enabled&&!stopping&&app.state==State.ACTIVE){
+            android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+            long delay=RecoveryPolicy.healthDelayMs(recovery.healthSeconds,power!=null&&power.isPowerSaveMode(),power==null||power.isInteractive());
+            app.main.postDelayed(healthTimer,delay);
+        }
     }
     private void checkHealth() {
         if(stopping||!recovery.enabled||app.state!=State.ACTIVE)return;
@@ -886,11 +924,11 @@ public final class TunnelService extends VpnService {
         worker.execute(()->{
             boolean ok=false;
             try {
-                if(!stopping&&sessionGeneration==session&&core!=null&&core.isRunning()){
+                if(!stopping&&healthEpoch==epoch&&sessionGeneration==session&&core!=null&&core.isRunning()){
                     XrayScanProxy proxy=activeSpeedProxy;
                     Checks.Result result=(routing.custom()||dns.enabled)&&proxy!=null
-                        ?proxy.quickVerify(()->stopping||sessionGeneration!=session,SCAN_PING_BUDGET_MS)
-                        :routedRequest(()->new TunTraffic(this,()->stopping||sessionGeneration!=session).verify(),SCAN_PING_BUDGET_MS);
+                        ?proxy.quickVerify(()->stopping||healthEpoch!=epoch||sessionGeneration!=session,SCAN_PING_BUDGET_MS)
+                        :routedRequest(()->new TunTraffic(this,()->stopping||healthEpoch!=epoch||sessionGeneration!=session).verify(),SCAN_PING_BUDGET_MS);
                     ok=result.ms>=0;
                 }
             }catch(Exception|LinkageError ignored){}
@@ -898,7 +936,7 @@ public final class TunnelService extends VpnService {
             app.main.post(()->{
                 if(stopping||healthEpoch!=epoch||sessionGeneration!=session||app.state!=State.ACTIVE)return;
                 healthFailures=healthy?0:healthFailures+1;
-                if(healthFailures>=2)beginRecovery("Две ошибки HTTPS");
+                if(healthFailures>=2){android.util.Log.i("IglaConnect","RECOVERY_HEALTH_FAILED count="+healthFailures);beginRecovery("Две ошибки HTTPS");}
                 else scheduleHealth();
             });
         });
@@ -908,12 +946,16 @@ public final class TunnelService extends VpnService {
         else stopTunnel("Ядро "+engine+" остановлено");
     }
     private void beginRecovery(String reason) {
-        if(stopping||app.state!=State.ACTIVE)return;
+        if(stopping||recovering||app.state!=State.ACTIVE)return;
         int previous=app.active;
         java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
         java.util.List<Integer> attempts=recovery.attempts(profiles,previous);
         if(attempts.isEmpty()){stopTunnel(reason);return;}
+        recovering=true;
         stopSharing();cancelHealth();cancelSpeed();
+        XrayScanProxy pending=activeSpeedProxy;if(pending!=null)pending.cancel();
+        java.util.concurrent.FutureTask<?> routed=activeRoutedRequest;if(routed!=null)routed.cancel(true);
+        getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("Восстановление VPN…"));
         app.error(reason);
         app.active=-1;app.activeEngine="";app.activeHostTun=false;
         app.update(State.SWITCHING,"Восстановление VPN…");
@@ -923,6 +965,9 @@ public final class TunnelService extends VpnService {
         restarting=true;
         try {
             closeScanSession();
+            stage(State.SWITCHING,"Ожидание сети · до 30 секунд");
+            awaitOrdinary(30000);
+            int failed=0;
             for(int index:attempts) {
                 if(stopping)return;
                 if(cleanupFailed||prepare(this)!=null)throw new IOException("VPN permission revoked or engine cleanup failed");
@@ -935,6 +980,7 @@ public final class TunnelService extends VpnService {
                     app.main.post(()->{
                         if(stopping)return;
                         app.select(index);
+                        recovering=false;
                         onVerified(index,profile,verified);
                         android.util.Log.i("IglaConnect","RECOVERY_VERIFIED engine="+verified.candidate.engine.name());
                     });
@@ -944,7 +990,12 @@ public final class TunnelService extends VpnService {
                     android.util.Log.w("IglaConnect","recovery candidate failed: "+safeReason(failure));
                     closeScanSession();
                 }
-                for(int wait=0;wait<10&&!stopping;wait++)Thread.sleep(200);
+                failed++;
+                if(failed<attempts.size()){
+                    long delay=RecoveryPolicy.backoffMs(failed);
+                    android.util.Log.i("IglaConnect","RECOVERY_BACKOFF ms="+delay);
+                    for(long wait=0;wait<delay&&!stopping;wait+=100)Thread.sleep(100);
+                }
             }
             if(!stopping)app.main.post(()->stopTunnel("Не удалось восстановить VPN"));
         }catch(Exception|LinkageError failure){
@@ -1099,6 +1150,7 @@ public final class TunnelService extends VpnService {
         if(chain.enabled)android.util.Log.i("IglaConnect","CHAIN_VERIFIED engine="+engine.name());
         beginSpeed(false);
         cancelHealth();
+        watchUnderlyingLoss();
         scheduleHealth();
     }
 
@@ -1139,6 +1191,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        recovering=false;
         stopSharing();
         cancelHealth();
         cancelSpeed();

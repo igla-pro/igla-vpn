@@ -94,4 +94,13 @@ public class ChecksTest {
                 Checks.classify("preflight requires ordinary default network"));
         assertEquals("разрешение VPN отозвано", Checks.classify("VPN permission revoked"));
     }
+    @org.junit.Test public void retryFastPreflightOnlyForTransientTransportFailures() {
+        String reset="Google · сервер сбросил соединение\nCloudflare · сервер сбросил соединение\nGstatic · сервер сбросил соединение";
+        org.junit.Assert.assertTrue(Checks.retryFastPreflight(new Checks.Result(-1,reset,true),5000));
+        org.junit.Assert.assertFalse(Checks.retryFastPreflight(new Checks.Result(-1,reset,true),2999));
+        org.junit.Assert.assertFalse(Checks.retryFastPreflight(new Checks.Result(100,reset,true),5000));
+        org.junit.Assert.assertFalse(Checks.retryFastPreflight(new Checks.Result(-1,reset,false),5000));
+        org.junit.Assert.assertFalse(Checks.retryFastPreflight(new Checks.Result(-1,reset.replace("Gstatic · сервер сбросил соединение","Gstatic · ошибка сертификата TLS"),true),5000));
+        org.junit.Assert.assertFalse(Checks.retryFastPreflight(new Checks.Result(-1,reset+"\nprotect fail=1",true),5000));
+    }
 }

@@ -598,6 +598,22 @@ public final class TunnelService extends VpnService {
     // Reuse the batch scanner's authenticated loopback proxy. No system TUN,
     // no direct traffic fallback. Failed candidates never establish a VPN.
     private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state) throws Exception {
+        long deadline=android.os.SystemClock.elapsedRealtime()+connection.probeSeconds*1000L;
+        Checks.Result result=probeBeforeTunOnce(c,state,deadline);
+        long remaining=deadline-android.os.SystemClock.elapsedRealtime();
+        if(!stopping&&!cleanupFailed&&Checks.retryFastPreflight(result,remaining)){
+            android.util.Log.w("IglaConnect","PREFLIGHT_RESET_RETRY engine="+c.engine.name()+" remaining_ms="+remaining);
+            stage(state,"Повторная предварительная проверка · "+c.engine.name());
+            Thread.sleep(600);
+            if(stopping||prepare(this)!=null)throw new IOException("cancelled or VPN permission revoked");
+            result=probeBeforeTunOnce(c,state,deadline);
+        }
+        requireVerified(result,"Проверка сервера без VPN · "+c.engine.name());
+        android.util.Log.i("IglaConnect","PREFLIGHT_PASS engine="+c.engine.name()+" system_vpn=false https_ms="+result.ms);
+        return result;
+    }
+
+    private Checks.Result probeBeforeTunOnce(EngineManager.Candidate c,State state,long deadline) throws Exception {
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         if(tun!=null) throw new IllegalStateException("preflight requires ordinary default network");
         awaitOrdinary();
@@ -611,13 +627,13 @@ public final class TunnelService extends VpnService {
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaConnect","PREFLIGHT_START engine="+c.engine.name()+" system_vpn=false");
-            Checks.Result result=proxy.quickVerify(()->stopping,connection.probeSeconds*1000L);
+            long remaining=deadline-android.os.SystemClock.elapsedRealtime();
+            if(remaining<=0)throw new java.net.SocketTimeoutException("preflight timeout");
+            Checks.Result result=proxy.quickVerify(()->stopping,remaining);
             if(stopping) throw new IOException("cancelled");
             ensureOrdinaryNetwork();
             if(result.ms<0 && !core.connectionDiagnostic().isEmpty())
                 result=new Checks.Result(-1,result.errors+"\n"+core.connectionDiagnostic(),result.valid);
-            requireVerified(result,"Проверка сервера без VPN · "+c.engine.name());
-            android.util.Log.i("IglaConnect","PREFLIGHT_PASS engine="+c.engine.name()+" system_vpn=false https_ms="+result.ms);
             return result;
         } finally {
             proxy.close();

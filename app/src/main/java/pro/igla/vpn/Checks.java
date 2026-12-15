@@ -18,6 +18,21 @@ final class Checks {
         }
     }
 
+    // Only a completed set of quick transport failures merits one fresh
+    // loopback/core session; never retry certificate/config/permission errors.
+    static boolean retryFastPreflight(Result result,long remainingMs) {
+        if(result.ms>=0||!result.valid||remainingMs<3000)return false;
+        String[] errors=result.errors.split("\\n");
+        if(errors.length!=3)return false;
+        for(String error:errors) {
+            if(!(error.endsWith(" · сервер сбросил соединение")||
+                error.endsWith(" · соединение отклонено")||
+                error.endsWith(" · соединение закрыто")||
+                error.endsWith(" · соединение закрыто до получения ответа")))return false;
+        }
+        return true;
+    }
+
     // Never publish native messages. They may include a URI, key or server address.
     static String reason(Throwable e) {
         if (e instanceof XrayConfig.InvalidProfile) return e.getMessage();

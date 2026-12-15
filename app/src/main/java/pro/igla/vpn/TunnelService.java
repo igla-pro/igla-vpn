@@ -114,6 +114,7 @@ public final class TunnelService extends VpnService {
     }
     // Only set by an authorized system start or Android sticky restoration.
     private volatile boolean systemBootstrap;
+    private int bootstrapFailures; // accessed on main thread only
     private boolean systemAlwaysOn(){
         return BuildConfig.SINGLE_APK_TUN&&android.os.Build.VERSION.SDK_INT>=29&&isAlwaysOn();
     }
@@ -153,6 +154,7 @@ public final class TunnelService extends VpnService {
                 return START_NOT_STICKY;
             }
             systemBootstrap=SERVICE_INTERFACE.equals(action)||stickyRestart;
+            bootstrapFailures=0;
             app.select(saved);
             app.update(State.STARTING,"Android Always-on · восстановление");
             android.util.Log.i("IglaConnect","ALWAYS_ON_SYSTEM_START lockdown="+app.systemLockdown);
@@ -747,7 +749,7 @@ public final class TunnelService extends VpnService {
     // Reuse the batch scanner's authenticated loopback proxy. No system TUN,
     // no direct traffic fallback. Failed candidates never establish a VPN.
     private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state) throws Exception {
-        long deadline=android.os.SystemClock.elapsedRealtime()+connection.probeSeconds*1000L;
+        long deadline=android.os.SystemClock.elapsedRealtime()+AlwaysOnPolicy.preflightBudgetMs(connection.probeSeconds*1000L,systemBootstrap);
         Checks.Result result=probeBeforeTunOnce(c,state,deadline);
         long remaining=deadline-android.os.SystemClock.elapsedRealtime();
         if(!stopping&&!cleanupFailed&&Checks.retryFastPreflight(result,remaining)){
@@ -778,7 +780,9 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaConnect","PREFLIGHT_START engine="+c.engine.name()+" system_vpn=false");
             long remaining=deadline-android.os.SystemClock.elapsedRealtime();
             if(remaining<=0)throw new java.net.SocketTimeoutException("preflight timeout");
-            Checks.Result result=proxy.quickVerify(()->stopping,remaining);
+            long probeBudget=Math.min(remaining,connection.probeSeconds*1000L);
+            android.util.Log.i("IglaConnect","PREFLIGHT_BUDGET engine="+c.engine.name()+" probe_ms="+probeBudget+" remaining_ms="+remaining);
+            Checks.Result result=proxy.quickVerify(()->stopping,probeBudget);
             if(stopping) throw new IOException("cancelled");
             ensureOrdinaryNetwork();
             if(result.ms<0 && !core.connectionDiagnostic().isEmpty())
@@ -1186,6 +1190,20 @@ public final class TunnelService extends VpnService {
                 boolean unavailable=noConnection(e);
                 app.main.post(()->{
                     if(stopping) return;
+                    long delay=AlwaysOnPolicy.bootstrapRetryMs(bootstrapFailures+1,systemBootstrap&&!checkOnly,prepare(this)==null,!cleanupFailed,unavailable);
+                    if(delay>=0){
+                        bootstrapFailures++;
+                        android.util.Log.i("IglaConnect","ALWAYS_ON_BOOTSTRAP_RETRY attempt="+bootstrapFailures+" delay_ms="+delay);
+                        app.update(State.STARTING,"Always-on · повторная проверка соединения");
+                        getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
+                        app.main.postDelayed(()->{
+                            if(stopping||!systemBootstrap)return;
+                            if(prepare(this)!=null){stopTunnel("Система отозвала разрешение VPN");return;}
+                            // Reuse only the original authorized profile and the full verification pipeline.
+                            worker.execute(()->startTunnel(index,profile,false));
+                        },delay);
+                        return;
+                    }
                     if(unavailable) {
                         app.latency.put(index,-1L);
                         stopTunnel("Нет подключения","Нет подключения");
@@ -1254,6 +1272,7 @@ public final class TunnelService extends VpnService {
         if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
         updateSystemPolicy();
         systemBootstrap=false;
+        bootstrapFailures=0;
         setStickySystemSession(app.systemAlwaysOn);
         updateApi35UnbindGuard();
         if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);

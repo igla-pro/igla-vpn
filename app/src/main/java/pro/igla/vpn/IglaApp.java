@@ -101,12 +101,13 @@ public final class IglaApp extends Application {
         if (state != State.IDLE || importing || !hasBackup()) return;
         try {
             List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
-            prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
-                    .remove("scan_backup").apply();
-            profiles = restored; resetGroupOrder(); selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
-            discardCheckpoint();verifiedIds.clear(); persistVerified();
+            if(!prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
+                    .remove("scan_backup").remove(ScanCheckpoint.KEY).remove("verified_ids").commit())
+                throw new IllegalStateException("Не удалось записать восстановление");
+            checkpoint=null;profiles = restored; resetGroupOrder(); selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
+            verifiedIds.clear();
             update(State.IDLE, "Список восстановлен: " + restored.size());
-        } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
+        } catch (RuntimeException e) { fail("Не удалось восстановить список"); }
     }
 
     private List<String> groupOrder=Collections.emptyList();
@@ -477,18 +478,27 @@ public final class IglaApp extends Application {
         if(clear) next.clear(); else next.remove(index);
         if(next.size()==previous.size()) return;
         int chosen=clear?0:ProfileList.afterDelete(selected,index,next.size());
-        prefs.edit().putString("scan_backup",ScanPolicy.serialize(previous))
-                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).apply();
+        SharedPreferences.Editor edit=prefs.edit().putString("scan_backup",ScanPolicy.serialize(previous))
+                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
+        java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
+        if(clear)verifiedNext.clear();else verifiedNext.remove(ProfileList.identity(target));
+        ScanCheckpoint checkpointNext=checkpoint;
+        try{
+            if(checkpoint!=null){
+                if(clear){checkpointNext=null;edit.remove(ScanCheckpoint.KEY);}
+                else{
+                    checkpointNext=ScanCheckpoint.parse(checkpoint.serialize());
+                    checkpointNext.remove(ProfileList.identity(target));
+                    edit.putString(ScanCheckpoint.KEY,checkpointNext.serialize());
+                }
+            }
+            if(!edit.putStringSet("verified_ids",verifiedNext).commit())throw new IllegalStateException();
+        }catch(Exception failed){error("Не удалось сохранить изменение списка");return;}
+        checkpoint=checkpointNext;verifiedIds.clear();verifiedIds.addAll(verifiedNext);
         profiles=next;
         if(clear) resetGroupOrder(); else groupOrder();
         selected=chosen;
         connectedSpeeds.clear();
-        if(clear) verifiedIds.clear(); else verifiedIds.remove(ProfileList.identity(target));
-        if(checkpoint!=null){
-            if(clear){discardCheckpoint();}
-            else{checkpoint.remove(ProfileList.identity(target));saveCheckpoint();}
-        }
-        persistVerified();
         if(clear) { latency.clear(); scanResults.clear(); }
         else {
             Map<Integer,Long> keptLatency=new HashMap<>();

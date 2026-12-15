@@ -251,6 +251,62 @@ public class SingleApkRuntimeTest {
         return null;
     }
 
+    @Test public void scanCheckpointPauseReloadAndResume() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before checkpoint");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        AtomicBoolean paused=new AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Runnable> listener=new java.util.concurrent.atomic.AtomicReference<>();
+        try{
+            ins.runOnMainSync(()->{
+                app.engines.mode(EngineManager.XRAY);
+                if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:1081#checkpoint-one\nsocks://10.0.2.2:1086#checkpoint-two");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"checkpoint import");
+            ins.runOnMainSync(()->{
+                listener.set(app.listener);
+                app.listener=()->{
+                    Runnable original=listener.get();if(original!=null)original.run();
+                    if(app.state==IglaApp.State.SCANNING&&app.checkpointCount()==1&&paused.compareAndSet(false,true)){
+                        app.update(IglaApp.State.STOPPING,"QA pause");
+                        activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                    }
+                };
+                app.update(IglaApp.State.SCANNING,"QA first scan");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                    .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false).putExtra("scan_delete_bad",false));
+            });
+            await(ins,()->paused.get()&&app.state==IglaApp.State.IDLE,120000,"pause after first durable measurement");
+            ins.runOnMainSync(()->{
+                app.listener=listener.get();
+                assertEquals(2,app.profiles.size());assertEquals(1,app.checkpointCount());assertEquals(1,app.verifiedCount());
+                String export=app.exportProfiles(true);assertTrue(export.contains("checkpoint-one"));assertFalse(export.contains("checkpoint-two"));
+                app.scanResults.clear();app.latency.clear();
+                app.restoreScanCheckpoint(); // exact production startup reader; not a process kill
+                assertEquals(1,app.checkpointCount());assertEquals(1,app.verifiedCount());
+                assertEquals(export,app.exportProfiles(true));assertNotNull(app.resumableScan());
+                assertNotNull(app.freshScanResult(0));assertNull(app.freshScanResult(1));
+                Log.i("SingleApkQA","SCAN_CHECKPOINT_RELOAD PASS completed=1");
+                app.update(IglaApp.State.SCANNING,"QA resume");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                    .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false)
+                    .putExtra("scan_delete_bad",false).putExtra("scan_resume",true));
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,120000,"resume completed");
+            ins.runOnMainSync(()->{
+                assertEquals(2,app.profiles.size());assertEquals(2,app.checkpointCount());assertEquals(2,app.verifiedCount());
+                assertNull(app.resumableScan());assertTrue(app.exportProfiles(true).contains("checkpoint-two"));
+                Log.i("SingleApkQA","SCAN_CHECKPOINT_RESUME PASS completed=2");
+            });
+        }finally{ins.runOnMainSync(()->{
+            app.listener=listener.get();
+            if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+            activity.finish();
+        });}
+    }
+
     @Test public void batchSpeedAllowsSlowHeadersAndRetriesForBothEngines() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

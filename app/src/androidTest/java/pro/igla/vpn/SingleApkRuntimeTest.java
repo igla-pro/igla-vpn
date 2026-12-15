@@ -416,11 +416,14 @@ public class SingleApkRuntimeTest {
                 });
                 await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"geo connected "+engine);
                 assertEquals("geo connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
-                assertTrue("geoip direct",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
-                assertTrue("geosite proxy before geoip direct",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
-                assertTrue("geosite IPv6 proxy",routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,vpn);
+                Log.i("SingleApkQA","GEO_BOUND_TUN engine="+engine+" network="+vpn);
+                assertTrue("geoip direct",routingHttp(vpn,"10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
+                assertTrue("geosite proxy before geoip direct",routingHttp(vpn,"198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("geosite IPv6 proxy",routingHttp(vpn,"2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
                 boolean blocked=false;
-                try{blocked=!routingHttp("10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
+                try{blocked=!routingHttp(vpn,"10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
                 catch(java.io.IOException expected){blocked=true;}
                 assertTrue("geosite blocked",blocked);
                 Log.i("SingleApkQA","GEO_RULE_TUN PASS engine="+engine);
@@ -463,21 +466,22 @@ public class SingleApkRuntimeTest {
                 });
                 await(ins,()->app.state==IglaApp.State.ACTIVE,60000,"routing connected");
                 Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,vpn);
                 android.net.LinkProperties link=app.getSystemService(ConnectivityManager.class).getLinkProperties(vpn);
                 assertNotNull(link);assertEquals("custom VPN MTU",1360,link.getMtu());
                 Log.i("SingleApkQA","CONNECTION_CUSTOM_MTU PASS engine="+engine);
-                assertTrue("direct fixture",routingHttp("10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
-                assertTrue("domain proxy fixture",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
-                assertTrue("IPv6 proxy baseline",routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("direct fixture",routingHttp(vpn,"10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
+                assertTrue("domain proxy fixture",routingHttp(vpn,"198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("IPv6 proxy baseline",routingHttp(vpn,"2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
                 assertTrue("UDP direct baseline",udpEcho(vpn));
                 Log.i("SingleApkQA","NETWORK_POLICY_BASELINE PASS engine="+engine);
                 // A non-matching host on the reserved destination must not be proxied.
                 boolean nonMatching=false;
-                try {nonMatching=!routingHttp("198.51.100.42",80,"not-chosen.example","/sample").contains("200 OK");}
+                try {nonMatching=!routingHttp(vpn,"198.51.100.42",80,"not-chosen.example","/sample").contains("200 OK");}
                 catch(java.io.IOException expected) {nonMatching=true;}
                 assertTrue("domain match must override IP direct",nonMatching);
                 boolean blocked=false;
-                try {blocked=!routingHttp("10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
+                try {blocked=!routingHttp(vpn,"10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
                 catch(java.io.IOException expected) {blocked=true;}
                 assertTrue("blocked port must not connect",blocked);
                 Log.i("SingleApkQA","ROUTING_PROXY_DIRECT_BLOCK PASS engine="+engine);
@@ -508,8 +512,18 @@ public class SingleApkRuntimeTest {
             return new String(buffer,0,packet.getLength(),java.nio.charset.StandardCharsets.US_ASCII).equals("IGLA-QA-UDP");
         } catch(java.net.SocketTimeoutException|java.net.PortUnreachableException blocked) {return false;}
     }
-    private static String routingHttp(String ip,int port,String host,String path) throws java.io.IOException {
+    private static void assertVpnNetwork(IglaApp app,Network network) {
+        android.net.NetworkCapabilities caps=app.getSystemService(android.net.ConnectivityManager.class).getNetworkCapabilities(network);
+        assertNotNull("VPN capabilities",caps);
+        assertTrue("explicit QA network must be VPN",caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN));
+    }
+    private static String routingHttp(Network network,String ip,int port,String host,String path) throws java.io.IOException {
         try(java.net.Socket s=new java.net.Socket()) {
+            // An unbound Java socket can use the emulator's ordinary network
+            // during a VPN transition even when a previous bound probe succeeded.
+            // Keep the entire routing oracle on the actual VPN network.
+            try { network.bindSocket(s); }
+            catch(java.io.IOException e){throw new AssertionError("Could not bind routing probe to VPN",e);}
             s.connect(new java.net.InetSocketAddress(ip,port),5000); s.setSoTimeout(5000);
             s.getOutputStream().write(("GET "+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             java.io.ByteArrayOutputStream response=new java.io.ByteArrayOutputStream();
@@ -553,6 +567,7 @@ public class SingleApkRuntimeTest {
                 await(ins,()->app.state==IglaApp.State.ACTIVE || app.state==IglaApp.State.IDLE,45000,"DNS connected "+engine);
                 assertEquals("DNS connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
                 android.net.Network network=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,network);
                 android.net.ConnectivityManager cm=app.getSystemService(android.net.ConnectivityManager.class);
                 android.net.LinkProperties lp=cm.getLinkProperties(network);
                 assertNotNull("VPN link properties",lp);
@@ -567,9 +582,9 @@ public class SingleApkRuntimeTest {
                 }
                 Log.i("SingleApkQA","DNS_SPLIT_HOSTS PASS engine="+engine);
                 assertFalse("non-DNS UDP must be blocked",udpEcho(network));
-                assertTrue("IPv4 proxy still works",routingHttp("198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
+                assertTrue("IPv4 proxy still works",routingHttp(network,"198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
                 boolean ipv6Blocked=false;
-                try {ipv6Blocked=!routingHttp("2001:db8::42",80,"chosen.example","/sample").contains("200 OK");}
+                try {ipv6Blocked=!routingHttp(network,"2001:db8::42",80,"chosen.example","/sample").contains("200 OK");}
                 catch(java.io.IOException expected){ipv6Blocked=true;}
                 assertTrue("IPv6 must be blocked in IPv4 mode",ipv6Blocked);
                 assertTrue("IPv4 default route retained",lp.getRoutes().stream().anyMatch(route->route.isDefaultRoute()&&route.getDestination().getAddress() instanceof java.net.Inet4Address));

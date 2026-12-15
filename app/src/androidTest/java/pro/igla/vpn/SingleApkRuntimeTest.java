@@ -634,6 +634,67 @@ public class SingleApkRuntimeTest {
             });
         }
     }
+    @Test public void domainStrategyAndGeoSplitDnsThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before strategy DNS");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();ConnectionSettings oldConnection=repo.connection();
+        java.io.File dir=new java.io.File(app.getFilesDir(),GeoStore.QA);
+        try {
+            writeGeoQa(dir);
+            for(RoutingSettings.DomainStrategy strategy:new RoutingSettings.DomainStrategy[]{
+                    RoutingSettings.DomainStrategy.IP_IF_NON_MATCH,RoutingSettings.DomainStrategy.IP_ON_DEMAND,RoutingSettings.DomainStrategy.SING_RESOLVE}) {
+                String engine=strategy==RoutingSettings.DomainStrategy.SING_RESOLVE?EngineManager.SING:EngineManager.XRAY;
+                String tag=strategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH?"ifnonmatch":
+                    strategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND?"ondemand":"resolve";
+                RoutingSettings route=new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
+                    java.util.Collections.emptyList(),java.util.Collections.emptyList(),
+                    RoutingSettings.parseRules("block geosite category-ads-all\nproxy exact "+tag+".chosen.example\ndirect geosite youtube\ndirect geoip de"),
+                    false,java.util.Collections.emptyList(),strategy);
+                DnsSettings dns=new DnsSettings(true,true,false,"tcp://198.51.100.53:53","tcp://10.0.2.2:15353",
+                    DnsSettings.Strategy.IPV4,"static."+tag+".example 192.0.2.44");
+                repo.saveAll(new ConnectionSettings(1500,18,false),route,dns);
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#strategy-dns");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"strategy import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA strategy DNS");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"strategy connected "+tag);
+                assertEquals("strategy connect "+tag+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,vpn);
+                android.net.LinkProperties lp=app.getSystemService(ConnectivityManager.class).getLinkProperties(vpn);
+                assertNotNull(lp);assertFalse(lp.getDnsServers().isEmpty());
+                java.net.InetAddress resolver=lp.getDnsServers().get(0);
+                for(boolean tcp:new boolean[]{false,true}){
+                    assertDns(vpn,resolver,tag+".chosen.example",71,tcp);
+                    assertDns(vpn,resolver,"direct."+tag+".chosen.example",72,tcp);
+                    assertDns(vpn,resolver,"unknown."+tag+".example",71,tcp);
+                    assertDns(vpn,resolver,"static."+tag+".example",44,tcp);
+                    assertDns(vpn,resolver,tag+".blocked.example",-1,tcp);
+                }
+                Log.i("SingleApkQA","STRATEGY_GEO_DNS PASS strategy="+strategy+" engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"strategy disconnected");
+            }
+        }finally{
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,30000,"strategy cleanup");
+            repo.saveAll(oldConnection,oldRoute,oldDns);
+            java.io.File[] files=dir.listFiles();if(files!=null)for(java.io.File file:files)file.delete();dir.delete();
+        }
+    }
+
     private static void assertDns(android.net.Network network,java.net.InetAddress resolver,String name,int lastOctet,boolean tcp) throws Exception {
         java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream q=new java.io.DataOutputStream(bytes);
@@ -676,6 +737,11 @@ public class SingleApkRuntimeTest {
         assertTrue(context+" response bit",(buf[2]&128)!=0);
         int rcode=buf[3]&15, answers=((buf[6]&255)*256+(buf[7]&255));
         Log.i("SingleApkQA","DNS_ANSWER "+context+" rcode="+rcode+" answers="+answers+" bytes="+length);
+        if(lastOctet<0){
+            assertTrue(context+" blocked RCODE="+rcode,rcode==3||rcode==5);
+            assertEquals(context+" blocked answers",0,answers);
+            return;
+        }
         assertEquals(context+" RCODE",0,rcode);
         assertTrue(context+" DNS answer present",answers>0);
         assertTrue(context+" answer length="+length,length>=query.length+16);

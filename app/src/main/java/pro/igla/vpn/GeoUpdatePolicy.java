@@ -16,7 +16,12 @@ final class GeoUpdatePolicy {
  static GeoUpdatePolicy defaults(){return new GeoUpdatePolicy(SubscriptionSchedule.defaults(),"initial",0,"");}
  GeoUpdatePolicy configure(int hours,boolean wifi,boolean consent,long now){
   if(hours!=0&&(hours<1||hours>168))throw new IllegalArgumentException("Invalid geo interval");
-  return new GeoUpdatePolicy(schedule.configure(hours,wifi,consent,lastSuccess,now),UUID.randomUUID().toString(),lastSuccess,result);
+  SubscriptionSchedule configured=schedule.configure(hours,wifi,consent,lastSuccess,now);
+  // Zero is the never-checked sentinel, not an actual successful epoch.
+  // First installation is due immediately, even on a clock near the epoch.
+  if(hours>0&&lastSuccess==0)
+   configured=new SubscriptionSchedule(hours,0,wifi,consent,now,0);
+  return new GeoUpdatePolicy(configured,UUID.randomUUID().toString(),lastSuccess,result);
  }
  GeoUpdatePolicy success(long now,boolean changed){
   return new GeoUpdatePolicy(schedule.succeeded(0,now),revision,now,changed?"Геобазы обновлены":"Каталог актуален");

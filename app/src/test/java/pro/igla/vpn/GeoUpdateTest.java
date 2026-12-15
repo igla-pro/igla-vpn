@@ -85,6 +85,15 @@ public class GeoUpdateTest {
   assertTrue(first.isDirectory());GeoUpdateStore.cleanup(root);
   assertFalse(first.exists());assertTrue(second.isDirectory());assertTrue(third.isDirectory());
  }
+ @Test public void firstCheckIsDueNowAndLaterChecksRespectLastSuccess()throws Exception{
+  GeoUpdatePolicy p=GeoUpdatePolicy.defaults().configure(24,true,true,100);
+  assertEquals(100,p.schedule.nextAttemptAt);assertFalse(p.schedule.due(99));assertTrue(p.schedule.due(100));
+  p=p.success(1000,false).configure(48,false,true,2000);
+  assertEquals(1000+48*3600000L,p.schedule.nextAttemptAt);
+  assertFalse(p.schedule.due(2000));assertFalse(p.schedule.wifiOnly);
+  p=p.configure(0,true,false,3000);assertEquals(0,p.schedule.nextAttemptAt);
+  assertFalse(p.schedule.due(Long.MAX_VALUE));
+ }
  @Test public void scheduleRequiresConsentAndBacksOff()throws Exception{
   GeoUpdatePolicy p=GeoUpdatePolicy.defaults();assertFalse(p.schedule.enabled());
   try{p.configure(24,true,false,0);fail();}catch(IllegalArgumentException expected){}

@@ -1848,6 +1848,48 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void newProtocolThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        assertTrue(BuildConfig.QA_PROXY_FIXTURE&&BuildConfig.SINGLE_APK_TUN);
+        String scenario=InstrumentationRegistry.getArguments().getString("scenario","");
+        final String engine,profile;
+        switch(scenario){
+            case "trojan-xray":
+            case "trojan-sing":
+                engine=scenario.endsWith("xray")?EngineManager.XRAY:EngineManager.SING;
+                profile="trojan://igla-qa-password@10.0.2.2:1191?security=tls&sni=qa-protocol.example#QA-Trojan";break;
+            case "hy2-sing":
+                engine=EngineManager.SING;
+                profile="hy2://igla-qa-password@10.0.2.2:1192?sni=qa-protocol.example&obfs=salamander&obfs-password=igla-qa-obfs&upMbps=20&downMbps=80#QA-HY2";break;
+            case "tuic-sing":
+                engine=EngineManager.SING;
+                profile="tuic://c05badbe-df6d-4bd9-841d-71bbf05db5ad:igla-qa-password@10.0.2.2:1193?sni=qa-protocol.example&congestionControl=bbr&udpRelayMode=native#QA-TUIC";break;
+            default: throw new AssertionError("Unknown QA scenario");
+        }
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle protocol");
+            ins.runOnMainSync(()->{app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.importServers(profile);});
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"protocol imported");
+            ins.runOnMainSync(()->{
+                app.select(0);app.update(IglaApp.State.STARTING,"QA protocol");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+            });
+            await(ins,()->app.state==IglaApp.State.ACTIVE,90000,"protocol "+scenario+" connected");
+            assertEquals(engine,app.activeEngine);
+            Network vpn=new TunTraffic(app,()->false).awaitVpn();
+            assertGeoResponse(app,vpn,"198.51.100.42",80,"fixture","/geo-protocol-"+scenario+"-v4","GEO_PROXY_OK");
+            assertGeoResponse(app,vpn,"2001:db8::42",80,"fixture","/geo-protocol-"+scenario+"-v6","GEO_PROXY_OK");
+            Log.i("SingleApkQA","PROTOCOL_TUN PASS scenario="+scenario);
+            ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+            await(ins,()->app.state==IglaApp.State.IDLE,30000,"protocol disconnect");
+            assertOrdinary(app.getSystemService(ConnectivityManager.class));
+        }finally{
+            ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
+        }
+    }
+
     @Test public void vlessXrayTcpThroughActualTun() throws Exception { vless(EngineManager.XRAY); }
     @Test public void vlessSingBoxTcpThroughActualTun() throws Exception { vless(EngineManager.SING); }
 

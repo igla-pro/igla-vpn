@@ -17,8 +17,10 @@ final class EngineManager {
         Candidate(VpnEngine engine,String config) { this.engine=engine; this.config=config; }
     }
     private final List<VpnEngine> engines;
+    private final Context context;
     private final SharedPreferences prefs;
     EngineManager(Context context) {
+        this.context=context.getApplicationContext();
         engines=EngineProvider.create(context);
         prefs=context.getSharedPreferences("engine_selection",Context.MODE_PRIVATE);
     }
@@ -57,7 +59,7 @@ final class EngineManager {
         String selectedMode=mode();
         for(VpnEngine e:engines) {
             if(!permits(selectedMode,e.name()) || !e.protocols().contains(p.protocol)) continue;
-            try { valid.add(new Candidate(e,e.compile(p,true))); }
+            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,e.compile(p,true)))); }
             catch (XrayConfig.InvalidProfile invalid) { /* Not a compatible candidate. */ }
         }
         String priority=selectedMode;

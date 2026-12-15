@@ -28,6 +28,7 @@ final class ShareGateway implements AutoCloseable {
  }
  private static final class Peer {
   final Socket local,remote=new Socket();final Client client;
+  final long created=System.nanoTime();volatile boolean ready;
   Peer(Socket s,Client c){local=s;client=c;}
   void close(){try{local.close();}catch(IOException ignored){}try{remote.close();}catch(IOException ignored){}}
  }
@@ -40,7 +41,7 @@ final class ShareGateway implements AutoCloseable {
  }
  void start(){
   Thread t=new Thread(this::accept,"igla-share-accept");t.start();
-  monitor.scheduleWithFixedDelay(()->{if(!usable()||!lan.current())close();},1,1,TimeUnit.SECONDS);
+  monitor.scheduleWithFixedDelay(()->{if(!usable()||!lan.current()){close();return;}synchronized(this){for(Peer p:peers)if(!p.ready&&System.nanoTime()-p.created>TimeUnit.SECONDS.toNanos(20))p.close();}},1,1,TimeUnit.SECONDS);
  }
  boolean usable(){try{return !closed&&valid.getAsBoolean();}catch(RuntimeException e){return false;}}
  boolean running(){return !closed;}
@@ -79,7 +80,7 @@ final class ShareGateway implements AutoCloseable {
    catch(IOException e){if(socks)ShareProtocol.reply(out,false,1);else ShareProtocol.write(out,"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");return;}
    if(!usable())return;
    if(socks)ShareProtocol.reply(out,true,0);else ShareProtocol.write(out,"HTTP/1.1 200 Connection Established\r\n\r\n");
-   p.local.setSoTimeout(120000);p.remote.setSoTimeout(120000);
+   p.ready=true;p.local.setSoTimeout(120000);p.remote.setSoTimeout(120000);
    Future<?> reverse=pumps.submit(()->copy(p,p.remote,p.local,false));
    try{copy(p,p.local,p.remote,true);reverse.get(125,TimeUnit.SECONDS);}
    finally{reverse.cancel(true);}

@@ -907,8 +907,12 @@ public final class MainActivity extends Activity {
         ShareGateway g=app.shareGateway;
         if(g!=null&&g.running()){
             String info="IP: "+g.lan.address.getHostAddress()+"\nПорт HTTP CONNECT / SOCKS5: "+g.port+"\nЛогин: "+g.user+"\nПароль: "+g.password;
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Раздача VPN")
-                .setMessage(info+"\n\n"+g.status()+"\nНа клиенте укажите прокси и авторизацию. Только TCP; не весь трафик устройства. Пароль передаётся без TLS в доверенной LAN.")
+            LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+            TextView details=text(info+"\n\n"+g.status(),14,INK,false);details.setSingleLine(false);panel.addView(details);
+            Button clients=button("Клиенты · отключить",BLUE,PANEL);panel.addView(clients,-1,-2);
+            Button help=button("Как подключить компьютер",BLUE,PANEL);panel.addView(help,-1,-2);
+            ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Раздача VPN").setView(scroll)
                 .setPositiveButton("Закрыть",null).setNeutralButton("Копировать",(d,w)->{
                     android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
                     android.content.ClipData clip=android.content.ClipData.newPlainText("igLA LAN",info);
@@ -917,7 +921,10 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Выключить",(d,w)->startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_STOP))).create();
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             dialog.show();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnLongClickListener(v->{dialog.dismiss();showSharingClients(g);return true;});
+            clients.setOnClickListener(v->{dialog.dismiss();showSharingClients(g);});
+            help.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Подключение клиента")
+                .setMessage("Подключите компьютер к выбранной Wi-Fi сети или USB-модему телефона. В браузере или приложении задайте HTTP CONNECT либо SOCKS5, IP, порт и логин/пароль из окна раздачи. Windows/macOS: системный прокси для поддерживаемых приложений; Firefox: ручной SOCKS5 с удалённым DNS; Linux: настройки прокси приложения. HTTP CONNECT — HTTPS, обычные HTTP-запросы без CONNECT не поддерживаются. Для всего устройства и UDP требуется отдельный туннель. Используйте доверенную LAN: локальная авторизация не зашифрована.")
+                .setPositiveButton("Закрыть",null).show());
             return;
         }
         List<ShareLan> lans=ShareLan.list();
@@ -930,7 +937,7 @@ public final class MainActivity extends Activity {
             ShareLan lan=lans.get(w);
             LinearLayout content=box(true);content.setPadding(dp(16),dp(8),dp(16),dp(8));
             EditText port=field("Порт");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText(Integer.toString(ShareGateway.DEFAULT_PORT));content.addView(port);
-            TextView help=text("HTTP CONNECT и SOCKS5 с паролем. Весь прокси-трафик через выбранный VPN-сервер независимо от локальных правил. Только TCP; не полноценный VPN клиента. Включайте только в доверенной LAN. Для отключения клиента удерживайте кнопку «Закрыть» в окне раздачи.",13,MUTED,false);
+            TextView help=text("HTTP CONNECT и SOCKS5 с паролем. Весь прокси-трафик через выбранный VPN-сервер независимо от локальных правил. Только TCP; не полноценный VPN клиента. Включайте только в доверенной LAN. Клиентов можно отключить в окне раздачи.",13,MUTED,false);
             help.setSingleLine(false);content.addView(help);
             AlertDialog confirm=new AlertDialog.Builder(this).setTitle(lan.label()).setView(content).setNegativeButton("Отмена",null).setPositiveButton("Включить",null).create();
             confirm.show();confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{

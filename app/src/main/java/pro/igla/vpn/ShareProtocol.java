@@ -50,7 +50,7 @@ final class ShareProtocol {
     if(auth!=null)throw new IOException("Duplicate authorization");auth=lines[i].substring(colon+1).trim();
    }
   }
-  if(auth==null||!equal(auth,"Basic "+basic(user,pass))){
+  if(auth==null||!auth.regionMatches(true,0,"Basic ",0,6)||!equal(auth.substring(6),basic(user,pass))){
    write(out,"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"igLA LAN\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");throw new IOException("Authentication");
   }
   if(first.length!=3||!"CONNECT".equals(first[0])||!first[2].matches("HTTP/1\\.[01]")){

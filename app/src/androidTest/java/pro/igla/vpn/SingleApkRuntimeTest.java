@@ -16,6 +16,119 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class SingleApkRuntimeTest {
+    @Test public void shareLanThroughBothActiveCores() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle sharing");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();DnsSettings oldDns=repo.dns();ConnectionSettings oldConn=repo.connection();
+        try{
+            // LAN sharing must be pinned to proxy, even when the phone's
+            // ordinary routing sends this destination DIRECT.
+            repo.saveAll(new ConnectionSettings(1500,18,false),
+                new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,java.util.Collections.emptyList(),
+                    java.util.Collections.emptyList(),RoutingSettings.parseRules("direct ip 198.51.100.42/32\ndirect ip 2001:db8::42/128"),false,java.util.Collections.emptyList()),DnsSettings.defaults());
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#share-one\nsocks://10.0.2.2:1086#share-two");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"share import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA share");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"share connect "+engine);
+                assertEquals(app.detail,IglaApp.State.ACTIVE,app.state);
+                assertNotNull(activity.findViewById(android.R.id.content).findViewWithTag("share-vpn"));
+                java.util.List<ShareLan> lans=ShareLan.list();assertFalse("LAN interface required",lans.isEmpty());
+                ShareLan lan=lans.get(0);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",10809)));
+                await(ins,()->app.shareGateway!=null&&app.shareGateway.running(),10000,"share listener");
+                ShareGateway g=app.shareGateway;
+                try(java.net.Socket s=shareClient(g)){
+                    ShareProtocol.write(s.getOutputStream(),"CONNECT 198.51.100.42:80 HTTP/1.1\r\n\r\n");
+                    assertTrue(ShareProtocol.header(s.getInputStream()).startsWith("HTTP/1.1 407"));
+                }
+                try(java.net.Socket s=shareClient(g)){
+                    s.getOutputStream().write(new byte[]{5,1,0});s.getOutputStream().flush();
+                    assertArrayEquals(new byte[]{5,(byte)255},ShareProtocol.bytes(s.getInputStream(),2));
+                }
+                String tag=engine.equals(EngineManager.XRAY)?"xray":"sing";
+                try(java.net.Socket s=shareClient(g)){
+                    shareHttp(s,g,"198.51.100.42:80");
+                    shareResponse(s,"/geo-share-"+tag+"-http");
+                }
+                try(java.net.Socket s=shareClient(g)){
+                    shareSocks(s,g,"2001:db8::42",80,1);
+                    shareResponse(s,"/geo-share-"+tag+"-socks");
+                }
+                try(java.net.Socket s=shareClient(g)){shareSocks(s,g,"198.51.100.42",80,3);}
+                Log.i("SingleApkQA","SHARE_AUTH_ROUTE PASS engine="+engine);
+                assertTrue(g.status().contains("↓"));assertFalse(g.clientIds().isEmpty());
+                java.net.Socket held=shareClient(g);shareHttp(held,g,"198.51.100.42:80");
+                ShareProtocol.write(held.getOutputStream(),"GET /stall HTTP/1.1\r\nHost: 198.51.100.42\r\nConnection: close\r\n\r\n");
+                ShareProtocol.header(held.getInputStream());
+                String peer=held.getLocalAddress().getHostAddress();
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SHARE_REVOKE).putExtra("client",peer)));
+                assertShareClosed(held);held.close();
+                try(java.net.Socket denied=shareClient(g)){
+                    ShareProtocol.write(denied.getOutputStream(),"CONNECT 198.51.100.42:80 HTTP/1.1\r\n\r\n");assertShareClosed(denied);
+                }catch(java.net.ConnectException allowed){}
+                Log.i("SingleApkQA","SHARE_REVOKE PASS engine="+engine);
+                ins.runOnMainSync(()->{
+                    app.select(1);app.update(IglaApp.State.SWITCHING,"QA share switch");
+                    activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SWITCH));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"share switched");
+                assertEquals(app.detail,IglaApp.State.ACTIVE,app.state);assertFalse(g.running());assertNull(app.shareGateway);
+                assertShareListenerClosed(g);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",10809)));
+                await(ins,()->app.shareGateway!=null&&app.shareGateway.running(),10000,"share restart");
+                ShareGateway next=app.shareGateway;assertNotEquals(g.password,next.password);
+                java.net.Socket open=shareClient(next);shareHttp(open,next,"198.51.100.42:80");
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,60000,"share disconnected");
+                assertShareClosed(open);open.close();assertFalse(next.running());assertNull(app.shareGateway);assertShareListenerClosed(next);
+                Log.i("SingleApkQA","SHARE_LIFECYCLE PASS engine="+engine);
+            }
+        }finally{
+            ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
+            repo.saveAll(oldConn,old,oldDns);
+        }
+    }
+    private static java.net.Socket shareClient(ShareGateway g)throws Exception{
+        java.net.Socket s=new java.net.Socket();
+        try{s.bind(new java.net.InetSocketAddress(g.lan.address,0));s.connect(new java.net.InetSocketAddress(g.lan.address,g.port),5000);s.setSoTimeout(5000);return s;}
+        catch(Exception failure){s.close();throw failure;}
+    }
+    private static void shareHttp(java.net.Socket s,ShareGateway g,String authority)throws Exception{
+        ShareProtocol.write(s.getOutputStream(),"CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\nProxy-Authorization: Basic "+ShareProtocol.basic(g.user,g.password)+"\r\n\r\n");
+        String response=ShareProtocol.header(s.getInputStream());assertTrue(response,response.startsWith("HTTP/1.1 200"));
+    }
+    private static void shareSocks(java.net.Socket s,ShareGateway g,String host,int port,int cmd)throws Exception{
+        java.io.OutputStream out=s.getOutputStream();java.io.InputStream in=s.getInputStream();
+        out.write(new byte[]{5,1,2});out.flush();assertArrayEquals(new byte[]{5,2},ShareProtocol.bytes(in,2));
+        byte[] user=g.user.getBytes(java.nio.charset.StandardCharsets.US_ASCII),pass=g.password.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        out.write(1);out.write(user.length);out.write(user);out.write(pass.length);out.write(pass);out.flush();
+        assertArrayEquals(new byte[]{1,0},ShareProtocol.bytes(in,2));
+        byte[] ip=java.net.InetAddress.getByName(host).getAddress();
+        out.write(new byte[]{5,(byte)cmd,0,(byte)(ip.length==4?1:4)});out.write(ip);out.write(port>>8);out.write(port&255);out.flush();
+        byte[] reply=ShareProtocol.bytes(in,10);assertEquals(cmd==1?0:7,reply[1]);
+    }
+    private static void shareResponse(java.net.Socket s,String path)throws Exception{
+        ShareProtocol.write(s.getOutputStream(),"GET "+path+" HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n");
+        assertTrue(ShareProtocol.header(s.getInputStream()).startsWith("HTTP/1.1 200"));
+        assertEquals("GEO_PROXY_OK",new String(ShareProtocol.bytes(s.getInputStream(),12),java.nio.charset.StandardCharsets.US_ASCII));
+    }
+    private static void assertShareClosed(java.net.Socket s)throws Exception{
+        try{assertEquals(-1,s.getInputStream().read());}catch(java.net.SocketTimeoutException timeout){throw timeout;}catch(java.net.SocketException closed){}
+    }
+    private static void assertShareListenerClosed(ShareGateway g)throws Exception{
+        try(java.net.Socket s=shareClient(g)){fail("LAN listener still reachable");}catch(java.net.ConnectException expected){}
+    }
+
     @Test public void settingsFooterHelpSaveCancel() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

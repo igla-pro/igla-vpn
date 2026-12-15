@@ -793,6 +793,11 @@ public final class TunnelService extends VpnService {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true;
         for(EngineManager.Candidate c:app.engines.candidates(p)) {
+            if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
+                if(failures.length()>0)failures.append("\n");
+                failures.append(c.engine.name()+" · Стратегия DomainStrategy не поддерживается");
+                networkOnly=false;continue;
+            }
             if(!checkOnly&&!dns.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
                 failures.append(c.engine.name()+" · DNS: DoT/FakeDNS не поддерживается");

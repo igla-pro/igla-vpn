@@ -258,6 +258,11 @@ public final class MainActivity extends Activity {
             Space gap=new Space(this);network.addView(gap,dp(6),1);
             Button dns=button("DNS",BLUE,PANEL);dns.setOnClickListener(v->showDns());flex(network,dns);
             header.addView(network,-1,dp(42));
+            Button connection=button("Подключение · настройки",BLUE,PANEL);
+            connection.setOnClickListener(v->showConnection());
+            LinearLayout.LayoutParams connectionParams=new LinearLayout.LayoutParams(-1,dp(44));
+            connectionParams.topMargin=dp(8);
+            header.addView(connection,connectionParams);
         }
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
@@ -390,6 +395,33 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);
         scroll.setTag("settings-scroll");
         scroll.setFillViewport(true);
+        content.setPadding(dp(16),dp(12),dp(16),dp(24));
+        // Shared spacing system for all settings screens. Section labels
+        // wrap instead of being clipped at narrow widths or large font sizes.
+        for(int i=0;i<content.getChildCount();i++) {
+            View child=content.getChildAt(i);
+            LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();
+            lp.width=-1;
+            lp.topMargin=0;
+            lp.bottomMargin=dp(child instanceof EditText || child instanceof Spinner ? 20 : 10);
+            child.setLayoutParams(lp);
+            if(child instanceof Spinner) {
+                child.setMinimumHeight(dp(48));
+                child.setBackground(shape(PANEL,14,0xff273953));
+                child.setPadding(dp(12),dp(8),dp(12),dp(8));
+            } else if(child instanceof CheckBox) {
+                child.setMinimumHeight(dp(48));
+                child.setPadding(dp(4),dp(8),dp(8),dp(8));
+                ((CheckBox)child).setTextColor(INK);
+                ((CheckBox)child).setButtonTintList(new ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
+            } else if(child instanceof TextView && !(child instanceof EditText) && !(child instanceof Button)) {
+                TextView label=(TextView)child;
+                label.setSingleLine(false);label.setMaxLines(Integer.MAX_VALUE);
+                label.setEllipsize(null);label.setTextColor(MUTED);
+                label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            }
+        }
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout footer=box(false);
@@ -439,6 +471,24 @@ public final class MainActivity extends Activity {
         root.requestFocus();
         root.requestApplyInsets();
         return d;
+    }
+
+    android.app.Dialog showConnection() {
+        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
+            Toast.makeText(this,"Отключите VPN перед изменением подключения",Toast.LENGTH_SHORT).show();return null;
+        }
+        SettingsRepository repo=new SettingsRepository(this);
+        ConnectionSettings initial;
+        try {initial=repo.connection();} catch(IllegalArgumentException bad) {initial=ConnectionSettings.defaults();}
+        LinearLayout wrap=box(true);
+        wrap.addView(text("MTU системного VPN (1280–1500 байт)",14,INK,false));
+        EditText mtu=field("1500");mtu.setInputType(InputType.TYPE_CLASS_NUMBER);mtu.setText(String.valueOf(initial.mtu));mtu.setTag("settings-mtu");wrap.addView(mtu,-1,-2);
+        wrap.addView(text("Бюджет HTTPS-проверки одного ядра, секунды (6–60)",14,INK,false));
+        EditText timeout=field("18");timeout.setInputType(InputType.TYPE_CLASS_NUMBER);timeout.setText(String.valueOf(initial.probeSeconds));wrap.addView(timeout,-1,-2);
+        CheckBox sniff=new CheckBox(this);sniff.setText("Sniffing · распознавать домен для маршрутизации");sniff.setChecked(initial.sniff);wrap.addView(sniff);
+        return settingsDialog("Подключение",
+            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.",
+            wrap,()->repo.saveConnection(new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked())));
     }
 
     android.app.Dialog showDns() {

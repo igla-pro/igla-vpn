@@ -41,6 +41,12 @@ public class SingleApkRuntimeTest {
                     assertNotNull(scroll);assertNotNull(footer);assertNotNull(help);
                     assertNotNull(save);assertNotNull(cancel);
                     assertNotSame(scroll,footer.getParent());
+                    android.widget.LinearLayout form=(android.widget.LinearLayout)((android.widget.ScrollView)scroll).getChildAt(0);
+                    assertTrue("form spacing",form.getPaddingLeft()>0);
+                    for(int i=0;i<form.getChildCount();i++) {
+                        android.widget.LinearLayout.LayoutParams lp=(android.widget.LinearLayout.LayoutParams)form.getChildAt(i).getLayoutParams();
+                        assertTrue("positive space after each setting",lp.bottomMargin>0);
+                    }
                     android.graphics.Rect visible=new android.graphics.Rect();
                     assertTrue("Save is visible",save.getGlobalVisibleRect(visible));
                     assertEquals("Save fully visible",save.getHeight(),visible.height());
@@ -259,6 +265,9 @@ public class SingleApkRuntimeTest {
                     });
                     await(ins,()->app.state==IglaApp.State.IDLE,100000,"batch speed finished");
                     ins.runOnMainSync(()->{
+                        if(app.profiles.size()!=3) {
+                            Log.w("SingleApkQA","BATCH_SCAN_UNEXPECTED_REMOVAL engine="+engine+" tun="+tun+" report="+app.report);
+                        }
                         assertEquals("All three profiles must survive; HTTPS worked",3,app.profiles.size());
                         assertEquals(2,app.verifiedCount());
                         assertTrue(app.scanResults.get(0).mbps>0);

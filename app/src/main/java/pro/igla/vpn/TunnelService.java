@@ -43,6 +43,7 @@ public final class TunnelService extends VpnService {
     private boolean scanning;
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
+    private ConnectionSettings connection=ConnectionSettings.defaults();
     private String scanProgress="";
     private volatile boolean restarting;
     private EngineManager.Candidate current;
@@ -96,6 +97,7 @@ public final class TunnelService extends VpnService {
                         scanning = true;
                         routing=RoutingSettings.defaults();
                         dns=DnsSettings.defaults();
+                        connection=ConnectionSettings.defaults();
                         double minimum = intent.getDoubleExtra("minimum", 2.0);
                         if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
                             throw new IllegalArgumentException("speed threshold");
@@ -114,6 +116,7 @@ public final class TunnelService extends VpnService {
                         SettingsRepository settings=new SettingsRepository(this);
                         routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
                         dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
+                        connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
                         dns.validate(routing);
                         worker.execute(() -> startTunnel(index, profile, checkOnly));
                     }
@@ -333,7 +336,7 @@ public final class TunnelService extends VpnService {
         return tun.fd();
     }
     private int hostTun() throws Exception {
-        Builder builder=new Builder().setSession("igLA VPN").setMtu(XrayConfig.MTU)
+        Builder builder=new Builder().setSession("igLA VPN").setMtu(connection.mtu)
                 .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                 .addAddress("fd83:1::2", 126).addRoute("::", 0);
         // Custom DNS is served by Xray's DNS outbound, not by an external
@@ -575,7 +578,7 @@ public final class TunnelService extends VpnService {
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaConnect","PREFLIGHT_START engine="+c.engine.name()+" system_vpn=false");
-            Checks.Result result=proxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
+            Checks.Result result=proxy.quickVerify(()->stopping,connection.probeSeconds*1000L);
             if(stopping) throw new IOException("cancelled");
             ensureOrdinaryNetwork();
             if(result.ms<0 && !core.connectionDiagnostic().isEmpty())
@@ -610,6 +613,7 @@ public final class TunnelService extends VpnService {
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing);
         liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns);
+        liveConfig=ConnectionSettings.compile(liveConfig,c.engine.usesHostTun(),connection);
         if(routing.custom() || dns.enabled) {
             activeSpeedProxy=new XrayScanProxy(this);
             liveConfig=activeSpeedProxy.configureLive(liveConfig,c.engine.usesHostTun());

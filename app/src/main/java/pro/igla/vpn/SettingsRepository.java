@@ -9,6 +9,18 @@ final class SettingsRepository {
         try { return RoutingSettings.deserialize(saved); }
         catch(Exception e) { throw new IllegalArgumentException("Повреждены настройки маршрутизации"); }
     }
+    ConnectionSettings connection() {
+        String saved=prefs.getString("connection_v1",null);
+        if(saved==null)return ConnectionSettings.defaults();
+        try {return ConnectionSettings.deserialize(saved);}
+        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки подключения");}
+    }
+    void saveConnection(ConnectionSettings value) {
+        try {
+            if(!prefs.edit().putString("connection_v1",value.serialize()).commit())
+                throw new IllegalStateException("Не удалось сохранить подключение");
+        } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
+    }
     DnsSettings dns() {
         String saved=prefs.getString("dns_v1",null);
         if(saved==null)return DnsSettings.defaults();

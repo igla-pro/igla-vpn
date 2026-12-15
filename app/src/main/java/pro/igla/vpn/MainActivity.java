@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
     private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice;
-    private boolean checkOnly, scanPending, scanAfterStop, autoPending;
+    private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
     private boolean scanThroughTun=false;
@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         checkOnly = saved != null && saved.getBoolean("checkOnly");
         scanPending = saved != null && saved.getBoolean("scanPending");
+        scanResume = saved != null && saved.getBoolean("scanResume");
         autoPending = saved != null && saved.getBoolean("autoPending");
         double savedMinimum=2.0;
         try { savedMinimum=Double.parseDouble(getPreferences(MODE_PRIVATE).getString("scanMinimum","2.0")); }
@@ -408,7 +409,7 @@ public final class MainActivity extends Activity {
         BalanceSettings settings;
         try{settings=new SettingsRepository(this).balance();}
         catch(IllegalArgumentException bad){Toast.makeText(this,bad.getMessage(),Toast.LENGTH_LONG).show();return;}
-        if(settings.plan(app.profiles.size(),app.selected,app.scanResults).isEmpty()){
+        if(settings.plan(app.profiles.size(),app.selected,app.freshScanResults()).isEmpty()){
             Toast.makeText(this,"Сначала выполните массовую проверку серверов",Toast.LENGTH_LONG).show();return;
         }
         autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
@@ -900,15 +901,33 @@ public final class MainActivity extends Activity {
 
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
+        ScanCheckpoint saved=app.resumableScan();
+        if(saved!=null){
+            new AlertDialog.Builder(this).setTitle("Продолжить проверку?")
+                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов.\nПроверяются незавершённые и устаревшие серверы. Ядро: "+saved.engine+
+                    "\nСкорость: от "+saved.minimum+" Мбит/с · задержка: до "+saved.maxPing+" мс\nРежим: "+(saved.throughTun?"TUN":"локальный прокси")+" · без удаления.")
+                .setNegativeButton("Отмена",null).setNeutralButton("Новая проверка",(d,w)->showNewScan())
+                .setPositiveButton("Продолжить",(d,w)->{
+                    if(!canChoose()||app.checking||app.resumableScan()!=saved)return;
+                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanDeleteBad=false;
+                    scanResume=true;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
+                    if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}else requestVpn();
+                }).show();
+            return;
+        }
+        showNewScan();
+    }
+    private void showNewScan(){
+        if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
             .setMessage("Ядро: "+app.engines.mode()+"\nЗадержка: до "+scanMaxPing+" мс\nСкорость: от "+scanMinimum+" Мбит/с\nРежим: "+(scanThroughTun?"TUN":"локальный прокси")+
-                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки":"выключено")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
+                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки (без возобновления)":"выключено · прогресс сохраняется")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
                 +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
             .setNegativeButton("Отмена",null).setPositiveButton("Проверить все",(d,w)->{
                 if(!canChoose()||app.checking||app.profiles.isEmpty())return;
-                scanPending=true;checkOnly=false;
-                app.cancelChecks();app.scanResults.clear();
+                scanPending=true;checkOnly=false;scanResume=false;autoPending=false;
+                app.cancelChecks();
                 if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}
                 else requestVpn();
             });
@@ -988,6 +1007,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
         out.putBoolean("scanPending", scanPending);
+        out.putBoolean("scanResume",scanResume);
         out.putBoolean("autoPending",autoPending);
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
@@ -1072,7 +1092,7 @@ public final class MainActivity extends Activity {
                 ? app.detail.replace("VPN включён · ", "") : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : "Выберите сервер");
-        scan.setText(app.state == State.SCANNING ? "Отменить проверку" : "Проверить все");
+        scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(app.state == State.SCANNING || (canChoose() && !empty && !app.checking));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         export.setEnabled(canExport());
@@ -1281,7 +1301,7 @@ public final class MainActivity extends Activity {
             number.setText(getString(R.string.number, index + 1));
             title.setText(name(index));
             Long ms = app.latency.get(index);
-            ScanPolicy.Result measured=app.scanResults.get(index);
+            ScanPolicy.Result measured=app.freshScanResult(index);
             String delay = ms == null || ms<0 ? "" : "  ·  " + ms + " мс";
             if (measured != null) {
                 if(measured.noConnection()) delay+=" · Нет подключения";
@@ -1345,6 +1365,7 @@ public final class MainActivity extends Activity {
 
     private void connect() {
         boolean batch=scanPending;
+        boolean resume=batch&&scanResume;scanResume=false;
         boolean auto=autoPending&&!batch&&!checkOnly;
         autoPending=false;
         scanPending=false;
@@ -1352,7 +1373,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

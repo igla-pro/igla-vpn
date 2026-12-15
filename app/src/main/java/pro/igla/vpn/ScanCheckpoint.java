@@ -1,0 +1,76 @@
+package pro.igla.vpn;
+import java.util.*;
+import org.json.*;
+
+/** Local non-destructive scan checkpoint. Stores hashed identities, not raw profiles. */
+final class ScanCheckpoint {
+ static final String KEY="scan_checkpoint_v1";
+ static final long MAX_AGE=86400000L;
+ static final int MAX_RESULTS=20000,MAX_JSON=8*1024*1024;
+ final String revision,engine;
+ final double minimum;
+ final long maxPing;
+ final boolean throughTun;
+ private final Map<String,Entry> entries=new LinkedHashMap<>();
+ static final class Entry {
+  final long time;final ScanPolicy.Result result;
+  Entry(long t,ScanPolicy.Result r){time=t;result=r;}
+  boolean recent(long now){return time>0&&now>=time&&now-time<MAX_AGE;}
+ }
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun){
+  if(revision==null||revision.isEmpty()||revision.length()>128||
+     !Arrays.asList(EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING).contains(engine)||
+     !Double.isFinite(minimum)||minimum<0.1||minimum>1000||ping<1||ping>60000)throw new IllegalArgumentException("Invalid checkpoint");
+  this.revision=revision;this.engine=engine;this.minimum=minimum;maxPing=ping;throughTun=tun;
+ }
+ boolean compatible(String rev,String mode){return revision.equals(rev)&&engine.equals(mode);}
+ boolean matches(String rev,String mode,double speed,long ping,boolean tun){return compatible(rev,mode)&&Double.compare(minimum,speed)==0&&maxPing==ping&&throughTun==tun;}
+ Entry record(String id,ScanPolicy.Result r,long now){
+  if(id==null||!id.matches("[0-9a-f]{64}")||now<=0||r==null||r.ms< -1||!Double.isFinite(r.mbps)||r.mbps< -1||
+     (!entries.containsKey(id)&&entries.size()>=MAX_RESULTS))throw new IllegalArgumentException("Invalid measurement");
+  return entries.put(id,new Entry(now,new ScanPolicy.Result(r.verdict,r.ms,r.mbps,"Сохранённый результат",r.measurementCompleted)));
+ }
+ void restore(String id,Entry old){if(old==null)entries.remove(id);else entries.put(id,old);}
+ void remove(String id){entries.remove(id);}
+ Entry entry(String id){return entries.get(id);}
+ boolean fresh(String id,long now){
+  Entry e=entries.get(id);
+  return e!=null&&e.recent(now)&&(e.result.verdict!=ScanPolicy.Verdict.UNKNOWN||e.result.measurementCompleted);
+ }
+ boolean good(String id,long now){return fresh(id,now)&&entries.get(id).result.verdict==ScanPolicy.Verdict.GOOD;}
+ void retain(List<Profile> profiles,long now){
+  Set<String> live=new HashSet<>();for(Profile p:profiles)live.add(ProfileList.identity(p));
+  entries.entrySet().removeIf(e->!live.contains(e.getKey())||!e.getValue().recent(now));
+ }
+ Map<String,ScanPolicy.Result> completed(List<Profile> profiles,long now){
+  Map<String,ScanPolicy.Result> map=new HashMap<>();
+  for(Profile p:profiles){String id=ProfileList.identity(p);if(fresh(id,now))map.put(id,entries.get(id).result);}
+  return Collections.unmodifiableMap(map);
+ }
+ int count(List<Profile> profiles,long now){return completed(profiles,now).size();}
+ String serialize()throws JSONException{
+  JSONArray rows=new JSONArray();
+  for(Map.Entry<String,Entry> item:entries.entrySet()){
+   Entry e=item.getValue();ScanPolicy.Result r=e.result;
+   rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted));
+  }
+  String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
+   .put("maxPing",maxPing).put("throughTun",throughTun).put("results",rows).toString();
+  if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
+ }
+ static ScanCheckpoint parse(String raw)throws JSONException{
+  if(raw==null)return null;
+  if(raw.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");
+  JSONObject root=new JSONObject(raw);
+  if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
+  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"));
+  JSONArray rows=root.getJSONArray("results");
+  if(rows.length()>MAX_RESULTS)throw new IllegalArgumentException("Checkpoint too large");
+  for(int i=0;i<rows.length();i++){
+   JSONObject row=rows.getJSONObject(i);String id=row.getString("id");
+   if(c.entries.containsKey(id))throw new IllegalArgumentException("Duplicate checkpoint ID");
+   c.record(id,new ScanPolicy.Result(ScanPolicy.Verdict.valueOf(row.getString("verdict")),row.getLong("ms"),row.getDouble("mbps"),"",row.getBoolean("complete")),row.getLong("time"));
+  }
+  return c;
+ }
+}

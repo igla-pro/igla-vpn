@@ -46,12 +46,53 @@ public final class IglaApp extends Application {
     String pendingExport; // process-memory only, never stored in a Bundle
 
     private final java.util.Set<String> verifiedIds=new java.util.HashSet<>();
+    private ScanCheckpoint checkpoint;
+    private boolean checkpointCompatible(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode());}
     String exportProfiles() { return exportProfiles(false); }
     String exportProfiles(boolean verifiedOnly) {
-        return ScanPolicy.serialize(verifiedOnly?ProfileList.verified(profiles,verifiedIds):profiles);
+        if(!verifiedOnly)return ScanPolicy.serialize(profiles);
+        List<Profile> good=new java.util.ArrayList<>();for(Profile p:profiles)if(isVerified(p))good.add(p);
+        return ScanPolicy.serialize(good);
     }
-    int verifiedCount() { return ProfileList.verified(profiles,verifiedIds).size(); }
-    boolean isVerified(Profile p) { return verifiedIds.contains(ProfileList.identity(p)); }
+    int verifiedCount(){int n=0;for(Profile p:profiles)if(isVerified(p))n++;return n;}
+    boolean isVerified(Profile p){
+        String id=ProfileList.identity(p);
+        return checkpoint==null?verifiedIds.contains(id):checkpointCompatible()&&checkpoint.good(id,System.currentTimeMillis());
+    }
+    ScanPolicy.Result freshScanResult(int index){
+        if(checkpoint==null)return scanResults.get(index);
+        if(!checkpointCompatible()||index<0||index>=profiles.size())return null;
+        String id=ProfileList.identity(profiles.get(index));
+        return checkpoint.fresh(id,System.currentTimeMillis())?checkpoint.entry(id).result:null;
+    }
+    Map<Integer,ScanPolicy.Result> freshScanResults(){
+        Map<Integer,ScanPolicy.Result> result=new HashMap<>();
+        for(int i=0;i<profiles.size();i++){ScanPolicy.Result r=freshScanResult(i);if(r!=null)result.put(i,r);}
+        return result;
+    }
+    ScanCheckpoint resumableScan(){
+        return checkpointCompatible()&&!profiles.isEmpty()&&checkpoint.count(profiles,System.currentTimeMillis())<profiles.size()?checkpoint:null;
+    }
+    int checkpointCount(){return checkpointCompatible()?checkpoint.count(profiles,System.currentTimeMillis()):0;}
+    boolean checkpointScan(){return checkpoint!=null;}
+    private void hydrateCheckpoint(){
+        scanResults.clear();latency.clear();verifiedIds.clear();
+        for(Map.Entry<Integer,ScanPolicy.Result> item:freshScanResults().entrySet()){
+            int i=item.getKey();ScanPolicy.Result r=item.getValue();scanResults.put(i,r);latency.put(i,r.ms);
+            if(r.verdict==ScanPolicy.Verdict.GOOD)verifiedIds.add(ProfileList.identity(profiles.get(i)));
+        }
+    }
+    void restoreScanCheckpoint(){
+        String raw=prefs.getString(ScanCheckpoint.KEY,null);
+        if(raw==null){checkpoint=null;return;}
+        try{checkpoint=ScanCheckpoint.parse(raw);checkpoint.retain(profiles,System.currentTimeMillis());hydrateCheckpoint();}
+        catch(Exception bad){checkpoint=null;scanResults.clear();latency.clear();verifiedIds.clear();
+            prefs.edit().remove(ScanCheckpoint.KEY).remove("verified_ids").commit();error("Сохранённая проверка повреждена");}
+    }
+    private void discardCheckpoint(){
+        if(!prefs.edit().remove(ScanCheckpoint.KEY).remove("verified_ids").commit())throw new IllegalStateException("Не удалось очистить прогресс");
+        checkpoint=null;
+    }
     private void persistVerified() {
         prefs.edit().putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
     }
@@ -63,7 +104,7 @@ public final class IglaApp extends Application {
             prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
                     .remove("scan_backup").apply();
             profiles = restored; resetGroupOrder(); selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
-            verifiedIds.clear(); persistVerified();
+            discardCheckpoint();verifiedIds.clear(); persistVerified();
             update(State.IDLE, "Список восстановлен: " + restored.size());
         } catch (IllegalArgumentException e) { fail("Не удалось восстановить список"); }
     }
@@ -83,12 +124,24 @@ public final class IglaApp extends Application {
         groupOrderSource=null;
     }
     private int scanRemoved;
-    void beginScan() {
-        scanRemoved=0;
-        groupOrder();
-        scanResults.clear(); latency.clear(); connectedSpeeds.clear();
-        // Export during scanning must reflect the current scan, not stale results.
-        verifiedIds.clear(); persistVerified();
+    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){
+        scanRemoved=0;groupOrder();connectedSpeeds.clear();
+        if(deleteBad){
+            if(resume)throw new IllegalArgumentException("Нельзя продолжить проверку с удалением");
+            discardCheckpoint();scanResults.clear();latency.clear();verifiedIds.clear();persistVerified();return Collections.emptyMap();
+        }
+        if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
+        if(resume){
+            if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun))
+                throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
+        }else checkpoint=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun);
+        long now=System.currentTimeMillis();checkpoint.retain(profiles,now);hydrateCheckpoint();saveCheckpoint();
+        return checkpoint.completed(profiles,now);
+    }
+    private void saveCheckpoint(){
+        try{if(!prefs.edit().putString(ScanCheckpoint.KEY,checkpoint.serialize()).putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).commit())
+            throw new IllegalStateException("Не удалось сохранить прогресс");}
+        catch(org.json.JSONException e){throw new IllegalStateException("Не удалось сохранить прогресс",e);}
     }
 
     void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad) {
@@ -100,8 +153,17 @@ public final class IglaApp extends Application {
         int index=profiles.indexOf(profile);
         if(index<0) return;
         String id=ProfileList.identity(profile);
+        boolean wasVerified=verifiedIds.contains(id);
         if(result.verdict==ScanPolicy.Verdict.GOOD) verifiedIds.add(id);
         else verifiedIds.remove(id);
+        if(!deleteBad&&checkpoint!=null){
+            ScanCheckpoint.Entry previous=checkpoint.record(id,result,System.currentTimeMillis());
+            try{saveCheckpoint();}catch(RuntimeException failure){
+                checkpoint.restore(id,previous);
+                if(wasVerified)verifiedIds.add(id);else verifiedIds.remove(id);
+                throw failure;
+            }
+        }
         scanResults.put(index,result);
         latency.put(index,result.ms);
         if(deleteBad && result.unsuitable()) {
@@ -123,7 +185,7 @@ public final class IglaApp extends Application {
             for(Map.Entry<Integer,ScanPolicy.Result> item:scanResults.entrySet())
                 if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
             scanResults.clear(); scanResults.putAll(keptResults);
-        } else persistVerified();
+        } else if(checkpoint==null)persistVerified();
         report="Проверено "+progress+" · удалено "+scanRemoved
             +" · для экспорта "+verifiedIds.size();
         refresh();
@@ -243,6 +305,7 @@ public final class IglaApp extends Application {
                 error("Не удалось восстановить список серверов");
             }
         }
+        restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());
         try{GeoUpdateWorker.reconcile(this);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
@@ -421,6 +484,10 @@ public final class IglaApp extends Application {
         selected=chosen;
         connectedSpeeds.clear();
         if(clear) verifiedIds.clear(); else verifiedIds.remove(ProfileList.identity(target));
+        if(checkpoint!=null){
+            if(clear){discardCheckpoint();}
+            else{checkpoint.remove(ProfileList.identity(target));saveCheckpoint();}
+        }
         persistVerified();
         if(clear) { latency.clear(); scanResults.clear(); }
         else {

@@ -94,7 +94,7 @@ public final class TunnelService extends VpnService {
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
-            stopTunnel(null, scanning ? "Проверка отменена · непроверенные сохранены · удалённые в резервной копии" : null);
+            stopTunnel(null, scanning ? (app.checkpointScan()?"Проверка приостановлена · прогресс сохранён":"Проверка отменена · непроверенные сохранены · удалённые в резервной копии") : null);
         } else if (!started && !stopping) {
             started = true;
             try {
@@ -115,9 +115,9 @@ public final class TunnelService extends VpnService {
                         java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                         boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                         boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
-                        app.beginScan();
+                        java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false));
                         java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
-                        worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad));
+                        worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed));
                     } else {
                         int index = app.selected;
                         Profile profile = app.profiles.get(index);
@@ -134,7 +134,7 @@ public final class TunnelService extends VpnService {
                         connection.validateDns(dns);
                         if(AUTO_CONNECT.equals(intent.getAction())){
                             java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
-                            java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,new java.util.HashMap<>(app.scanResults));
+                            java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,app.freshScanResults());
                             if(!BuildConfig.SINGLE_APK_TUN||plan.isEmpty())stopTunnel("Нет результатов массовой проверки");
                             else worker.execute(()->connectBalanced(profiles,plan));
                         }else worker.execute(() -> startTunnel(index, profile, checkOnly));
@@ -513,13 +513,15 @@ public final class TunnelService extends VpnService {
         throw new IOException("cancelled");
     }
 
-    private void scanAll(java.util.List<Profile> original,java.util.List<ProfileList.ScanItem> plan,double minimum,long maxPing,boolean throughTun,boolean deleteBad) {
+    private void scanAll(java.util.List<Profile> original,java.util.List<ProfileList.ScanItem> plan,double minimum,long maxPing,boolean throughTun,boolean deleteBad,java.util.Map<String,ScanPolicy.Result> completed) {
         java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
         restarting = true;
         try {
             for(ProfileList.ScanItem item:plan) {
                 if(stopping) break;
                 final int index=item.sourceIndex;
+                ScanPolicy.Result saved=completed.get(ProfileList.identity(original.get(index)));
+                if(saved!=null){results.add(saved);android.util.Log.i("IglaScan","SCAN_CHECKPOINT_SKIP index="+index+" verdict="+saved.verdict);continue;}
                 scanProgress=item.progress();
                 if (prepare(this) != null) throw new SecurityException("VPN permission revoked");
                 // Allow Android to restore its ordinary default network after closing a TUN.
@@ -563,7 +565,7 @@ public final class TunnelService extends VpnService {
                 if (stopping) break;
                 results.add(result);
                 final ScanPolicy.Result measured=result;
-                app.main.post(() -> {
+                Runnable publish=() -> {
                     if (stopping || app.state != State.SCANNING) return;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED) {
@@ -572,7 +574,14 @@ public final class TunnelService extends VpnService {
                             (measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note));
                     }
                     app.scanMeasured(original,index,measured,deleteBad,item.progress());
-                });
+                };
+                if(deleteBad)app.main.post(publish);
+                else{
+                    java.util.concurrent.FutureTask<Void> commit=new java.util.concurrent.FutureTask<>(publish,null);
+                    app.main.post(commit);
+                    try{commit.get(30,java.util.concurrent.TimeUnit.SECONDS);}
+                    catch(Exception failure){commit.cancel(false);throw failure;}
+                }
             }
             if (!stopping && results.size() == original.size()) app.main.post(() -> {
                 if (stopping || app.state != State.SCANNING) return;

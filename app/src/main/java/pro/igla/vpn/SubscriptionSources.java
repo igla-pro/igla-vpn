@@ -11,21 +11,26 @@ final class SubscriptionSources {
   final String id,cipher,title;
   final Set<String> seen,members;
   final long updatedAt;
+  final SubscriptionSchedule schedule;
   Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt){
+   this(id,cipher,title,seen,members,updatedAt,SubscriptionSchedule.defaults());
+  }
+  Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt,SubscriptionSchedule schedule){
    if(!id.matches("[0-9a-f]{64}")||cipher.isEmpty()||cipher.length()>24000||title.length()>100||seen.size()>MAX_IDS||members.size()>MAX_IDS||!seen.containsAll(members))
     throw new IllegalArgumentException("Invalid subscription source");
    this.id=id;this.cipher=cipher;this.title=title;
    this.seen=Collections.unmodifiableSet(new LinkedHashSet<>(seen));
    this.members=Collections.unmodifiableSet(new LinkedHashSet<>(members));
-   this.updatedAt=updatedAt;
+   this.updatedAt=updatedAt;this.schedule=Objects.requireNonNull(schedule);
   }
   JSONObject serialize()throws JSONException{
    return new JSONObject().put("id",id).put("cipher",cipher).put("title",title).put("seen",new JSONArray(seen))
-    .put("members",new JSONArray(members)).put("updatedAt",updatedAt);
+    .put("members",new JSONArray(members)).put("updatedAt",updatedAt).put("schedule",schedule.serialize());
   }
   static Entry parse(JSONObject j)throws JSONException{
-   return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"));
+   return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"),SubscriptionSchedule.parse(j.optJSONObject("schedule")));
   }
+  Entry withSchedule(SubscriptionSchedule s){return new Entry(id,cipher,title,seen,members,updatedAt,s);}
   private static Set<String> ids(JSONArray a)throws JSONException{
    if(a.length()>MAX_IDS)throw new JSONException("Too many source members");
    Set<String> ids=new LinkedHashSet<>();
@@ -69,6 +74,9 @@ final class SubscriptionSources {
   if(seen.size()>MAX_IDS)throw new IllegalArgumentException("Too many historical source members");
   Object name=result.metadata.values.get("profile-title");
   String title=name instanceof String?(String)name:previous==null?"Подписка "+result.sourceId.substring(0,8):previous.title;
-  return new Plan(new Entry(result.sourceId,cipher,title,seen,members,now),candidates);
+  Object interval=result.metadata.values.get("profile-update-interval");
+  int provider=interval instanceof Number?((Number)interval).intValue():0;
+  SubscriptionSchedule schedule=(previous==null?SubscriptionSchedule.defaults():previous.schedule).succeeded(provider,now);
+  return new Plan(new Entry(result.sourceId,cipher,title,seen,members,now,schedule),candidates);
  }
 }

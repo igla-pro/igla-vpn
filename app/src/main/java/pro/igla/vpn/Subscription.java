@@ -94,19 +94,34 @@ public final class Subscription {
   for(InetAddress a:addresses)if(!publicAddress(a))throw new UnknownHostException("Unsafe subscription address");
   return Collections.unmodifiableList(new ArrayList<>(addresses));
  }
- static Result fetchResult(String address)throws IOException{
+ static final class Cancellation {
+  private final java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+  private final java.util.concurrent.atomic.AtomicReference<okhttp3.Call> call=new java.util.concurrent.atomic.AtomicReference<>();
+  boolean cancelled(){return cancelled.get();}
+  void check()throws IOException{if(cancelled())throw new IOException("Cancelled");}
+  void attach(okhttp3.Call c)throws IOException{call.set(c);if(cancelled()){c.cancel();throw new IOException("Cancelled");}}
+  void detach(okhttp3.Call c){call.compareAndSet(c,null);}
+  void cancel(){cancelled.set(true);okhttp3.Call c=call.get();if(c!=null)c.cancel();}
+ }
+ static Result fetchResult(String address)throws IOException{return fetchResult(address,null,null);}
+ static Result fetchResult(String address,android.net.Network network,Cancellation cancellation)throws IOException{
   URL url=validateUrl(address);
-  okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
-   .dns(host->checkedAddresses(host,okhttp3.Dns.SYSTEM))
+  okhttp3.Dns resolver=network==null?okhttp3.Dns.SYSTEM:host->Arrays.asList(network.getAllByName(host));
+  okhttp3.OkHttpClient.Builder builder=new okhttp3.OkHttpClient.Builder()
+   .dns(host->checkedAddresses(host,resolver))
    .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
    .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
    .connectTimeout(15,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
-   .callTimeout(90,java.util.concurrent.TimeUnit.SECONDS).build();
-  try{return fetchWithClient(address,url,client);}finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
+   .callTimeout(90,java.util.concurrent.TimeUnit.SECONDS);
+  if(network!=null)builder.socketFactory(network.getSocketFactory());
+  okhttp3.OkHttpClient client=builder.build();
+  try{return fetchWithClient(address,url,client,cancellation);}finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
  }
- static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client)throws IOException{
+ static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client)throws IOException{return fetchWithClient(address,url,client,null);}
+ static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client,Cancellation cancellation)throws IOException{
   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
   for(int hop=0;hop<6;hop++){
+   if(cancellation!=null)cancellation.check();
    if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
@@ -115,6 +130,7 @@ public final class Subscription {
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);
+   if(cancellation!=null)cancellation.attach(call);
    try(okhttp3.Response response=call.execute()){
     int code=response.code();
     if(code>=300&&code<400){url=redirect(url,response.header("Location"));continue;}
@@ -125,13 +141,14 @@ public final class Subscription {
     try(InputStream in=body.byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
      byte[] bytes=new byte[8192];int n;
      while((n=in.read(bytes))!=-1){
+      if(cancellation!=null)cancellation.check();
       if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
       if(out.size()+n>LIMIT)throw new IOException("Subscription too large");
       out.write(bytes,0,n);
      }
      return decodeResult(new String(out.toByteArray(),StandardCharsets.UTF_8),response.headers().toMultimap(),address);
     }
-   }
+   }finally{if(cancellation!=null)cancellation.detach(call);}
   }
   throw new IOException("Too many redirects");
  }

@@ -309,18 +309,40 @@ public final class MainActivity extends Activity {
             if(raw==null)throw new IllegalArgumentException();
             String url=raw.toString().trim();Subscription.validateUrl(url);
             new AlertDialog.Builder(this).setTitle("Сохранить источник?")
-                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление пока выключено. Новые серверы добавляются, существующие не удаляются, удалённые ранее не возвращаются.")
+                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление выключено по умолчанию и настраивается отдельно. Новые серверы добавляются, существующие не удаляются, удалённые ранее не возвращаются.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Сохранить и загрузить",(d,w)->app.registerSubscription(url)).show();
         }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
     }
     private void sourceActions(SubscriptionSources.Entry entry){
         new AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nОбновление не меняет действующие правила и не удаляет серверы. Запрос может идти напрямую.")
+            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено")+"\nОбновление не меняет действующие правила и не удаляет серверы. Запрос может идти напрямую.")
             .setPositiveButton("Обновить",(d,w)->app.refreshSubscription(entry.id))
-            .setNegativeButton("Отмена",null)
+            .setNegativeButton("Расписание",(d,w)->showSourceSchedule(entry))
             .setNeutralButton("Удалить источник",(d,w)->new AlertDialog.Builder(this).setTitle("Удалить источник?")
                 .setMessage("Список серверов сохранится.").setNegativeButton("Отмена",null)
                 .setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show()).show();
+    }
+    private void showSourceSchedule(SubscriptionSources.Entry entry){
+        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
+        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
+        wrap.addView(text("Интервал в часах: 0 — выключено, -1 — как у провайдера",14,INK,false));
+        EditText hours=field("0");hours.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);
+        hours.setText(String.valueOf(entry.schedule.choiceHours));wrap.addView(hours,-1,-2);
+        wrap.addView(text("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан; обновите вручную"),13,MUTED,false));
+        CheckBox wifi=new CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(entry.schedule.wifiOnly);wrap.addView(wifi);
+        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
+        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(wrap)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            try{
+                int interval=Integer.parseInt(hours.getText().toString().trim());
+                if(!app.configureSubscriptionSource(entry.id,interval,wifi.isChecked(),consent.isChecked()))
+                    throw new IllegalArgumentException();
+                dialog.dismiss();
+            }catch(Exception invalid){hours.setError("Введите -1, 0 или 1–8760 и разрешите фоновые запросы");}
+        }));
+        dialog.show();
     }
     private void showRoutingImport(){
         if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){

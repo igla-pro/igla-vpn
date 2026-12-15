@@ -243,6 +243,7 @@ public final class IglaApp extends Application {
                 error("Не удалось восстановить список серверов");
             }
         }
+        reconcileSubscriptionWork();
     }
 
     void select(int index) {
@@ -257,9 +258,26 @@ public final class IglaApp extends Application {
 
     }
 
-    void importServers(String input){runImport(input,null,false);}
-    void registerSubscription(String input){runImport(input,null,true);}
-    void refreshSubscription(String sourceId){runImport("",sourceId,false);}
+    void importServers(String input){runImport(input,null,false,null);}
+    void registerSubscription(String input){runImport(input,null,true,null);}
+    void refreshSubscription(String sourceId){runImport("",sourceId,false,null);}
+    void autoRefresh(String sourceId,SubscriptionRefreshWorker.Ticket ticket){runImport("",sourceId,false,ticket);}
+    private static void finishAuto(SubscriptionRefreshWorker.Ticket ticket){if(ticket!=null)ticket.finish();}
+    private void reconcileSubscriptionWork(){
+        try{SubscriptionRefreshWorker.reconcile(this,subscriptionSources());}
+        catch(Exception unavailable){error("Не удалось настроить автообновление подписок");}
+    }
+    boolean configureSubscriptionSource(String id,int hours,boolean wifi,boolean consent){
+        if(importing||checking||speedChecking||state!=State.IDLE)return false;
+        try{
+            java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
+            SubscriptionSources.Entry entry=SubscriptionSources.find(entries,id);
+            if(entry==null)return false;
+            SubscriptionSchedule schedule=entry.schedule.configure(hours,wifi,consent,entry.updatedAt,System.currentTimeMillis());
+            if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry.withSchedule(schedule),null)).commit())return false;
+            reconcileSubscriptionWork();refresh();return true;
+        }catch(Exception invalid){return false;}
+    }
     java.util.List<SubscriptionSources.Entry> subscriptionSources(){
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
@@ -269,35 +287,48 @@ public final class IglaApp extends Application {
         try{
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),null,id)).commit())
                 throw new IllegalStateException();
-            report="Источник удалён; серверы сохранены";refresh();
+            reconcileSubscriptionWork();report="Источник удалён; серверы сохранены";refresh();
         }catch(Exception e){error("Не удалось удалить источник");refresh();}
     }
-    private void runImport(String input,String sourceId,boolean register) {
-        if(importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking) return;
-        if((register||sourceId!=null)&&(state!=State.IDLE||checking))return;
+    private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket) {
+        if(importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
+        if((register||sourceId!=null)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
         final String value=input.trim();
-        if(value.isEmpty()&&sourceId==null) return;
+        if(value.isEmpty()&&sourceId==null){finishAuto(ticket);return;}
         final SubscriptionSources.Entry previous;
+        final android.net.Network autoNetwork;
         try{
             previous=sourceId!=null?SubscriptionSources.find(subscriptionSources(),sourceId):
                 register?SubscriptionSources.find(subscriptionSources(),SubscriptionSources.id(value)):null;
             if(sourceId!=null&&previous==null)throw new IllegalArgumentException();
             if(register){Subscription.validateUrl(value);if(previous==null&&subscriptionSources().size()>=SubscriptionSources.MAX_SOURCES)throw new IllegalArgumentException();}
-        }catch(Exception invalid){error("Некорректный или недоступный источник подписки");refresh();return;}
+            autoNetwork=ticket==null?null:SubscriptionRefreshWorker.eligibleNetwork(this,previous.schedule);
+            if(ticket!=null&&(ticket.cancellation.cancelled()||!previous.schedule.due(System.currentTimeMillis())||autoNetwork==null)){finishAuto(ticket);return;}
+        }catch(Exception invalid){error("Некорректный или недоступный источник подписки");refresh();finishAuto(ticket);return;}
         cancelChecks();
         importing=true;
-        if(state==State.IDLE) update(State.IMPORTING,"Импорт из буфера…");
+        if(state==State.IDLE) update(State.IMPORTING,ticket==null?"Импорт из буфера…":"Автообновление подписки…");
         else { report="Импорт из буфера…"; refresh(); }
         imports.execute(() -> {
             try {
                 boolean savedSource=register||sourceId!=null;
+                if(ticket!=null){
+                    ticket.cancellation.check();
+                    if(!autoNetwork.equals(SubscriptionRefreshWorker.eligibleNetwork(this,previous.schedule))){
+                        ticket.cancellation.cancel();throw new java.io.IOException("Network changed");
+                    }
+                }
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
                 Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
-                        ? Subscription.fetchResult(source) : Subscription.decodeResult(source,Collections.emptyMap(),null);
+                        ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
                 SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,!register&&previous!=null?previous.cipher:
                     SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis()):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
+                    if(ticket!=null&&ticket.cancellation.cancelled()){
+                        importing=false;if(state==State.IMPORTING)update(State.IDLE,"Автообновление отменено");else refresh();
+                        finishAuto(ticket);return;
+                    }
                     List<Profile> merged=ProfileList.append(profiles,plan==null?result:plan.candidates);
                     int added=merged.size()-profiles.size();
                     SharedPreferences.Editor edit=prefs.edit();
@@ -312,21 +343,34 @@ public final class IglaApp extends Application {
                     } catch(Exception e){
                         importing=false;error("Не удалось сохранить импорт");
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else refresh();
-                        return;
+                        finishAuto(ticket);return;
                     }
                     if(added>0){profiles=merged;groupOrder();}
                     importing=false;
                     String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(plan==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
+                    if(plan!=null&&ticket==null)reconcileSubscriptionWork();
+                    finishAuto(ticket);
                 });
             } catch (Exception e) {
                 main.post(() -> {
                     importing=false;
-                    String message="Ошибка импорта · "+diagnostic(e);
-                    error(message);
+                    boolean cancelled=ticket!=null&&ticket.cancellation.cancelled();
+                    if(ticket!=null&&!cancelled&&previous!=null){
+                        try{
+                            java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
+                            SubscriptionSources.Entry current=SubscriptionSources.find(entries,previous.id);
+                            if(current!=null&&current.schedule.enabled())
+                                if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,current.withSchedule(current.schedule.failed(System.currentTimeMillis())),null)).commit())
+                                    error("Не удалось сохранить задержку повтора");
+                        }catch(Exception unavailable){error("Не удалось сохранить задержку повтора");}
+                    }
+                    String message=cancelled?"Автообновление отменено":"Ошибка импорта · "+diagnostic(e);
+                    if(!cancelled)error(message);
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
+                    finishAuto(ticket);
                 });
             }
         });

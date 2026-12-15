@@ -23,14 +23,37 @@ final class DnsManager {
         return j;
     }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings) throws JSONException {
+        try{return compile(base,xray,routing,settings,null);}
+        catch(java.io.IOException e){throw new IllegalArgumentException(e.getMessage(),e);}
+    }
+    private static boolean domainRule(RoutingSettings.Rule r){
+        return r.kind==RoutingSettings.Kind.DOMAIN||r.kind==RoutingSettings.Kind.EXACT||r.kind==RoutingSettings.Kind.GEOSITE;
+    }
+    private static String xdomain(RoutingSettings.Rule r,GeoStore.Snapshot geo)throws java.io.IOException{
+        if(r.kind==RoutingSettings.Kind.GEOSITE){
+            if(geo==null)throw new java.io.IOException("Установите геобазы для DNS");
+            return geo.reference(r,true);
+        }
+        return (r.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+r.value;
+    }
+    private static JSONObject sdomain(RoutingSettings.Rule r)throws JSONException{
+        return new JSONObject().put(r.kind==RoutingSettings.Kind.GEOSITE?"rule_set":r.kind==RoutingSettings.Kind.EXACT?"domain":"domain_suffix",
+            arr(r.kind==RoutingSettings.Kind.GEOSITE?"geosite-"+r.value:r.value));
+    }
+    static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
+        settings.validate(routing);
         if(!settings.enabled)return base;
         settings.validate(routing);
         if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает DoT или FakeDNS");
         JSONObject root=new JSONObject(base);
         String fallback=settings.split&&routing.mode==RoutingSettings.Mode.SELECTED?"domestic":"remote";
-        String matched=fallback.equals("remote")?"domestic":"remote";
-        JSONArray domains=new JSONArray();
-        for(String site:routing.sites)domains.put(xray?"domain:"+site:site);
+        List<RoutingSettings.Rule> domainRules=new ArrayList<>();
+        for(RoutingSettings.Rule r:routing.effectiveRules())if(domainRule(r))domainRules.add(r);
+        // Block and proxy categories precede direct categories. Unmatched
+        // custom domains always use remote DNS, not a local fallback.
+        JSONArray remoteDomains=new JSONArray(),domesticDomains=new JSONArray();
+        if(xray&&settings.split)for(RoutingSettings.Rule r:domainRules)
+            (r.action==RoutingSettings.Action.DIRECT?domesticDomains:remoteDomains).put(xdomain(r,geo));
         JSONArray servers=new JSONArray();
         JSONObject hosts=new JSONObject();
         for(Map.Entry<String,List<String>> e:settings.hosts.entrySet())hosts.put(e.getKey(),new JSONArray(e.getValue()));
@@ -38,9 +61,8 @@ final class DnsManager {
             JSONObject remote=xserver(settings.remote,"dns-remote");
             JSONObject domestic=xserver(settings.domestic,"dns-domestic");
             if(settings.split) {
-                JSONObject match=matched.equals("remote")?remote:domestic;
-                match.put("domains",domains).put("skipFallback",true);
-                servers.put(match);
+                if(remoteDomains.length()>0)servers.put(new JSONObject(remote.toString()).put("domains",remoteDomains).put("skipFallback",true));
+                if(domesticDomains.length()>0)servers.put(new JSONObject(domestic.toString()).put("domains",domesticDomains).put("skipFallback",true));
             }
             servers.put(fallback.equals("remote")?remote:domestic);
             String strategy=settings.strategy==DnsSettings.Strategy.IPV4?"UseIPv4":settings.strategy==DnsSettings.Strategy.IPV6?"UseIPv6":"UseIP";
@@ -51,10 +73,9 @@ final class DnsManager {
             JSONArray kept=new JSONArray();
             for(int i=0;i<out.length();i++)if(!"vpn-dns".equals(out.getJSONObject(i).optString("tag")))kept.put(out.getJSONObject(i));
             JSONArray dnsRules=new JSONArray();
-            for(RoutingSettings.Rule rule:routing.effectiveRules())if(rule.action==RoutingSettings.Action.BLOCK &&
-                    (rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT))
+            for(RoutingSettings.Rule rule:domainRules)if(rule.action==RoutingSettings.Action.BLOCK)
                 dnsRules.put(new JSONObject().put("action","return").put("rCode",3)
-                    .put("domain",arr((rule.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+rule.value)));
+                    .put("domain",arr(xdomain(rule,geo))));
             // Xray's built-in default already hijacks A/AAAA and returns an
             // empty answer for other types. Use that native default rather
             // than duplicating it with a catch-all rule.
@@ -87,16 +108,15 @@ final class DnsManager {
             // Remote DNS must retain its explicit proxy detour.
             if(settings.split)servers.put(sserver(settings.domestic,"domestic-dns",null));
             JSONArray rules=new JSONArray();
-            for(RoutingSettings.Rule rule:routing.effectiveRules())if(rule.action==RoutingSettings.Action.BLOCK &&
-                    (rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT))
-                rules.put(new JSONObject().put(rule.kind==RoutingSettings.Kind.EXACT?"domain":"domain_suffix",arr(rule.value)).put("action","reject"));
+            for(RoutingSettings.Rule rule:domainRules)if(rule.action==RoutingSettings.Action.BLOCK)
+                rules.put(sdomain(rule).put("action","reject"));
             if(!settings.hosts.isEmpty()) {
                 servers.put(new JSONObject().put("type","hosts").put("tag","user-hosts").put("predefined",hosts));
                 rules.put(new JSONObject().put("domain",new JSONArray(new ArrayList<>(settings.hosts.keySet())))
                     .put("action","route").put("server","user-hosts"));
             }
-            if(settings.split && domains.length()>0)rules.put(new JSONObject().put("domain_suffix",domains).put("action","route")
-                .put("server",matched.equals("remote")?"vpn-dns":"domestic-dns"));
+            if(settings.split)for(RoutingSettings.Rule rule:domainRules)if(rule.action!=RoutingSettings.Action.BLOCK)
+                rules.put(sdomain(rule).put("action","route").put("server",rule.action==RoutingSettings.Action.DIRECT?"domestic-dns":"vpn-dns"));
             if(settings.fake) {
                 servers.put(new JSONObject().put("type","fakeip").put("tag","fake-dns")
                     .put("inet4_range","198.18.0.0/15").put("inet6_range","fc00::/18"));

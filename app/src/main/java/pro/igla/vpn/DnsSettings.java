@@ -60,9 +60,18 @@ final class DnsSettings {
     static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,""); }
     boolean supports(boolean xray) {return !enabled||!xray||(!remote.type.equals("tls")&&(!split||!domestic.type.equals("tls"))&&!fake);}
     void validate(RoutingSettings routing) {
+        if(routing.domainStrategy!=RoutingSettings.DomainStrategy.AS_IS && (!enabled||fake))
+            throw new IllegalArgumentException("Стратегия разрешения требует пользовательский DNS без FakeDNS");
         if(!enabled)return;
-        if(split && routing.mode!=RoutingSettings.Mode.SELECTED && routing.mode!=RoutingSettings.Mode.EXCLUDED)
-            throw new IllegalArgumentException("Раздельный DNS: выберите режим только выбранных сайтов или исключения сайтов");
+        if(split && routing.mode!=RoutingSettings.Mode.SELECTED && routing.mode!=RoutingSettings.Mode.EXCLUDED && routing.mode!=RoutingSettings.Mode.CUSTOM)
+            throw new IllegalArgumentException("Раздельный DNS: выберите сайты, исключения или пользовательские правила");
+        // DNS cannot determine destination IP/port before resolving a name.
+        // Do not leak a query via direct DNS when a higher-priority IP/port
+        // rule might change its data route. Custom DNS is a domain-only policy.
+        if(split&&routing.mode==RoutingSettings.Mode.CUSTOM)
+            for(RoutingSettings.Rule r:routing.effectiveRules())
+                if((r.kind==RoutingSettings.Kind.IP||r.kind==RoutingSettings.Kind.GEOIP||r.kind==RoutingSettings.Kind.PORT)&&r.action!=RoutingSettings.Action.DIRECT)
+                    throw new IllegalArgumentException("Split DNS: IP/порт Block или Proxy не позволяют безопасно выбрать прямой DNS");
         if(fake && (routing.mode!=RoutingSettings.Mode.GLOBAL || routing.blockAds))
             throw new IllegalArgumentException("FakeDNS пока доступен только в глобальном режиме без блокировки");
     }

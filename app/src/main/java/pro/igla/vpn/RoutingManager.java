@@ -17,6 +17,7 @@ final class RoutingManager {
         catch(java.io.IOException e){throw new IllegalArgumentException(e.getMessage(),e);}
     }
     static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
+        if(!settings.supports(xray))throw new IllegalArgumentException("Стратегия DomainStrategy не поддерживается выбранным ядром");
         if(!settings.customRoutes()) return base;
         if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
         JSONObject root=new JSONObject(base);
@@ -46,8 +47,14 @@ final class RoutingManager {
                 }
                 rules.put(item);
             }
-            rules.put(xroute(settings.fallback().name().toLowerCase(java.util.Locale.ROOT)).put("inboundTag",arr("tun")));
-            routing.put("domainStrategy","AsIs").put("rules",rules);
+            if(settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH){
+                if(settings.fallback()!=RoutingSettings.Action.PROXY||!"proxy".equals(out.getJSONObject(0).optString("tag")))
+                    throw new IllegalArgumentException("IPIfNonMatch требует первый outbound proxy");
+                // No unconditional TUN match: allow native DNS second pass.
+            }else rules.put(xroute(settings.fallback().name().toLowerCase(java.util.Locale.ROOT)).put("inboundTag",arr("tun")));
+            String strategy=settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH?"IPIfNonMatch":
+                settings.domainStrategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND?"IPOnDemand":"AsIs";
+            routing.put("domainStrategy",strategy).put("rules",rules);
         } else {
             out.put(new JSONObject().put("type","direct").put("tag","direct"));
             JSONObject route=root.getJSONObject("route");
@@ -58,6 +65,8 @@ final class RoutingManager {
             rules.put(new JSONObject().put("inbound","tun").put("action","sniff"));
             if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
             rules.put(new JSONObject().put("inbound","tun").put("protocol","dns").put("action","hijack-dns"));
+            if(settings.domainStrategy==RoutingSettings.DomainStrategy.SING_RESOLVE)
+                rules.put(new JSONObject().put("inbound","tun").put("action","resolve"));
             for(RoutingSettings.Rule r:list) {
                 JSONObject item=(r.action==RoutingSettings.Action.BLOCK?new JSONObject().put("action","reject"):
                     sroute(r.action.name().toLowerCase(java.util.Locale.ROOT))).put("inbound","tun");

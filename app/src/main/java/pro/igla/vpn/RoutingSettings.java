@@ -9,6 +9,7 @@ import org.json.*;
 final class RoutingSettings {
     enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM }
     enum Apps { ALL, INCLUDE, EXCLUDE }
+    enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, DIRECT }
     enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE }
     static final class Rule {
@@ -19,12 +20,21 @@ final class RoutingSettings {
         }
     }
     final Mode mode; final Apps apps;
+    final DomainStrategy domainStrategy;
     final List<String> sites, packages;
     final List<Rule> rules;
     final boolean blockAds;
     final List<String> ads;
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads) {
+        this(mode,apps,sites,packages,rules,blockAds,ads,DomainStrategy.AS_IS);
+    }
+    RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy) {
         this.mode=Objects.requireNonNull(mode); this.apps=Objects.requireNonNull(apps);
+        this.domainStrategy=Objects.requireNonNull(strategy);
+        // IPIfNonMatch requires an implicit proxy fallback. A direct default
+        // would also change unrelated diagnostic traffic, so reject this pair.
+        if(strategy==DomainStrategy.IP_IF_NON_MATCH&&mode==Mode.SELECTED)
+            throw new IllegalArgumentException("IPIfNonMatch несовместим с прямым fallback выбранных сайтов");
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
         this.rules=Collections.unmodifiableList(new ArrayList<>(rules));
@@ -41,7 +51,8 @@ final class RoutingSettings {
         this.blockAds=blockAds;
     }
     static RoutingSettings defaults() { return new RoutingSettings(Mode.GLOBAL,Apps.ALL,Collections.emptyList(),Collections.emptyList(),Collections.emptyList(),false,Collections.emptyList()); }
-    boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds; }
+    boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
+    boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
     Action fallback() { return mode==Mode.SELECTED?Action.DIRECT:Action.PROXY; }
     List<Rule> effectiveRules() {
@@ -119,13 +130,13 @@ final class RoutingSettings {
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mode",mode.name()).put("apps",apps.name())
             .put("sites",array(sites)).put("packages",array(packages)).put("rules",ruleText())
-            .put("blockAds",blockAds).put("ads",array(ads)).toString();
+            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).toString();
     }
     static RoutingSettings deserialize(String value) throws JSONException {
         JSONObject j=new JSONObject(value);
         if(j.getInt("version")!=1) throw new JSONException("routing version");
         return new RoutingSettings(Mode.valueOf(j.getString("mode")),Apps.valueOf(j.getString("apps")),
             strings(j.getJSONArray("sites")),strings(j.getJSONArray("packages")),parseRules(j.getString("rules")),
-            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")));
+            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")));
     }
 }

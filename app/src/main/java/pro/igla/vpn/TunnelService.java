@@ -673,7 +673,7 @@ public final class TunnelService extends VpnService {
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo);
-        liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns);
+        liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns,geo);
         liveConfig=ConnectionSettings.compile(liveConfig,c.engine.usesHostTun(),connection);
         if(routing.custom() || dns.enabled) {
             activeSpeedProxy=new XrayScanProxy(this);

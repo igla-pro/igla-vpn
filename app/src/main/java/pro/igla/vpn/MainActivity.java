@@ -671,9 +671,15 @@ public final class MainActivity extends Activity {
         CheckBox enabled=new CheckBox(this);enabled.setText("Пользовательские DNS");enabled.setChecked(initial.enabled);wrap.addView(enabled);
         wrap.addView(text("Remote DNS (через VPN)",14,INK,false));
         EditText remote=field("https://1.1.1.1/dns-query");remote.setText(initial.remote.address());wrap.addView(remote,-1,-2);
-        CheckBox split=new CheckBox(this);split.setText("Раздельный DNS по списку сайтов");split.setChecked(initial.split);wrap.addView(split);
+        CheckBox split=new CheckBox(this);split.setText("Раздельный DNS по доменным правилам");split.setChecked(initial.split);wrap.addView(split);
         wrap.addView(text("Domestic DNS (напрямую)",14,INK,false));
         EditText domestic=field("https://1.0.0.1/dns-query");domestic.setText(initial.domestic.address());wrap.addView(domestic,-1,-2);
+        Button preset=button("Пресет Google / Яндекс (обычный DNS)",BLUE,PANEL);
+        preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
+            .setMessage("8.8.8.8 через VPN и 77.88.8.8 напрямую при включённом split DNS. Обычный UDP DNS, без шифрования DNS-протоколом. Заменить адреса в черновике?")
+            .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,w)->{
+                remote.setText("udp://8.8.8.8:53");domestic.setText("udp://77.88.8.8:53");
+            }).show());wrap.addView(preset);
         android.widget.Spinner strategy=new android.widget.Spinner(this);
         strategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));
@@ -684,7 +690,7 @@ public final class MainActivity extends Activity {
         remote.setTag("settings-remote-dns");
         enabled.setTag("settings-dns-enabled");
         return new SettingsPage<>("DNS",
-            "Remote DNS — запросы через VPN.\n\nDomestic DNS — запросы напрямую. Раздельный DNS работает со списком выбранных или исключённых сайтов и отправляет DNS прямых сайтов вне VPN.\n\nФормат: IP-адрес DNS, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. FakeDNS экспериментальный, только глобальный режим без блокировки; несовместим с раздельным DNS.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
+            "Remote DNS — запросы через VPN.\n\nDomestic DNS — запросы напрямую. Раздельный DNS работает со списками сайтов и доменными/GeoSite-правилами. Запросы прямых сайтов выходят вне VPN. Приоритет Block, Proxy, Direct; неизвестные домены в пользовательских правилах используют VPN DNS. IP/порт не определяют DNS-сервер до разрешения имени.\n\nФормат: IP-адрес DNS, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. FakeDNS экспериментальный, только глобальный режим без блокировки; несовместим с раздельным DNS.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
             wrap,()->new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
                     remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString()));
     }
@@ -699,6 +705,11 @@ public final class MainActivity extends Activity {
         mode.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила"}));
         mode.setSelection(initial.mode.ordinal()); wrap.addView(mode);
+        wrap.addView(text("DomainStrategy / разрешение имён",14,INK,false));
+        android.widget.Spinner domainStrategy=new android.widget.Spinner(this);
+        domainStrategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"AsIs / без дополнительного разрешения","IPIfNonMatch (Xray)","IPOnDemand (Xray)","Resolve (sing-box)"}));
+        domainStrategy.setSelection(initial.domainStrategy.ordinal());domainStrategy.setTag("settings-domain-strategy");wrap.addView(domainStrategy);
         wrap.addView(text("Домены и поддомены (по одному на строку)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
@@ -740,11 +751,11 @@ public final class MainActivity extends Activity {
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
         return new SettingsPage<>("Маршрутизация",
-            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. Геоправила пока применяются к трафику, а не к split DNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
+            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия, не точный аналог Xray. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
             wrap,()->new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
-                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString())));
+                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()]));
     }
 
     private void chooseRoutingApps(EditText packages) {

@@ -356,7 +356,7 @@ public class SingleApkRuntimeTest {
         RoutingSettings old=repo.routing();
         ConnectionSettings oldConnection=repo.connection();
         try {
-            repo.saveConnection(new ConnectionSettings(1360,45,true));
+            repo.saveConnection(new ConnectionSettings(1360,45,true,true,60,15,true,false));
             repo.saveRouting(new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
                 java.util.Collections.emptyList(),java.util.Collections.emptyList(),
                 RoutingSettings.parseRules("block port 18081\nproxy domain chosen.example\ndirect ip 10.0.2.2\ndirect ip 198.51.100.42"),false,java.util.Collections.emptyList()));
@@ -388,6 +388,7 @@ public class SingleApkRuntimeTest {
                 catch(java.io.IOException expected) {blocked=true;}
                 assertTrue("blocked port must not connect",blocked);
                 Log.i("SingleApkQA","ROUTING_PROXY_DIRECT_BLOCK PASS engine="+engine);
+                Log.i("SingleApkQA","CONNECTION_TCP_OPTIONS_CONNECT PASS engine="+engine);
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
                 await(ins,()->app.state==IglaApp.State.IDLE,30000,"routing disconnected");
             }

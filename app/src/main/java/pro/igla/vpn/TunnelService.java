@@ -596,6 +596,8 @@ public final class TunnelService extends VpnService {
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
+        // Compile once so the same TCP/Mux options are verified before and after TUN.
+        if(!checkOnly)c=new EngineManager.Candidate(c.engine,ConnectionSettings.compileOutbound(c.config,c.engine.usesHostTun(),connection));
         Checks.Result preflight=probeBeforeTun(c,state);
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");

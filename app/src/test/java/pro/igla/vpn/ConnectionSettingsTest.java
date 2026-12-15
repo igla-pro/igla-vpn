@@ -19,6 +19,40 @@ public class ConnectionSettingsTest {
             assertEquals(j.toString(),new JSONObject(ConnectionSettings.compile(j.toString(),xray,copy)).toString());
         }
     }
+    @Test public void outboundSettingsAndMigration() throws Exception {
+        ConnectionSettings old=ConnectionSettings.deserialize("{\"version\":1,\"mtu\":1500,\"probeSeconds\":18,\"sniff\":false}");
+        assertFalse(old.keepAlive);assertFalse(old.tfo);assertFalse(old.mux);
+        ConnectionSettings value=new ConnectionSettings(1360,45,true,true,90,20,true,false);
+        ConnectionSettings copy=ConnectionSettings.deserialize(value.serialize());
+        assertTrue(copy.keepAlive);assertTrue(copy.tfo);assertEquals(90,copy.keepIdle);assertEquals(20,copy.keepInterval);
+        Profile p=Profile.parse("socks://192.0.2.1:1080");
+        for(boolean xray:new boolean[]{true,false}){
+            String base=xray?XrayConfig.create(p):SingBoxConfig.create(p);
+            assertEquals(base,ConnectionSettings.compileOutbound(base,xray,old));
+            JSONObject out=new JSONObject(ConnectionSettings.compileOutbound(base,xray,copy)).getJSONArray("outbounds").getJSONObject(0);
+            if(xray){
+                JSONObject socket=out.getJSONObject("streamSettings").getJSONObject("sockopt");
+                assertTrue(socket.getBoolean("tcpFastOpen"));assertEquals(90,socket.getInt("tcpKeepAliveIdle"));assertEquals(20,socket.getInt("tcpKeepAliveInterval"));
+            }else{
+                assertTrue(out.getBoolean("tcp_fast_open"));assertEquals("90s",out.getString("tcp_keep_alive"));assertEquals("20s",out.getString("tcp_keep_alive_interval"));
+            }
+        }
+    }
+    @Test public void muxRequiresCompatibleProtocol() throws Exception {
+        ConnectionSettings options=new ConnectionSettings(1500,18,false,false,60,15,false,true);
+        Profile vless=Profile.parse("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@192.0.2.1:443?encryption=none");
+        Profile vision=Profile.parse("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@192.0.2.1:443?encryption=none&flow=xtls-rprx-vision");
+        Profile socks=Profile.parse("socks://192.0.2.1:1080");
+        for(boolean xray:new boolean[]{true,false}){
+            String base=xray?XrayConfig.create(vless):SingBoxConfig.create(vless);
+            JSONObject out=new JSONObject(ConnectionSettings.compileOutbound(base,xray,options)).getJSONArray("outbounds").getJSONObject(0);
+            assertTrue(out.getJSONObject(xray?"mux":"multiplex").getBoolean("enabled"));
+            for(Profile p:new Profile[]{socks,vision}){
+                try {ConnectionSettings.compileOutbound(xray?XrayConfig.create(p):SingBoxConfig.create(p),xray,options);fail("unsupported mux");}
+                catch(XrayConfig.InvalidProfile expected){}
+            }
+        }
+    }
     @Test(expected=IllegalArgumentException.class) public void rejectSmallMtu(){new ConnectionSettings(1200,18,false);}
     @Test(expected=IllegalArgumentException.class) public void rejectBadTimeout(){new ConnectionSettings(1500,61,false);}
 }

@@ -112,7 +112,7 @@ public class SingleApkRuntimeTest {
         ins.runOnMainSync(()->{
             java.util.List<Profile> original=new java.util.ArrayList<>(app.profiles);
             app.update(IglaApp.State.SCANNING,"QA");
-            app.beginScan();
+            app.beginScan(2.0,ScanPolicy.DEFAULT_MAX_PING_MS,false,true,false);
             ScanPolicy.Result good=new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,100,3,"QA");
             ScanPolicy.Result bad=new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,100,1,"QA");
             ScanPolicy.Result unknown=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Infrastructure");

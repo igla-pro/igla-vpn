@@ -4,6 +4,10 @@ import static org.junit.Assert.*;
 public class AlwaysOnPolicyTest {
  @Test public void onlyPreparedSystemStart(){
   assertTrue(AlwaysOnPolicy.systemStart("android.net.VpnService",true,true,true));
+   assertTrue(AlwaysOnPolicy.systemStart("android.net.VpnService",true,false,true));
+   assertFalse(AlwaysOnPolicy.systemStart("android.net.VpnService",true,false,false));
+   assertFalse(AlwaysOnPolicy.systemStart("android.net.VpnService",false,false,true));
+   assertFalse(AlwaysOnPolicy.systemStart("pro.igla.vpn.CONNECT",true,false,true));
   assertTrue(AlwaysOnPolicy.systemStart(null,true,true,true));
   assertFalse(AlwaysOnPolicy.systemStart(null,true,false,true));
   assertFalse(AlwaysOnPolicy.systemStart(null,true,true,false));

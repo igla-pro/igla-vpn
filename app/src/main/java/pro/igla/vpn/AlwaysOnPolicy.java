@@ -3,7 +3,9 @@ import java.util.List;
 final class AlwaysOnPolicy {
  private AlwaysOnPolicy(){}
  static boolean systemStart(String action,boolean supported,boolean systemEnabled,boolean prepared){
-  return supported&&systemEnabled&&prepared&&(action==null||"android.net.VpnService".equals(action));
+  // The explicit protected system intent is authoritative during bootstrap.
+  // isAlwaysOn() can remain false until a TUN is established.
+  return supported&&prepared&&("android.net.VpnService".equals(action)||(action==null&&systemEnabled));
  }
  static int savedIndex(List<Profile> profiles,String id){
   if(id==null||!id.matches("[0-9a-f]{64}"))return -1;

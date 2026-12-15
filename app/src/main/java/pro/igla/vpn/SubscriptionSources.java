@@ -49,6 +49,12 @@ final class SubscriptionSources {
   long total=0;for(Entry e:entries)total+=(long)e.seen.size()+e.members.size();
   if(total>MAX_TOTAL_IDS)throw new IllegalArgumentException("Too many stored source members");
  }
+ static List<SubscriptionSources.Entry> due(List<SubscriptionSources.Entry> entries,long now){
+  List<SubscriptionSources.Entry> result=new ArrayList<>();
+  for(SubscriptionSources.Entry e:entries)if(e.schedule.due(now))result.add(e);
+  result.sort(Comparator.comparingLong(e->e.schedule.nextAttemptAt));
+  return result;
+ }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
   List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);

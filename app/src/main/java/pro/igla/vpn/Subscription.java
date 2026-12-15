@@ -126,7 +126,7 @@ public final class Subscription {
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
    if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
-   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/0.9.4.2")
+   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/0.9.4.3")
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);

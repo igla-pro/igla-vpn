@@ -203,6 +203,53 @@ public class ProfileManagementTest {
         }
     }
 
+    @Test public void subscriptionScheduleOptInAndCancellation() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.content.SharedPreferences prefs=app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE);
+        String old=prefs.getString(SubscriptionSources.KEY,"[]");
+        String url="https://example.org/subscription?token=synthetic-schedule";
+        String id=SubscriptionSources.id(url);
+        try{
+            await("schedule idle",10000,()->app.state==IglaApp.State.IDLE&&!app.importing);
+            Subscription.Result imported=Subscription.decodeResult("#profile-update-interval: 12\nsocks://10.0.2.2:1081#QA-schedule",
+                java.util.Collections.emptyMap(),url);
+            SubscriptionSources.Entry entry=SubscriptionSources.plan(null,SubscriptionVault.seal(id,url),imported,System.currentTimeMillis()).entry;
+            assertTrue(prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(java.util.Collections.emptyList(),entry,null)).commit());
+            assertFalse(app.subscriptionSources().get(0).schedule.enabled());
+            main(()->assertFalse(app.configureSubscriptionSource(id,24,true,false)));
+            main(()->assertTrue(app.configureSubscriptionSource(id,-1,true,true)));
+            SubscriptionSources.Entry scheduled=app.subscriptionSources().get(0);
+            assertTrue(scheduled.schedule.enabled());assertEquals(12,scheduled.schedule.hours());assertTrue(scheduled.schedule.wifiOnly);
+            awaitSubscriptionWork(true);
+            main(()->assertTrue(app.configureSubscriptionSource(id,24,false,true)));
+            assertEquals(24,app.subscriptionSources().get(0).schedule.hours());
+            awaitSubscriptionWork(true);
+            main(()->assertTrue(app.configureSubscriptionSource(id,0,true,false)));
+            awaitSubscriptionWork(false);
+            SubscriptionSources.Entry disabled=app.subscriptionSources().get(0);
+            assertFalse(disabled.schedule.enabled());assertEquals(entry.updatedAt,disabled.updatedAt);
+            assertEquals(entry.members,disabled.members);assertEquals(entry.cipher,disabled.cipher);
+            assertFalse(app.importing);
+            Log.i("ListQA","SUBSCRIPTION_SCHEDULE_OPT_IN PASS");
+        }finally{
+            main(()->app.configureSubscriptionSource(id,0,true,false));
+            prefs.edit().putString(SubscriptionSources.KEY,old).commit();
+            main(()->activity.finish());
+        }
+    }
+    private void awaitSubscriptionWork(boolean enabled)throws Exception{
+        long deadline=SystemClock.elapsedRealtime()+15000;
+        while(SystemClock.elapsedRealtime()<deadline){
+            java.util.List<androidx.work.WorkInfo> list=androidx.work.WorkManager.getInstance(app)
+                .getWorkInfosForUniqueWork(SubscriptionRefreshWorker.WORK).get(5,java.util.concurrent.TimeUnit.SECONDS);
+            long active=list.stream().filter(w->!w.getState().isFinished()).count();
+            if(enabled?active==1:active==0)return;
+            SystemClock.sleep(150);
+        }
+        fail("Unexpected WorkManager scheduling state: enabled="+enabled);
+    }
+
     @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

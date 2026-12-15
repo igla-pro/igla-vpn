@@ -38,20 +38,15 @@ public final class SubscriptionRefreshWorker extends Worker {
      (schedule.wifiOnly&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)))return null;
   return network;
  }
- static List<SubscriptionSources.Entry> due(List<SubscriptionSources.Entry> entries,long now){
-  List<SubscriptionSources.Entry> result=new ArrayList<>();
-  for(SubscriptionSources.Entry e:entries)if(e.schedule.due(now))result.add(e);
-  result.sort(Comparator.comparingLong(e->e.schedule.nextAttemptAt));
-  return result;
- }
  @NonNull @Override public Result doWork(){
   IglaApp app=(IglaApp)getApplicationContext();
   try{
    int started=0;
-   for(SubscriptionSources.Entry entry:due(app.subscriptionSources(),System.currentTimeMillis())){
+   for(SubscriptionSources.Entry entry:SubscriptionSources.due(app.subscriptionSources(),System.currentTimeMillis())){
     if(isStopped())break;
     if(eligibleNetwork(app,entry.schedule)==null)continue;
     Ticket ticket=new Ticket();active=ticket;
+    if(isStopped()){ticket.cancel();break;}
     app.main.post(()->app.autoRefresh(entry.id,ticket));
     if(!ticket.done.await(110,TimeUnit.SECONDS)){ticket.cancel();return Result.retry();}
     active=null;

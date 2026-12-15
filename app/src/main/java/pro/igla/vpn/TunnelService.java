@@ -487,7 +487,21 @@ public final class TunnelService extends VpnService {
     }
 
     private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun) throws Exception {
-        return throughTun?scanAttempt(candidate,minimum,maxPing):proxyScanAttempt(candidate,minimum,maxPing);
+        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing);
+        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing);
+        if(stopping||cleanupFailed||!ScanPolicy.needsTunConfirmation(first))return first;
+        // All HTTPS targets can fail during Android network/core transition.
+        // A fresh session (never a direct request) must independently confirm
+        // a negative result before a TUN scan is allowed to prune the profile.
+        android.util.Log.w("IglaScan","TUN_NEGATIVE_RECHECK engine="+candidate.engine.name());
+        awaitOrdinary();
+        Thread.sleep(600);
+        if(stopping)return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
+        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing);
+        ScanPolicy.Result confirmed=ScanPolicy.confirmTunFailure(first,second);
+        android.util.Log.i("IglaScan","TUN_NEGATIVE_RECHECK_RESULT engine="+candidate.engine.name()+
+            " verdict="+confirmed.verdict+" ping_ms="+confirmed.ms+" prune="+confirmed.unsuitable());
+        return confirmed;
     }
 
     private void awaitOrdinary() throws Exception {
@@ -528,7 +542,7 @@ public final class TunnelService extends VpnService {
                     scanStage("задержка · "+candidate.engine.name());
                     awaitOrdinary();
                     ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun);
-                    // One bounded attempt per eligible core. Do not repeat dead endpoints.
+                    // One bounded speed measurement per eligible core; a negative TUN connectivity result has one independent confirmation.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(attempt.speedUnmeasured() && (speedUnknown==null || attempt.ms<speedUnknown.ms))
                         speedUnknown=attempt;

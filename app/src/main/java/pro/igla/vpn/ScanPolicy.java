@@ -29,6 +29,19 @@ final class ScanPolicy {
         boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
+    static boolean needsTunConfirmation(Result r) {
+        return r.ms<0 && r.unsuitable();
+    }
+    static Result confirmTunFailure(Result first,Result second) {
+        if(!needsTunConfirmation(first))return first;
+        // A successful HTTPS measurement (including a failed speed test)
+        // takes precedence over the earlier connectivity failure.
+        if(second.ms>=0)return second;
+        if(needsTunConfirmation(second))
+            return new Result(Verdict.UNKNOWN,-1,-1,second.note+" · повторная проверка не прошла",true);
+        // Do not infer a remote failure from incomplete/local infrastructure errors.
+        return new Result(Verdict.UNKNOWN,-1,-1,second.note,false);
+    }
     // HTTPS response latency via the selected engine, not ICMP to the endpoint.
     // null means the profile may proceed to the download phase.
     static Result ping(long ms,long maximum) {

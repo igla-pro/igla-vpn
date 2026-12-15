@@ -54,6 +54,22 @@ public class ScanPolicyTest {
         assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.timeout(20000,8000));
         assertEquals(1500,pro.igla.tunspeed.SpeedProbePolicy.timeout(1500,8000));
     }
+    @Test public void negativeTunRequiresIndependentConfirmation() {
+        ScanPolicy.Result first=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"connection refused",true);
+        assertTrue(ScanPolicy.needsTunConfirmation(first));
+        ScanPolicy.Result recovered=ScanPolicy.speed(120,Double.NaN,2,"TUN");
+        ScanPolicy.Result result=ScanPolicy.confirmTunFailure(first,recovered);
+        assertTrue(result.speedUnmeasured());
+        assertFalse(result.unsuitable());
+        assertEquals(120,result.ms);
+        assertFalse(ScanPolicy.needsTunConfirmation(result));
+        ScanPolicy.Result good=ScanPolicy.speed(120,3,2,"TUN");
+        assertSame(good,ScanPolicy.confirmTunFailure(first,good));
+        ScanPolicy.Result local=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"TUN unavailable",false);
+        assertFalse(ScanPolicy.confirmTunFailure(first,local).unsuitable());
+        assertTrue(ScanPolicy.confirmTunFailure(first,first).unsuitable());
+        assertFalse(ScanPolicy.needsTunConfirmation(local));
+    }
     @Test public void exportRoundTrip() {
         java.util.List<Profile> items=Subscription.decode("ss://aes-256-gcm:test@192.0.2.1:1234#one\nss://aes-256-gcm:test@192.0.2.2:4321#two");
         assertEquals(items.get(0).raw,Subscription.decode(ScanPolicy.serialize(items)).get(0).raw);

@@ -695,6 +695,172 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    // D04: exercise native resolution rather than only testing generated JSON
+    // or DNS server selection. All addresses and names are local QA fixtures.
+    @Test public void domainResolutionMatrixThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before resolution matrix");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings oldRoute=repo.routing();DnsSettings oldDns=repo.dns();ConnectionSettings oldConnection=repo.connection();
+        java.io.File dir=new java.io.File(app.getFilesDir(),GeoStore.QA);
+        try{
+            writeGeoQa(dir);
+            byte[] blocked4=pbJoin(pbBytes(1,new byte[]{(byte)192,0,2,71}),pbInt(2,32));
+            byte[] blocked6=pbJoin(pbBytes(1,java.net.InetAddress.getByName("2001:db8::71").getAddress()),pbInt(2,128));
+            byte[] category=pbJoin(pbText(1,"US"),pbBytes(2,blocked4),pbBytes(2,blocked6));
+            java.nio.file.Files.write(new java.io.File(dir,"geoip.dat").toPath(),pbBytes(1,category),java.nio.file.StandardOpenOption.APPEND);
+            java.nio.file.Files.write(new java.io.File(dir,"geoip-us.json").toPath(),
+                "{\"version\":1,\"rules\":[{\"ip_cidr\":[\"192.0.2.71/32\",\"2001:db8::71/128\"]}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            for(RoutingSettings.DomainStrategy strategy:RoutingSettings.DomainStrategy.values()){
+                boolean sing=strategy==RoutingSettings.DomainStrategy.SING_RESOLVE;
+                String engine=sing?EngineManager.SING:EngineManager.XRAY;
+                String tag=strategy==RoutingSettings.DomainStrategy.AS_IS?"asis":
+                    strategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH?"ifnonmatch":
+                    strategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND?"ondemand":"resolve";
+                RoutingSettings route=new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
+                    java.util.Collections.emptyList(),java.util.Collections.emptyList(),
+                    RoutingSettings.parseRules("block geoip us\nproxy exact priority."+tag+".matrix.example"),false,java.util.Collections.emptyList(),strategy);
+                // No domestic resolver: a failure must never switch to direct DNS.
+                DnsSettings dns=new DnsSettings(true,false,false,"tcp://198.51.100.53:53","tcp://10.0.2.2:15353",DnsSettings.Strategy.AUTO,"");
+                repo.saveAll(new ConnectionSettings(1500,18,false),route,dns);
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#resolution-matrix");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"matrix import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA resolution matrix");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"matrix connected "+tag);
+                assertEquals("matrix connect "+tag+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,vpn);
+                android.net.LinkProperties lp=app.getSystemService(android.net.ConnectivityManager.class).getLinkProperties(vpn);
+                assertNotNull(lp);assertFalse(lp.getDnsServers().isEmpty());
+                java.net.InetAddress resolver=lp.getDnsServers().get(0);
+                String suffix="."+tag+".matrix.example";
+                for(int qtype:new int[]{1,28}){
+                    assertMatrixDns(vpn,resolver,"multi"+suffix,qtype,false,false);
+                    assertMatrixDns(vpn,resolver,"nx"+suffix,qtype,true,false);
+                }
+                // Independent positive/negative data path oracles for actual
+                // IPv4 and IPv6 destinations, regardless of sniff semantics.
+                assertGeoResponse(app,vpn,"192.0.2.90",80,"192.0.2.90","/matrix-"+tag+"-literal-v4","GEO_PROXY_OK");
+                assertGeoResponse(app,vpn,"2001:db8::90",80,"[2001:db8::90]","/matrix-"+tag+"-literal-v6","GEO_PROXY_OK");
+                assertMatrixBlocked(app,vpn,"192.0.2.71","192.0.2.71","/matrix-"+tag+"-blocked-v4");
+                assertMatrixBlocked(app,vpn,"2001:db8::71","[2001:db8::71]","/matrix-"+tag+"-blocked-v6");
+                // Destination is NOT in the blocked GeoIP set. Its sniffed
+                // host resolves to two IPs, one in the blocked category.
+                // Xray's two passes have deliberately different precedence.
+                if(!sing){
+                    if(strategy==RoutingSettings.DomainStrategy.AS_IS)
+                        assertGeoResponse(app,vpn,"198.51.100.42",80,"hit"+suffix,"/matrix-"+tag+"-hit","GEO_PROXY_OK");
+                    else assertMatrixBlocked(app,vpn,"198.51.100.42","hit"+suffix,"/matrix-"+tag+"-hit");
+                    if(strategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND)
+                        assertMatrixBlocked(app,vpn,"198.51.100.42","priority"+suffix,"/matrix-"+tag+"-priority");
+                    else assertGeoResponse(app,vpn,"198.51.100.42",80,"priority"+suffix,"/matrix-"+tag+"-priority","GEO_PROXY_OK");
+                }
+                // sing-box Resolve is not claimed to resolve a sniffed name
+                // in place of a literal destination. Require its real-IP
+                // routing above and record native DNS behavior separately.
+                assertGeoResponse(app,vpn,"198.51.100.42",80,"miss"+suffix,"/matrix-"+tag+"-miss","GEO_PROXY_OK");
+                if(strategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND||sing){
+                    assertMatrixDns(vpn,resolver,"timeout"+suffix,1,true,true);
+                    assertMatrixDns(vpn,resolver,"multi"+suffix,1,false,false);
+                }
+                assertVpnNetwork(app,vpn);
+                Log.i("SingleApkQA","DOMAIN_RESOLUTION_MATRIX PASS strategy="+strategy+" engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"matrix disconnected");
+            }
+        }finally{
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,30000,"matrix cleanup");
+            repo.saveAll(oldConnection,oldRoute,oldDns);
+            java.io.File[] files=dir.listFiles();if(files!=null)for(java.io.File file:files)file.delete();dir.delete();
+        }
+    }
+
+    private static void assertMatrixBlocked(IglaApp app,Network vpn,String ip,String host,String path)throws Exception{
+        for(int i=0;i<2;i++){
+            assertVpnNetwork(app,vpn);
+            try{
+                String response=routingHttp(vpn,ip,80,host,path);
+                assertFalse("blocked route reached proxy "+path,response.contains("GEO_PROXY_OK"));
+            }catch(java.io.IOException expected){Log.i("SingleApkQA","MATRIX_BLOCK_TRANSPORT path="+path+" type="+expected.getClass().getSimpleName());}
+            assertVpnNetwork(app,vpn);
+        }
+        Log.i("SingleApkQA","MATRIX_BLOCK PASS path="+path);
+    }
+
+    private static void skipDnsName(java.nio.ByteBuffer b){
+        for(int labels=0;labels<128;labels++){
+            int length=b.get()&255;
+            if(length==0)return;
+            if((length&192)==192){b.get();return;}
+            if(length>63)throw new IllegalArgumentException("Invalid DNS name");
+            b.position(b.position()+length);
+        }
+        throw new IllegalArgumentException("DNS name too long");
+    }
+
+    private static void assertMatrixDns(Network vpn,java.net.InetAddress resolver,String name,int qtype,boolean negative,boolean timeout)throws Exception{
+        java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream q=new java.io.DataOutputStream(bytes);
+        q.writeShort(0x5678);q.writeShort(0x0100);q.writeShort(1);q.writeShort(0);q.writeShort(0);q.writeShort(0);
+        for(String label:name.split("\\.")){q.writeByte(label.length());q.writeBytes(label);}
+        q.writeByte(0);q.writeShort(qtype);q.writeShort(1);
+        byte[] query=bytes.toByteArray(),response=null;
+        java.io.IOException last=null;
+        for(int attempt=0;attempt<(timeout?1:3);attempt++){
+            try(java.net.Socket socket=vpn.getSocketFactory().createSocket()){
+                socket.connect(new java.net.InetSocketAddress(resolver,53),5000);
+                socket.setSoTimeout(timeout?5000:10000);
+                java.io.DataOutputStream out=new java.io.DataOutputStream(socket.getOutputStream());
+                out.writeShort(query.length);out.write(query);out.flush();
+                java.io.DataInputStream in=new java.io.DataInputStream(socket.getInputStream());
+                int len=in.readUnsignedShort();
+                assertTrue("DNS response length",len>=12&&len<=4096);
+                response=new byte[len];in.readFully(response);break;
+            }catch(java.io.IOException e){response=null;last=e;if(!timeout&&attempt<2)Thread.sleep(400);}
+        }
+        if(response==null){
+            if(!timeout)throw new AssertionError("DNS matrix no response "+name,last);
+            Log.i("SingleApkQA","MATRIX_DNS_NO_POSITIVE name="+name+" type="+qtype+" transport="+(last==null?"unknown":last.getClass().getSimpleName()));
+            return;
+        }
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(response);
+        assertEquals(0x5678,b.getShort()&65535);
+        int flags=b.getShort()&65535,rcode=flags&15;
+        assertTrue("DNS response QR",(flags&0x8000)!=0);
+        int questions=b.getShort()&65535,answers=b.getShort()&65535;b.getShort();b.getShort();
+        for(int i=0;i<questions;i++){skipDnsName(b);b.getShort();b.getShort();}
+        java.util.Set<java.net.InetAddress> found=new java.util.HashSet<>();
+        for(int i=0;i<answers;i++){
+            skipDnsName(b);int type=b.getShort()&65535,cls=b.getShort()&65535;b.getInt();int len=b.getShort()&65535;
+            byte[] value=new byte[len];b.get(value);
+            if(type==qtype&&cls==1&&len==(qtype==1?4:16))found.add(java.net.InetAddress.getByAddress(value));
+        }
+        if(negative){
+            assertTrue("negative DNS RCODE "+rcode,rcode==0||rcode==2||rcode==3||rcode==5);
+            assertTrue("negative DNS must not fabricate a positive "+name,found.isEmpty());
+            Log.i("SingleApkQA","MATRIX_DNS_NO_POSITIVE name="+name+" type="+qtype+" rcode="+rcode);
+        }else{
+            assertEquals("DNS success "+name,0,rcode);
+            java.util.Set<java.net.InetAddress> expected=new java.util.HashSet<>();
+            for(int n:new int[]{90,71})expected.add(java.net.InetAddress.getByName((qtype==1?"192.0.2.":"2001:db8::")+n));
+            assertEquals("all returned addresses "+name+" type="+qtype,expected,found);
+            Log.i("SingleApkQA","MATRIX_DNS_MULTI PASS name="+name+" type="+qtype+" count="+found.size());
+        }
+    }
+
     private static void assertDns(android.net.Network network,java.net.InetAddress resolver,String name,int lastOctet,boolean tcp) throws Exception {
         java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream q=new java.io.DataOutputStream(bytes);

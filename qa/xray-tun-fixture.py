@@ -37,6 +37,21 @@ def dns_reply(query, octet):
     if end>len(query):raise EOFError()
     name=".".join(labels)
     print(f"DNS_FIXTURE path={octet} name={name}",flush=True)
+    if name.endswith(".matrix.example"):
+        qtype=struct.unpack("!H",query[i+1:i+3])[0]
+        case=name.split(".")[0]
+        print(f"MATRIX_DNS path={octet} name={name} type={qtype}",flush=True)
+        if case=="timeout":
+            time.sleep(8)
+            return None
+        rcode=3 if case=="nx" else 0
+        # Both families have a matching and a nonmatching address. The
+        # first address is deliberately outside the synthetic blocked set.
+        octets=[] if rcode else ([90,71] if case in ("multi","hit","priority") else [90])
+        addresses=([socket.inet_pton(socket.AF_INET,f"192.0.2.{n}") for n in octets] if qtype==1 else
+                   [socket.inet_pton(socket.AF_INET6,f"2001:db8::{n}") for n in octets] if qtype==28 else [])
+        answer=b"".join(b'\xc0\x0c'+struct.pack("!HHIH",qtype,1,30,len(addr))+addr for addr in addresses)
+        return query[:2]+struct.pack("!HHHHH",0x8180|rcode,1,len(addresses),0,0)+query[12:end]+answer
     header=query[:2]+b'\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00'
     answer=b'\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x1e\x00\x04'+bytes([192,0,2,octet])
     return header+query[12:end]+answer
@@ -45,7 +60,8 @@ def dns_tcp(s, octet):
     s.settimeout(10)
     size=struct.unpack("!H",readn(s,2))[0]
     reply=dns_reply(readn(s,size),octet)
-    s.sendall(struct.pack("!H",len(reply))+reply)
+    if reply is not None:
+        s.sendall(struct.pack("!H",len(reply))+reply)
 
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
@@ -125,7 +141,7 @@ class Handler(socketserver.BaseRequestHandler):
                 dns_tcp(s,71)
                 return
             # Reserved destination: only the proxy can return these bytes.
-            if host in ("198.51.100.42", "2001:db8::42") and port == 80:
+            if host in ("198.51.100.42", "2001:db8::42", "192.0.2.90", "192.0.2.71", "2001:db8::90", "2001:db8::71") and port == 80:
                 s.sendall(ok)
                 request = bytearray()
                 while b'\r\n\r\n' not in request and len(request) < 8192:
@@ -135,7 +151,7 @@ class Handler(socketserver.BaseRequestHandler):
                     request.extend(chunk)
                 path = bytes(request).split(b' ')[1]
                 print(f"TUN target={host} path={path.decode('ascii')}", flush=True)
-                if path.startswith(b'/geo-'):
+                if path.startswith(b'/geo-') or path.startswith(b'/matrix-'):
                     s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nGEO_PROXY_OK')
                     print(f"GEO_PROXY_FIXTURE target={host} path={path.decode('ascii')}",flush=True)
                     return

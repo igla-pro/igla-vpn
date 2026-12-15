@@ -43,7 +43,6 @@ final class DnsManager {
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
         settings.validate(routing);
         if(!settings.enabled)return base;
-        settings.validate(routing);
         if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает DoT или FakeDNS");
         JSONObject root=new JSONObject(base);
         String fallback=settings.split&&routing.mode==RoutingSettings.Mode.SELECTED?"domestic":"remote";

@@ -53,10 +53,10 @@ public final class IglaApp extends Application {
     String exportProfiles() { return exportProfiles(false); }
     String exportProfiles(boolean verifiedOnly) {
         if(!verifiedOnly)return ScanPolicy.serialize(profiles);
-        List<Profile> good=new java.util.ArrayList<>();for(Profile p:profiles)if(isVerified(p))good.add(p);
+        List<Profile> good=new java.util.ArrayList<>();if(checkpoint!=null&&!checkpointCompatible())return "";long now=System.currentTimeMillis();for(Profile p:profiles){String id=ProfileList.identity(p);if(checkpoint==null?verifiedIds.contains(id):checkpoint.good(id,now))good.add(p);}
         return ScanPolicy.serialize(good);
     }
-    int verifiedCount(){int n=0;for(Profile p:profiles)if(isVerified(p))n++;return n;}
+    int verifiedCount(){if(checkpoint!=null&&!checkpointCompatible())return 0;long now=System.currentTimeMillis();int n=0;for(Profile p:profiles){String id=ProfileList.identity(p);if(checkpoint==null?verifiedIds.contains(id):checkpoint.good(id,now))n++;}return n;}
     boolean isVerified(Profile p){
         String id=ProfileList.identity(p);
         return checkpoint==null?verifiedIds.contains(id):checkpointCompatible()&&checkpoint.good(id,System.currentTimeMillis());
@@ -69,7 +69,10 @@ public final class IglaApp extends Application {
     }
     Map<Integer,ScanPolicy.Result> freshScanResults(){
         Map<Integer,ScanPolicy.Result> result=new HashMap<>();
-        for(int i=0;i<profiles.size();i++){ScanPolicy.Result r=freshScanResult(i);if(r!=null)result.put(i,r);}
+        if(checkpoint==null)return new HashMap<>(scanResults);
+        if(!checkpointCompatible())return result;
+        long now=System.currentTimeMillis();
+        for(int i=0;i<profiles.size();i++){String id=ProfileList.identity(profiles.get(i));if(checkpoint.fresh(id,now))result.put(i,checkpoint.entry(id).result);}
         return result;
     }
     ScanCheckpoint resumableScan(){
@@ -78,6 +81,16 @@ public final class IglaApp extends Application {
     int checkpointCount(){return checkpointCompatible()?checkpoint.count(profiles,System.currentTimeMillis()):0;}
     boolean checkpointScan(){return checkpoint!=null;}
     int checkpointRemoved(){return checkpoint==null?0:checkpoint.removed();}
+    long checkpointBytes(){return checkpoint==null?0:checkpoint.payloadBytes();}
+    ScanCheckpoint scanOwner(){return checkpoint;}
+    String scanPayloadLabel(){return String.format(java.util.Locale.ROOT,"%.2f МиБ данных теста",checkpointBytes()/1048576.0);}
+    void accountInterruptedPayload(ScanCheckpoint owner,long bytes){
+        if(bytes==0||owner==null||checkpoint!=owner)return;
+        long previous=owner.payloadBytes();
+        try{owner.accountBytes(bytes);saveCheckpoint();}
+        catch(RuntimeException failure){owner.restoreBytes(previous);error("Не удалось сохранить объём прерванной проверки");return;}
+        android.util.Log.i("IglaScan","SCAN_PAYLOAD_INTERRUPTED bytes="+bytes+" total="+owner.payloadBytes());
+    }
     private void hydrateCheckpoint(){
         scanResults.clear();latency.clear();verifiedIds.clear();
         for(Map.Entry<Integer,ScanPolicy.Result> item:freshScanResults().entrySet()){
@@ -129,19 +142,26 @@ public final class IglaApp extends Application {
     }
     private int scanRemoved;
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){
-        scanRemoved=0;groupOrder();connectedSpeeds.clear();
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
-        if(resume){
-            if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad))
-                throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
-        }else checkpoint=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad);
         String network=ScanNetwork.current(this);
         if(network.isEmpty())throw new IllegalStateException("Обычная сеть недоступна для проверки");
-        checkpoint.bindNetwork(network);
-        scanRemoved=checkpoint.removed();
-        if(scanRemoved>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
-        long now=System.currentTimeMillis();checkpoint.retain(profiles,now);hydrateCheckpoint();saveCheckpoint();
-        return checkpoint.completed(profiles,now);
+        try{
+            ScanCheckpoint next;
+            if(resume){
+                if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad))
+                    throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
+                next=ScanCheckpoint.parse(checkpoint.serialize());
+            }else next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad);
+            if(next.removed()>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
+            long now=System.currentTimeMillis();next.bindNetwork(network);next.retain(profiles,now);
+            Map<String,ScanPolicy.Result> completed=next.completed(profiles,now);
+            java.util.Set<String> good=new java.util.HashSet<>();
+            for(Map.Entry<String,ScanPolicy.Result> item:completed.entrySet())if(item.getValue().verdict==ScanPolicy.Verdict.GOOD)good.add(item.getKey());
+            if(!prefs.edit().putString(ScanCheckpoint.KEY,next.serialize()).putStringSet("verified_ids",good).commit())
+                throw new IllegalStateException("Не удалось сохранить прогресс");
+            checkpoint=next;scanRemoved=next.removed();groupOrder();connectedSpeeds.clear();hydrateCheckpoint();
+            return completed;
+        }catch(org.json.JSONException invalid){throw new IllegalStateException("Повреждённый прогресс",invalid);}
     }
     private void saveCheckpoint(){
         try{if(!prefs.edit().putString(ScanCheckpoint.KEY,checkpoint.serialize()).putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).commit())
@@ -182,13 +202,15 @@ public final class IglaApp extends Application {
                 .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
         }
         int previousCount=checkpoint.removed();
+        long previousBytes=checkpoint.payloadBytes();
         ScanCheckpoint.Entry previous=checkpoint.record(id,result,System.currentTimeMillis());
         try{
+            checkpoint.accountBytes(result.downloadedBytes);
             if(prune)checkpoint.markRemoved(id);
             if(!edit.putString(ScanCheckpoint.KEY,checkpoint.serialize()).putStringSet("verified_ids",verifiedNext).commit())
                 throw new IllegalStateException("Не удалось записать проверку");
         }catch(Exception failure){
-            checkpoint.rollbackRemoval(id,previous,previousCount);
+            checkpoint.rollbackRemoval(id,previous,previousCount);checkpoint.restoreBytes(previousBytes);
             throw new IllegalStateException("Не удалось записать проверку",failure);
         }
         verifiedIds.clear();verifiedIds.addAll(verifiedNext);
@@ -207,7 +229,7 @@ public final class IglaApp extends Application {
             scanResults.put(index,result);latency.put(index,result.ms);
         }
         report="Проверено "+progress+" · удалено "+scanRemoved
-            +" · для экспорта "+verifiedIds.size();
+            +" · для экспорта "+verifiedIds.size()+" · "+scanPayloadLabel();
         refresh();
     }
 
@@ -222,7 +244,7 @@ public final class IglaApp extends Application {
         // Results include removals from this run but not earlier resumed runs.
         // The persisted removal counter is cumulative; avoid counting it twice.
         update(State.IDLE,"Готово: рабочих "+good+" · удалено "+scanRemoved
-            +" · не прошли в этом проходе "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount());
+            +" · не прошли в этом проходе "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount()+" · "+scanPayloadLabel());
     }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;

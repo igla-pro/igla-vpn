@@ -193,6 +193,18 @@ class Handler(socketserver.BaseRequestHandler):
                             attempt = SPEED_RETRY_COUNT
                         if attempt % 2 == 1:
                             print("BATCH_SPEED_RETRY_FIRST_FAIL",flush=True)
+                            # Valid headers followed by a deterministic short body.
+                            # A graceful TLS close makes the bytes observable before EOF.
+                            for _ in range(4):
+                                t.sendall(b'Q'*8192)
+                                time.sleep(.01)
+                            print("BATCH_SPEED_RETRY_PARTIAL bytes=32768",flush=True)
+                            try:
+                                t.settimeout(2)
+                                raw=t.unwrap()
+                                raw.close()
+                            except (OSError,EOFError):
+                                pass
                             return
                         print("BATCH_SPEED_RETRY_SECOND_PASS",flush=True)
                     if listener == 1086:

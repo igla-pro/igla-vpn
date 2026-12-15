@@ -35,10 +35,21 @@ public final class TunDownload {
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
                                         String[] targets, SSLSocketFactory testTls) throws Exception {
-        return download(context,size,cancelled,targets,testTls,true);
+        return downloadBatch(context,size,cancelled,targets,testTls,n->{});
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws Exception {
+        return downloadBatch(context,size,cancelled,TARGETS,null,payload);
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
+                                       String[] targets,SSLSocketFactory testTls,java.util.function.LongConsumer payload) throws Exception {
+        return download(context,size,cancelled,targets,testTls,true,payload);
     }
     private static double download(Context context,int size,BooleanSupplier cancelled,
                                    String[] targets, SSLSocketFactory testTls,boolean batch) throws Exception {
+        return download(context,size,cancelled,targets,testTls,batch,n->{});
+    }
+    private static double download(Context context,int size,BooleanSupplier cancelled,
+                                   String[] targets, SSLSocketFactory testTls,boolean batch,java.util.function.LongConsumer payload) throws Exception {
         if(size<=0 || size>1048576) throw new IllegalArgumentException("sample size");
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         long startBudget=SystemClock.elapsedRealtime();
@@ -104,7 +115,7 @@ public final class TunDownload {
                         c.setReadTimeout((int)Math.max(1,left));
                         int count=in.read(b,0,Math.min(b.length,size-total));
                         if(count<0) throw new IOException("speed sample truncated");
-                        total+=count;
+                        total+=count;payload.accept(count);
                     }
                 }
                 check(cm,n,cancelled);

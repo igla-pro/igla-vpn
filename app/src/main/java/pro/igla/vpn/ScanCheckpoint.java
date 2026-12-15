@@ -13,6 +13,7 @@ final class ScanCheckpoint {
  final long maxPing;
  final boolean throughTun,deleteBad;
  private int removed;
+ private long payloadBytes;
  private final Map<String,Entry> entries=new LinkedHashMap<>();
  static final class Entry {
   final long time;final ScanPolicy.Result result;
@@ -30,6 +31,9 @@ final class ScanCheckpoint {
  boolean matches(String rev,String mode,double speed,long ping,boolean tun){return compatible(rev,mode)&&Double.compare(minimum,speed)==0&&maxPing==ping&&throughTun==tun;}
  boolean matches(String rev,String mode,double speed,long ping,boolean tun,boolean prune){return deleteBad==prune&&matches(rev,mode,speed,ping,tun);}
  int removed(){return removed;}
+ long payloadBytes(){return payloadBytes;}
+ void accountBytes(long bytes){if(bytes<0)throw new IllegalArgumentException("Negative payload");payloadBytes=Math.addExact(payloadBytes,bytes);}
+ void restoreBytes(long bytes){if(bytes<0)throw new IllegalArgumentException("Negative payload");payloadBytes=bytes;}
  String network(){return network;}
  boolean networkMatches(String actual){return ScanNetwork.matches(network,actual);}
  void bindNetwork(String actual){
@@ -44,7 +48,7 @@ final class ScanCheckpoint {
  Entry record(String id,ScanPolicy.Result r,long now){
   if(id==null||!id.matches("[0-9a-f]{64}")||now<=0||r==null||r.ms< -1||!Double.isFinite(r.mbps)||r.mbps< -1||
      (!entries.containsKey(id)&&entries.size()>=MAX_RESULTS))throw new IllegalArgumentException("Invalid measurement");
-  return entries.put(id,new Entry(now,new ScanPolicy.Result(r.verdict,r.ms,r.mbps,"Сохранённый результат",r.measurementCompleted)));
+  return entries.put(id,new Entry(now,new ScanPolicy.Result(r.verdict,r.ms,r.mbps,"Сохранённый результат",r.measurementCompleted,r.downloadedBytes)));
  }
  void restore(String id,Entry old){if(old==null)entries.remove(id);else entries.put(id,old);}
  void remove(String id){entries.remove(id);}
@@ -68,10 +72,10 @@ final class ScanCheckpoint {
   JSONArray rows=new JSONArray();
   for(Map.Entry<String,Entry> item:entries.entrySet()){
    Entry e=item.getValue();ScanPolicy.Result r=e.result;
-   rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted));
+   rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("results",rows).toString();
+   .put("maxPing",maxPing).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -84,13 +88,18 @@ final class ScanCheckpoint {
   if(!c.network.isEmpty()&&!c.network.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid network identity");
   c.removed=root.optInt("removed",0);
   if(c.removed<0||(!c.deleteBad&&c.removed!=0))throw new IllegalArgumentException("Invalid removal count");
+  c.payloadBytes=root.optLong("payloadBytes",0);
+  if(c.payloadBytes<0)throw new IllegalArgumentException("Negative payload total");
+  long liveBytes=0;
   JSONArray rows=root.getJSONArray("results");
   if(rows.length()>MAX_RESULTS)throw new IllegalArgumentException("Checkpoint too large");
   for(int i=0;i<rows.length();i++){
    JSONObject row=rows.getJSONObject(i);String id=row.getString("id");
    if(c.entries.containsKey(id))throw new IllegalArgumentException("Duplicate checkpoint ID");
-   c.record(id,new ScanPolicy.Result(ScanPolicy.Verdict.valueOf(row.getString("verdict")),row.getLong("ms"),row.getDouble("mbps"),"",row.getBoolean("complete")),row.getLong("time"));
+   c.record(id,new ScanPolicy.Result(ScanPolicy.Verdict.valueOf(row.getString("verdict")),row.getLong("ms"),row.getDouble("mbps"),"",row.getBoolean("complete"),row.optLong("payloadBytes",0)),row.getLong("time"));
+   liveBytes=Math.addExact(liveBytes,c.entry(id).result.downloadedBytes);
   }
+  if(liveBytes>c.payloadBytes)throw new IllegalArgumentException("Invalid payload total");
   return c;
  }
 }

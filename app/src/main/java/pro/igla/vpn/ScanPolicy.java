@@ -12,16 +12,23 @@ final class ScanPolicy {
         final double mbps;
         final String note;
         final boolean measurementCompleted;
+        final long downloadedBytes;
         Result(Verdict verdict, long ms, double mbps, String note) {
             this(verdict,ms,mbps,note,false);
         }
         Result(Verdict verdict, long ms, double mbps, String note, boolean measurementCompleted) {
+            this(verdict,ms,mbps,note,measurementCompleted,0);
+        }
+        Result(Verdict verdict,long ms,double mbps,String note,boolean measurementCompleted,long downloadedBytes){
+            if(downloadedBytes<0)throw new IllegalArgumentException("Negative payload");
+            this.downloadedBytes=downloadedBytes;
             this.verdict = verdict;
             this.ms = ms;
             this.mbps = mbps;
             this.note = note;
             this.measurementCompleted=measurementCompleted;
         }
+        Result withBytes(long bytes){return new Result(verdict,ms,mbps,note,measurementCompleted,bytes);}
         boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED; }
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.

@@ -63,6 +63,7 @@ public final class TunnelService extends VpnService {
     private volatile TunLease tun;
     private volatile android.net.Network ordinaryNetwork;
     private volatile String scanNetwork="";
+    private ScanCheckpoint scanOwner;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -117,7 +118,7 @@ public final class TunnelService extends VpnService {
                         boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                         boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
                         java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false));
-                        scanNetwork=app.checkpointNetwork();
+                        scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
                         java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
                         worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed));
                     } else {
@@ -404,7 +405,7 @@ public final class TunnelService extends VpnService {
         stage(State.SCANNING,scanProgress+" · "+detail);
     }
 
-    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing) throws Exception {
+    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing,ScanPayload payload) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
@@ -431,7 +432,7 @@ public final class TunnelService extends VpnService {
             scanStage("Задержка "+ms+" мс · измерение скорости через TUN");
             try {
                 double speed = xray && !BuildConfig.SINGLE_APK_TUN ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping)
-                        : routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES),SCAN_SPEED_BUDGET_MS);
+                        : routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),SCAN_SPEED_BUDGET_MS);
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.
@@ -445,7 +446,7 @@ public final class TunnelService extends VpnService {
         } finally { closeScanSession(); }
     }
 
-    private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing) throws Exception {
+    private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing,ScanPayload payload) throws Exception {
         XrayScanProxy proxy=null;
         long ms=-1;
         try {
@@ -472,7 +473,7 @@ public final class TunnelService extends VpnService {
             if(rejected!=null) return rejected;
             scanStage("Задержка "+ms+" мс · скорость через локальный прокси");
             try {
-                double speed=proxy.downloadBatch(TunTraffic.AUTO_BYTES,()->stopping);
+                double speed=proxy.downloadBatch(TunTraffic.AUTO_BYTES,()->stopping,payload);
                 ensureOrdinaryNetwork();
                 android.util.Log.i("IglaScan","mode=proxy speed="+speed);
                 return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
@@ -490,9 +491,9 @@ public final class TunnelService extends VpnService {
         }
     }
 
-    private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun) throws Exception {
-        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing);
-        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing);
+    private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun,ScanPayload payload) throws Exception {
+        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing,payload);
+        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing,payload);
         if(stopping||cleanupFailed||!ScanPolicy.needsTunConfirmation(first))return first;
         // All HTTPS targets can fail during Android network/core transition.
         // A fresh session (never a direct request) must independently confirm
@@ -501,7 +502,7 @@ public final class TunnelService extends VpnService {
         awaitOrdinary();
         Thread.sleep(600);
         if(stopping)return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
-        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing);
+        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing,payload);
         ScanPolicy.Result confirmed=ScanPolicy.confirmTunFailure(first,second);
         android.util.Log.i("IglaScan","TUN_NEGATIVE_RECHECK_RESULT engine="+candidate.engine.name()+
             " verdict="+confirmed.verdict+" ping_ms="+confirmed.ms+" prune="+confirmed.unsuitable());
@@ -519,6 +520,7 @@ public final class TunnelService extends VpnService {
 
     private void scanAll(java.util.List<Profile> original,java.util.List<ProfileList.ScanItem> plan,double minimum,long maxPing,boolean throughTun,boolean deleteBad,java.util.Map<String,ScanPolicy.Result> completed) {
         java.util.List<ScanPolicy.Result> results = new java.util.ArrayList<>();
+        ScanPayload interrupted=null;
         restarting = true;
         try {
             for(ProfileList.ScanItem item:plan) {
@@ -541,6 +543,7 @@ public final class TunnelService extends VpnService {
                 if (stopping) break;
                 scanStage("Проверка");
                 android.util.Log.i("IglaScan","GROUP_SCAN_START source_index="+index+" position="+item.totalPosition+"/"+item.totalSize+" group_position="+item.groupPosition+"/"+item.groupSize);
+                final ScanPayload payload=new ScanPayload();interrupted=payload;
                 ScanPolicy.Result result=null;
                 boolean uncertain=false, allUnsuitable=true;
                 ScanPolicy.Result speedUnknown=null;
@@ -548,7 +551,7 @@ public final class TunnelService extends VpnService {
                     if(stopping) break;
                     scanStage("задержка · "+candidate.engine.name());
                     awaitOrdinary();
-                    ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun);
+                    ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun,payload);
                     // One bounded speed measurement per eligible core; a negative TUN connectivity result has one independent confirmation.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(attempt.speedUnmeasured() && (speedUnknown==null || attempt.ms<speedUnknown.ms))
@@ -579,7 +582,9 @@ public final class TunnelService extends VpnService {
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
                             (measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note));
                     }
-                    app.scanMeasured(original,index,measured,deleteBad,item.progress());
+                    long bytes=payload.seal();
+                    app.scanMeasured(original,index,measured.withBytes(bytes),deleteBad,item.progress());
+                    android.util.Log.i("IglaScan","SCAN_PAYLOAD_COMMIT index="+index+" bytes="+bytes+" total="+app.checkpointBytes());
                 };
                 {
                     java.util.concurrent.FutureTask<Void> commit=new java.util.concurrent.FutureTask<>(publish,null);
@@ -597,7 +602,13 @@ public final class TunnelService extends VpnService {
             });
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
-        } finally { scanProgress=""; restarting = false; }
+        } finally {
+            if(interrupted!=null){
+                ScanPayload pending=interrupted;
+                app.main.post(()->app.accountInterruptedPayload(scanOwner,pending.seal()));
+            }
+            scanProgress=""; restarting = false;
+        }
     }
 
     private static final class Verified {

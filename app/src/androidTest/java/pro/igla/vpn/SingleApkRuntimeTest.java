@@ -297,6 +297,65 @@ public class SingleApkRuntimeTest {
         fail("Process should have been killed after first committed real measurement");
     }
 
+    @Test public void scanPayloadRetryResumeAcrossEnginesAndModes() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle payload");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                for(boolean tun:new boolean[]{false,true}){
+                    final java.util.concurrent.atomic.AtomicBoolean paused=new java.util.concurrent.atomic.AtomicBoolean();
+                    final java.util.concurrent.atomic.AtomicReference<Runnable> previous=new java.util.concurrent.atomic.AtomicReference<>();
+                    ins.runOnMainSync(()->{
+                        app.engines.mode(engine);
+                        if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                        app.importServers("socks://10.0.2.2:1087#payload-retry\nsocks://10.0.2.2:1081#payload-next");
+                    });
+                    await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"payload import");
+                    ins.runOnMainSync(()->{
+                        previous.set(app.listener);
+                        app.listener=()->{
+                            if(previous.get()!=null)previous.get().run();
+                            if(app.state==IglaApp.State.SCANNING&&app.checkpointCount()==1&&paused.compareAndSet(false,true)){
+                                app.update(IglaApp.State.STOPPING,"QA payload pause");
+                                activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                            }
+                        };
+                        app.update(IglaApp.State.SCANNING,"QA payload start");
+                        activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                            .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",tun).putExtra("scan_delete_bad",false));
+                    });
+                    await(ins,()->paused.get()&&app.state==IglaApp.State.IDLE,120000,"payload pause");
+                    ins.runOnMainSync(()->{
+                        app.listener=previous.get();
+                        assertEquals(294912L,app.checkpointBytes());assertEquals(1,app.verifiedCount());
+                        assertEquals(294912L,app.freshScanResult(0).downloadedBytes);
+                        app.restoreScanCheckpoint();assertEquals(294912L,app.checkpointBytes());
+                        assertNotNull(app.resumableScan());
+                        try{app.beginScan(0.2,60000L,tun,false,true);fail("Changed threshold");}catch(IllegalArgumentException expected){}
+                        assertEquals(294912L,app.checkpointBytes());assertEquals(1,app.verifiedCount());
+                        app.update(IglaApp.State.SCANNING,"QA payload resume");
+                        activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                            .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",tun)
+                            .putExtra("scan_delete_bad",false).putExtra("scan_resume",true));
+                    });
+                    await(ins,()->app.state==IglaApp.State.IDLE,120000,"payload resumed");
+                    ins.runOnMainSync(()->{
+                        assertEquals(557056L,app.checkpointBytes());assertEquals(2,app.verifiedCount());
+                        assertEquals(262144L,app.freshScanResult(1).downloadedBytes);
+                        assertNull(app.resumableScan());
+                        assertTrue(app.exportProfiles(true).contains("#payload-next"));
+                        Log.i("SingleApkQA","SCAN_PAYLOAD_RESUME PASS engine="+engine+" tun="+tun+" bytes=557056");
+                    });
+                }
+            }
+        }finally{ins.runOnMainSync(()->{
+            if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+            activity.finish();
+        });}
+    }
+
     @Test public void scanNetworkChangeInvalidatesCheckpoint() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

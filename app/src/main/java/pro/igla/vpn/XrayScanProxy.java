@@ -228,9 +228,15 @@ final class XrayScanProxy implements AutoCloseable {
         return download(size,cancelled,budgetMs,false);
     }
     double downloadBatch(int size,BooleanSupplier cancelled) throws Exception {
-        return download(size,cancelled,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS,true);
+        return downloadBatch(size,cancelled,n->{});
+    }
+    double downloadBatch(int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws Exception {
+        return download(size,cancelled,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS,true,payload);
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch) throws Exception {
+        return download(size,cancelled,budgetMs,batch,n->{});
+    }
+    private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budgetMs);
         IOException last=new IOException("speed endpoint unavailable");
@@ -246,7 +252,7 @@ final class XrayScanProxy implements AutoCloseable {
                 long timeout=pro.igla.tunspeed.SpeedProbePolicy.timeout(left,batch
                         ?pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS:budgetMs<=4500?2000:5000);
                 android.util.Log.i("IglaSpeed","speed attempt="+(attempt+1)+" target="+host+" budget_ms="+timeout+" batch="+batch);
-                double result=downloadFrom(host,size,timeout,cancelled);
+                double result=downloadFrom(host,size,timeout,cancelled,payload);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
                 return result;
             } catch(IOException failure) {
@@ -258,7 +264,7 @@ final class XrayScanProxy implements AutoCloseable {
         throw last;
     }
 
-    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled) throws IOException {
+    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws IOException {
         boolean cloudflare="speed.cloudflare.com".equals(host);
         Request.Builder builder=new Request.Builder().url(cloudflare
                 ?"https://speed.cloudflare.com/__down?bytes="+size:"https://"+host+"/100MB.bin")
@@ -283,7 +289,7 @@ final class XrayScanProxy implements AutoCloseable {
                     if(cancelled.getAsBoolean()) throw new IOException("cancelled");
                     int n=in.read(buffer,0,Math.min(buffer.length,size-total));
                     if(n<0) throw new IOException("speed sample truncated");
-                    total+=n;
+                    total+=n;payload.accept(n);
                 }
             }
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");

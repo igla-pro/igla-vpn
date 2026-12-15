@@ -28,8 +28,8 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice;
-    private boolean checkOnly, scanPending, scanAfterStop;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice;
+    private boolean checkOnly, scanPending, scanAfterStop, autoPending;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
     private boolean scanThroughTun=false;
@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         checkOnly = saved != null && saved.getBoolean("checkOnly");
         scanPending = saved != null && saved.getBoolean("scanPending");
+        autoPending = saved != null && saved.getBoolean("autoPending");
         double savedMinimum=2.0;
         try { savedMinimum=Double.parseDouble(getPreferences(MODE_PRIVATE).getString("scanMinimum","2.0")); }
         catch(NumberFormatException ignored) {}
@@ -251,6 +252,10 @@ public final class MainActivity extends Activity {
         protocolChoice.setSingleLine(true);
         engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
         header.addView(choices,-1,dp(42));
+        autoChoice=button("Автовыбор сервера",MINT,PANEL);
+        autoChoice.setTag("auto-connect");
+        autoChoice.setOnClickListener(v->autoConnect());
+        if(BuildConfig.SINGLE_APK_TUN)header.addView(autoChoice,-1,dp(44));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -285,6 +290,16 @@ public final class MainActivity extends Activity {
         app.importServers(value.toString());
     }
 
+    private void autoConnect() {
+        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking)return;
+        BalanceSettings settings;
+        try{settings=new SettingsRepository(this).balance();}
+        catch(IllegalArgumentException bad){Toast.makeText(this,bad.getMessage(),Toast.LENGTH_LONG).show();return;}
+        if(settings.plan(app.profiles.size(),app.selected,app.scanResults).isEmpty()){
+            Toast.makeText(this,"Сначала выполните массовую проверку серверов",Toast.LENGTH_LONG).show();return;
+        }
+        autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
+    }
     private void chooseServer(int index) {
         if(!canChoose() || index<0 || index>=app.profiles.size()) return;
         if(app.state==State.ACTIVE && app.active==index) return;
@@ -397,6 +412,20 @@ public final class MainActivity extends Activity {
         return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS либо остановка ядра запускают восстановление. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются; это не Kill Switch. Отключение вручную отменяет восстановление.",wrap,
             ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim())));
     }
+    private SettingsPage<BalanceSettings> balancePage(SettingsRepository repo) {
+        BalanceSettings initial=repo.balance();
+        LinearLayout wrap=box(true);
+        wrap.addView(text("Стратегия автовыбора",16,INK,true));
+        Spinner mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Минимальная задержка","Максимальная скорость","По очереди (Round Robin)"}));
+        mode.setSelection(initial.mode.ordinal());mode.setTag("settings-balance-mode");wrap.addView(mode,-1,-2);
+        wrap.addView(text("Максимум проверяемых серверов (1–5)",14,INK,false));
+        EditText attempts=field("3");attempts.setInputType(InputType.TYPE_CLASS_NUMBER);attempts.setText(String.valueOf(initial.attempts));
+        attempts.setTag("settings-balance-attempts");wrap.addView(attempts,-1,-2);
+        wrap.addView(text("После массовой проверки нажмите «Автовыбор сервера». Ручной выбор не изменяется.",14,MUTED,false));
+        return new SettingsPage<>("Балансировка","Автовыбор работает только с серверами, прошедшими массовую проверку в текущем сеансе приложения. Задержка и скорость берутся из этой проверки. По очереди начинает со следующего сервера после выбранного. Каждый кандидат заново проходит HTTPS-проверку и проверку TUN. При неудаче проверяется следующий, до указанного лимита. Одновременно работает один VPN, распределения отдельных потоков и суммирования пропускной способности нет. Ручное подключение и резервный сервер работают по прежним правилам.",wrap,
+            ()->new BalanceSettings(BalanceSettings.Mode.values()[mode.getSelectedItemPosition()],Integer.parseInt(attempts.getText().toString().trim())));
+    }
     android.app.Dialog showSettings(int selected) {
         if(app.state!=State.IDLE || app.importing || app.checking) {
             Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
@@ -413,6 +442,8 @@ public final class MainActivity extends Activity {
         pages.add(scan);
         final SettingsPage<RecoverySettings> recovery=BuildConfig.SINGLE_APK_TUN?recoveryPage(repo):null;
         if(recovery!=null)pages.add(recovery);
+        final SettingsPage<BalanceSettings> balance=BuildConfig.SINGLE_APK_TUN?balancePage(repo):null;
+        if(balance!=null)pages.add(balance);
         return settingsDialog(pages,selected,()->{
             // Parse and cross-validate every draft before persisting anything.
             String engine=general.read.get();
@@ -426,7 +457,7 @@ public final class MainActivity extends Activity {
                     throw new IllegalArgumentException("Noise: требуется Xray или Оба");
                 if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
                     throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
-                repo.saveAll(c,r,n,recovery.read.get());
+                repo.saveAll(c,r,n,recovery.read.get(),balance.read.get());
             }
             app.engines.mode(engine);
             scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;
@@ -787,6 +818,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
         out.putBoolean("scanPending", scanPending);
+        out.putBoolean("autoPending",autoPending);
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
         out.putBoolean("scanThroughTun",scanThroughTun);
@@ -855,6 +887,7 @@ public final class MainActivity extends Activity {
         protocolChoice.setEnabled(canChoose());
         engineChoice.setText("Настройки");
         engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking);
+        autoChoice.setEnabled(BuildConfig.SINGLE_APK_TUN&&idle&&!empty&&!app.importing&&!app.checking);
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
@@ -872,6 +905,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startSelected() {
+        autoPending=false;
         scanPending = false;
         checkOnly = false;
         app.cancelChecks();
@@ -1101,17 +1135,19 @@ public final class MainActivity extends Activity {
         }
         if (request == VPN && app.state == State.PERMISSION) {
             if (result == RESULT_OK) connect();
-            else { scanPending=false; checkOnly=false; app.fail("Разрешение VPN не получено"); }
+            else { scanPending=false; autoPending=false; checkOnly=false; app.fail("Разрешение VPN не получено"); }
         }
     }
 
     private void connect() {
         boolean batch=scanPending;
+        boolean auto=autoPending&&!batch&&!checkOnly;
+        autoPending=false;
         scanPending=false;
         app.update(batch ? State.SCANNING : State.STARTING, batch ? "Подготовка проверки списка…" : "Проверка сервера…");
         try {
             startForegroundService(new Intent(this, TunnelService.class)
-                    .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : TunnelService.CONNECT)
+                    .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
                     .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad));
             checkOnly = false;
         } catch (RuntimeException e) {

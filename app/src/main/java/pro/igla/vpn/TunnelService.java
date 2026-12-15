@@ -22,6 +22,7 @@ public final class TunnelService extends VpnService {
     static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
+    static final String AUTO_CONNECT = "pro.igla.vpn.AUTO_CONNECT";
     static final String DISCONNECT = "pro.igla.vpn.DISCONNECT";
     private static final String CHANNEL = "vpn";
     private static final int NOTIFICATION = 5;
@@ -90,7 +91,7 @@ public final class TunnelService extends VpnService {
             }
             Profile target = app.profiles.get(next);
             worker.execute(() -> switchTunnel(next, previous, target));
-        } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
+        } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
             stopTunnel(null, scanning ? "Проверка отменена · непроверенные сохранены · удалённые в резервной копии" : null);
         } else if (!started && !stopping) {
             started = true;
@@ -126,7 +127,12 @@ public final class TunnelService extends VpnService {
                         recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
                         dns.validate(routing);
                         connection.validateDns(dns);
-                        worker.execute(() -> startTunnel(index, profile, checkOnly));
+                        if(AUTO_CONNECT.equals(intent.getAction())){
+                            java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
+                            java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,new java.util.HashMap<>(app.scanResults));
+                            if(!BuildConfig.SINGLE_APK_TUN||plan.isEmpty())stopTunnel("Нет результатов массовой проверки");
+                            else worker.execute(()->connectBalanced(profiles,plan));
+                        }else worker.execute(() -> startTunnel(index, profile, checkOnly));
                     }
                 }
             } catch (RuntimeException e) {
@@ -847,6 +853,39 @@ public final class TunnelService extends VpnService {
             if(!stopping)app.main.post(()->stopTunnel("Восстановление VPN · "+safeReason(failure)));
         }finally{restarting=false;}
     }
+    private void connectBalanced(java.util.List<Profile> profiles,java.util.List<Integer> plan) {
+        restarting=true;
+        try {
+            int tried=0;
+            for(int index:plan) {
+                if(stopping)return;
+                if(cleanupFailed||prepare(this)!=null)throw new IOException("VPN permission revoked or engine cleanup failed");
+                stage(State.STARTING,"Автовыбор · "+(++tried)+"/"+plan.size()+" · сервер #"+(index+1));
+                android.util.Log.i("IglaConnect","BALANCE_TRY index="+index);
+                try {
+                    Profile profile=profiles.get(index);
+                    Verified verified=connectCandidates(profile,State.STARTING,false);
+                    if(stopping)return;
+                    current=verified.candidate;
+                    app.main.post(()->{
+                        if(stopping)return;
+                        app.select(index);
+                        onVerified(index,profile,verified);
+                        android.util.Log.i("IglaConnect","BALANCE_VERIFIED index="+index+" engine="+verified.candidate.engine.name());
+                    });
+                    return;
+                }catch(Exception|LinkageError failure){
+                    if(stopping)return;
+                    android.util.Log.w("IglaConnect","balance candidate failed: "+safeReason(failure));
+                    closeScanSession();
+                }
+            }
+            if(!stopping)app.main.post(()->stopTunnel("Автовыбор: нет доступных серверов"));
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel("Автовыбор · "+safeReason(failure)));
+        }finally{restarting=false;}
+    }
+
     private void startTunnel(int index,Profile profile,boolean checkOnly) {
         restarting=true;
         try {

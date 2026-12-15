@@ -30,11 +30,20 @@ final class SettingsRepository {
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns) {
         saveAll(connection,routing,dns,recovery());
     }
+    BalanceSettings balance() {
+        String saved=prefs.getString("balance_v1",null);
+        if(saved==null)return BalanceSettings.defaults();
+        try{return BalanceSettings.deserialize(saved);}
+        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки автовыбора");}
+    }
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery) {
+        saveAll(connection,routing,dns,recovery,balance());
+    }
+    void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery,BalanceSettings balance) {
         dns.validate(routing);connection.validateDns(dns);
         try {
             if(!prefs.edit().putString("connection_v1",connection.serialize())
-                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).commit())
+                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить настройки");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }

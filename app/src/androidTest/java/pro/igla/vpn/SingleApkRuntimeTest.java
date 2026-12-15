@@ -591,6 +591,66 @@ public class SingleApkRuntimeTest {
             });
         }
     }
+    @Test public void balancedConnectionSkipsDeadCandidateThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        MainActivity activity=(MainActivity)ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        BalanceSettings old=repo.balance();RecoverySettings oldRecovery=repo.recovery();
+        ConnectionSettings oldConnection=repo.connection();RoutingSettings oldRouting=repo.routing();DnsSettings oldDns=repo.dns();
+        try{
+            await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before balance UI");
+            java.util.concurrent.atomic.AtomicReference<android.app.Dialog> dialog=new java.util.concurrent.atomic.AtomicReference<>();
+            ins.runOnMainSync(()->dialog.set(activity.showSettings(6)));
+            ins.waitForIdleSync();
+            ins.runOnMainSync(()->{
+                android.view.View root=dialog.get().getWindow().getDecorView();
+                ((android.widget.Spinner)root.findViewWithTag("settings-balance-mode")).setSelection(BalanceSettings.Mode.SPEED.ordinal());
+                ((android.widget.EditText)root.findViewWithTag("settings-balance-attempts")).setText("2");
+                root.findViewWithTag("settings-save").performClick();
+                assertFalse(dialog.get().isShowing());
+            });
+            assertEquals(BalanceSettings.Mode.SPEED,repo.balance().mode);
+            assertEquals(2,repo.balance().attempts);
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before auto");
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1?encryption=none&security=none&type=tcp#QA-STALE\n"
+                        +"vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1083?encryption=none&security=none&type=tcp#QA-BALANCE");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"balance import");
+                repo.saveAll(new ConnectionSettings(1500,6,false),RoutingSettings.defaults(),DnsSettings.defaults(),
+                    RecoverySettings.defaults(),new BalanceSettings(BalanceSettings.Mode.SPEED,2));
+                ins.runOnMainSync(()->{
+                    app.scanResults.clear();
+                    // Model stale batch results; actual connection must reverify both.
+                    app.scanResults.put(0,new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,10,100,"QA"));
+                    app.scanResults.put(1,new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,20,10,"QA"));
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA auto");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.AUTO_CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==1&&app.selected==1,90000,"auto "+engine+" connected");
+                ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+                Network n=cm.getActiveNetwork();
+                NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+                assertNotNull(caps);assertTrue(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+                await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(1)!=null,25000,"auto "+engine+" speed");
+                Log.i("SingleApkQA","BALANCE_TUN PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"auto disconnect");
+                SystemClock.sleep(1000);assertOrdinary(cm);
+            }
+        }finally{
+            repo.saveAll(oldConnection,oldRouting,oldDns,oldRecovery,old);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+
     @Test public void backupAfterFailedPrimaryThroughActualTun() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

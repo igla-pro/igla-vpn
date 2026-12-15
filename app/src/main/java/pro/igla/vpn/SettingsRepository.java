@@ -21,11 +21,20 @@ final class SettingsRepository {
                 throw new IllegalStateException("Не удалось сохранить подключение");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
     }
+    RecoverySettings recovery() {
+        String saved=prefs.getString("recovery_v1",null);
+        if(saved==null)return RecoverySettings.defaults();
+        try{return RecoverySettings.deserialize(saved);}
+        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки восстановления");}
+    }
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns) {
+        saveAll(connection,routing,dns,recovery());
+    }
+    void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery) {
         dns.validate(routing);connection.validateDns(dns);
         try {
             if(!prefs.edit().putString("connection_v1",connection.serialize())
-                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).commit())
+                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить настройки");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }

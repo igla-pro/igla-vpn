@@ -591,6 +591,55 @@ public class SingleApkRuntimeTest {
             });
         }
     }
+    @Test public void backupAfterFailedPrimaryThroughActualTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RecoverySettings old=repo.recovery();
+        ConnectionSettings oldConnection=repo.connection();RoutingSettings oldRouting=repo.routing();DnsSettings oldDns=repo.dns();
+        try {
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before backup");
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1?encryption=none&security=none&type=tcp#QA-DEAD\n"
+                        +"vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1083?encryption=none&security=none&type=tcp#QA-BACKUP");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==2,15000,"backup import");
+                String backupId=ProfileList.identity(app.profiles.get(1));
+                RecoverySettings settings=new RecoverySettings(true,backupId,1);
+                assertEquals(java.util.Arrays.asList(0,1),settings.attempts(app.profiles,0));
+                assertEquals(java.util.Arrays.asList(1),settings.attempts(app.profiles,1));
+                assertEquals(java.util.Collections.singletonList(0),settings.attempts(java.util.Collections.singletonList(app.profiles.get(0)),0));
+                repo.saveAll(new ConnectionSettings(1500,6,false),RoutingSettings.defaults(),DnsSettings.defaults(),settings);
+                assertEquals(backupId,repo.recovery().backupId);
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA backup");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==1&&app.selected==1,90000,"backup "+engine+" connected");
+                ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+                Network n=cm.getActiveNetwork();
+                NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+                assertNotNull(caps);assertTrue(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+                await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(1)!=null,25000,"backup "+engine+" speed");
+                Log.i("SingleApkQA","BACKUP_TUN PASS engine="+engine);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"backup disconnect");
+                SystemClock.sleep(1000);
+                assertOrdinary(cm);
+            }
+        }finally{
+            repo.saveAll(oldConnection,oldRouting,oldDns,old);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+
     @Test public void vlessXrayTcpThroughActualTun() throws Exception { vless(EngineManager.XRAY); }
     @Test public void vlessSingBoxTcpThroughActualTun() throws Exception { vless(EngineManager.SING); }
 

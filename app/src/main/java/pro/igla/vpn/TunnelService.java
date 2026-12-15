@@ -44,6 +44,11 @@ public final class TunnelService extends VpnService {
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
+    private RecoverySettings recovery=RecoverySettings.defaults();
+    // Main-thread-only timer state; all probes and native transitions use worker.
+    private int healthFailures;
+    private long healthEpoch;
+    private final Runnable healthTimer=this::checkHealth;
     private String scanProgress="";
     private volatile boolean restarting;
     private EngineManager.Candidate current;
@@ -76,6 +81,7 @@ public final class TunnelService extends VpnService {
             } else if(app.state==State.ACTIVE) beginSpeed(true);
             else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
+            cancelHealth();
             cancelSpeed();
             int next = app.selected;
             int previous = app.active;
@@ -117,6 +123,7 @@ public final class TunnelService extends VpnService {
                         routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
                         dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
                         connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
+                        recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
                         dns.validate(routing);
                         connection.validateDns(dns);
                         worker.execute(() -> startTunnel(index, profile, checkOnly));
@@ -609,7 +616,7 @@ public final class TunnelService extends VpnService {
         long token=++sessionGeneration;
         core=c.engine.open(this,()->{
             if(!restarting && !stopping && sessionGeneration==token) app.main.post(()->{
-                if(!restarting && !stopping && sessionGeneration==token) stopTunnel("Ядро "+engine+" остановлено");
+                if(!restarting && !stopping && sessionGeneration==token) engineStopped(engine);
             });
         },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
         if(stopping) throw new IOException("cancelled");
@@ -677,7 +684,7 @@ public final class TunnelService extends VpnService {
             long token=++sessionGeneration;
             core=c.engine.open(this,()->{
                 if(!restarting && !stopping && sessionGeneration==token) app.main.post(()->{
-                    if(!restarting && !stopping && sessionGeneration==token) stopTunnel("Ядро "+engine+" остановлено");
+                    if(!restarting && !stopping && sessionGeneration==token) engineStopped(engine);
                 });
             },code->app.main.post(()->{if(sessionGeneration==token) app.error(engine+" · код "+code);}));
         }
@@ -757,21 +764,126 @@ public final class TunnelService extends VpnService {
         throw new ConnectionFailure(failures.toString(),networkOnly);
     }
 
+    private void cancelHealth() {
+        healthEpoch++;
+        healthFailures=0;
+        app.main.removeCallbacks(healthTimer);
+    }
+    private void scheduleHealth() {
+        app.main.removeCallbacks(healthTimer);
+        if(recovery.enabled&&!stopping&&app.state==State.ACTIVE)
+            app.main.postDelayed(healthTimer,15000);
+    }
+    private void checkHealth() {
+        if(stopping||!recovery.enabled||app.state!=State.ACTIVE)return;
+        if(measuringSpeed){scheduleHealth();return;}
+        final long epoch=healthEpoch;
+        final long session=sessionGeneration;
+        worker.execute(()->{
+            boolean ok=false;
+            try {
+                if(!stopping&&sessionGeneration==session&&core!=null&&core.isRunning()){
+                    XrayScanProxy proxy=activeSpeedProxy;
+                    Checks.Result result=(routing.custom()||dns.enabled)&&proxy!=null
+                        ?proxy.quickVerify(()->stopping||sessionGeneration!=session,SCAN_PING_BUDGET_MS)
+                        :routedRequest(()->new TunTraffic(this,()->stopping||sessionGeneration!=session).verify(),SCAN_PING_BUDGET_MS);
+                    ok=result.ms>=0;
+                }
+            }catch(Exception|LinkageError ignored){}
+            final boolean healthy=ok;
+            app.main.post(()->{
+                if(stopping||healthEpoch!=epoch||sessionGeneration!=session||app.state!=State.ACTIVE)return;
+                healthFailures=healthy?0:healthFailures+1;
+                if(healthFailures>=2)beginRecovery("Две ошибки HTTPS");
+                else scheduleHealth();
+            });
+        });
+    }
+    private void engineStopped(String engine) {
+        if(recovery.enabled&&app.state==State.ACTIVE)beginRecovery("Ядро "+engine+" остановлено");
+        else stopTunnel("Ядро "+engine+" остановлено");
+    }
+    private void beginRecovery(String reason) {
+        if(stopping||app.state!=State.ACTIVE)return;
+        int previous=app.active;
+        java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
+        java.util.List<Integer> attempts=recovery.attempts(profiles,previous);
+        if(attempts.isEmpty()){stopTunnel(reason);return;}
+        cancelHealth();cancelSpeed();
+        app.error(reason);
+        app.active=-1;app.activeEngine="";app.activeHostTun=false;
+        app.update(State.SWITCHING,"Восстановление VPN…");
+        worker.execute(()->recoverTunnel(profiles,attempts));
+    }
+    private void recoverTunnel(java.util.List<Profile> profiles,java.util.List<Integer> attempts) {
+        restarting=true;
+        try {
+            closeScanSession();
+            for(int index:attempts) {
+                if(stopping)return;
+                if(cleanupFailed||prepare(this)!=null)throw new IOException("VPN permission revoked or engine cleanup failed");
+                stage(State.SWITCHING,"Восстановление · сервер #"+(index+1));
+                try {
+                    Profile profile=profiles.get(index);
+                    Verified verified=connectCandidates(profile,State.SWITCHING,false);
+                    if(stopping)return;
+                    current=verified.candidate;
+                    app.main.post(()->{
+                        if(stopping)return;
+                        app.select(index);
+                        onVerified(index,profile,verified);
+                        android.util.Log.i("IglaConnect","RECOVERY_VERIFIED engine="+verified.candidate.engine.name());
+                    });
+                    return;
+                } catch(Exception|LinkageError failure) {
+                    if(stopping)return;
+                    android.util.Log.w("IglaConnect","recovery candidate failed: "+safeReason(failure));
+                    closeScanSession();
+                }
+                for(int wait=0;wait<10&&!stopping;wait++)Thread.sleep(200);
+            }
+            if(!stopping)app.main.post(()->stopTunnel("Не удалось восстановить VPN"));
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel("Восстановление VPN · "+safeReason(failure)));
+        }finally{restarting=false;}
+    }
     private void startTunnel(int index,Profile profile,boolean checkOnly) {
         restarting=true;
         try {
-            Verified verified=connectCandidates(profile,State.STARTING,checkOnly);
+            Verified verified;
+            int connectedIndex=index;
+            Profile connectedProfile=profile;
+            try {verified=connectCandidates(profile,State.STARTING,checkOnly);}
+            catch(Exception | LinkageError primaryFailure) {
+                int backup=checkOnly?-1:recovery.backupIndex(app.profiles,index);
+                if(backup<0||stopping||cleanupFailed||prepare(this)!=null)throw primaryFailure;
+                closeScanSession();
+                stage(State.STARTING,"Основной сервер недоступен · проверка резерва");
+                connectedProfile=app.profiles.get(backup);
+                verified=connectCandidates(connectedProfile,State.STARTING,false);
+                connectedIndex=backup;
+            }
             if(stopping) return;
+            final Verified confirmed=verified;
+            final int confirmedIndex=connectedIndex;
+            final Profile confirmedProfile=connectedProfile;
             if(checkOnly) {
                 app.main.post(()->{
                     if(stopping) return;
-                    app.latency.put(index,verified.result.ms);
-                    stopTunnel(null,"Сервер доступен · "+verified.candidate.engine.name()+" · "+verified.result.ms+" мс");
+                    app.latency.put(index,confirmed.result.ms);
+                    stopTunnel(null,"Сервер доступен · "+confirmed.candidate.engine.name()+" · "+confirmed.result.ms+" мс");
                 });
                 return;
             }
-            current=verified.candidate;
-            app.main.post(()->onVerified(index,profile,verified));
+            current=confirmed.candidate;
+            app.main.post(()->{
+                if(stopping)return;
+                if(confirmedIndex!=index){
+                    app.select(confirmedIndex);
+                    android.util.Log.i("IglaConnect","BACKUP_VERIFIED engine="+confirmed.candidate.engine.name());
+                }
+                onVerified(confirmedIndex,confirmedProfile,confirmed);
+            });
         } catch(Exception | LinkageError e) {
             if(!stopping) {
                 String reason=(checkOnly?"Проверка · ":"")+safeReason(e);
@@ -848,6 +960,8 @@ public final class TunnelService extends VpnService {
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
         beginSpeed(false);
+        cancelHealth();
+        scheduleHealth();
     }
 
     private void stopTunnel(String reason) { stopTunnel(reason, null); }
@@ -855,6 +969,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        cancelHealth();
         cancelSpeed();
         XrayScanProxy scan=activeScanProxy;
         if(scan!=null) scan.cancel();

@@ -376,6 +376,27 @@ public final class MainActivity extends Activity {
         return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Замер скорости: до 20 с на ядро, 8 с на ресурс. При неудачном измерении скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
             ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked()));
     }
+    private SettingsPage<RecoverySettings> recoveryPage(SettingsRepository repo) {
+        RecoverySettings initial=repo.recovery();
+        LinearLayout wrap=box(true);
+        CheckBox enable=new CheckBox(this);enable.setText("Автопереподключение");enable.setChecked(initial.enabled);enable.setTag("settings-recovery-enabled");wrap.addView(enable);
+        wrap.addView(text("Резервный сервер",14,INK,false));
+        java.util.List<String> names=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
+        names.add("Без резервного сервера");ids.add("");
+        for(int i=0;i<app.profiles.size();i++){
+            Profile profile=app.profiles.get(i);
+            names.add("#"+(i+1)+" · "+ProfileList.displayName(profile));ids.add(ProfileList.identity(profile));
+        }
+        Spinner backup=new Spinner(this);backup.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+        backup.setSelection(Math.max(0,ids.indexOf(initial.backupId)));backup.setTag("settings-recovery-backup");wrap.addView(backup,-1,-2);
+        wrap.addView(text("Попытки восстановить текущий сервер (1–3)",14,INK,false));
+        EditText retries=field("2");retries.setInputType(InputType.TYPE_CLASS_NUMBER);retries.setText(String.valueOf(initial.retries));retries.setTag("settings-recovery-retries");wrap.addView(retries,-1,-2);
+        backup.setEnabled(initial.enabled);retries.setEnabled(initial.enabled);
+        enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);});
+        wrap.addView(text("При восстановлении VPN может временно отключаться. Для блокировки обычного трафика используйте системные настройки Android, если устройство их поддерживает.",14,MUTED,false));
+        return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS либо остановка ядра запускают восстановление. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются; это не Kill Switch. Отключение вручную отменяет восстановление.",wrap,
+            ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim())));
+    }
     android.app.Dialog showSettings(int selected) {
         if(app.state!=State.IDLE || app.importing || app.checking) {
             Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
@@ -390,6 +411,8 @@ public final class MainActivity extends Activity {
         final SettingsPage<DnsSettings> dns=BuildConfig.SINGLE_APK_TUN?dnsPage(repo):null;
         if(connection!=null){pages.add(connection);pages.add(routing);pages.add(dns);}
         pages.add(scan);
+        final SettingsPage<RecoverySettings> recovery=BuildConfig.SINGLE_APK_TUN?recoveryPage(repo):null;
+        if(recovery!=null)pages.add(recovery);
         return settingsDialog(pages,selected,()->{
             // Parse and cross-validate every draft before persisting anything.
             String engine=general.read.get();
@@ -403,7 +426,7 @@ public final class MainActivity extends Activity {
                     throw new IllegalArgumentException("Noise: требуется Xray или Оба");
                 if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
                     throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
-                repo.saveAll(c,r,n);
+                repo.saveAll(c,r,n,recovery.read.get());
             }
             app.engines.mode(engine);
             scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;

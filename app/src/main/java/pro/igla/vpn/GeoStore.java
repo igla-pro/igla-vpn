@@ -8,11 +8,12 @@ import java.nio.file.*;
 import java.util.*;
 
 /** Immutable, app-private data snapshot. No native rebuild, user-supplied
- * paths, automatic downloads, or arbitrary remote rules. */
+ * paths or arbitrary remote rules. Catalog generations remain immutable. */
 final class GeoStore {
     static final String VERSION="geo-20261215-v1";
     static final String QA="geo-qa-092";
-    private static final long LIMIT=64L*1024*1024;
+    static final long LIMIT=64L*1024*1024;
+    static Set<String> assetNames(){return new LinkedHashSet<>(ASSETS.keySet());}
     private static final class Asset {
         final String name,url,hash;
         Asset(String name,String url,String hash){this.name=name;this.url=url;this.hash=hash;}
@@ -43,19 +44,24 @@ final class GeoStore {
         return false;
     }
     static String status(Context c){
+        String dynamic=GeoUpdateStore.status(c.getFilesDir());
+        if(dynamic!=null)return dynamic;
         return new File(c.getFilesDir(),VERSION).isDirectory()?"Установлена версия "+VERSION:"Геобазы не установлены";
     }
     static final class Snapshot {
         final File directory;
         final boolean qa;
         private final Set<String> checked=new HashSet<>();
-        Snapshot(File directory,boolean qa){this.directory=directory;this.qa=qa;}
+        private final Map<String,String> hashes;
+        Snapshot(File directory,boolean qa){this(directory,qa,null);}
+        Snapshot(File directory,boolean qa,Map<String,String> hashes){this.directory=directory;this.qa=qa;this.hashes=hashes;}
         private File file(String name)throws IOException{
             File file=new File(directory,name);
             if(!file.isFile()||file.length()==0||file.length()>LIMIT)throw new IOException("Геобаза отсутствует или повреждена: "+name);
             if(!qa&&!checked.contains(name)){
                 Asset a=ASSETS.get(name);
-                if(a==null||!a.hash.equals(hash(file)))throw new IOException("Контрольная сумма геобазы не совпадает: "+name);
+                String expected=hashes==null?(a==null?null:a.hash):hashes.get(name);
+                if(expected==null||!expected.equals(hash(file)))throw new IOException("Контрольная сумма геобазы не совпадает: "+name);
                 checked.add(name);
             }
             return file;
@@ -74,6 +80,8 @@ final class GeoStore {
     static Snapshot open(Context c)throws IOException{
         File qaDir=new File(c.getFilesDir(),QA);
         if(BuildConfig.QA_PROXY_FIXTURE&&qaDir.isDirectory())return new Snapshot(qaDir,true);
+        Snapshot dynamic=GeoUpdateStore.open(c.getFilesDir());
+        if(dynamic!=null)return dynamic;
         File dir=new File(c.getFilesDir(),VERSION);
         if(!dir.isDirectory())throw new IOException("Установите геобазы в настройках маршрутизации");
         return new Snapshot(dir,false);
@@ -84,7 +92,7 @@ final class GeoStore {
     private static String hex(byte[] bytes){
         StringBuilder b=new StringBuilder();for(byte v:bytes)b.append(String.format(Locale.ROOT,"%02x",v&255));return b.toString();
     }
-    private static String hash(File f)throws IOException{
+    static String hash(File f)throws IOException{
         MessageDigest md=digest();
         try(InputStream in=new FileInputStream(f)){byte[] buf=new byte[32768];for(int n;(n=in.read(buf))!=-1;)md.update(buf,0,n);}
         return hex(md.digest());

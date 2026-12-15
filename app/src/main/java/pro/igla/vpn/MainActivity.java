@@ -849,6 +849,11 @@ public final class MainActivity extends Activity {
                 },"geo-download").start();
             }).show());
         wrap.addView(geoDownload);
+        Button geoAuto=button("Автообновление геобаз",BLUE,PANEL);
+        geoAuto.setTag("settings-geo-auto");
+        TextView geoAutoStatus=text(geoUpdateStatus(),13,MUTED,false);wrap.addView(geoAutoStatus);
+        geoAuto.setOnClickListener(v->showGeoUpdateSettings(geoAutoStatus));
+        wrap.addView(geoAuto);
         wrap.addView(text("Приложения",14,INK,false));
         android.widget.Spinner apps=new android.widget.Spinner(this);
         apps.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -1004,6 +1009,40 @@ public final class MainActivity extends Activity {
         resumed = false;
         app.listener = null;
         super.onPause();
+    }
+
+    private String geoUpdateStatus(){
+        GeoUpdatePolicy p=GeoUpdateWorker.policy(this);
+        String mode=p.schedule.enabled()?"Автообновление: каждые "+p.schedule.hours()+" ч"+(p.schedule.wifiOnly?", только Wi-Fi":""):"Автообновление отключено";
+        if(p.lastSuccess>0)mode+="\nПоследняя проверка: "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(p.lastSuccess));
+        if(!p.result.isEmpty())mode+="\n"+p.result;
+        return mode;
+    }
+    private void showGeoUpdateSettings(TextView status){
+        GeoUpdatePolicy p=GeoUpdateWorker.policy(this);
+        LinearLayout form=box(true);form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        android.widget.Spinner hours=new android.widget.Spinner(this);
+        int[] choices={0,6,12,24,48,168};
+        hours.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Выключено","6 часов","12 часов","24 часа","48 часов","7 дней"}));
+        for(int i=0;i<choices.length;i++)if(choices[i]==p.schedule.choiceHours)hours.setSelection(i);
+        hours.setTag("geo-update-interval");form.addView(hours);
+        android.widget.CheckBox wifi=new android.widget.CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(p.schedule.wifiOnly);form.addView(wifi);
+        android.widget.CheckBox consent=new android.widget.CheckBox(this);
+        consent.setText("Разрешаю прямую загрузку каталога и геобаз с GitHub без VPN");consent.setChecked(p.schedule.directAllowed);
+        consent.setTag("geo-update-consent");form.addView(consent);
+        form.addView(text("Отдельно от настроек подписок. Проверка SHA-256 всего комплекта; предыдущая версия сохраняется. Android может отложить фоновую задачу. Новые данные используются при следующем подключении.",13,MUTED,false));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление геобаз").setView(form)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            int h=choices[hours.getSelectedItemPosition()];
+            if(h!=0&&!consent.isChecked()){Toast.makeText(this,"Требуется согласие на прямую загрузку",Toast.LENGTH_LONG).show();return;}
+            if(!GeoUpdateWorker.configure(this,h,wifi.isChecked(),consent.isChecked())){
+                Toast.makeText(this,"Не удалось настроить обновление",Toast.LENGTH_LONG).show();return;
+            }
+            status.setText(geoUpdateStatus());dialog.dismiss();
+        }));
+        dialog.show();
     }
 
     private String name(int index) { return adapter.names.get(index); }

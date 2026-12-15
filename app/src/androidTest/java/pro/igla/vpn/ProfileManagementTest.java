@@ -250,6 +250,38 @@ public class ProfileManagementTest {
         fail("Unexpected WorkManager scheduling state: enabled="+enabled);
     }
 
+    @Test public void geoUpdateOptInAndCancellation() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            assertTrue(GeoUpdateWorker.configure(app,0,true,false));
+            assertFalse(GeoUpdateWorker.policy(app).schedule.enabled());
+            assertFalse(GeoUpdateWorker.configure(app,24,true,false));
+            assertTrue(GeoUpdateWorker.configure(app,24,true,true));
+            GeoUpdatePolicy enabled=GeoUpdateWorker.policy(app);
+            assertTrue(enabled.schedule.enabled());assertEquals(24,enabled.schedule.hours());assertTrue(enabled.schedule.wifiOnly);
+            androidx.work.WorkManager wm=androidx.work.WorkManager.getInstance(app);
+            long end=android.os.SystemClock.elapsedRealtime()+15000;
+            boolean found=false;
+            while(android.os.SystemClock.elapsedRealtime()<end){
+                java.util.List<androidx.work.WorkInfo> work=wm.getWorkInfosForUniqueWork(GeoUpdateWorker.WORK).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                if(work.stream().anyMatch(w->!w.getState().isFinished())){found=true;break;}
+                android.os.SystemClock.sleep(150);
+            }
+            assertTrue("periodic geo work",found);
+            assertTrue(GeoUpdateWorker.configure(app,0,true,false));
+            assertFalse(GeoUpdateWorker.policy(app).schedule.enabled());
+            assertNotEquals(enabled.revision,GeoUpdateWorker.policy(app).revision);
+            end=android.os.SystemClock.elapsedRealtime()+15000;boolean cancelled=false;
+            while(android.os.SystemClock.elapsedRealtime()<end){
+                java.util.List<androidx.work.WorkInfo> work=wm.getWorkInfosForUniqueWork(GeoUpdateWorker.WORK).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                if(work.stream().noneMatch(w->!w.getState().isFinished())){cancelled=true;break;}
+                android.os.SystemClock.sleep(150);
+            }
+            assertTrue("cancelled geo work",cancelled);
+            Log.i("ListQA","GEO_UPDATE_OPT_IN PASS");
+        }finally{GeoUpdateWorker.configure(app,0,true,false);main(()->activity.finish());}
+    }
     @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

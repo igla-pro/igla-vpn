@@ -244,6 +244,8 @@ public final class IglaApp extends Application {
             }
         }
         reconcileSubscriptionWork();
+        GeoUpdateStore.cleanup(getFilesDir());
+        try{GeoUpdateWorker.reconcile(this);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
     }
 
     void select(int index) {

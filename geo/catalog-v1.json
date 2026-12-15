@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "generation": 2026121501,
+  "assets": [
+    {
+      "name": "geoip.dat",
+      "url": "https://github.com/v2fly/geoip/releases/download/202612050636/geoip.dat",
+      "sha256": "abfb82e23d03573848fd58c2504813a95ad409abec6e2b234f287a69bae54579"
+    },
+    {
+      "name": "geosite.dat",
+      "url": "https://github.com/v2fly/domain-list-community/releases/download/20261215090911/dlc.dat",
+      "sha256": "07289bd272656454bea236b3a9366aff01cf1886ebba2534e9218402c8522047"
+    },
+    {
+      "name": "geoip-de.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-de.srs",
+      "sha256": "e2de9a1b0e0e8af1e697fac126a6d212e30469a53873c452c19a61e6de3651ac"
+    },
+    {
+      "name": "geoip-ru.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-ru.srs",
+      "sha256": "77bc1d9328af24e5e79cac3e0c6e6964695a7049c4d65e4beea858f0845595eb"
+    },
+    {
+      "name": "geoip-ua.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-ua.srs",
+      "sha256": "1b10398961592ee5fb89cc2e8330a822d5a6fee52ba36eef165b89133719b4a7"
+    },
+    {
+      "name": "geoip-us.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-us.srs",
+      "sha256": "b0ac12d2f0899f93f68b4a6e119fb97d1fdf3e50a05c92e1a96e07d239d5efcf"
+    },
+    {
+      "name": "geoip-cn.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96bda72b172dc97a9906083d5/geoip-cn.srs",
+      "sha256": "d6e50145ad38551756968453daa4477a4b8446870db93d4720fe1a2e5a390592"
+    },
+    {
+      "name": "geosite-category-ads-all.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-category-ads-all.srs",
+      "sha256": "09ee1b95769b26b8f7efc636f53026d9dc80ce22444221e848bc6602044f70c4"
+    },
+    {
+      "name": "geosite-category-ru.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-category-ru.srs",
+      "sha256": "db80c555ebd6caf61b01a663997e3dce14e79c18816394149cf474f31ff84960"
+    },
+    {
+      "name": "geosite-cn.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-cn.srs",
+      "sha256": "7e8af1a752b147a7783b4cc9d9f0b08eaa612d7ded51dbd69d6ded9d9d2e28c9"
+    },
+    {
+      "name": "geosite-google.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-google.srs",
+      "sha256": "9e2bf0ecc4b259a7d284b78ae1e51e105e396ecb09a164d4bf10ad5ce4e63252"
+    },
+    {
+      "name": "geosite-telegram.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-telegram.srs",
+      "sha256": "df9790ad68a8e9f9f586ce3658e0b68c1f06486af110f777988ff438d72f8001"
+    },
+    {
+      "name": "geosite-youtube.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/29e228229b5fa1a076f5bb02105788a294b3ddbb/geosite-youtube.srs",
+      "sha256": "f83d78439f04b59796f51e16183be70b4e3af1bc8e38991791d90ac8940d0dfd"
+    }
+  ]
+}

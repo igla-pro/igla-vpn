@@ -294,7 +294,7 @@ public final class IglaApp extends Application {
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
                 Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
                         ? Subscription.fetchResult(source) : Subscription.decodeResult(source,Collections.emptyMap(),null);
-                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,previous!=null?previous.cipher:
+                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,!register&&previous!=null?previous.cipher:
                     SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis()):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
@@ -316,7 +316,7 @@ public final class IglaApp extends Application {
                     }
                     if(added>0){profiles=merged;groupOrder();}
                     importing=false;
-                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+" · пропущено: "+(result.size()-added)+" · всего: "+profiles.size();
+                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(plan==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                 });

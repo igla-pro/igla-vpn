@@ -165,6 +165,44 @@ public class ProfileManagementTest {
         }
     }
 
+    @Test public void subscriptionSourceVaultAndRemoval() throws Exception {
+        app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.content.SharedPreferences prefs=app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE);
+        String old=prefs.getString(SubscriptionSources.KEY,"[]");
+        String url="https://example.org/subscription?token=synthetic-secret";
+        String id=SubscriptionSources.id(url);
+        try{
+            await("source idle",10000,()->app.state==IglaApp.State.IDLE);
+            main(()->{if(!app.profiles.isEmpty())app.queueListEdit(null,true);});
+            clipboard("socks://10.0.2.2:1081#QA-source");
+            await("source profile imported",15000,()->app.state==IglaApp.State.IDLE&&!app.importing&&app.profiles.size()==1);
+            String cipher=SubscriptionVault.seal(id,url);
+            assertFalse(cipher.contains("synthetic-secret"));assertEquals(url,SubscriptionVault.open(id,cipher));
+            assertNotEquals(cipher,SubscriptionVault.seal(id,url));
+            try{SubscriptionVault.open(SubscriptionSources.id("https://example.org/other"),cipher);fail("AAD mismatch");}catch(java.security.GeneralSecurityException expected){}
+            String[] parts=cipher.split("\\.");
+            byte[] encrypted=java.util.Base64.getDecoder().decode(parts[1]);encrypted[0]^=1;
+            try{SubscriptionVault.open(id,parts[0]+"."+java.util.Base64.getEncoder().encodeToString(encrypted));fail("tampered ciphertext");}
+            catch(java.security.GeneralSecurityException expected){}
+            Subscription.Result imported=Subscription.decodeResult("#profile-title: QA source\nsocks://10.0.2.2:1081#QA-source",
+                java.util.Collections.emptyMap(),url);
+            SubscriptionSources.Entry entry=SubscriptionSources.plan(null,cipher,imported,1234).entry;
+            String saved=SubscriptionSources.write(java.util.Collections.emptyList(),entry,null);
+            assertFalse(saved.contains(url));assertFalse(saved.contains("synthetic-secret"));
+            assertTrue(prefs.edit().putString(SubscriptionSources.KEY,saved).commit());
+            assertEquals(1,app.subscriptionSources().size());assertEquals(id,app.subscriptionSources().get(0).id);
+            String original=app.profiles.get(0).raw;
+            main(()->app.removeSubscriptionSource(id));
+            assertTrue(app.subscriptionSources().isEmpty());
+            assertEquals(1,app.profiles.size());assertEquals(original,app.profiles.get(0).raw);
+            Log.i("ListQA","SUBSCRIPTION_SOURCE_VAULT PASS");
+        }finally{
+            prefs.edit().putString(SubscriptionSources.KEY,old).commit();
+            main(()->activity.finish());
+        }
+    }
+
     @Test public void appendConnectSwitchDeleteAndClear() throws Exception {
         app=(IglaApp)ins.getTargetContext().getApplicationContext();
         activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

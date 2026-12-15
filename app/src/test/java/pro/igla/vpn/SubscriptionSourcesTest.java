@@ -1,0 +1,99 @@
+package pro.igla.vpn;
+import org.junit.Test;
+import org.json.*;
+import java.util.*;
+import java.net.*;
+import java.io.*;
+import okhttp3.*;
+import static org.junit.Assert.*;
+
+public class SubscriptionSourcesTest{
+ private static final String URL="https://example.org/sub?token=synthetic";
+ private static final String A="socks://192.0.2.1:1080#A",B="socks://192.0.2.2:1080#B",C="socks://192.0.2.3:1080#C";
+ private static Subscription.Result result(String raw){return Subscription.decodeResult(raw,Collections.emptyMap(),URL);}
+ @Test public void membershipNeverPrunesOrResurrects()throws Exception{
+  SubscriptionSources.Plan first=SubscriptionSources.plan(null,"encrypted",result(A+"\n"+B),1);
+  assertEquals(2,first.candidates.size());
+  SubscriptionSources.Plan second=SubscriptionSources.plan(first.entry,"encrypted",result(B+"\n"+C),2);
+  assertEquals(1,second.candidates.size());assertEquals(C,second.candidates.get(0).raw);
+  assertEquals(3,second.entry.seen.size());assertEquals(2,second.entry.members.size());
+  SubscriptionSources.Plan third=SubscriptionSources.plan(second.entry,"encrypted",result(A+"\n"+C),3);
+  assertTrue(third.candidates.isEmpty());
+  List<Profile> existing=Subscription.decode(A);
+  assertEquals(2,ProfileList.append(existing,second.candidates).size());
+ }
+ @Test public void sourcesRoundTripAndRemove()throws Exception{
+  SubscriptionSources.Plan plan=SubscriptionSources.plan(null,"encrypted",result("#profile-title: First\n"+A),1);
+  String saved=SubscriptionSources.write(Collections.emptyList(),plan.entry,null);
+  assertFalse(saved.contains(URL));assertFalse(saved.contains(A));
+  List<SubscriptionSources.Entry> entries=SubscriptionSources.read(saved);
+  assertEquals(1,entries.size());assertEquals(plan.entry.id,entries.get(0).id);
+  SubscriptionSources.Plan update=SubscriptionSources.plan(entries.get(0),"encrypted",result("#profile-title: Updated\n"+B),2);
+  entries=SubscriptionSources.read(SubscriptionSources.write(entries,update.entry,null));
+  assertEquals(1,entries.size());assertEquals("Updated",entries.get(0).title);
+  assertEquals(2,entries.get(0).seen.size());
+  assertTrue(SubscriptionSources.read(SubscriptionSources.write(entries,null,update.entry.id)).isEmpty());
+ }
+ @Test public void rejectsWrongSourceAndEmptyPayload(){
+  SubscriptionSources.Entry e=SubscriptionSources.plan(null,"encrypted",result(A),1).entry;
+  try{SubscriptionSources.plan(e,"encrypted",Subscription.decodeResult(B,Collections.emptyMap(),"https://other.example.org/sub"),2);fail();}
+  catch(IllegalArgumentException expected){}
+  try{result("#profile-title: Empty");fail();}catch(IllegalArgumentException expected){}
+  assertEquals(1,e.members.size());assertEquals(1,e.updatedAt);
+ }
+ @Test public void validatedDnsReturnsExactPublicAddresses()throws Exception{
+  InetAddress publicIp=InetAddress.getByName("8.8.8.8");
+  List<InetAddress> actual=Subscription.checkedAddresses("example.org",host->Arrays.asList(publicIp));
+  assertSame(publicIp,actual.get(0));
+  for(String blocked:new String[]{"127.0.0.1","10.0.0.1","100.64.1.1","192.0.2.1","198.51.100.1","203.0.113.1","fc00::1","2002::1","2001:db8::1"}){
+   InetAddress ip=InetAddress.getByName(blocked);
+   try{Subscription.checkedAddresses("example.org",host->Arrays.asList(publicIp,ip));fail(blocked);}
+   catch(UnknownHostException expected){}
+  }
+  try{Subscription.checkedAddresses("example.org",host->Collections.emptyList());fail();}catch(UnknownHostException expected){}
+ }
+ private static Response response(Request request,int code,String body,String redirect){
+  Response.Builder b=new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("QA")
+   .body(ResponseBody.create(MediaType.parse("text/plain"),body)).header("profile-title","Header title");
+  if(redirect!=null)b.header("Location",redirect);
+  return b.build();
+ }
+ @Test public void sameOriginTransportHeaderParsingAndNoCookies()throws Exception{
+  java.util.concurrent.atomic.AtomicInteger hits=new java.util.concurrent.atomic.AtomicInteger();
+  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{
+   Request req=chain.request();assertEquals("example.org",req.url().host());
+   assertNull(req.header("Cookie"));assertNull(req.header("Authorization"));
+   if(hits.incrementAndGet()==1)return response(req,302,"","/next");
+   assertEquals("/next",req.url().encodedPath());return response(req,200,A,null);
+  }).build();
+  Subscription.Result result=Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),client);
+  assertEquals(2,hits.get());assertEquals("Header title",result.metadata.values.get("profile-title"));
+  assertEquals(SubscriptionSources.id(URL),result.sourceId);assertEquals(1,result.profiles.size());
+ }
+ @Test public void crossOriginRedirectRejectedBeforeAnotherRequest()throws Exception{
+  java.util.concurrent.atomic.AtomicInteger hits=new java.util.concurrent.atomic.AtomicInteger();
+  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{
+   hits.incrementAndGet();return response(chain.request(),302,"","https://other.example.org/token");
+  }).build();
+  try{Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),client);fail();}
+  catch(IOException expected){assertEquals("Cross-origin redirect rejected",expected.getMessage());}
+  assertEquals(1,hits.get());
+ }
+ @Test public void oversizeAndHttpFailureRejected()throws Exception{
+  char[] large=new char[Subscription.LIMIT+1];Arrays.fill(large,'x');
+  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->response(chain.request(),200,new String(large),null)).build();
+  try{Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),client);fail();}
+  catch(IOException expected){assertEquals("Subscription too large",expected.getMessage());}
+  OkHttpClient error=new OkHttpClient.Builder().addInterceptor(chain->response(chain.request(),403,"",null)).build();
+  try{Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),error);fail();}
+  catch(IOException expected){assertEquals("HTTP 403",expected.getMessage());}
+ }
+ @Test public void rejectsUnsafeLiteralBeforeDial()throws Exception{
+  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{throw new AssertionError("must not dial");}).build();
+  String local="https://127.0.0.1/sub";
+  try{Subscription.fetchWithClient(local,Subscription.validateUrl(local),client);fail();}
+  catch(IOException expected){assertEquals("Unsafe subscription address",expected.getMessage());}
+  try{Subscription.validateUrl("https://0177.0.0.1/sub");fail();}
+  catch(IOException expected){}
+ }
+}

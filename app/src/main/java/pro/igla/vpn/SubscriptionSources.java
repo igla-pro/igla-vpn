@@ -5,7 +5,7 @@ import java.util.*;
 /** Source registry stores encrypted URLs and stable hashed membership only. */
 final class SubscriptionSources {
  static final String KEY="subscription_sources_v1";
- static final int MAX_SOURCES=16,MAX_IDS=40000;
+ static final int MAX_SOURCES=16,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
  static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
  static final class Entry {
   final String id,cipher,title;
@@ -37,13 +37,19 @@ final class SubscriptionSources {
   JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES)throw new JSONException("Too many sources");
   List<Entry> result=new ArrayList<>();Set<String> ids=new HashSet<>();
   for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
+  validateTotal(result);
   return result;
+ }
+ private static void validateTotal(List<Entry> entries){
+  long total=0;for(Entry e:entries)total+=(long)e.seen.size()+e.members.size();
+  if(total>MAX_TOTAL_IDS)throw new IllegalArgumentException("Too many stored source members");
  }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
   List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);
   for(Entry e:entries)if(!e.id.equals(remove)&&(update==null||!e.id.equals(update.id)))next.add(e);
   if(next.size()>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
+  validateTotal(next);
   JSONArray a=new JSONArray();for(Entry e:next)a.put(e.serialize());return a.toString();
  }
  static final class Plan{

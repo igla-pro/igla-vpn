@@ -21,6 +21,13 @@ public class AlwaysOnPolicyTest {
   assertFalse(AlwaysOnPolicy.systemStart("pro.igla.vpn.DISCONNECT",true,false,true,true));
   assertFalse(AlwaysOnPolicy.systemStart(null,true,false,true,false));
  }
+ @Test public void unbindGuardOnlyForApi35VerifiedSystemVpn(){
+  assertTrue(AlwaysOnPolicy.needsApi35UnbindGuard(35,true,true));
+  assertFalse(AlwaysOnPolicy.needsApi35UnbindGuard(34,true,true));
+  assertFalse(AlwaysOnPolicy.needsApi35UnbindGuard(36,true,true));
+  assertFalse(AlwaysOnPolicy.needsApi35UnbindGuard(35,false,true));
+  assertFalse(AlwaysOnPolicy.needsApi35UnbindGuard(35,true,false));
+ }
  @Test public void noUnverifiedFallback(){
   assertEquals(-1,AlwaysOnPolicy.savedIndex(java.util.Collections.emptyList(),""));
   assertEquals(-1,AlwaysOnPolicy.savedIndex(java.util.Collections.emptyList(),"a".repeat(64)));

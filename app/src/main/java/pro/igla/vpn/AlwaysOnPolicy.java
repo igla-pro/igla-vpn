@@ -10,6 +10,9 @@ final class AlwaysOnPolicy {
   // isAlwaysOn() can remain false until a TUN is established.
   return supported&&prepared&&("android.net.VpnService".equals(action)||(action==null&&(systemEnabled||stickyRestart)));
  }
+ static boolean needsApi35UnbindGuard(int api,boolean supported,boolean systemEnabled){
+  return api==35&&supported&&systemEnabled;
+ }
  static int savedIndex(List<Profile> profiles,String id){
   if(id==null||!id.matches("[0-9a-f]{64}"))return -1;
   for(int i=0;i<profiles.size();i++)if(id.equals(ProfileList.identity(profiles.get(i))))return i;

@@ -77,6 +77,34 @@ public final class TunnelService extends VpnService {
                 new NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW));
     }
 
+    // API 35 can remove the final VPN binding before AMS handles process death.
+    // Keep a same-process client of the identical system binding while verified.
+    // No AUTO_CREATE: this binding cannot launch a stopped VPN or override policy.
+    private boolean api35GuardBound;
+    private final android.content.ServiceConnection api35UnbindGuard=new android.content.ServiceConnection(){
+        @Override public void onServiceConnected(android.content.ComponentName name,android.os.IBinder binder){
+            android.util.Log.i("IglaConnect","ALWAYS_ON_API35_GUARD_CONNECTED");
+        }
+        @Override public void onServiceDisconnected(android.content.ComponentName name){}
+    };
+    private void updateApi35UnbindGuard(){
+        boolean needed=AlwaysOnPolicy.needsApi35UnbindGuard(android.os.Build.VERSION.SDK_INT,BuildConfig.SINGLE_APK_TUN,app.systemAlwaysOn);
+        if(!needed){releaseApi35UnbindGuard();return;}
+        if(api35GuardBound||stopping)return;
+        try{
+            Intent binding=new Intent(SERVICE_INTERFACE).setClass(this,TunnelService.class);
+            api35GuardBound=bindService(binding,api35UnbindGuard,0);
+            android.util.Log.i("IglaConnect","ALWAYS_ON_API35_GUARD bound="+api35GuardBound);
+            if(!api35GuardBound)try{unbindService(api35UnbindGuard);}catch(IllegalArgumentException ignored){}
+        }catch(RuntimeException failure){
+            android.util.Log.w("IglaConnect","ALWAYS_ON_API35_GUARD_FAILED",failure);
+        }
+    }
+    private void releaseApi35UnbindGuard(){
+        if(!api35GuardBound)return;
+        api35GuardBound=false;
+        try{unbindService(api35UnbindGuard);}catch(IllegalArgumentException ignored){}
+    }
     // A null Intent can only be delivered by Android when restarting a started service.
     // Persist a marker only for a verified system-owned VPN; clear it on orderly stop.
     private boolean stickySystemSession(){return getSharedPreferences("vpn_service_lifecycle",MODE_PRIVATE).getBoolean("system_session",false);}
@@ -95,6 +123,7 @@ public final class TunnelService extends VpnService {
     private void updateSystemPolicy(){
         app.systemAlwaysOn=systemAlwaysOn();
         app.systemLockdown=systemLockdown();
+        if(!app.systemAlwaysOn)releaseApi35UnbindGuard();
     }
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         updateSystemPolicy();
@@ -1226,6 +1255,7 @@ public final class TunnelService extends VpnService {
         updateSystemPolicy();
         systemBootstrap=false;
         setStickySystemSession(app.systemAlwaysOn);
+        updateApi35UnbindGuard();
         if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
@@ -1276,6 +1306,7 @@ public final class TunnelService extends VpnService {
         if (stopping) return;
         stopping = true;
         setStickySystemSession(false);
+        releaseApi35UnbindGuard();
         systemBootstrap=false;
         recovering=false;
         stopSharing();
@@ -1319,6 +1350,7 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public void onDestroy() {
+        releaseApi35UnbindGuard();
         stopTunnel(null);
         speedWorker.shutdownNow();
         super.onDestroy();

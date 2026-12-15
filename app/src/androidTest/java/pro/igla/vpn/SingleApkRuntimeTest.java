@@ -651,6 +651,59 @@ public class SingleApkRuntimeTest {
         }
     }
 
+    @Test public void twoHopChainThroughActualTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        ChainSettings old=repo.chain();BalanceSettings oldBalance=repo.balance();RecoverySettings oldRecovery=repo.recovery();
+        ConnectionSettings oldConnection=repo.connection();RoutingSettings oldRouting=repo.routing();DnsSettings oldDns=repo.dns();
+        try {
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before chain");
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1088#QA-ENTRY\nsocks://10.0.2.2:1084#QA-DEAD-ENTRY\n"
+                        +"vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1083?encryption=none&security=none&type=tcp#QA-EXIT");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"chain import");
+                for(int entry:new int[]{1,0}){
+                    ChainSettings settings=new ChainSettings(true,ProfileList.identity(app.profiles.get(entry)));
+                    repo.saveAll(new ConnectionSettings(1500,6,false),RoutingSettings.defaults(),DnsSettings.defaults(),
+                        RecoverySettings.defaults(),BalanceSettings.defaults(),settings);
+                    assertEquals(settings.entryId,repo.chain().entryId);
+                    ins.runOnMainSync(()->{
+                        app.select(2);app.update(IglaApp.State.STARTING,"QA chain");
+                        activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                    });
+                    ConnectivityManager cm=app.getSystemService(ConnectivityManager.class);
+                    if(entry==1){
+                        await(ins,()->app.state==IglaApp.State.IDLE,45000,"chain dead entry rejected");
+                        assertOrdinary(cm);
+                        Log.i("SingleApkQA","CHAIN_NO_DIRECT_FALLBACK PASS engine="+engine);
+                    }else{
+                        await(ins,()->app.state==IglaApp.State.ACTIVE&&app.active==2,90000,"chain "+engine+" connected");
+                        Network n=cm.getActiveNetwork();
+                        NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
+                        assertNotNull(caps);assertTrue(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+                        await(ins,()->!app.speedChecking&&app.connectedSpeeds.get(2)!=null,25000,"chain "+engine+" speed");
+                        Log.i("SingleApkQA","CHAIN_TUN PASS engine="+engine);
+                        ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                        await(ins,()->app.state==IglaApp.State.IDLE,15000,"chain disconnect");
+                    }
+                    SystemClock.sleep(1000);
+                }
+            }
+        }finally{
+            repo.saveAll(oldConnection,oldRouting,oldDns,oldRecovery,oldBalance,old);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
+
     @Test public void backupAfterFailedPrimaryThroughActualTun() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

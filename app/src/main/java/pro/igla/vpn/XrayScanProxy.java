@@ -127,7 +127,17 @@ final class XrayScanProxy implements AutoCloseable {
             JSONArray out=root.getJSONArray("outbounds");
             // The generated first outbound is the selected profile. Strip DNS
             // helper outbounds/rules that only apply to an established TUN.
-            root.put("outbounds",new JSONArray().put(out.getJSONObject(0)));
+            JSONObject primary=out.getJSONObject(0);
+            JSONArray kept=new JSONArray().put(primary);
+            for(int i=1;i<out.length();i++) {
+                JSONObject item=out.getJSONObject(i);
+                if(ChainSettings.validPair(primary,item,true))kept.put(item);
+            }
+            JSONObject stream=primary.optJSONObject("streamSettings");
+            JSONObject sock=stream==null?null:stream.optJSONObject("sockopt");
+            if(sock!=null&&ChainSettings.ENTRY.equals(sock.optString("dialerProxy"))&&kept.length()!=2)
+                throw new JSONException("Missing chain entry");
+            root.put("outbounds",kept);
             root.put("inbounds",new JSONArray());
             root.remove("routing"); root.remove("dns");
             return configure(root.toString());

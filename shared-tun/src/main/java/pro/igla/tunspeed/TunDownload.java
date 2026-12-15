@@ -54,6 +54,16 @@ public final class TunDownload {
         }
         IOException last=new IOException("speed endpoint unavailable");
         for(int attempt=0;attempt<SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
+            // After a failed TCP/TLS stream allow the previous socket to close
+            // before opening the next request on the same VPN network. The
+            // pause is part of the existing total budget, never an extension.
+            if(batch&&attempt>0){
+                long pauseEnd=Math.min(deadline,SystemClock.elapsedRealtime()+600);
+                while(SystemClock.elapsedRealtime()<pauseEnd){
+                    check(cm,n,cancelled);
+                    Thread.sleep(Math.min(100,Math.max(1,pauseEnd-SystemClock.elapsedRealtime())));
+                }
+            }
             String target=targets[attempt%targets.length];
             check(cm,n,cancelled);
             long remaining=deadline-SystemClock.elapsedRealtime();

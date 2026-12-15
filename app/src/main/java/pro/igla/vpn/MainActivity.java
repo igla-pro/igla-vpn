@@ -426,6 +426,25 @@ public final class MainActivity extends Activity {
         return new SettingsPage<>("Балансировка","Автовыбор работает только с серверами, прошедшими массовую проверку в текущем сеансе приложения. Задержка и скорость берутся из этой проверки. По очереди начинает со следующего сервера после выбранного. Каждый кандидат заново проходит HTTPS-проверку и проверку TUN. При неудаче проверяется следующий, до указанного лимита. Одновременно работает один VPN, распределения отдельных потоков и суммирования пропускной способности нет. Ручное подключение и резервный сервер работают по прежним правилам.",wrap,
             ()->new BalanceSettings(BalanceSettings.Mode.values()[mode.getSelectedItemPosition()],Integer.parseInt(attempts.getText().toString().trim())));
     }
+    private SettingsPage<ChainSettings> chainPage(SettingsRepository repo) {
+        ChainSettings initial=repo.chain();
+        LinearLayout wrap=box(true);
+        CheckBox enable=new CheckBox(this);enable.setText("Использовать два прокси последовательно");enable.setChecked(initial.enabled);enable.setTag("settings-chain-enabled");wrap.addView(enable);
+        wrap.addView(text("Входной сервер SOCKS5 (IPv4)",14,INK,false));
+        java.util.List<String> names=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
+        names.add("Не выбран");ids.add("");
+        for(int i=0;i<app.profiles.size();i++){
+            Profile profile=app.profiles.get(i);
+            if(!ChainSettings.eligibleEntry(profile))continue;
+            names.add("#"+(i+1)+" · "+ProfileList.displayName(profile));ids.add(ProfileList.identity(profile));
+        }
+        Spinner entry=new Spinner(this);entry.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
+        int saved=ids.indexOf(initial.entryId);entry.setSelection(Math.max(0,saved));entry.setTag("settings-chain-entry");wrap.addView(entry,-1,-2);
+        entry.setEnabled(initial.enabled);enable.setOnCheckedChangeListener((v,on)->entry.setEnabled(on));
+        wrap.addView(text("Устройство → SOCKS5 → VLESS TCP → Интернет",14,INK,true));
+        return new SettingsPage<>("Цепочки","Входной SOCKS5 и выходной VLESS TCP без Vision должны иметь IPv4-адреса и разные конечные точки. Выход выбирается в основном списке или автовыбором. Предварительная проверка и TUN используют одну цепочку. При её отказе прямое подключение к выходу не выполняется. Правила прямой маршрутизации остаются прямыми; массовая проверка и проверка отдельного профиля измеряют серверы по отдельности. UDP не подтверждён тестами. Выключите цепочку для обычного VPN.",wrap,
+            ()->new ChainSettings(enable.isChecked(),ids.get(entry.getSelectedItemPosition())));
+    }
     android.app.Dialog showSettings(int selected) {
         if(app.state!=State.IDLE || app.importing || app.checking) {
             Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
@@ -444,6 +463,8 @@ public final class MainActivity extends Activity {
         if(recovery!=null)pages.add(recovery);
         final SettingsPage<BalanceSettings> balance=BuildConfig.SINGLE_APK_TUN?balancePage(repo):null;
         if(balance!=null)pages.add(balance);
+        final SettingsPage<ChainSettings> chain=BuildConfig.SINGLE_APK_TUN?chainPage(repo):null;
+        if(chain!=null)pages.add(chain);
         return settingsDialog(pages,selected,()->{
             // Parse and cross-validate every draft before persisting anything.
             String engine=general.read.get();
@@ -457,7 +478,7 @@ public final class MainActivity extends Activity {
                     throw new IllegalArgumentException("Noise: требуется Xray или Оба");
                 if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
                     throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
-                repo.saveAll(c,r,n,recovery.read.get(),balance.read.get());
+                repo.saveAll(c,r,n,recovery.read.get(),balance.read.get(),chain.read.get());
             }
             app.engines.mode(engine);
             scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;

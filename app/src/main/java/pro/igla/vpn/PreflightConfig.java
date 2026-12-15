@@ -22,7 +22,9 @@ final class PreflightConfig {
             && "proxy".equals(endpoints.getJSONObject(0).optString("tag"))
             && "wireguard".equals(endpoints.getJSONObject(0).optString("type"))
             && !endpoints.getJSONObject(0).optBoolean("system",true);
-        if(!normal&&!wireguard) throw new JSONException("Expected a single proxy outbound or userspace WireGuard endpoint");
+        boolean chain=outbounds.length()==2 && (endpoints==null||endpoints.length()==0)
+            && ChainSettings.validPair(outbounds.getJSONObject(0),outbounds.getJSONObject(1),false);
+        if(!normal&&!wireguard&&!chain) throw new JSONException("Expected proxy outbound, WireGuard endpoint or validated two-hop chain");
         // No TUN, local proxy listener, or route referring to the removed TUN.
         root.put("inbounds", new JSONArray());
         route.remove("rules");

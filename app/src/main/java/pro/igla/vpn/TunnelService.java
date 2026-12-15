@@ -46,6 +46,8 @@ public final class TunnelService extends VpnService {
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
     private RecoverySettings recovery=RecoverySettings.defaults();
+    private ChainSettings chain=ChainSettings.defaults();
+    private Profile chainEntry;
     // Main-thread-only timer state; all probes and native transitions use worker.
     private int healthFailures;
     private long healthEpoch;
@@ -125,6 +127,9 @@ public final class TunnelService extends VpnService {
                         dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
                         connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
                         recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
+                        chain=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
+                        chainEntry=chain.entry(app.profiles);
+                        if(chain.enabled&&chainEntry==null)throw new IllegalArgumentException("Входной SOCKS5-сервер отсутствует");
                         dns.validate(routing);
                         connection.validateDns(dns);
                         if(AUTO_CONNECT.equals(intent.getAction())){
@@ -611,7 +616,16 @@ public final class TunnelService extends VpnService {
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
         // Compile once so the same TCP/Mux options are verified before and after TUN.
-        if(!checkOnly)c=new EngineManager.Candidate(c.engine,ConnectionSettings.compileOutbound(c.config,c.engine.usesHostTun(),connection));
+        if(!checkOnly){
+            // Recompile on rollback too: a prior verified config may already contain the chain.
+            String base=chain.enabled?c.engine.compile(p,true):c.config;
+            String configured=ConnectionSettings.compileOutbound(base,c.engine.usesHostTun(),connection);
+            if(chain.enabled){
+                if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
+                configured=ChainSettings.compile(configured,c.engine.compile(chainEntry,true),c.engine.usesHostTun());
+            }
+            c=new EngineManager.Candidate(c.engine,configured);
+        }
         Checks.Result preflight=probeBeforeTun(c,state);
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
@@ -997,7 +1011,8 @@ public final class TunnelService extends VpnService {
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
-        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic);
+        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":""));
+        if(chain.enabled)android.util.Log.i("IglaConnect","CHAIN_VERIFIED engine="+engine.name());
         beginSpeed(false);
         cancelHealth();
         scheduleHealth();

@@ -103,6 +103,23 @@ class Handler(socketserver.BaseRequestHandler):
                 port = struct.unpack("!H", readn(s, 2))[0]
                 ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
             print(f"port={listener} target={host}:{port}", flush=True)
+            if listener == 1088:
+                # Test-only first hop; it can reach exactly one local exit.
+                if host != "10.0.2.2" or port != 1083:
+                    return
+                with socket.create_connection(("127.0.0.1",1083), timeout=8) as remote:
+                    s.sendall(ok)
+                    print("CHAIN_ENTRY_TO_EXIT PASS",flush=True)
+                    while True:
+                        ready,_,_ = select.select([s,remote],[],[],10)
+                        if not ready:
+                            return
+                        for src in ready:
+                            data=src.recv(65536)
+                            if not data:
+                                return
+                            (remote if src is s else s).sendall(data)
+                return
             if host=="198.51.100.53" and port==53:
                 s.sendall(ok)
                 dns_tcp(s,71)
@@ -206,7 +223,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087)]
+servers = [Server(("127.0.0.1",p), Handler) for p in (1081,1082,1083,1084,1085,1086,1087,1088)]
 for server in servers:
     threading.Thread(target=server.serve_forever,daemon=True).start()
 class DirectHandler(socketserver.BaseRequestHandler):

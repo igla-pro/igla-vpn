@@ -39,11 +39,20 @@ final class SettingsRepository {
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery) {
         saveAll(connection,routing,dns,recovery,balance());
     }
+    ChainSettings chain() {
+        String saved=prefs.getString("chain_v1",null);
+        if(saved==null)return ChainSettings.defaults();
+        try{return ChainSettings.deserialize(saved);}
+        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки цепочки");}
+    }
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery,BalanceSettings balance) {
+        saveAll(connection,routing,dns,recovery,balance,chain());
+    }
+    void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery,BalanceSettings balance,ChainSettings chain) {
         dns.validate(routing);connection.validateDns(dns);
         try {
             if(!prefs.edit().putString("connection_v1",connection.serialize())
-                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).commit())
+                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).putString("chain_v1",chain.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить настройки");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }

@@ -238,8 +238,9 @@ public final class MainActivity extends Activity {
         count = text("", 18, INK, true);
         flex(bar, count);
         header.addView(bar);
-        engineChoice=button("Ядро: "+app.engines.mode(),BLUE,PANEL);
-        engineChoice.setOnClickListener(v->showEngineChoice());
+        engineChoice=button("Настройки",BLUE,PANEL);
+        engineChoice.setContentDescription("Настройки VPN");
+        engineChoice.setOnClickListener(v->showSettings(0));
         protocolChoice=button("Протокол: все",BLUE,PANEL);
         protocolChoice.setOnClickListener(v->showProtocolChoice());
         LinearLayout choices=box(false);
@@ -250,20 +251,6 @@ public final class MainActivity extends Activity {
         protocolChoice.setSingleLine(true);
         engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
         header.addView(choices,-1,dp(42));
-        if(BuildConfig.SINGLE_APK_TUN) {
-            Button routing=button("Маршрутизация",BLUE,PANEL);
-            routing.setOnClickListener(v->showRouting());
-            LinearLayout network=box(false);
-            flex(network,routing);
-            Space gap=new Space(this);network.addView(gap,dp(6),1);
-            Button dns=button("DNS",BLUE,PANEL);dns.setOnClickListener(v->showDns());flex(network,dns);
-            header.addView(network,-1,dp(42));
-            Button connection=button("Подключение · настройки",BLUE,PANEL);
-            connection.setOnClickListener(v->showConnection());
-            LinearLayout.LayoutParams connectionParams=new LinearLayout.LayoutParams(-1,dp(44));
-            connectionParams.topMargin=dp(8);
-            header.addView(connection,connectionParams);
-        }
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -346,35 +333,88 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
-    private void showEngineChoice() {
-        if(!canChoose() || app.checking) return;
-        String[] modes={EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO};
-        String[] labels=new String[modes.length];
-        for(int i=0;i<modes.length;i++) labels[i]=modes[i]+(app.engines.available(modes[i])?"":" — недоступно в сборке");
-        int chosen=java.util.Arrays.asList(modes).indexOf(app.engines.mode());
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Ядро для подключений и проверки")
-                .setSingleChoiceItems(labels,chosen,(dialog,i)->{
-                    if(!app.engines.available(modes[i]) || !canChoose()) return;
-                    app.engines.mode(modes[i]); app.refresh(); dialog.dismiss();
-                }).setNeutralButton("Версии",(dialog,w)->new AlertDialog.Builder(this)
-                    .setTitle("Движки").setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show())
-                .setNegativeButton("Отмена",null).create();
-        d.setOnShowListener(v->{
-            // Restore the actual checkmark if user taps an unavailable choice.
-            d.getListView().setOnItemClickListener((parent,item,i,id)->{
-                if(app.engines.available(modes[i]) && canChoose()) {
-                    app.engines.mode(modes[i]); app.refresh(); d.dismiss();
-                } else {
-                    d.getListView().setItemChecked(java.util.Arrays.asList(modes).indexOf(app.engines.mode()),true);
-                    Toast.makeText(this,"Это ядро не включено в APK",Toast.LENGTH_SHORT).show();
-                }
-            });
-        });
-        d.show();
+    private static final class SettingsPage<T> {
+        final String title,help;
+        final LinearLayout form;
+        final java.util.function.Supplier<T> read;
+        SettingsPage(String title,String help,LinearLayout form,java.util.function.Supplier<T> read) {
+            this.title=title;this.help=help;this.form=form;this.read=read;
+        }
     }
+    private static final class ScanOptions {
+        final double minimum;final long ping;final boolean tun,delete;
+        ScanOptions(double minimum,long ping,boolean tun,boolean delete) {
+            if(!Double.isFinite(minimum)||minimum<0.1||minimum>1000||ping<1||ping>60000)
+                throw new IllegalArgumentException("Проверка: скорость 0,1–1000 Мбит/с, задержка 1–60000 мс");
+            this.minimum=minimum;this.ping=ping;this.tun=tun;this.delete=delete;
+        }
+    }
+    private SettingsPage<String> enginePage() {
+        LinearLayout wrap=box(true);
+        java.util.List<String> modes=new java.util.ArrayList<>();
+        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})
+            if(app.engines.available(mode))modes.add(mode);
+        wrap.addView(text("Ядро для подключений и проверки",16,INK,true));
+        Spinner choice=new Spinner(this);
+        choice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes));
+        choice.setSelection(Math.max(0,modes.indexOf(app.engines.mode())));
+        choice.setTag("settings-engine");wrap.addView(choice,-1,-2);
+        Button versions=button("Версии ядер",BLUE,PANEL);
+        versions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Движки")
+            .setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show());
+        wrap.addView(versions);
+        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. Доступны только ядра, включённые в APK. В режиме Оба приложение выбирает совместимый движок для каждого профиля. Изменения применяются после сохранения.",wrap,()->modes.get(choice.getSelectedItemPosition()));
+    }
+    private SettingsPage<ScanOptions> scanPage() {
+        LinearLayout wrap=box(true);
+        wrap.addView(text("Максимальная задержка, мс",14,INK,false));
+        EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(scanMaxPing));ping.setTag("settings-scan-ping");wrap.addView(ping,-1,-2);
+        wrap.addView(text("Минимальная скорость, Мбит/с",14,INK,false));
+        EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(scanMinimum));wrap.addView(speed,-1,-2);
+        CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(scanThroughTun);wrap.addView(tun);
+        CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(scanDeleteBad);wrap.addView(delete);
+        return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Замер скорости: до 20 с на ядро, 8 с на ресурс. При неудачном измерении скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
+            ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked()));
+    }
+    android.app.Dialog showSettings(int selected) {
+        if(app.state!=State.IDLE || app.importing || app.checking) {
+            Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
+        }
+        SettingsRepository repo=new SettingsRepository(this);
+        SettingsPage<String> general=enginePage();
+        SettingsPage<ScanOptions> scan=scanPage();
+        java.util.List<SettingsPage<?>> pages=new java.util.ArrayList<>();
+        pages.add(general);
+        final SettingsPage<ConnectionSettings> connection=BuildConfig.SINGLE_APK_TUN?connectionPage(repo):null;
+        final SettingsPage<RoutingSettings> routing=BuildConfig.SINGLE_APK_TUN?routingPage(repo):null;
+        final SettingsPage<DnsSettings> dns=BuildConfig.SINGLE_APK_TUN?dnsPage(repo):null;
+        if(connection!=null){pages.add(connection);pages.add(routing);pages.add(dns);}
+        pages.add(scan);
+        return settingsDialog(pages,selected,()->{
+            // Parse and cross-validate every draft before persisting anything.
+            String engine=general.read.get();
+            ScanOptions scanValue=scan.read.get();
+            if(connection!=null) {
+                ConnectionSettings c=connection.read.get();
+                RoutingSettings r=routing.read.get();
+                DnsSettings n=dns.read.get();
+                n.validate(r);
+                if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
+                    throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
+                repo.saveAll(c,r,n);
+            }
+            app.engines.mode(engine);
+            scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;
+            getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
+                .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanPruneV2",scanDeleteBad).apply();
+        });
+    }
+    android.app.Dialog showConnection(){return showSettings(1);}
+    android.app.Dialog showRouting(){return showSettings(2);}
+    android.app.Dialog showDns(){return showSettings(3);}
 
     /** Scroll only the form; header and actions stay outside it, above the IME. */
-    private android.app.Dialog settingsDialog(String title,String help,LinearLayout content,Runnable save) {
+    private android.app.Dialog settingsDialog(java.util.List<SettingsPage<?>> pages,int initial,Runnable save) {
         android.app.Dialog d=new android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar);
         d.setOwnerActivity(this);
         LinearLayout root=box(true);
@@ -382,47 +422,59 @@ public final class MainActivity extends Activity {
         root.setFocusableInTouchMode(true);
         LinearLayout header=box(false);
         header.setPadding(dp(16),dp(8),dp(12),dp(8));
-        TextView heading=text(title,22,INK,true);
+        TextView heading=text("Настройки",22,INK,true);
         flex(header,heading);
         Button question=button("?",BLUE,PANEL);
-        question.setContentDescription("Справка: "+title);
+        question.setContentDescription("Справка по вкладке");
         question.setTag("settings-help");
         header.addView(question,dp(48),dp(48));
+        final int[] selected={Math.max(0,Math.min(initial,pages.size()-1))};
         question.setOnClickListener(v->new AlertDialog.Builder(this)
-            .setTitle(title+" — справка").setMessage(help)
+            .setTitle(pages.get(selected[0]).title+" — справка").setMessage(pages.get(selected[0]).help)
             .setPositiveButton("Закрыть",null).show());
         root.addView(header,-1,-2);
+        HorizontalScrollView tabs=new HorizontalScrollView(this);
+        tabs.setTag("settings-tabs");tabs.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabRow=box(false);tabRow.setPadding(dp(16),dp(4),dp(16),dp(8));
+        tabs.addView(tabRow,new HorizontalScrollView.LayoutParams(-2,-2));
+        root.addView(tabs,-1,-2);
+        Button[] choices=new Button[pages.size()];
+        int[] offsets=new int[pages.size()];
         ScrollView scroll=new ScrollView(this);
         scroll.setTag("settings-scroll");
         scroll.setFillViewport(true);
-        content.setPadding(dp(16),dp(12),dp(16),dp(24));
-        // Shared spacing system for all settings screens. Section labels
-        // wrap instead of being clipped at narrow widths or large font sizes.
-        for(int i=0;i<content.getChildCount();i++) {
-            View child=content.getChildAt(i);
-            LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();
-            lp.width=-1;
-            lp.topMargin=0;
-            lp.bottomMargin=dp(child instanceof EditText || child instanceof Spinner ? 20 : 10);
-            child.setLayoutParams(lp);
-            if(child instanceof Spinner) {
-                child.setMinimumHeight(dp(48));
-                child.setBackground(shape(PANEL,14,0xff273953));
-                child.setPadding(dp(12),dp(8),dp(12),dp(8));
-            } else if(child instanceof CheckBox) {
-                child.setMinimumHeight(dp(48));
-                child.setPadding(dp(4),dp(8),dp(8),dp(8));
-                ((CheckBox)child).setTextColor(INK);
-                ((CheckBox)child).setButtonTintList(new ColorStateList(
-                    new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
-            } else if(child instanceof TextView && !(child instanceof EditText) && !(child instanceof Button)) {
-                TextView label=(TextView)child;
-                label.setSingleLine(false);label.setMaxLines(Integer.MAX_VALUE);
-                label.setEllipsize(null);label.setTextColor(MUTED);
-                label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        for(SettingsPage<?> page:pages) styleSettingsForm(page.form); 
+        java.util.function.IntConsumer select=index->{
+            if(scroll.getChildCount()>0) {
+                offsets[selected[0]]=scroll.getScrollY();
+                scroll.removeAllViews();
             }
+            selected[0]=index;
+            root.requestFocus();
+            LinearLayout form=pages.get(index).form;
+            scroll.addView(form,new ScrollView.LayoutParams(-1,-2));
+            scroll.post(()->{if(selected[0]==index)scroll.scrollTo(0,offsets[index]);});
+            for(int i=0;i<choices.length;i++) {
+                Button b=choices[i];boolean active=i==index;
+                b.setTextColor(active?BG:BLUE);b.setSelected(active);
+                b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(active?MINT:PANEL,14,0),null));
+            }
+            question.setContentDescription("Справка: "+pages.get(index).title);
+            tabs.post(()->{if(selected[0]==index)tabs.smoothScrollTo(Math.max(0,choices[index].getLeft()-dp(16)),0);});
+        };
+        for(int i=0;i<pages.size();i++){
+            final int index=i;
+            Button tab=button(pages.get(i).title,BLUE,PANEL);
+            tab.setTag("settings-tab-"+i);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(44));lp.rightMargin=dp(8);
+            tabRow.addView(tab,lp);choices[i]=tab;
+            tab.setOnClickListener(v->{
+                View focused=d.getCurrentFocus();
+                if(focused!=null)getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(focused.getWindowToken(),0);
+                select.accept(index);
+            });
         }
-        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        select.accept(selected[0]);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout footer=box(false);
         footer.setTag("settings-footer");
@@ -473,11 +525,37 @@ public final class MainActivity extends Activity {
         return d;
     }
 
-    android.app.Dialog showConnection() {
-        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN перед изменением подключения",Toast.LENGTH_SHORT).show();return null;
+    private void styleSettingsForm(LinearLayout content) {
+        content.setPadding(dp(16),dp(12),dp(16),dp(24));
+        // Shared spacing system for all settings screens. Section labels
+        // wrap instead of being clipped at narrow widths or large font sizes.
+        for(int i=0;i<content.getChildCount();i++) {
+            View child=content.getChildAt(i);
+            LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();
+            lp.width=-1;
+            lp.topMargin=0;
+            lp.bottomMargin=dp(child instanceof EditText || child instanceof Spinner ? 20 : 10);
+            child.setLayoutParams(lp);
+            if(child instanceof Spinner) {
+                child.setMinimumHeight(dp(48));
+                child.setBackground(shape(PANEL,14,0xff273953));
+                child.setPadding(dp(12),dp(8),dp(12),dp(8));
+            } else if(child instanceof CheckBox) {
+                child.setMinimumHeight(dp(48));
+                child.setPadding(dp(4),dp(8),dp(8),dp(8));
+                ((CheckBox)child).setTextColor(INK);
+                ((CheckBox)child).setButtonTintList(new ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
+            } else if(child instanceof TextView && !(child instanceof EditText) && !(child instanceof Button)) {
+                TextView label=(TextView)child;
+                label.setSingleLine(false);label.setMaxLines(Integer.MAX_VALUE);
+                label.setEllipsize(null);label.setTextColor(MUTED);
+                label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            }
         }
-        SettingsRepository repo=new SettingsRepository(this);
+    }
+
+    private SettingsPage<ConnectionSettings> connectionPage(SettingsRepository repo) {
         ConnectionSettings initial;
         try {initial=repo.connection();} catch(IllegalArgumentException bad) {initial=ConnectionSettings.defaults();}
         LinearLayout wrap=box(true);
@@ -496,17 +574,13 @@ public final class MainActivity extends Activity {
         keepAlive.setOnCheckedChangeListener((v,on)->{idle.setEnabled(on);interval.setEnabled(on);});
         CheckBox tfo=new CheckBox(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
         CheckBox mux=new CheckBox(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
-        return settingsDialog("Подключение",
+        return new SettingsPage<>("Подключение",
             "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.",
-            wrap,()->repo.saveConnection(new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
-                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked())));
+            wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
+                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked()));
     }
 
-    android.app.Dialog showDns() {
-        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN перед изменением DNS",Toast.LENGTH_SHORT).show();return null;
-        }
-        SettingsRepository repo=new SettingsRepository(this);
+    private SettingsPage<DnsSettings> dnsPage(SettingsRepository repo) {
         DnsSettings initial;
         try{initial=repo.dns();}catch(IllegalArgumentException e){initial=DnsSettings.defaults();}
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
@@ -525,22 +599,13 @@ public final class MainActivity extends Activity {
         EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts,-1,-2);
         remote.setTag("settings-remote-dns");
         enabled.setTag("settings-dns-enabled");
-        return settingsDialog("DNS",
+        return new SettingsPage<>("DNS",
             "Remote DNS — запросы через VPN.\n\nDomestic DNS — запросы напрямую. Раздельный DNS работает со списком выбранных или исключённых сайтов и отправляет DNS прямых сайтов вне VPN.\n\nФормат: IP-адрес DNS, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. FakeDNS экспериментальный, только глобальный режим без блокировки; несовместим с раздельным DNS.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
-            wrap,()->{
-                DnsSettings value=new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
-                    remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString());
-                if(EngineManager.XRAY.equals(app.engines.mode())&&!value.supports(true))
-                    throw new IllegalArgumentException("Выберите sing-box или Оба для DoT/FakeDNS");
-                repo.saveDns(value);
-            });
+            wrap,()->new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
+                    remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString()));
     }
 
-    android.app.Dialog showRouting() {
-        if(!BuildConfig.SINGLE_APK_TUN || app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN перед изменением маршрутов",Toast.LENGTH_SHORT).show(); return null;
-        }
-        SettingsRepository repo=new SettingsRepository(this);
+    private SettingsPage<RoutingSettings> routingPage(SettingsRepository repo) {
         RoutingSettings old;
         try { old=repo.routing(); }
         catch(IllegalArgumentException e) { old=RoutingSettings.defaults(); }
@@ -570,15 +635,12 @@ public final class MainActivity extends Activity {
         ads.setText(String.join("\n",initial.ads)); wrap.addView(ads,-1,-2);
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
-        return settingsDialog("Маршрутизация",
+        return new SettingsPage<>("Маршрутизация",
             "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
-            wrap,()->{
-                RoutingSettings value=new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
+            wrap,()->new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
-                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()));
-                repo.saveRouting(value);
-            });
+                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString())));
     }
 
     private void chooseRoutingApps(EditText packages) {
@@ -604,59 +666,21 @@ public final class MainActivity extends Activity {
     }
 
     private void showScan() {
-        if (!canChoose() || app.checking || app.profiles.isEmpty()) return;
-        EditText ping=field("Максимум, мс");
-        ping.setInputType(InputType.TYPE_CLASS_NUMBER);
-        ping.setText(String.valueOf(scanMaxPing));
-        EditText threshold=field("Минимум, Мбит/с");
-        threshold.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        threshold.setText(String.valueOf(scanMinimum));
-        LinearLayout wrap=box(true);
-        wrap.setPadding(dp(20),dp(6),dp(20),0);
-        TextView pingLabel=text("Максимальная задержка, мс",14,INK,false);
-        pingLabel.setTextColor(0xff555555);
-        wrap.addView(pingLabel); wrap.addView(ping,-1,-2);
-        TextView speedLabel=text("Минимальная скорость, Мбит/с",14,INK,false);
-        speedLabel.setTextColor(0xff555555);
-        wrap.addView(speedLabel); wrap.addView(threshold,-1,-2);
-        CheckBox useTun=new CheckBox(this);
-        useTun.setText("Проверять через системный VPN (TUN)");
-        useTun.setChecked(scanThroughTun);
-        wrap.addView(useTun);
-        CheckBox deleteBad=new CheckBox(this);
-        deleteBad.setText("Удалять не прошедшие проверку сразу");
-        deleteBad.setChecked(scanDeleteBad);
-        wrap.addView(deleteBad);
+        if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
-                .setMessage("Сначала задержка HTTPS, затем скорость. По умолчанию только локальный прокси ядра, без системного VPN. "
-                        +"Если включить TUN, VPN будет переподключаться."
-                        +(BuildConfig.SINGLE_APK_TUN?" ":" Для Xray нужен igLA TUN Speed. ")
-                        +"По умолчанию серверы, не прошедшие сетевую проверку или пороги, удаляются сразу. Ошибки инфраструктуры и непроверенные серверы сохраняются. Исходный список можно восстановить. "
-                        +"Замер скорости: до 20 с на ядро, 8 с на ресурс, повтор в пределах бюджета. Если HTTPS работает, а скорость не измерена, сервер сохраняется. "
-                        +"До "+mib+" МиБ тестовых данных с учётом повторов плюс служебный трафик. "
-                        +"Ядро: "+app.engines.mode()+"."
-                        +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
-                .setView(wrap).setNegativeButton("Отмена",null).setPositiveButton("Проверить все",null).create();
-        d.setOnShowListener(ignored->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            double value;
-            long max;
-            try { value=Double.parseDouble(threshold.getText().toString().trim().replace(',','.')); }
-            catch(NumberFormatException e) { value=-1; }
-            try { max=Long.parseLong(ping.getText().toString().trim()); }
-            catch(NumberFormatException e) { max=-1; }
-            if(max<1 || max>60000) { ping.setError("От 1 до 60000"); return; }
-            if(!Double.isFinite(value)||value<0.1||value>1000) { threshold.setError("От 0,1 до 1000"); return; }
-            if(!canChoose()) { d.dismiss(); return; }
-            scanMinimum=value; scanMaxPing=max; scanThroughTun=useTun.isChecked(); scanDeleteBad=deleteBad.isChecked(); scanPending=true; checkOnly=false;
-            getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",max)
-                    .putString("scanMinimum",Double.toString(value)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanPruneV2",scanDeleteBad).apply();
-            app.cancelChecks(); app.scanResults.clear();
-            d.dismiss();
-            if(app.state==State.ACTIVE) { scanAfterStop=true; disconnect(); }
-            else requestVpn();
-        }));
-        d.show();
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
+            .setMessage("Ядро: "+app.engines.mode()+"\nЗадержка: до "+scanMaxPing+" мс\nСкорость: от "+scanMinimum+" Мбит/с\nРежим: "+(scanThroughTun?"TUN":"локальный прокси")+
+                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки":"выключено")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
+                +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
+            .setNegativeButton("Отмена",null).setPositiveButton("Проверить все",(d,w)->{
+                if(!canChoose()||app.checking||app.profiles.isEmpty())return;
+                scanPending=true;checkOnly=false;
+                app.cancelChecks();app.scanResults.clear();
+                if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}
+                else requestVpn();
+            });
+        if(app.state==State.IDLE)builder.setNeutralButton("Настройки",(d,w)->showSettings(BuildConfig.SINGLE_APK_TUN?4:1));
+        builder.show();
     }
 
     private void confirmRestore() {
@@ -797,8 +821,8 @@ public final class MainActivity extends Activity {
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         protocolChoice.setText("Протокол: "+protocolName);
         protocolChoice.setEnabled(canChoose());
-        engineChoice.setText("Ядро: "+app.engines.mode()+(connected?" · "+app.activeEngine:""));
-        engineChoice.setEnabled(canChoose() && !app.checking);
+        engineChoice.setText("Настройки");
+        engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking);
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail

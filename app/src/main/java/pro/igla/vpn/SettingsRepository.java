@@ -21,6 +21,14 @@ final class SettingsRepository {
                 throw new IllegalStateException("Не удалось сохранить подключение");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
     }
+    void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns) {
+        dns.validate(routing);
+        try {
+            if(!prefs.edit().putString("connection_v1",connection.serialize())
+                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).commit())
+                throw new IllegalStateException("Не удалось сохранить настройки");
+        } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
+    }
     DnsSettings dns() {
         String saved=prefs.getString("dns_v1",null);
         if(saved==null)return DnsSettings.defaults();

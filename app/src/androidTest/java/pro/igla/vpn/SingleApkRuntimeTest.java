@@ -60,8 +60,15 @@ public class SingleApkRuntimeTest {
                 ins.runOnMainSync(()->{
                     android.app.Dialog d=dialog.get();assertTrue("help closes without discarding form",d.isShowing());
                     android.view.View root=d.getWindow().getDecorView();
-                    if(dns) ((android.widget.EditText)root.findViewWithTag("settings-remote-dns")).setText("tcp://192.0.2.53:53");
-                    else ((android.widget.EditText)root.findViewWithTag("settings-routing-sites")).setText("cancel.example");
+                    String fieldTag=dns?"settings-remote-dns":"settings-routing-sites";
+                    String draft=dns?"tcp://192.0.2.53:53":"cancel.example";
+                    ((android.widget.EditText)root.findViewWithTag(fieldTag)).setText(draft);
+                    root.findViewWithTag("settings-tab-0").performClick();
+                    assertNotNull(root.findViewWithTag("settings-engine"));
+                    root.findViewWithTag("settings-tab-4").performClick();
+                    assertNotNull(root.findViewWithTag("settings-scan-ping"));
+                    root.findViewWithTag(dns?"settings-tab-3":"settings-tab-2").performClick();
+                    assertEquals("draft survives tab switch",draft,((android.widget.EditText)root.findViewWithTag(fieldTag)).getText().toString());
                     root.findViewWithTag("settings-cancel").performClick();
                     assertFalse(d.isShowing());
                 });
@@ -86,6 +93,7 @@ public class SingleApkRuntimeTest {
                 }
             }
             Log.i("SingleApkQA","SETTINGS_FOOTER_HELP_SAVE_CANCEL PASS");
+            Log.i("SingleApkQA","SETTINGS_TABS_DRAFT PASS");
         } finally {
             repo.saveDns(DnsSettings.defaults());repo.saveRouting(oldRoute);repo.saveDns(oldDns);
             ins.runOnMainSync(()->{if(dialog.get()!=null)dialog.get().dismiss();activity.finish();});

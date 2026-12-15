@@ -238,6 +238,14 @@ public final class MainActivity extends Activity {
         bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
         count = text("", 18, INK, true);
         flex(bar, count);
+        Button subscriptions=button("Подписки",BLUE,PANEL);
+        subscriptions.setTag("subscription-history");subscriptions.setTextSize(12);
+        subscriptions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("История подписок")
+            .setMessage(app.subscriptionHistory()).setPositiveButton("Закрыть",null)
+            .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?")
+                .setMessage("Список серверов не изменится.").setNegativeButton("Отмена",null)
+                .setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show());
+        bar.addView(subscriptions);
         header.addView(bar);
         engineChoice=button("Настройки",BLUE,PANEL);
         engineChoice.setContentDescription("Настройки VPN");

@@ -1,0 +1,162 @@
+package pro.igla.vpn;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import org.json.*;
+
+/** Passive provider hints; never execute or persist provider commands. */
+final class SubscriptionMetadata {
+ private static final Set<String> FIELDS=new HashSet<>(Arrays.asList("profile-title","subscription-name","profile-description",
+     "subscription-userinfo","profile-update-interval","routing-geo-update-interval"));
+ private static final Set<String> COMMANDS=new HashSet<>(Arrays.asList("new-url","new-domain","routing","autorouting",
+     "usechunkfiles","hide-url","banner","announce","announce-url","support-url","profile-web-page-url","homepage","support-email"));
+ final Map<String,Object> values;
+ final Map<String,String> origins;
+ final int ignored,invalid;
+ final boolean routingOffered,obsoleteChunks;
+ private SubscriptionMetadata(Map<String,Object> v,Map<String,String> o,int ignored,int invalid,boolean routing,boolean chunks){
+  values=Collections.unmodifiableMap(new LinkedHashMap<>(v));origins=Collections.unmodifiableMap(new LinkedHashMap<>(o));
+  this.ignored=ignored;this.invalid=invalid;routingOffered=routing;obsoleteChunks=chunks;
+ }
+ static final class Builder {
+  private final Map<String,List<String>> headers=new HashMap<>(),body=new HashMap<>();
+  int ignored,invalid,lines;
+  private boolean routing,chunks;
+  Builder(Map<String,List<String>> source){
+   if(source==null)return;
+   for(Map.Entry<String,List<String>> e:source.entrySet()){
+    if(e.getKey()==null||e.getValue()==null)continue;
+    String key=e.getKey().toLowerCase(Locale.ROOT).trim();
+    if(!FIELDS.contains(key)&&!COMMANDS.contains(key))continue;
+    for(String v:e.getValue())accept(headers,key,v);
+   }
+  }
+  void comment(String line){
+   if(++lines>256){ignored++;return;}
+   int colon=line.indexOf(':');
+   if(colon<0||colon>100){ignored++;return;}
+   accept(body,line.substring(1,colon).trim().toLowerCase(Locale.ROOT),line.substring(colon+1).trim());
+  }
+  boolean command(String line){
+   String lower=line.toLowerCase(Locale.ROOT);
+   if(lower.matches("^(?:[a-z][a-z0-9+.-]*:|:)//(?:(?:auto)?routing|onadd)(?:/.*)?$")){
+    routing=true;ignored++;return true;
+   }
+   return false;
+  }
+  private void accept(Map<String,List<String>> into,String key,String value){
+   if(COMMANDS.contains(key)){
+    if(key.equals("routing")||key.equals("autorouting"))routing=true;
+    if(key.equals("usechunkfiles"))chunks=true;
+    ignored++;return;
+   }
+   if(!FIELDS.contains(key)){ignored++;return;}
+   List<String> list=into.computeIfAbsent(key,k->new ArrayList<>());
+   if(list.size()>=2){invalid++;return;}
+   list.add(value==null||value.length()>4096?null:value.trim());
+  }
+  private Object read(Map<String,List<String>> source,String key){
+   List<String> list=source.get(key);if(list==null)return null;
+   if(list.size()!=1||list.get(0)==null){invalid++;return null;}
+   try{return parse(key,list.get(0));}catch(RuntimeException e){invalid++;return null;}
+  }
+  SubscriptionMetadata build(){
+   Map<String,Object> values=new LinkedHashMap<>();Map<String,String> origins=new LinkedHashMap<>();
+   for(String key:Arrays.asList("profile-title","profile-description","subscription-userinfo","profile-update-interval","routing-geo-update-interval")){
+    Object v=read(headers,key);String origin="header";
+    if(v==null&&key.equals("profile-title"))v=read(headers,"subscription-name");
+    if(v==null){origin="body";v=read(body,key);if(v==null&&key.equals("profile-title"))v=read(body,"subscription-name");}
+    if(v!=null){values.put(key,v);origins.put(key,origin);}
+   }
+   return new SubscriptionMetadata(values,origins,ignored,invalid,routing,chunks);
+  }
+ }
+ private static Object parse(String key,String raw){
+  if(key.equals("profile-title")||key.equals("subscription-name")||key.equals("profile-description")){
+   String s=raw;
+   if(s.regionMatches(true,0,"base64:",0,7))s=new String(Subscription.decodeBase64(s.substring(7)),StandardCharsets.UTF_8);
+   s=s.trim();
+   int max=key.equals("profile-description")?500:100;
+   if(s.isEmpty()||s.length()>max||s.matches("(?s).*\\p{C}.*")||s.contains("://")||s.contains("\uFFFD"))throw new IllegalArgumentException();
+   return s;
+  }
+  if(key.equals("subscription-userinfo")){
+   Map<String,Long> info=new LinkedHashMap<>();
+   if(raw.equals("0"))return Collections.unmodifiableMap(info);
+   for(String item:raw.split(";",-1)){
+    if(item.trim().isEmpty())continue;
+    String[] p=item.trim().split("=",2);
+    if(p.length!=2||!Arrays.asList("upload","download","total","expire").contains(p[0])||info.containsKey(p[0]))throw new IllegalArgumentException();
+    long n=number(p[1].trim());
+    if(p[0].equals("expire")){
+     if(n>32000000000L)n/=1000L;
+     if(n>253402300799L)throw new IllegalArgumentException();
+    }
+    info.put(p[0],n);
+   }
+   if(info.isEmpty())throw new IllegalArgumentException();
+   return Collections.unmodifiableMap(info);
+  }
+  long n=number(raw);
+  if(n>8760||(key.equals("profile-update-interval")&&n==0))throw new IllegalArgumentException();
+  return n;
+ }
+ private static long number(String raw){if(!raw.matches("[0-9]{1,19}"))throw new IllegalArgumentException();return Long.parseLong(raw);}
+ static String hash(String value){
+  try{
+   byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+   StringBuilder b=new StringBuilder();for(byte v:digest)b.append(String.format(Locale.ROOT,"%02x",v&255));return b.toString();
+  }catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+ }
+ JSONObject receipt(Subscription.Result result,int added,long now)throws JSONException{
+  JSONObject data=new JSONObject();JSONObject source=new JSONObject();
+  for(Map.Entry<String,Object> item:values.entrySet()){
+   Object v=item.getValue();data.put(item.getKey(),v instanceof Map?new JSONObject((Map<?,?>)v):v);
+   source.put(item.getKey(),origins.get(item.getKey()));
+  }
+  return new JSONObject().put("sourceId",result.sourceId).put("time",now)
+    .put("profiles",result.profiles.size()).put("added",added)
+    .put("values",data).put("origins",source).put("ignored",ignored).put("invalid",invalid)
+    .put("routingOffered",routingOffered).put("obsoleteChunks",obsoleteChunks);
+ }
+ static String store(String previous,JSONObject receipt)throws JSONException{
+  JSONArray old;try{old=new JSONArray(previous);}catch(JSONException bad){old=new JSONArray();}
+  JSONArray next=new JSONArray().put(receipt);
+  for(int i=0;i<old.length()&&next.length()<16;i++){
+   JSONObject entry=old.optJSONObject(i);
+   if(entry!=null&&!receipt.getString("sourceId").equals(entry.optString("sourceId")))next.put(entry);
+  }
+  return next.toString();
+ }
+ static String display(String serialized){
+  try{
+   JSONArray all=new JSONArray(serialized);if(all.length()==0)return "История импорта пока пуста.";
+   List<String> entries=new ArrayList<>();
+   for(int i=0;i<Math.min(all.length(),16);i++){
+    JSONObject e=all.getJSONObject(i),v=e.getJSONObject("values"),o=e.getJSONObject("origins");
+    StringBuilder b=new StringBuilder(v.optString("profile-title","Подписка / список серверов"));
+    b.append("\n").append(new java.util.Date(e.optLong("time")));
+    b.append("\nПрофилей: ").append(e.optInt("profiles")).append(" · добавлено: ").append(e.optInt("added"));
+    if(v.has("profile-description"))b.append("\n").append(v.getString("profile-description"));
+    JSONObject info=v.optJSONObject("subscription-userinfo");
+    if(info!=null){
+     if(info.has("download"))b.append("\nВходящий: ").append(info.getLong("download")).append(" Б");
+     if(info.has("upload"))b.append("\nИсходящий: ").append(info.getLong("upload")).append(" Б");
+     if(info.has("total"))b.append("\nЛимит: ").append(info.getLong("total")).append(" Б");
+     if(info.optLong("expire",0)>0)b.append("\nДействует до: ").append(new java.util.Date(info.getLong("expire")*1000L));
+    }
+    if(v.has("profile-update-interval"))b.append("\nИнтервал подписки: ").append(v.getLong("profile-update-interval")).append(" ч (не активирован)");
+    if(v.has("routing-geo-update-interval"))b.append("\nИнтервал геобаз: ").append(v.getLong("routing-geo-update-interval")).append(" ч (не активирован)");
+    if(v.length()>0){
+     List<String> from=new ArrayList<>();
+     for(Iterator<String> it=o.keys();it.hasNext();){String key=it.next();from.add(key+"="+o.optString(key));}
+     b.append("\nИсточник полей: ").append(String.join(", ",from));
+    }
+    b.append("\nПропущенные метаданные: ").append(e.optInt("ignored")).append(" · некорректны: ").append(e.optInt("invalid"));
+    if(e.optBoolean("routingOffered"))b.append("\nПредложенные правила маршрутизации НЕ применены.");
+    if(e.optBoolean("obsoleteChunks"))b.append("\nUseChunkFiles проигнорирован.");
+    entries.add(b.toString());
+   }
+   return String.join("\n\n",entries);
+  }catch(Exception e){return "Не удалось прочитать историю импорта.";}
+ }
+}

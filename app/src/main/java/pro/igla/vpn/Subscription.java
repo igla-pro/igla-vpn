@@ -9,15 +9,34 @@ public final class Subscription {
  private static void addProfile(List<Profile> profiles,String value){
   try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){}
  }
- public static List<Profile> decode(String body){
+ static final int LIMIT=2097152;
+ static final class Result {
+  final List<Profile> profiles;
+  final SubscriptionMetadata metadata;
+  final String sourceId;
+  Result(List<Profile> profiles,SubscriptionMetadata metadata,String source){
+   this.profiles=Collections.unmodifiableList(new ArrayList<>(profiles));this.metadata=metadata;
+   Set<String> ids=new TreeSet<>();for(Profile p:profiles)ids.add(ProfileList.identity(p));
+   sourceId=SubscriptionMetadata.hash(source==null?"paste:"+String.join(",",ids):"url:"+source);
+  }
+ }
+ public static List<Profile> decode(String body){return decodeResult(body,Collections.emptyMap(),null).profiles;}
+ static Result decodeResult(String body,Map<String,List<String>> headers,String source){
+ if(body.length()>LIMIT||body.getBytes(StandardCharsets.UTF_8).length>LIMIT)throw new IllegalArgumentException("Subscription too large");
+ SubscriptionMetadata.Builder meta=new SubscriptionMetadata.Builder(headers);
  String s=body.trim().replace("\uFEFF","");
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
  if(s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("JSON subscription not supported yet");
- if(!s.contains("://")){try{s=new String(decodeBase64(s),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IllegalArgumentException("Unsupported subscription format");}}
+ if(!s.contains("://")&&!s.startsWith("#")){try{s=new String(decodeBase64(s),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IllegalArgumentException("Unsupported subscription format");}}
  List<Profile> profiles=new ArrayList<>();
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
- s=s.replace("\\r\\n","\n").replace("\\n","\n").replace("\\r","\n");
- for(String line:s.split("\\R")){
+ for(String raw:s.split("\\R")){
+  String trimmed=raw.trim();
+  if(trimmed.isEmpty())continue;
+  if(trimmed.startsWith("#")){meta.comment(trimmed);continue;}
+  if(meta.command(trimmed))continue;
+  if(!PROFILE_START.matcher(trimmed).lookingAt()){meta.ignored++;continue;}
+  for(String line:trimmed.replace("\\r\\n","\n").replace("\\n","\n").replace("\\r","\n").split("\\R")){
   java.util.regex.Matcher m=PROFILE_START.matcher(line);
   int start=-1;
   while(m.find()){
@@ -32,21 +51,49 @@ public final class Subscription {
    }
   }
   if(start>=0)addProfile(profiles,line.substring(start));
+  }
+  if(profiles.size()>20000)throw new IllegalArgumentException("Too many profiles");
  }
  if(profiles.isEmpty())throw new IllegalArgumentException("No supported profiles");
- return profiles;
+ return new Result(profiles,meta.build(),source);
  }
- private static byte[] decodeBase64(String s){String clean=s.replaceAll("\\s","");try{return Base64.getDecoder().decode(clean);}catch(IllegalArgumentException e){return Base64.getUrlDecoder().decode(clean);}}
- public static List<Profile> fetch(String address)throws IOException{
- URL url=new URL(address);
- if(!"https".equals(url.getProtocol()))throw new IOException("HTTPS required");
+ static byte[] decodeBase64(String s){String clean=s.replaceAll("\\s","");try{return Base64.getDecoder().decode(clean);}catch(IllegalArgumentException e){return Base64.getUrlDecoder().decode(clean);}}
+ static URL validateUrl(String value)throws IOException{
+  try {
+   URI u=new URI(value);
+   if(!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||u.getRawUserInfo()!=null||u.getRawFragment()!=null||
+      (u.getPort()!=-1&&u.getPort()!=443)||value.length()>8192)throw new IOException("Unsafe subscription URL");
+   String host=u.getHost().toLowerCase(Locale.ROOT);
+   if(!host.contains(".")||host.endsWith(".localhost")||host.endsWith(".local")||host.endsWith(".internal"))
+    throw new IOException("Unsafe subscription URL");
+   return u.toURL();
+  }catch(URISyntaxException|IllegalArgumentException e){throw new IOException("Unsafe subscription URL");}
+ }
+ static boolean publicAddress(InetAddress a){
+  if(a.isAnyLocalAddress()||a.isLoopbackAddress()||a.isLinkLocalAddress()||a.isSiteLocalAddress()||a.isMulticastAddress())return false;
+  byte[] b=a.getAddress();int x=b[0]&255,y=b[1]&255;
+  if(b.length==4)return x!=0&&x!=127&&x<224&&!(x==100&&y>=64&&y<=127)&&!(x==192&&y==0)&&!(x==198&&(y==18||y==19));
+  return (x&224)==32&&!(x==32&&y==2)&&!(x==32&&y==1&&(b[2]&255)==13&&(b[3]&255)==184);
+ }
+ static URL redirect(URL current,String location)throws IOException{
+  if(location==null)throw new IOException("Redirect without Location");
+  URL next=validateUrl(new URL(current,location).toExternalForm());
+  if(!current.getHost().equalsIgnoreCase(next.getHost()))throw new IOException("Cross-origin redirect rejected");
+  return next;
+ }
+ public static List<Profile> fetch(String address)throws IOException{return fetchResult(address).profiles;}
+ static Result fetchResult(String address)throws IOException{
+ URL url=validateUrl(address);
+ long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
  for(int hop=0;hop<6;hop++){
+ for(InetAddress a:InetAddress.getAllByName(url.getHost()))if(!publicAddress(a))throw new IOException("Unsafe subscription address");
+ if(System.nanoTime()>=deadline)throw new SocketTimeoutException();
  HttpURLConnection c=(HttpURLConnection)url.openConnection();
- c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","igLA-VPN/0.6");
- try{int code=c.getResponseCode();if(code>=300&&code<400){String location=c.getHeaderField("Location");if(location==null)throw new IOException("Redirect without Location");url=new URL(url,location);if(!"https".equals(url.getProtocol()))throw new IOException("Insecure redirect rejected");continue;}if(code!=200)throw new IOException("HTTP "+code);
+ c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);c.setUseCaches(false);c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","igLA-VPN/0.9.4");
+ try{int code=c.getResponseCode();if(code>=300&&code<400){url=redirect(url,c.getHeaderField("Location"));continue;}if(code!=200)throw new IOException("HTTP "+code);
  try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
- byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>2097152)throw new IOException("Subscription too large");out.write(b,0,n);}
- return decode(new String(out.toByteArray(),StandardCharsets.UTF_8));}
+ byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(System.nanoTime()>=deadline)throw new SocketTimeoutException();if(out.size()+n>LIMIT)throw new IOException("Subscription too large");out.write(b,0,n);}
+ return decodeResult(new String(out.toByteArray(),StandardCharsets.UTF_8),c.getHeaderFields(),address);}
  }finally{c.disconnect();}
  }
  throw new IOException("Too many redirects");

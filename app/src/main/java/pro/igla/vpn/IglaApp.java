@@ -267,16 +267,20 @@ public final class IglaApp extends Application {
         else { report="Импорт из буфера…"; refresh(); }
         imports.execute(() -> {
             try {
-                List<Profile> result=value.startsWith("https://") && !value.contains("\n")
-                        ? Subscription.fetch(value) : Subscription.decode(value);
+                Subscription.Result imported=value.startsWith("https://") && !value.contains("\n")
+                        ? Subscription.fetchResult(value) : Subscription.decodeResult(value,Collections.emptyMap(),null);
+                List<Profile> result=imported.profiles;
                 main.post(() -> {
                     List<Profile> merged=ProfileList.append(profiles,result);
                     int added=merged.size()-profiles.size();
-                    if(added>0) {
-                        prefs.edit().putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected).apply();
-                        profiles=merged;
-                        groupOrder();
-                    }
+                    SharedPreferences.Editor edit=prefs.edit();
+                    if(added>0)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected);
+                    try {
+                        edit.putString("subscription_receipts_v1",SubscriptionMetadata.store(
+                            prefs.getString("subscription_receipts_v1","[]"),imported.metadata.receipt(imported,added,System.currentTimeMillis())));
+                    } catch(org.json.JSONException e){error("Не удалось сохранить метаданные подписки");}
+                    edit.apply();
+                    if(added>0){profiles=merged;groupOrder();}
                     importing=false;
                     String message="Добавлено: "+added+" · дубликатов: "+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
@@ -294,6 +298,8 @@ public final class IglaApp extends Application {
         });
     }
 
+    String subscriptionHistory(){return SubscriptionMetadata.display(prefs.getString("subscription_receipts_v1","[]"));}
+    void clearSubscriptionHistory(){prefs.edit().remove("subscription_receipts_v1").apply();}
     boolean queueListEdit(Profile target,boolean clear) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
         if(!clear && !profiles.contains(target)) return false;
@@ -374,7 +380,7 @@ public final class IglaApp extends Application {
                 "Server returned HTML, not a subscription", "JSON subscription not supported yet",
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",
                 "Insecure redirect rejected", "Redirect without Location", "Subscription too large",
-                "HTTPS required").contains(m))) return m;
+                "HTTPS required", "Unsafe subscription URL", "Unsafe subscription address", "Cross-origin redirect rejected", "Too many profiles").contains(m))) return m;
         return e.getClass().getSimpleName();
     }
 }

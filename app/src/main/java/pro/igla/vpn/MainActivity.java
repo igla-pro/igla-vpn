@@ -242,6 +242,7 @@ public final class MainActivity extends Activity {
         subscriptions.setTag("subscription-history");subscriptions.setTextSize(12);
         subscriptions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("История подписок")
             .setMessage(app.subscriptionHistory()).setPositiveButton("Закрыть",null)
+            .setNegativeButton("Правила",(d,w)->showRoutingImport())
             .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?")
                 .setMessage("Список серверов не изменится.").setNegativeButton("Отмена",null)
                 .setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show());
@@ -279,6 +280,48 @@ public final class MainActivity extends Activity {
         header.addView(filter, -1, dp(44));
         header.setPadding(0, 0, 0, dp(6));
         return header;
+    }
+
+    private void showRoutingImport(){
+        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
+            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+        }
+        java.util.List<RoutingOffer> offers=app.routingOffers();
+        java.util.List<String> titles=new java.util.ArrayList<>();
+        titles.add("JSON / Base64 из буфера обмена");
+        for(RoutingOffer offer:offers)titles.add(offer.name);
+        new AlertDialog.Builder(this).setTitle("Предпросмотр маршрутизации").setItems(titles.toArray(new String[0]),(dialog,index)->{
+            try{
+                if(index>0){previewRoutingOffer(offers.get(index-1));return;}
+                android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                android.content.ClipData clip=cm==null?null:cm.getPrimaryClip();
+                CharSequence raw=clip==null||clip.getItemCount()!=1?null:clip.getItemAt(0).getText();
+                if(raw==null)throw new IllegalArgumentException("Скопируйте один текстовый профиль");
+                previewRoutingOffer(RoutingOffer.parse(raw.toString()));
+            }catch(Exception error){Toast.makeText(this,"Профиль не поддерживается или некорректен",Toast.LENGTH_LONG).show();}
+        }).setNegativeButton("Отмена",null).show();
+    }
+    AlertDialog previewRoutingOffer(RoutingOffer offer){
+        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)
+            throw new IllegalStateException("Отключите VPN и завершите проверки");
+        SettingsRepository repo=new SettingsRepository(this);
+        RoutingOffer.Draft draft=offer.draft(repo.routing(),repo.dns(),repo.connection(),app.engines.mode());
+        if(GeoStore.needed(draft.routing)&&!GeoStore.status(this).startsWith("Установлена"))
+            throw new IllegalArgumentException("Сначала установите геобазы");
+        return new AlertDialog.Builder(this).setTitle("Применить правила?")
+            .setMessage(offer.preview(draft)).setNegativeButton("Отмена",null)
+            .setPositiveButton("Применить",(dialog,which)->{
+                try{
+                    if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)throw new IllegalStateException();
+                    // Re-evaluate the exact preview against current state; do
+                    // not overwrite other edits made while the dialog is open.
+                    RoutingOffer.Draft current=offer.draft(repo.routing(),repo.dns(),repo.connection(),app.engines.mode());
+                    if(!current.routing.serialize().equals(draft.routing.serialize())||!current.dns.serialize().equals(draft.dns.serialize()))
+                        throw new IllegalStateException();
+                    repo.saveAll(repo.connection(),draft.routing,draft.dns);
+                    Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();
+                }catch(Exception error){Toast.makeText(this,"Настройки не изменены; проверьте совместимость",Toast.LENGTH_LONG).show();}
+            }).show();
     }
 
     private void importClipboard() {

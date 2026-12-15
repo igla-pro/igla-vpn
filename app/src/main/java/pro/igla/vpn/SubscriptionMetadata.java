@@ -13,14 +13,17 @@ final class SubscriptionMetadata {
  final Map<String,String> origins;
  final int ignored,invalid;
  final boolean routingOffered,obsoleteChunks;
- private SubscriptionMetadata(Map<String,Object> v,Map<String,String> o,int ignored,int invalid,boolean routing,boolean chunks){
+ final RoutingOffer offer;
+ private SubscriptionMetadata(Map<String,Object> v,Map<String,String> o,int ignored,int invalid,boolean routing,boolean chunks,RoutingOffer offer){
   values=Collections.unmodifiableMap(new LinkedHashMap<>(v));origins=Collections.unmodifiableMap(new LinkedHashMap<>(o));
-  this.ignored=ignored;this.invalid=invalid;routingOffered=routing;obsoleteChunks=chunks;
+  this.ignored=ignored;this.invalid=invalid;routingOffered=routing;obsoleteChunks=chunks;this.offer=offer;
  }
  static final class Builder {
   private final Map<String,List<String>> headers=new HashMap<>(),body=new HashMap<>();
   int ignored,invalid,lines;
   private boolean routing,chunks;
+  private final List<String> headerOffers=new ArrayList<>(),bodyOffers=new ArrayList<>();
+  private void offer(List<String> list,String raw){if(list.size()<2)list.add(raw!=null&&raw.length()<=RoutingOffer.LIMIT?raw:null);}
   Builder(Map<String,List<String>> source){
    if(source==null)return;
    for(Map.Entry<String,List<String>> e:source.entrySet()){
@@ -39,13 +42,13 @@ final class SubscriptionMetadata {
   boolean command(String line){
    String lower=line.toLowerCase(Locale.ROOT);
    if(lower.matches("^(?:[a-z][a-z0-9+.-]*:|:)//(?:(?:auto)?routing|onadd)(?:/.*)?$")){
-    routing=true;ignored++;return true;
+    routing=true;offer(bodyOffers,line);ignored++;return true;
    }
    return false;
   }
   private void accept(Map<String,List<String>> into,String key,String value){
    if(COMMANDS.contains(key)){
-    if(key.equals("routing")||key.equals("autorouting"))routing=true;
+    if(key.equals("routing")||key.equals("autorouting")){routing=true;offer(into==headers?headerOffers:bodyOffers,value);}
     if(key.equals("usechunkfiles"))chunks=true;
     ignored++;return;
    }
@@ -67,7 +70,13 @@ final class SubscriptionMetadata {
     if(v==null){origin="body";v=read(body,key);if(v==null&&key.equals("profile-title"))v=read(body,"subscription-name");}
     if(v!=null){values.put(key,v);origins.put(key,origin);}
    }
-   return new SubscriptionMetadata(values,origins,ignored,invalid,routing,chunks);
+   RoutingOffer proposal=null;
+   List<String> proposals=headerOffers.isEmpty()?bodyOffers:headerOffers;
+   if(!proposals.isEmpty()){
+    if(proposals.size()!=1||proposals.get(0)==null)invalid++;
+    else try{proposal=RoutingOffer.parse(proposals.get(0));}catch(Exception e){invalid++;}
+   }
+   return new SubscriptionMetadata(values,origins,ignored,invalid,routing,chunks,proposal);
   }
  }
  private static Object parse(String key,String raw){
@@ -116,7 +125,7 @@ final class SubscriptionMetadata {
   return new JSONObject().put("sourceId",result.sourceId).put("time",now)
     .put("profiles",result.profiles.size()).put("added",added)
     .put("values",data).put("origins",source).put("ignored",ignored).put("invalid",invalid)
-    .put("routingOffered",routingOffered).put("obsoleteChunks",obsoleteChunks);
+    .put("routingOffered",routingOffered).put("obsoleteChunks",obsoleteChunks).put("routingOffer",offer==null?JSONObject.NULL:offer.serialize());
  }
  static String store(String previous,JSONObject receipt)throws JSONException{
   JSONArray old;try{old=new JSONArray(previous);}catch(JSONException bad){old=new JSONArray();}
@@ -152,7 +161,7 @@ final class SubscriptionMetadata {
      b.append("\nИсточник полей: ").append(String.join(", ",from));
     }
     b.append("\nПропущенные метаданные: ").append(e.optInt("ignored")).append(" · некорректны: ").append(e.optInt("invalid"));
-    if(e.optBoolean("routingOffered"))b.append("\nПредложенные правила маршрутизации НЕ применены.");
+    if(e.optBoolean("routingOffered"))b.append("\nПредложенные правила маршрутизации НЕ применены.").append(e.optJSONObject("routingOffer")!=null?" Доступен предпросмотр.":" Профиль не поддерживается или неоднозначен.");
     if(e.optBoolean("obsoleteChunks"))b.append("\nUseChunkFiles проигнорирован.");
     entries.add(b.toString());
    }

@@ -300,6 +300,17 @@ public final class IglaApp extends Application {
 
     String subscriptionHistory(){return SubscriptionMetadata.display(prefs.getString("subscription_receipts_v1","[]"));}
     void clearSubscriptionHistory(){prefs.edit().remove("subscription_receipts_v1").apply();}
+    java.util.List<RoutingOffer> routingOffers(){
+        java.util.List<RoutingOffer> list=new java.util.ArrayList<>();
+        try{
+            org.json.JSONArray all=new org.json.JSONArray(prefs.getString("subscription_receipts_v1","[]"));
+            for(int i=0;i<Math.min(all.length(),16);i++){
+                org.json.JSONObject o=all.getJSONObject(i).optJSONObject("routingOffer");
+                if(o!=null)try{list.add(RoutingOffer.deserialize(o));}catch(Exception invalid){}
+            }
+        }catch(Exception invalid){}
+        return list;
+    }
     boolean queueListEdit(Profile target,boolean clear) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
         if(!clear && !profiles.contains(target)) return false;

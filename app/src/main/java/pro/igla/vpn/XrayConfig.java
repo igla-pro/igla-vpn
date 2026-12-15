@@ -120,11 +120,8 @@ final class XrayConfig {
         String protocol = profile.protocol;
         JSONObject settings;
         String security = "none";
-        if (q.containsKey("network")) q.putIfAbsent("type", q.get("network"));
-        if ("splithttp".equalsIgnoreCase(q.get("type"))) q.put("type", "xhttp");
-        if (q.containsKey("serverName")) q.putIfAbsent("sni", q.get("serverName"));
-        if (q.containsKey("publicKey")) q.putIfAbsent("pbk", q.get("publicKey"));
-        if (q.containsKey("shortId")) q.putIfAbsent("sid", q.get("shortId"));
+        TransportCompatibility.common(q);
+        TransportCompatibility.quic(q,protocol);
         if (protocol.equals("vmess")) {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
@@ -170,6 +167,9 @@ final class XrayConfig {
                     break;
                 case "hy2":
                 case "hysteria2":
+                    TransportCompatibility.requireQuicTls(q);
+                    if(q.containsKey("upmbps")||q.containsKey("downmbps")||q.containsKey("hopInterval"))
+                        throw new InvalidProfile("Hysteria2: параметры скорости и port hopping требуют sing-box");
                     protocol = "hysteria";
                     settings.put("version", 2);
                     q.put("type", "hysteria");
@@ -187,6 +187,7 @@ final class XrayConfig {
                 || !"none".equals(q.getOrDefault("obfs", "none")) || q.containsKey("fm")) {
             throw new InvalidProfile("Дополнительные параметры транспорта не поддерживаются");
         }
+        TransportCompatibility.checkSecurityFields(q,q.getOrDefault("security",security),true);
         return new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)
                 .put("streamSettings", stream(q, q.getOrDefault("security", security)));
     }
@@ -238,16 +239,34 @@ final class XrayConfig {
             case "xhttp":
                 JSONObject options = new JSONObject().put("path", path).put("host", host);
                 if (type.equals("xhttp")) {
+                    String mode=q.getOrDefault("mode","auto");
+                    if(!java.util.Arrays.asList("auto","packet-up","stream-up","stream-one").contains(mode))
+                        throw new InvalidProfile("Режим XHTTP не поддерживается");
                     options.put("mode", q.get("mode"));
+                    if(q.containsKey("xPaddingBytes"))options.put("xPaddingBytes",q.get("xPaddingBytes"));
                     if (q.containsKey("extra")) {
                         JSONObject extra = new JSONObject(q.get("extra"));
+                        java.util.Set<String> supported=new java.util.HashSet<>(java.util.Arrays.asList(
+                                "xPaddingBytes","scMaxBufferedPosts","scMaxEachPostBytes","scMinPostsIntervalMs",
+                                "noGRPCHeader","noSSEHeader","xmux","routing"));
+                        for(java.util.Iterator<String> it=extra.keys();it.hasNext();){
+                            if(!supported.contains(it.next()))throw new InvalidProfile("XHTTP: неподдерживаемый параметр extra");
+                        }
                         for (String field : new String[]{"xPaddingBytes", "scMaxBufferedPosts",
                                 "scMaxEachPostBytes", "scMinPostsIntervalMs", "noGRPCHeader", "noSSEHeader"}) {
-                            if (extra.has(field)) options.put(field, extra.get(field));
+                            if (extra.has(field)) {
+                                if(options.has(field)&&!options.get(field).toString().equals(extra.get(field).toString()))
+                                    throw new InvalidProfile("XHTTP: конфликт параметров");
+                                options.put(field, extra.get(field));
+                            }
                         }
-                        JSONObject mux = extra.optJSONObject("xmux");
-                        if (mux != null && mux.has("maxConnections"))
-                            options.put("xmux", new JSONObject().put("maxConnections", mux.get("maxConnections")));
+                        // Preserve the old deliberate exclusion of arbitrary routing JSON.
+                        if(extra.has("xmux")){
+                            JSONObject mux=extra.getJSONObject("xmux");
+                            if(mux.length()!=1||!mux.has("maxConnections"))
+                                throw new InvalidProfile("XHTTP: неподдерживаемый параметр xmux");
+                            options.put("xmux",new JSONObject().put("maxConnections",mux.get("maxConnections")));
+                        }
                     }
                 }
                 stream.put(type + "Settings", options);

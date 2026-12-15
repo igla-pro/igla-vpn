@@ -42,7 +42,7 @@ android {
    if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }
  buildFeatures { buildConfig true }
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 49; versionName '0.9.7.1'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false'; buildConfigField 'boolean', 'SINGLE_APK_TUN', singleApk ? 'true' : 'false'; buildConfigField 'boolean', 'QA_PROXY_FIXTURE', providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_WIREGUARD', (providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' && providers.environmentVariable('IGLA_WG_QA').orNull == '1') ? 'true' : 'false' }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 50; versionName '0.9.8'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false'; buildConfigField 'boolean', 'SINGLE_APK_TUN', singleApk ? 'true' : 'false'; buildConfigField 'boolean', 'QA_PROXY_FIXTURE', providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_WIREGUARD', (providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' && providers.environmentVariable('IGLA_WG_QA').orNull == '1') ? 'true' : 'false' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)

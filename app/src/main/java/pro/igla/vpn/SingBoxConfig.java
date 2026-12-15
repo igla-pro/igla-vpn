@@ -41,9 +41,8 @@ final class SingBoxConfig {
             }
             host=required(host).replace("[","").replace("]","");
             require(port>0&&port<=65535,"Некорректный порт");
-            if(q.containsKey("network")) q.putIfAbsent("type",q.get("network"));
-            for(String[] alias:new String[][]{{"serverName","sni"},{"publicKey","pbk"},{"shortId","sid"}})
-                if(q.containsKey(alias[0])) q.putIfAbsent(alias[1],q.get(alias[0]));
+            TransportCompatibility.common(q);
+            TransportCompatibility.quic(q,kind);
             require(!q.containsKey("extra")&&!q.containsKey("seed")&&!q.containsKey("fm")
                 &&!q.containsKey("pqv")&&!q.containsKey("spx"),"Дополнительные параметры не поддерживаются");
             JSONObject out=new JSONObject().put("type",kind.equals("ss")?"shadowsocks":kind)
@@ -88,6 +87,7 @@ final class SingBoxConfig {
                     transport(out,q,network); tls(out,q,true);
                     break;
                 case "hysteria2":
+                    TransportCompatibility.requireQuicTls(q);
                     out.put("password",required(auth));
                     if(q.containsKey("obfs")&&!"none".equals(q.get("obfs"))) {
                         require("salamander".equals(q.get("obfs")),"Hysteria2 obfs не поддерживается");
@@ -96,7 +96,8 @@ final class SingBoxConfig {
                     if(q.containsKey("mport")) {
                         JSONArray ports=new JSONArray();
                         for(String range:q.get("mport").split(",")) {
-                            String normalized=range.replace('-',':');
+                            String normalized=range.trim().replace('-',':');
+                            if(normalized.matches("[0-9]+"))normalized=normalized+":"+normalized;
                             require(normalized.matches("[0-9]+:[0-9]+"),"Некорректный диапазон портов");
                             String[] bounds=normalized.split(":");
                             int lo=Integer.parseInt(bounds[0]),hi=Integer.parseInt(bounds[1]);
@@ -111,6 +112,7 @@ final class SingBoxConfig {
                     tls(out,q,true);
                     break;
                 case "tuic": {
+                    TransportCompatibility.requireQuicTls(q);
                     String[] pair=pair(required(auth));
                     out.put("uuid",uuid(pair[0])).put("password",required(pair[1]));
                     if(q.containsKey("congestion_control")) out.put("congestion_control",q.get("congestion_control"));
@@ -227,6 +229,7 @@ final class SingBoxConfig {
     }
     private static void tls(JSONObject out,Map<String,String> q,boolean defaultTls) throws JSONException,XrayConfig.InvalidProfile {
         String security=q.getOrDefault("security",defaultTls?"tls":"none").toLowerCase(Locale.ROOT);
+        TransportCompatibility.checkSecurityFields(q,security,false);
         if(security.equals("none")||security.isEmpty()) {
             require(!defaultTls,"Протокол требует TLS"); return;
         }

@@ -905,11 +905,11 @@ public final class MainActivity extends Activity {
         if(saved!=null){
             new AlertDialog.Builder(this).setTitle("Продолжить проверку?")
                 .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов.\nПроверяются незавершённые и устаревшие серверы. Ядро: "+saved.engine+
-                    "\nСкорость: от "+saved.minimum+" Мбит/с · задержка: до "+saved.maxPing+" мс\nРежим: "+(saved.throughTun?"TUN":"локальный прокси")+" · без удаления.")
+                    "\nСкорость: от "+saved.minimum+" Мбит/с · задержка: до "+saved.maxPing+" мс\nРежим: "+(saved.throughTun?"TUN":"локальный прокси")+(saved.deleteBad?" · с удалением; резервная копия сохраняется.":" · без удаления."))
                 .setNegativeButton("Отмена",null).setNeutralButton("Новая проверка",(d,w)->showNewScan())
                 .setPositiveButton("Продолжить",(d,w)->{
                     if(!canChoose()||app.checking||app.resumableScan()!=saved)return;
-                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanDeleteBad=false;
+                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanDeleteBad=saved.deleteBad;
                     scanResume=true;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
                     if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}else requestVpn();
                 }).show();
@@ -922,7 +922,7 @@ public final class MainActivity extends Activity {
         long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1);
         AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
             .setMessage("Ядро: "+app.engines.mode()+"\nЗадержка: до "+scanMaxPing+" мс\nСкорость: от "+scanMinimum+" Мбит/с\nРежим: "+(scanThroughTun?"TUN":"локальный прокси")+
-                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки (без возобновления)":"выключено · прогресс сохраняется")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
+                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки · прогресс и резервная копия сохраняются":"выключено · прогресс сохраняется")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
                 +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
             .setNegativeButton("Отмена",null).setPositiveButton("Проверить все",(d,w)->{
                 if(!canChoose()||app.checking||app.profiles.isEmpty())return;

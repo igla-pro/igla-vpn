@@ -75,6 +75,7 @@ public final class IglaApp extends Application {
     }
     int checkpointCount(){return checkpointCompatible()?checkpoint.count(profiles,System.currentTimeMillis()):0;}
     boolean checkpointScan(){return checkpoint!=null;}
+    int checkpointRemoved(){return checkpoint==null?0:checkpoint.removed();}
     private void hydrateCheckpoint(){
         scanResults.clear();latency.clear();verifiedIds.clear();
         for(Map.Entry<Integer,ScanPolicy.Result> item:freshScanResults().entrySet()){
@@ -127,15 +128,13 @@ public final class IglaApp extends Application {
     private int scanRemoved;
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){
         scanRemoved=0;groupOrder();connectedSpeeds.clear();
-        if(deleteBad){
-            if(resume)throw new IllegalArgumentException("Нельзя продолжить проверку с удалением");
-            discardCheckpoint();scanResults.clear();latency.clear();verifiedIds.clear();persistVerified();return Collections.emptyMap();
-        }
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
         if(resume){
-            if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun))
+            if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad))
                 throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
-        }else checkpoint=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun);
+        }else checkpoint=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad);
+        scanRemoved=checkpoint.removed();
+        if(scanRemoved>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
         long now=System.currentTimeMillis();checkpoint.retain(profiles,now);hydrateCheckpoint();saveCheckpoint();
         return checkpoint.completed(profiles,now);
     }
@@ -154,39 +153,53 @@ public final class IglaApp extends Application {
         int index=profiles.indexOf(profile);
         if(index<0) return;
         String id=ProfileList.identity(profile);
-        boolean wasVerified=verifiedIds.contains(id);
-        if(result.verdict==ScanPolicy.Verdict.GOOD) verifiedIds.add(id);
-        else verifiedIds.remove(id);
-        if(!deleteBad&&checkpoint!=null){
-            ScanCheckpoint.Entry previous=checkpoint.record(id,result,System.currentTimeMillis());
-            try{saveCheckpoint();}catch(RuntimeException failure){
-                checkpoint.restore(id,previous);
-                if(wasVerified)verifiedIds.add(id);else verifiedIds.remove(id);
-                throw failure;
+        if(checkpoint==null||checkpoint.deleteBad!=deleteBad)throw new IllegalStateException("Нет контрольной точки");
+        boolean prune=deleteBad&&result.unsuitable();
+        java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
+        if(!prune&&result.verdict==ScanPolicy.Verdict.GOOD)verifiedNext.add(id);else verifiedNext.remove(id);
+        List<Profile> next=profiles;
+        int chosen=selected;
+        SharedPreferences.Editor edit=prefs.edit();
+        if(prune){
+            next=new java.util.ArrayList<>(profiles);next.remove(index);
+            chosen=ProfileList.afterDelete(selected,index,next.size());
+            // The first removal captures the original scan. Later removals
+            // merge new imports into that backup, never replace it with the
+            // already-filtered list. Missing/corrupt backup blocks deletion.
+            List<Profile> backup=original;
+            if(checkpoint.removed()>0){
+                String raw=prefs.getString("scan_backup","");
+                if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
+                backup=ProfileList.append(Subscription.decode(raw),original);
             }
+            edit.putString("scan_backup",ScanPolicy.serialize(backup))
+                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
         }
-        scanResults.put(index,result);
-        latency.put(index,result.ms);
-        if(deleteBad && result.unsuitable()) {
-            List<Profile> next=new java.util.ArrayList<>(profiles);
-            next.remove(index);
-            int chosen=ProfileList.afterDelete(selected,index,next.size());
-            SharedPreferences.Editor edit=prefs.edit();
-            // Preserve the complete pre-scan list only on the first deletion.
-            if(scanRemoved==0) edit.putString("scan_backup",ScanPolicy.serialize(original));
-            edit.putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen)
-                .putStringSet("verified_ids",new java.util.HashSet<>(verifiedIds)).apply();
-            profiles=next; selected=chosen; scanRemoved++;
-            groupOrder();
+        int previousCount=checkpoint.removed();
+        ScanCheckpoint.Entry previous=checkpoint.record(id,result,System.currentTimeMillis());
+        try{
+            if(prune)checkpoint.markRemoved(id);
+            if(!edit.putString(ScanCheckpoint.KEY,checkpoint.serialize()).putStringSet("verified_ids",verifiedNext).commit())
+                throw new IllegalStateException("Не удалось записать проверку");
+        }catch(Exception failure){
+            checkpoint.rollbackRemoval(id,previous,previousCount);
+            throw new IllegalStateException("Не удалось записать проверку",failure);
+        }
+        verifiedIds.clear();verifiedIds.addAll(verifiedNext);
+        scanRemoved=checkpoint.removed();
+        if(prune){
+            profiles=next;selected=chosen;groupOrder();
             Map<Integer,Long> keptLatency=new HashMap<>();
             for(Map.Entry<Integer,Long> item:latency.entrySet())
-                if(item.getKey()!=index) keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
-            latency.clear(); latency.putAll(keptLatency);
+                if(item.getKey()!=index)keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            latency.clear();latency.putAll(keptLatency);
             Map<Integer,ScanPolicy.Result> keptResults=new HashMap<>();
             for(Map.Entry<Integer,ScanPolicy.Result> item:scanResults.entrySet())
-                if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
-            scanResults.clear(); scanResults.putAll(keptResults);
-        } else if(checkpoint==null)persistVerified();
+                if(item.getKey()!=index)keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
+            scanResults.clear();scanResults.putAll(keptResults);
+        }else{
+            scanResults.put(index,result);latency.put(index,result.ms);
+        }
         report="Проверено "+progress+" · удалено "+scanRemoved
             +" · для экспорта "+verifiedIds.size();
         refresh();
@@ -200,8 +213,10 @@ public final class IglaApp extends Application {
             else if(result.unsuitable()) bad++;
             else unknown++;
         }
+        // Results include removals from this run but not earlier resumed runs.
+        // The persisted removal counter is cumulative; avoid counting it twice.
         update(State.IDLE,"Готово: рабочих "+good+" · удалено "+scanRemoved
-            +" · не прошли "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount());
+            +" · не прошли в этом проходе "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount());
     }
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
     EngineManager engines;
@@ -478,12 +493,18 @@ public final class IglaApp extends Application {
         if(clear) next.clear(); else next.remove(index);
         if(next.size()==previous.size()) return;
         int chosen=clear?0:ProfileList.afterDelete(selected,index,next.size());
-        SharedPreferences.Editor edit=prefs.edit().putString("scan_backup",ScanPolicy.serialize(previous))
-                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
+        SharedPreferences.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(clear)verifiedNext.clear();else verifiedNext.remove(ProfileList.identity(target));
         ScanCheckpoint checkpointNext=checkpoint;
         try{
+            List<Profile> backup=previous;
+            if(checkpoint!=null&&checkpoint.deleteBad&&checkpoint.removed()>0){
+                String raw=prefs.getString("scan_backup","");
+                if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
+                backup=ProfileList.append(Subscription.decode(raw),previous);
+            }
+            edit.putString("scan_backup",ScanPolicy.serialize(backup));
             if(checkpoint!=null){
                 if(clear){checkpointNext=null;edit.remove(ScanCheckpoint.KEY);}
                 else{

@@ -251,6 +251,62 @@ public class SingleApkRuntimeTest {
         return null;
     }
 
+    @Test public void destructiveCheckpointPreservesBackupAcrossResume() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before destructive checkpoint");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            ins.runOnMainSync(()->{
+                app.engines.mode(EngineManager.XRAY);
+                if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                app.importServers("socks://10.0.2.2:1082#removed-one\nsocks://10.0.2.2:1081#retained\nsocks://10.0.2.2:1086#removed-two");
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==3,15000,"destructive import");
+            ins.runOnMainSync(()->{
+                java.util.List<Profile> original=new java.util.ArrayList<>(app.profiles);
+                app.update(IglaApp.State.SCANNING,"QA destructive");
+                app.beginScan(0.1,60000L,false,true,false);
+                // Inject completed measurements to exercise real durable
+                // list mutation, not flaky timing-based failure conditions.
+                app.scanMeasured(original,0,new ScanPolicy.Result(ScanPolicy.Verdict.SLOW,50,0.01,"QA",true),true);
+                assertEquals(2,app.profiles.size());assertEquals(1,app.checkpointRemoved());
+                app.update(IglaApp.State.IDLE,"QA pause");
+                app.restoreScanCheckpoint();
+                assertEquals(1,app.checkpointRemoved());assertNotNull(app.resumableScan());assertTrue(app.resumableScan().deleteBad);
+                android.content.SharedPreferences prefs=app.getSharedPreferences("servers",android.content.Context.MODE_PRIVATE);
+                assertEquals(3,Subscription.decode(prefs.getString("scan_backup","")).size());
+                assertEquals(2,Subscription.decode(prefs.getString("profiles","")).size());
+                Log.i("SingleApkQA","DESTRUCTIVE_CHECKPOINT_RELOAD PASS removed=1");
+                java.util.List<Profile> remaining=new java.util.ArrayList<>(app.profiles);
+                app.update(IglaApp.State.SCANNING,"QA second removal");
+                app.beginScan(0.1,60000L,false,true,true);
+                app.scanMeasured(remaining,1,new ScanPolicy.Result(ScanPolicy.Verdict.HIGH_PING,60001,-1,"QA",true),true);
+                app.update(IglaApp.State.IDLE,"QA pause");
+                assertEquals(1,app.profiles.size());assertEquals(2,app.checkpointRemoved());
+                assertEquals(3,Subscription.decode(prefs.getString("scan_backup","")).size());
+                app.restoreScanCheckpoint();
+                assertEquals(2,app.checkpointRemoved());assertEquals(0,app.verifiedCount());
+                app.update(IglaApp.State.SCANNING,"QA real resume");
+                activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.SCAN)
+                    .putExtra("minimum",0.1).putExtra("maximum_ping",60000L).putExtra("scan_tun",false)
+                    .putExtra("scan_delete_bad",true).putExtra("scan_resume",true));
+            });
+            await(ins,()->app.state==IglaApp.State.IDLE,120000,"destructive resume");
+            ins.runOnMainSync(()->{
+                assertEquals(1,app.profiles.size());assertEquals(2,app.checkpointRemoved());assertEquals(1,app.verifiedCount());
+                assertTrue(app.exportProfiles(true).contains("#retained"));assertNull(app.resumableScan());
+                Log.i("SingleApkQA","DESTRUCTIVE_CHECKPOINT_RESUME PASS removed=2 verified=1");
+                app.restoreBackup();assertEquals(3,app.profiles.size());assertEquals(0,app.verifiedCount());
+                assertFalse(app.checkpointScan());assertFalse(app.hasBackup());
+                Log.i("SingleApkQA","DESTRUCTIVE_CHECKPOINT_BACKUP PASS restored=3");
+            });
+        }finally{ins.runOnMainSync(()->{
+            if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+            activity.finish();
+        });}
+    }
+
     @Test public void scanCheckpointPauseReloadAndResume() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

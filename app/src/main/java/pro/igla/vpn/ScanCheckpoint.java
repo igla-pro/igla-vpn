@@ -2,7 +2,7 @@ package pro.igla.vpn;
 import java.util.*;
 import org.json.*;
 
-/** Local non-destructive scan checkpoint. Stores hashed identities, not raw profiles. */
+/** Local durable scan checkpoint. Stores hashed identities, not raw profiles. */
 final class ScanCheckpoint {
  static final String KEY="scan_checkpoint_v1";
  static final long MAX_AGE=86400000L;
@@ -10,21 +10,30 @@ final class ScanCheckpoint {
  final String revision,engine;
  final double minimum;
  final long maxPing;
- final boolean throughTun;
+ final boolean throughTun,deleteBad;
+ private int removed;
  private final Map<String,Entry> entries=new LinkedHashMap<>();
  static final class Entry {
   final long time;final ScanPolicy.Result result;
   Entry(long t,ScanPolicy.Result r){time=t;result=r;}
   boolean recent(long now){return time>0&&now>=time&&now-time<MAX_AGE;}
  }
- ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun){
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun){this(revision,engine,minimum,ping,tun,false);}
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad){
   if(revision==null||revision.isEmpty()||revision.length()>128||
      !Arrays.asList(EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING).contains(engine)||
      !Double.isFinite(minimum)||minimum<0.1||minimum>1000||ping<1||ping>60000)throw new IllegalArgumentException("Invalid checkpoint");
-  this.revision=revision;this.engine=engine;this.minimum=minimum;maxPing=ping;throughTun=tun;
+  this.revision=revision;this.engine=engine;this.minimum=minimum;maxPing=ping;throughTun=tun;this.deleteBad=deleteBad;
  }
  boolean compatible(String rev,String mode){return revision.equals(rev)&&engine.equals(mode);}
  boolean matches(String rev,String mode,double speed,long ping,boolean tun){return compatible(rev,mode)&&Double.compare(minimum,speed)==0&&maxPing==ping&&throughTun==tun;}
+ boolean matches(String rev,String mode,double speed,long ping,boolean tun,boolean prune){return deleteBad==prune&&matches(rev,mode,speed,ping,tun);}
+ int removed(){return removed;}
+ void markRemoved(String id){
+  if(!deleteBad||removed==Integer.MAX_VALUE||!entries.containsKey(id)||!entries.get(id).result.unsuitable())throw new IllegalStateException("Invalid removal");
+  entries.remove(id);removed++;
+ }
+ void rollbackRemoval(String id,Entry old,int previousCount){restore(id,old);removed=previousCount;}
  Entry record(String id,ScanPolicy.Result r,long now){
   if(id==null||!id.matches("[0-9a-f]{64}")||now<=0||r==null||r.ms< -1||!Double.isFinite(r.mbps)||r.mbps< -1||
      (!entries.containsKey(id)&&entries.size()>=MAX_RESULTS))throw new IllegalArgumentException("Invalid measurement");
@@ -55,7 +64,7 @@ final class ScanCheckpoint {
    rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("throughTun",throughTun).put("results",rows).toString();
+   .put("maxPing",maxPing).put("throughTun",throughTun).put("deleteBad",deleteBad).put("removed",removed).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -63,7 +72,9 @@ final class ScanCheckpoint {
   if(raw.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
-  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"));
+  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false));
+  c.removed=root.optInt("removed",0);
+  if(c.removed<0||(!c.deleteBad&&c.removed!=0))throw new IllegalArgumentException("Invalid removal count");
   JSONArray rows=root.getJSONArray("results");
   if(rows.length()>MAX_RESULTS)throw new IllegalArgumentException("Checkpoint too large");
   for(int i=0;i<rows.length();i++){

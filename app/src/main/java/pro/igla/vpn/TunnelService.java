@@ -575,8 +575,7 @@ public final class TunnelService extends VpnService {
                     }
                     app.scanMeasured(original,index,measured,deleteBad,item.progress());
                 };
-                if(deleteBad)app.main.post(publish);
-                else{
+                {
                     java.util.concurrent.FutureTask<Void> commit=new java.util.concurrent.FutureTask<>(publish,null);
                     app.main.post(commit);
                     try{commit.get(30,java.util.concurrent.TimeUnit.SECONDS);}

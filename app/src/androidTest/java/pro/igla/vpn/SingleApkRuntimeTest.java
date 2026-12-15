@@ -347,6 +347,17 @@ public class SingleApkRuntimeTest {
                         assertNull(app.resumableScan());
                         assertTrue(app.exportProfiles(true).contains("#payload-next"));
                         Log.i("SingleApkQA","SCAN_PAYLOAD_RESUME PASS engine="+engine+" tun="+tun+" bytes=557056");
+                        // Model an interrupted reader at the persistence boundary.
+                        // Do not manufacture a completed server or double-account.
+                        ScanCheckpoint owner=app.scanOwner();
+                        ScanPayload interrupted=new ScanPayload();interrupted.accept(8192);
+                        app.accountInterruptedPayload(owner,interrupted.seal());
+                        app.accountInterruptedPayload(owner,interrupted.seal());
+                        assertEquals(565248L,app.checkpointBytes());assertEquals(2,app.checkpointCount());
+                        app.restoreScanCheckpoint();assertEquals(565248L,app.checkpointBytes());
+                        app.accountInterruptedPayload(owner,8192); // old owner must not mutate new checkpoint
+                        assertEquals(565248L,app.checkpointBytes());
+                        Log.i("SingleApkQA","SCAN_PAYLOAD_INTERRUPTION PASS engine="+engine+" tun="+tun+" bytes=565248");
                     });
                 }
             }

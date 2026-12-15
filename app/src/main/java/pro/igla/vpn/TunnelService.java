@@ -574,8 +574,8 @@ public final class TunnelService extends VpnService {
                 awaitOrdinary(); // do not publish or prune after a network change
                 results.add(result);
                 final ScanPolicy.Result measured=result;
-                Runnable publish=() -> {
-                    if (stopping || app.state != State.SCANNING) return;
+                java.util.concurrent.Callable<Boolean> publish=() -> {
+                    if (stopping || app.state != State.SCANNING) return false;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED) {
                         android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
@@ -585,11 +585,12 @@ public final class TunnelService extends VpnService {
                     long bytes=payload.seal();
                     app.scanMeasured(original,index,measured.withBytes(bytes),deleteBad,item.progress());
                     android.util.Log.i("IglaScan","SCAN_PAYLOAD_COMMIT index="+index+" bytes="+bytes+" total="+app.checkpointBytes());
+                    return !stopping&&app.state==State.SCANNING;
                 };
                 {
-                    java.util.concurrent.FutureTask<Void> commit=new java.util.concurrent.FutureTask<>(publish,null);
+                    java.util.concurrent.FutureTask<Boolean> commit=new java.util.concurrent.FutureTask<>(publish);
                     app.main.post(commit);
-                    try{commit.get(30,java.util.concurrent.TimeUnit.SECONDS);}
+                    try{if(!commit.get(30,java.util.concurrent.TimeUnit.SECONDS))break;}
                     catch(Exception failure){commit.cancel(false);throw failure;}
                 }
             }

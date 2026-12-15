@@ -43,6 +43,6 @@ public class ScanPayloadTest {
   ScanCheckpoint c=checkpoint();
   c.record(A,new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,30,-1,"",false,32768),NOW);c.accountBytes(32768);
   assertFalse(c.fresh(A,NOW));assertEquals(32768,c.payloadBytes());
-  try{ScanCheckpoint.parse(String.join("",Collections.nCopies(ScanCheckpoint.MAX_JSON+1,"x")));fail();}catch(IllegalArgumentException expected){}
+  try{ScanCheckpoint.parse(new String(new char[ScanCheckpoint.MAX_JSON+1]));fail();}catch(IllegalArgumentException expected){}
  }
 }

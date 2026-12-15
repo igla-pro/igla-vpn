@@ -419,13 +419,23 @@ public class SingleApkRuntimeTest {
                 Network vpn=new TunTraffic(app,()->false).awaitVpn();
                 assertVpnNetwork(app,vpn);
                 Log.i("SingleApkQA","GEO_BOUND_TUN engine="+engine+" network="+vpn);
-                assertTrue("geoip direct",routingHttp(vpn,"10.0.2.2",18080,"direct.example","/direct").contains("DIRECT_OK"));
-                assertTrue("geosite proxy before geoip direct",routingHttp(vpn,"198.51.100.42",80,"chosen.example","/sample").contains("200 OK"));
-                assertTrue("geosite IPv6 proxy",routingHttp(vpn,"2001:db8::42",80,"chosen.example","/sample").contains("200 OK"));
-                boolean blocked=false;
-                try{blocked=!routingHttp(vpn,"10.0.2.2",18081,"blocked.example","/direct").contains("DIRECT_OK");}
-                catch(java.io.IOException expected){blocked=true;}
-                assertTrue("geosite blocked",blocked);
+                String tag=engine.equals(EngineManager.XRAY)?"xray":"sing";
+                assertGeoResponse(app,vpn,"10.0.2.2",18080,"direct.example","/geo-"+tag+"-direct","DIRECT_OK");
+                assertGeoResponse(app,vpn,"198.51.100.42",80,"chosen.example","/geo-"+tag+"-v4","GEO_PROXY_OK");
+                assertGeoResponse(app,vpn,"2001:db8::42",80,"chosen.example","/geo-"+tag+"-v6","GEO_PROXY_OK");
+                for(int attempt=0;attempt<2;attempt++){
+                    assertVpnNetwork(app,vpn);
+                    boolean nonMatching=false;
+                    try{nonMatching=!routingHttp(vpn,"198.51.100.42",80,"not-chosen.example","/geo-"+tag+"-nonmatch").contains("GEO_PROXY_OK");}
+                    catch(java.io.IOException expected){nonMatching=true;}
+                    assertTrue("nonmatching geosite must not use proxy",nonMatching);
+                    assertVpnNetwork(app,vpn);
+                    boolean blocked=false;
+                    try{blocked=!routingHttp(vpn,"10.0.2.2",18081,"blocked.example","/geo-"+tag+"-blocked").contains("DIRECT_OK");}
+                    catch(java.io.IOException expected){blocked=true;}
+                    assertTrue("geosite blocked",blocked);
+                }
+                assertVpnNetwork(app,vpn);
                 Log.i("SingleApkQA","GEO_RULE_TUN PASS engine="+engine);
                 ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
                 await(ins,()->app.state==IglaApp.State.IDLE,30000,"geo disconnected");
@@ -512,6 +522,26 @@ public class SingleApkRuntimeTest {
             return new String(buffer,0,packet.getLength(),java.nio.charset.StandardCharsets.US_ASCII).equals("IGLA-QA-UDP");
         } catch(java.net.SocketTimeoutException|java.net.PortUnreachableException blocked) {return false;}
     }
+    /** Small end-to-end routing oracle, distinct from throughput measurement. */
+    private static void assertGeoResponse(IglaApp app,Network vpn,String ip,int port,String host,String path,String body)throws Exception {
+        java.io.IOException last=null;
+        for(int attempt=1;attempt<=3;attempt++){
+            assertVpnNetwork(app,vpn);
+            try{
+                String response=routingHttp(vpn,ip,port,host,path);
+                assertTrue(path+" HTTP 200",response.startsWith("HTTP/1.1 200 OK"));
+                assertTrue(path+" expected body "+body,response.endsWith("\r\n\r\n"+body));
+                assertVpnNetwork(app,vpn);
+                Log.i("SingleApkQA","GEO_HTTP_PASS path="+path+" attempt="+attempt);
+                return;
+            }catch(java.net.SocketException|java.net.SocketTimeoutException e){
+                last=e;
+                Log.w("SingleApkQA","GEO_HTTP_TRANSPORT_FAIL path="+path+" attempt="+attempt+" type="+e.getClass().getSimpleName());
+                if(attempt<3)Thread.sleep(600);
+            }
+        }
+        throw new AssertionError("Geo routing failed after three VPN-bound requests: "+path,last);
+    }
     private static void assertVpnNetwork(IglaApp app,Network network) {
         android.net.NetworkCapabilities caps=app.getSystemService(android.net.ConnectivityManager.class).getNetworkCapabilities(network);
         assertNotNull("VPN capabilities",caps);
@@ -533,7 +563,8 @@ public class SingleApkRuntimeTest {
                 if(n<0) break;
                 response.write(buf,0,n);
                 String partial=response.toString("US-ASCII");
-                if(partial.contains("DIRECT_OK")||partial.contains("200 OK")&&path.equals("/sample")) break;
+                if(partial.endsWith("\r\n\r\nDIRECT_OK")||partial.endsWith("\r\n\r\nGEO_PROXY_OK")||
+                    partial.contains("200 OK")&&path.equals("/sample")) break;
             }
             return response.toString("US-ASCII");
         }

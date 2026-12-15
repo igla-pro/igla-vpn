@@ -135,6 +135,10 @@ class Handler(socketserver.BaseRequestHandler):
                     request.extend(chunk)
                 path = bytes(request).split(b' ')[1]
                 print(f"TUN target={host} path={path.decode('ascii')}", flush=True)
+                if path.startswith(b'/geo-'):
+                    s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nGEO_PROXY_OK')
+                    print(f"GEO_PROXY_FIXTURE target={host} path={path.decode('ascii')}",flush=True)
+                    return
                 if path == b'/stall':
                     s.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 262144\r\nConnection: close\r\n\r\n')
                     time.sleep(8)
@@ -235,8 +239,11 @@ class DirectHandler(socketserver.BaseRequestHandler):
                 chunk=self.request.recv(4096)
                 if not chunk: return
                 req.extend(chunk)
+            path=bytes(req).split(b' ')[1]
             self.request.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nDIRECT_OK')
             print(f"DIRECT_ROUTING_FIXTURE port={self.server.server_address[1]}",flush=True)
+            if path.startswith(b'/geo-'):
+                print(f"GEO_DIRECT_FIXTURE port={self.server.server_address[1]} path={path.decode('ascii')}",flush=True)
         except OSError:
             pass
 direct_servers=[Server(("127.0.0.1",p),DirectHandler) for p in (18080,18081)]

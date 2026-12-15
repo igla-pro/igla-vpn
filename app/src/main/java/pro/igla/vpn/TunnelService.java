@@ -62,6 +62,7 @@ public final class TunnelService extends VpnService {
     private VpnEngine.Session core;
     private volatile TunLease tun;
     private volatile android.net.Network ordinaryNetwork;
+    private volatile String scanNetwork="";
 
     @Override public void onCreate() {
         super.onCreate();
@@ -116,6 +117,7 @@ public final class TunnelService extends VpnService {
                         boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                         boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
                         java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false));
+                        scanNetwork=app.checkpointNetwork();
                         java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
                         worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed));
                     } else {
@@ -316,6 +318,8 @@ public final class TunnelService extends VpnService {
         if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
             throw new IOException("scan needs ordinary network");
+        if(scanning&&!scanNetwork.isEmpty()&&!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this)))
+            throw new IOException("scan network changed");
         ordinaryNetwork=n;
     }
 
@@ -519,6 +523,7 @@ public final class TunnelService extends VpnService {
         try {
             for(ProfileList.ScanItem item:plan) {
                 if(stopping) break;
+                awaitOrdinary(); // verify network even before skipping a saved measurement
                 final int index=item.sourceIndex;
                 ScanPolicy.Result saved=completed.get(ProfileList.identity(original.get(index)));
                 if(saved!=null){results.add(saved);android.util.Log.i("IglaScan","SCAN_CHECKPOINT_SKIP index="+index+" verdict="+saved.verdict);continue;}
@@ -563,6 +568,7 @@ public final class TunnelService extends VpnService {
                     result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
                         result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
                 if (stopping) break;
+                awaitOrdinary(); // do not publish or prune after a network change
                 results.add(result);
                 final ScanPolicy.Result measured=result;
                 Runnable publish=() -> {
@@ -590,7 +596,7 @@ public final class TunnelService extends VpnService {
                 app.scanFinished(original, results,deleteBad);
             });
         } catch (Exception | LinkageError e) {
-            if (!stopping) app.main.post(() -> stopTunnel("Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
+            if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
         } finally { scanProgress=""; restarting = false; }
     }
 

@@ -8,6 +8,7 @@ final class ScanCheckpoint {
  static final long MAX_AGE=86400000L;
  static final int MAX_RESULTS=20000,MAX_JSON=8*1024*1024;
  final String revision,engine;
+ private String network="";
  final double minimum;
  final long maxPing;
  final boolean throughTun,deleteBad;
@@ -29,6 +30,12 @@ final class ScanCheckpoint {
  boolean matches(String rev,String mode,double speed,long ping,boolean tun){return compatible(rev,mode)&&Double.compare(minimum,speed)==0&&maxPing==ping&&throughTun==tun;}
  boolean matches(String rev,String mode,double speed,long ping,boolean tun,boolean prune){return deleteBad==prune&&matches(rev,mode,speed,ping,tun);}
  int removed(){return removed;}
+ String network(){return network;}
+ boolean networkMatches(String actual){return ScanNetwork.matches(network,actual);}
+ void bindNetwork(String actual){
+  if(actual==null||!actual.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Network identity unavailable");
+  if(!networkMatches(actual)){entries.clear();network=actual;}
+ }
  void markRemoved(String id){
   if(!deleteBad||removed==Integer.MAX_VALUE||!entries.containsKey(id)||!entries.get(id).result.unsuitable())throw new IllegalStateException("Invalid removal");
   entries.remove(id);removed++;
@@ -64,7 +71,7 @@ final class ScanCheckpoint {
    rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("throughTun",throughTun).put("deleteBad",deleteBad).put("removed",removed).put("results",rows).toString();
+   .put("maxPing",maxPing).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -73,6 +80,8 @@ final class ScanCheckpoint {
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
   ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false));
+  c.network=root.optString("network","");
+  if(!c.network.isEmpty()&&!c.network.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid network identity");
   c.removed=root.optInt("removed",0);
   if(c.removed<0||(!c.deleteBad&&c.removed!=0))throw new IllegalArgumentException("Invalid removal count");
   JSONArray rows=root.getJSONArray("results");

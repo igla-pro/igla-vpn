@@ -904,7 +904,7 @@ public final class MainActivity extends Activity {
         ScanCheckpoint saved=app.resumableScan();
         if(saved!=null){
             new AlertDialog.Builder(this).setTitle("Продолжить проверку?")
-                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов.\nПроверяются незавершённые и устаревшие серверы. Ядро: "+saved.engine+
+                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов."+(app.checkpointNetworkChanged()?"\nСеть изменилась: все оставшиеся серверы будут проверены заново.":"")+"\nПроверяются незавершённые и устаревшие серверы. Ядро: "+saved.engine+
                     "\nСкорость: от "+saved.minimum+" Мбит/с · задержка: до "+saved.maxPing+" мс\nРежим: "+(saved.throughTun?"TUN":"локальный прокси")+(saved.deleteBad?" · с удалением; резервная копия сохраняется.":" · без удаления."))
                 .setNegativeButton("Отмена",null).setNeutralButton("Новая проверка",(d,w)->showNewScan())
                 .setPositiveButton("Продолжить",(d,w)->{

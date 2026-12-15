@@ -10,9 +10,9 @@ import java.util.function.*;
 final class ShareGateway implements AutoCloseable {
  static final int DEFAULT_PORT=10809,MAX_CONNECTIONS=16,MAX_PER_CLIENT=4,MAX_CLIENTS=32;
  static final long RATE=8L*1024*1024; // aggregate payload bytes/sec per client
- final ShareLan lan;final int port;final String user="igla",password=UUID.randomUUID().toString().replace("-","");
+ final ShareLan lan;final int port;final boolean udpEnabled;final String user="igla",password=UUID.randomUUID().toString().replace("-","");
  private final ShareUpstream upstream;private final BooleanSupplier valid;
- private final Predicate<Socket> localProtect;private final Runnable ended;
+ private final Predicate<Socket> localProtect;private final Predicate<DatagramSocket> udpProtect;private final Runnable ended;
  private final ServerSocket server;
  private final ExecutorService workers=Executors.newFixedThreadPool(MAX_CONNECTIONS),pumps=Executors.newFixedThreadPool(MAX_CONNECTIONS);
  private final ScheduledExecutorService monitor=Executors.newSingleThreadScheduledExecutor();
@@ -28,13 +28,14 @@ final class ShareGateway implements AutoCloseable {
  }
  private static final class Peer {
   final Socket local,remote=new Socket();final Client client;
-  final long created=System.nanoTime();volatile boolean ready;
+  final long created=System.nanoTime();volatile boolean ready;private ShareUdp udp;private boolean closed;
   Peer(Socket s,Client c){local=s;client=c;}
-  void close(){try{local.close();}catch(IOException ignored){}try{remote.close();}catch(IOException ignored){}}
+  synchronized boolean attach(ShareUdp u){if(closed){u.close();return false;}udp=u;return true;}
+  synchronized void close(){closed=true;if(udp!=null)udp.close();try{local.close();}catch(IOException ignored){}try{remote.close();}catch(IOException ignored){}}
  }
- ShareGateway(ShareLan lan,int port,ShareUpstream upstream,BooleanSupplier valid,Predicate<Socket> protect,Runnable ended)throws IOException{
+ ShareGateway(ShareLan lan,int port,ShareUpstream upstream,BooleanSupplier valid,Predicate<Socket> protect,Predicate<DatagramSocket> udpProtect,boolean udpEnabled,Runnable ended)throws IOException{
   if(port<1024||port>65535||!lan.current()||!valid.getAsBoolean())throw new IOException("LAN or VPN unavailable");
-  this.lan=lan;this.port=port;this.upstream=upstream;this.valid=valid;this.localProtect=protect;this.ended=ended;
+  this.lan=lan;this.port=port;this.upstream=upstream;this.valid=valid;this.localProtect=protect;this.udpProtect=udpProtect;this.udpEnabled=udpEnabled;this.ended=ended;
   try{server=bindListener(lan.address,port);}
   catch(IOException e){workers.shutdownNow();pumps.shutdownNow();monitor.shutdownNow();throw e;}
  }
@@ -80,7 +81,9 @@ final class ShareGateway implements AutoCloseable {
    p.local.setSoTimeout(10000);p.local.setTcpNoDelay(true);
    PushbackInputStream in=new PushbackInputStream(p.local.getInputStream(),1);
    OutputStream out=p.local.getOutputStream();int first=ShareProtocol.read(in);in.unread(first);
-   boolean socks=first==5;String target=socks?ShareProtocol.socks(in,out,user,password):ShareProtocol.http(in,out,user,password);
+   boolean socks=first==5;ShareProtocol.Request req=socks?ShareProtocol.socksRequest(in,out,user,password,udpEnabled):null;
+   if(req!=null&&req.command==3){serveUdp(p,req,in,out);return;}
+   String target=socks?req.target():ShareProtocol.http(in,out,user,password);
    if(!usable())return;
    try{upstream.connect(p.remote,target);}
    catch(IOException e){if(socks)ShareProtocol.reply(out,false,1);else ShareProtocol.write(out,"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");return;}
@@ -91,6 +94,25 @@ final class ShareGateway implements AutoCloseable {
    try{copy(p,p.local,p.remote,true);reverse.get(125,TimeUnit.SECONDS);}
    finally{reverse.cancel(true);}
   }catch(Exception ignored){}finally{release(p);}
+ }
+ private void serveUdp(Peer p,ShareProtocol.Request req,InputStream in,OutputStream out)throws Exception{
+  ShareUdp u;
+  try{
+   if(!usable())return;
+   InetSocketAddress relay=upstream.associate(p.remote);
+   u=new ShareUdp(lan,p.local,req,relay,udpProtect);
+  }catch(IOException failure){ShareProtocol.reply(out,false,1);return;}
+  if(!p.attach(u)||!usable()){u.close();return;}
+  ShareProtocol.relayReply(out,lan.address,u.port());p.ready=true;
+  p.local.setSoTimeout(100);p.remote.setSoTimeout(100);
+  Future<?> transfer=pumps.submit(()->u.pump(this::usable,n->p.client.reserve((int)n),p.client::add));
+  try{
+   // RFC1928 association ends with either TCP control connection.
+   while(usable()&&u.alive()&&!transfer.isDone()){
+    try{in.read();break;}catch(SocketTimeoutException ignored){}
+    try{p.remote.getInputStream().read();break;}catch(SocketTimeoutException ignored){}
+   }
+  }finally{u.close();transfer.cancel(true);}
  }
  private void copy(Peer p,Socket src,Socket dst,boolean upload){
   try{

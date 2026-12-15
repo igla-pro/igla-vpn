@@ -906,11 +906,15 @@ public final class MainActivity extends Activity {
         if(app.state!=State.ACTIVE)return;
         ShareGateway g=app.shareGateway;
         if(g!=null&&g.running()){
-            String info="IP: "+g.lan.address.getHostAddress()+"\nПорт HTTP CONNECT / SOCKS5: "+g.port+"\nЛогин: "+g.user+"\nПароль: "+g.password;
+            String info="IP: "+g.lan.address.getHostAddress()+"\nПорт HTTP CONNECT / SOCKS5: "+g.port+"\nUDP: "+(g.udpEnabled?"включён (если сервер поддерживает)":"выключен")+"\nЛогин: "+g.user+"\nПароль: "+g.password;
             LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
             TextView details=text(info+"\n\n"+g.status(),14,INK,false);details.setSingleLine(false);panel.addView(details);
             Button clients=button("Клиенты · отключить",BLUE,PANEL);panel.addView(clients,-1,-2);
             Button help=button("Как подключить компьютер",BLUE,PANEL);panel.addView(help,-1,-2);
+            Button pac=button("Копировать PAC (без пароля)",BLUE,PANEL);panel.addView(pac,-1,-2);
+            pac.setOnClickListener(v->getSystemService(android.content.ClipboardManager.class).setPrimaryClip(android.content.ClipData.newPlainText("igLA proxy.pac",ShareClientConfig.pac(g.lan.address.getHostAddress(),g.port))));
+            Button qr=button("QR адреса прокси",BLUE,PANEL);panel.addView(qr,-1,-2);
+            qr.setOnClickListener(v->showShareQr(g));
             ScrollView scroll=new ScrollView(this);scroll.addView(panel);
             AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Раздача VPN").setView(scroll)
                 .setPositiveButton("Закрыть",null).setNeutralButton("Копировать",(d,w)->{
@@ -923,7 +927,7 @@ public final class MainActivity extends Activity {
             dialog.show();
             clients.setOnClickListener(v->{dialog.dismiss();showSharingClients(g);});
             help.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Подключение клиента")
-                .setMessage("Подключите компьютер к выбранной Wi-Fi сети или USB-модему телефона. В браузере или приложении задайте HTTP CONNECT либо SOCKS5, IP, порт и логин/пароль из окна раздачи. Windows/macOS: системный прокси для поддерживаемых приложений; Firefox: ручной SOCKS5 с удалённым DNS; Linux: настройки прокси приложения. HTTP CONNECT — HTTPS, обычные HTTP-запросы без CONNECT не поддерживаются. Для всего устройства и UDP требуется отдельный туннель. Используйте доверенную LAN: локальная авторизация не зашифрована.")
+                .setMessage("Подключите компьютер к выбранной Wi-Fi сети или USB-модему телефона. В браузере или приложении задайте HTTP CONNECT либо SOCKS5, IP, порт и логин/пароль из окна раздачи. Windows/macOS: системный прокси для поддерживаемых приложений; Firefox: ручной SOCKS5 с удалённым DNS; Linux: настройки прокси приложения. HTTP CONNECT — HTTPS, обычные HTTP-запросы без CONNECT не поддерживаются. SOCKS5 UDP доступен в совместимых клиентах и при поддержке сервером. Для всего устройства требуется отдельный туннель. PAC: сохраните скопированный текст как proxy.pac и укажите локальный файл в совместимом клиенте. PAC не содержит логин или пароль и не использует DIRECT fallback. Используйте доверенную LAN: локальная авторизация не зашифрована.")
                 .setPositiveButton("Закрыть",null).show());
             return;
         }
@@ -937,16 +941,28 @@ public final class MainActivity extends Activity {
             ShareLan lan=lans.get(w);
             LinearLayout content=box(true);content.setPadding(dp(16),dp(8),dp(16),dp(8));
             EditText port=field("Порт");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);port.setText(Integer.toString(ShareGateway.DEFAULT_PORT));content.addView(port);
-            TextView help=text("HTTP CONNECT и SOCKS5 с паролем. Весь прокси-трафик через выбранный VPN-сервер независимо от локальных правил. Только TCP; не полноценный VPN клиента. Включайте только в доверенной LAN. Клиентов можно отключить в окне раздачи.",13,MUTED,false);
+            CheckBox udp=new CheckBox(this);udp.setText("SOCKS5 UDP (экспериментально, нужен UDP на сервере)");udp.setChecked(false);content.addView(udp);
+            TextView help=text("HTTP CONNECT и SOCKS5 с паролем. Весь прокси-трафик через выбранный VPN-сервер независимо от локальных правил. Не полноценный VPN клиента. Включайте только в доверенной LAN. Клиентов можно отключить в окне раздачи.",13,MUTED,false);
             help.setSingleLine(false);content.addView(help);
             AlertDialog confirm=new AlertDialog.Builder(this).setTitle(lan.label()).setView(content).setNegativeButton("Отмена",null).setPositiveButton("Включить",null).create();
             confirm.show();confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{int p=Integer.parseInt(port.getText().toString());if(p<1024||p>65535)throw new NumberFormatException();
-                    if(app.state==State.ACTIVE)startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",p));
+                    if(app.state==State.ACTIVE)startService(new Intent(this,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",p).putExtra("udp",udp.isChecked()));
                     confirm.dismiss();
                 }catch(NumberFormatException e){port.setError("1024–65535");}
             });
         }).setNegativeButton("Отмена",null).show();
+    }
+    private void showShareQr(ShareGateway g){
+        if(app.shareGateway!=g||!g.running())return;
+        try{
+            String uri=ShareClientConfig.endpoint(g.lan.address.getHostAddress(),g.port);
+            com.google.zxing.common.BitMatrix matrix=new com.google.zxing.qrcode.QRCodeWriter().encode(uri,com.google.zxing.BarcodeFormat.QR_CODE,512,512);
+            int[] pixels=new int[512*512];for(int y=0;y<512;y++)for(int x=0;x<512;x++)pixels[y*512+x]=matrix.get(x,y)?0xff000000:0xffffffff;
+            android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(pixels,512,512,android.graphics.Bitmap.Config.ARGB_8888);
+            ImageView view=new ImageView(this);view.setImageBitmap(image);view.setAdjustViewBounds(true);
+            new AlertDialog.Builder(this).setTitle("Адрес SOCKS5 · без пароля").setView(view).setMessage(uri+"\nВведите логин и пароль отдельно. QR — текстовый адрес, не универсальный профиль VPN.").setPositiveButton("Закрыть",null).show();
+        }catch(Exception e){app.error("Не удалось создать QR");app.refresh();}
     }
     private void showSharingClients(ShareGateway gateway){
         if(app.shareGateway!=gateway||!gateway.running())return;

@@ -38,6 +38,17 @@ public class ShareProtocolTest {
   assertFalse(ShareLan.eligible("tun0",ip,24));assertFalse(ShareLan.eligible("wlan0",ip,8));
   assertFalse(ShareLan.eligible("eth0",InetAddress.getByName("8.8.8.8"),24));
  }
+ @Test public void udpFramesAndClientConfiguration()throws Exception{
+  byte[] data={0,0,0,1,1,2,3,4,0,53,42};
+  assertTrue(ShareProtocol.validDatagram(data,data.length));data[2]=1;assertFalse(ShareProtocol.validDatagram(data,data.length));
+  byte[] req={5,1,2,1,1,'u',1,'p',5,3,0,1,0,0,0,0,0,0};
+  ShareProtocol.Request r=ShareProtocol.socksRequest(new ByteArrayInputStream(req),new ByteArrayOutputStream(),"u","p",true);
+  assertEquals(3,r.command);assertEquals(0,r.port);
+  String pac=ShareClientConfig.pac("192.168.43.1",10809);
+  assertTrue(pac.contains("PROXY 192.168.43.1:10809"));assertFalse(pac.contains("DIRECT"));assertFalse(pac.contains("@"));
+  assertEquals("socks5://192.168.43.1:10809",ShareClientConfig.endpoint("192.168.43.1",10809));
+  try{ShareClientConfig.pac("192.168.43.1\";",10809);fail();}catch(IllegalArgumentException expected){}
+ }
  @Test public void listenerRebindAfterServerActiveClose()throws Exception{
   InetAddress loop=InetAddress.getByName("127.0.0.1");
   int port;
@@ -63,9 +74,11 @@ public class ShareProtocolTest {
     .put("inbounds",new JSONArray()).put(route,new JSONObject().put("rules",new JSONArray().put(new JSONObject().put("outboundTag","direct"))));
    JSONObject configured=new JSONObject(u.configure(base.toString(),xray));
    assertEquals("127.0.0.1",configured.getJSONArray("inbounds").getJSONObject(0).getString("listen"));
-   JSONArray rules=configured.getJSONObject(route).getJSONArray("rules");assertEquals(2,rules.length());
+   JSONArray rules=configured.getJSONObject(route).getJSONArray("rules");assertEquals(3,rules.length());
    assertEquals("proxy",rules.getJSONObject(0).getString(xray?"outboundTag":"outbound"));
-   assertEquals("direct",rules.getJSONObject(1).getString("outboundTag"));
+   assertEquals("proxy",rules.getJSONObject(1).getString(xray?"outboundTag":"outbound"));
+   assertEquals("direct",rules.getJSONObject(2).getString("outboundTag"));
+   assertEquals("127.0.0.1",configured.getJSONArray("inbounds").getJSONObject(1).getString("listen"));
   }
  }
 }

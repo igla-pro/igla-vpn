@@ -63,6 +63,36 @@ def dns_tcp(s, octet):
     if reply is not None:
         s.sendall(struct.pack("!H",len(reply))+reply)
 
+def share_udp(s, listener):
+    # Only reserved test destinations, no public UDP forwarding.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        u.bind(("127.0.0.1",0))
+        s.sendall(b'\x05\x00\x00\x01'+socket.inet_aton("10.0.2.2")+struct.pack("!H",u.getsockname()[1]))
+        peer=None
+        end=time.monotonic()+30
+        while time.monotonic()<end:
+            ready,_,_=select.select([s,u],[],[],1)
+            if s in ready:return
+            if u not in ready:continue
+            data,src=u.recvfrom(16385)
+            if peer is not None and peer!=src:continue
+            if len(data)<11 or data[:3]!=b'\0\0\0':continue
+            atyp=data[3]
+            if atyp==1: off=8; host=socket.inet_ntop(socket.AF_INET,data[4:off])
+            elif atyp==4 and len(data)>=23: off=20; host=socket.inet_ntop(socket.AF_INET6,data[4:off])
+            else:continue
+            port=struct.unpack("!H",data[off:off+2])[0];body=data[off+2:]
+            if host=="198.51.100.53" and port==53:
+                reply=dns_reply(body,71)
+                if reply is None:continue
+                print("SHARE_UDP_DNS_FIXTURE PASS",flush=True)
+            elif host in ("198.51.100.42","2001:db8::42") and port==12345 and body==b"igla-udp":
+                reply=b"igla-udp-ok"
+                print(f"SHARE_UDP_FIXTURE PASS target={host}",flush=True)
+            else:continue
+            peer=src
+            u.sendto(data[:off+2]+reply,src)
+
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
@@ -106,7 +136,7 @@ class Handler(socketserver.BaseRequestHandler):
                     return
                 s.sendall(b'\x05\x00')
                 version, cmd, _, atyp = readn(s, 4)
-                if version != 5 or cmd != 1:
+                if version != 5 or cmd not in (1,3):
                     return
                 if atyp == 1:
                     host = socket.inet_ntop(socket.AF_INET, readn(s, 4))
@@ -118,6 +148,9 @@ class Handler(socketserver.BaseRequestHandler):
                     return
                 port = struct.unpack("!H", readn(s, 2))[0]
                 ok = b'\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00'
+                if cmd==3:
+                    share_udp(s,listener)
+                    return
             print(f"port={listener} target={host}:{port}", flush=True)
             if listener == 1088:
                 # Test-only first hop; it can reach exactly one local exit.

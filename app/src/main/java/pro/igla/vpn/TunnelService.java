@@ -77,7 +77,7 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if(intent!=null&&SHARE_START.equals(intent.getAction())){
-            startSharing(intent.getStringExtra("lan"),intent.getIntExtra("port",ShareGateway.DEFAULT_PORT));
+            startSharing(intent.getStringExtra("lan"),intent.getIntExtra("port",ShareGateway.DEFAULT_PORT),intent.getBooleanExtra("udp",false));
             if(!started)stopSelf();
         }else if(intent!=null&&SHARE_STOP.equals(intent.getAction())){
             stopSharing();if(!started)stopSelf();
@@ -1094,7 +1094,7 @@ public final class TunnelService extends VpnService {
         scheduleHealth();
     }
 
-    private synchronized void startSharing(String label,int port){
+    private synchronized void startSharing(String label,int port,boolean udp){
         if(!BuildConfig.SINGLE_APK_TUN||!started||stopping||app.state!=State.ACTIVE||shareUpstream==null||tun==null){
             android.util.Log.w("IglaShare","SHARE_START_REJECT state="+app.state+" started="+started+" stopping="+stopping+" inlet="+(shareUpstream!=null)+" tun="+(tun!=null));
             app.error("Раздача доступна только при активном VPN");app.refresh();return;
@@ -1113,7 +1113,7 @@ public final class TunnelService extends VpnService {
         };
         try{
             final java.util.concurrent.atomic.AtomicReference<ShareGateway> ref=new java.util.concurrent.atomic.AtomicReference<>();
-            ShareGateway g=new ShareGateway(selected,port,inlet,valid,this::protect,()->app.main.post(()->{
+            ShareGateway g=new ShareGateway(selected,port,inlet,valid,this::protect,this::protect,udp,()->app.main.post(()->{
                 if(sharing==ref.get()){sharing=null;app.shareGateway=null;app.refresh();}
             }));
             ref.set(g);sharing=g;app.shareGateway=g;g.start();app.refresh();

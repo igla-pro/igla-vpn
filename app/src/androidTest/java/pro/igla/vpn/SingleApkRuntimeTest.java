@@ -99,6 +99,64 @@ public class SingleApkRuntimeTest {
             repo.saveAll(oldConn,old,oldDns);
         }
     }
+    @Test public void shareUdpThroughBothActiveCores() throws Exception{
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle UDP sharing");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();DnsSettings oldDns=repo.dns();ConnectionSettings oldConn=repo.connection();
+        try{
+            repo.saveAll(new ConnectionSettings(1500,18,false),new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,
+                java.util.Collections.emptyList(),java.util.Collections.emptyList(),RoutingSettings.parseRules("direct ip 198.51.100.42/32\ndirect ip 2001:db8::42/128"),false,java.util.Collections.emptyList()),DnsSettings.defaults());
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                ins.runOnMainSync(()->{app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.importServers("socks://10.0.2.2:1081#share-udp");});
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"UDP import");
+                ins.runOnMainSync(()->{app.select(0);app.update(IglaApp.State.STARTING,"QA UDP");activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));});
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"UDP connect");
+                assertEquals(app.detail,IglaApp.State.ACTIVE,app.state);
+                java.util.List<ShareLan> lans=ShareLan.list();assertFalse(lans.isEmpty());ShareLan lan=lans.get(0);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.SHARE_START).putExtra("lan",lan.label()).putExtra("port",10809).putExtra("udp",true)));
+                await(ins,()->app.shareGateway!=null&&app.shareGateway.running(),10000,"UDP LAN listener");
+                ShareGateway g=app.shareGateway;assertTrue(g.udpEnabled);
+                try(java.net.Socket control=shareClient(g);java.net.DatagramSocket udp=new java.net.DatagramSocket(new java.net.InetSocketAddress(lan.address,0))){
+                    java.io.InputStream in=control.getInputStream();java.io.OutputStream out=control.getOutputStream();
+                    out.write(new byte[]{5,1,2});out.flush();assertArrayEquals(new byte[]{5,2},ShareProtocol.bytes(in,2));
+                    byte[] u=g.user.getBytes(java.nio.charset.StandardCharsets.US_ASCII),p=g.password.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                    out.write(1);out.write(u.length);out.write(u);out.write(p.length);out.write(p);out.flush();assertArrayEquals(new byte[]{1,0},ShareProtocol.bytes(in,2));
+                    out.write(new byte[]{5,3,0,1});out.write(lan.address.getAddress());out.write(udp.getLocalPort()>>8);out.write(udp.getLocalPort()&255);out.flush();
+                    byte[] reply=ShareProtocol.bytes(in,10);assertEquals("UDP associate",0,reply[1]);
+                    assertArrayEquals(lan.address.getAddress(),java.util.Arrays.copyOfRange(reply,4,8));
+                    int relay=((reply[8]&255)<<8)|(reply[9]&255);assertTrue(relay>0);udp.connect(lan.address,relay);udp.setSoTimeout(8000);
+                    for(String host:new String[]{"198.51.100.42","2001:db8::42"}){
+                        byte[] frame=shareUdpFrame(host,12345,"igla-udp".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                        udp.send(new java.net.DatagramPacket(frame,frame.length));
+                        java.net.DatagramPacket response=new java.net.DatagramPacket(new byte[16384],16384);udp.receive(response);
+                        assertArrayEquals(shareUdpFrame(host,12345,"igla-udp-ok".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),java.util.Arrays.copyOf(response.getData(),response.getLength()));
+                    }
+                    byte[] dns=new byte[]{0x12,0x34,1,0,0,1,0,0,0,0,0,0,4,'s','h','a','r',7,'e','x','a','m','p','l','e',0,0,1,0,1};
+                    byte[] request=shareUdpFrame("198.51.100.53",53,dns);udp.send(new java.net.DatagramPacket(request,request.length));
+                    java.net.DatagramPacket response=new java.net.DatagramPacket(new byte[16384],16384);udp.receive(response);byte[] result=response.getData();
+                    assertEquals(0x12,result[10]&255);assertEquals(0x34,result[11]&255);assertEquals(71,result[response.getLength()-1]&255);
+                    Log.i("SingleApkQA","SHARE_UDP_ROUTE PASS engine="+engine);
+                    // A different local UDP source port must not use this association.
+                    try(java.net.DatagramSocket other=new java.net.DatagramSocket(new java.net.InetSocketAddress(lan.address,0))){
+                        other.connect(lan.address,relay);other.setSoTimeout(600);other.send(new java.net.DatagramPacket(request,request.length));
+                        try{other.receive(new java.net.DatagramPacket(new byte[512],512));fail("UDP peer spoof");}catch(java.net.SocketTimeoutException expected){}
+                    }
+                    ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                    await(ins,()->app.state==IglaApp.State.IDLE,60000,"UDP disconnect");assertShareClosed(control);
+                    assertFalse(g.running());assertNull(app.shareGateway);assertShareListenerClosed(g);
+                    Log.i("SingleApkQA","SHARE_UDP_STOP PASS engine="+engine);
+                }
+            }
+        }finally{ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});repo.saveAll(oldConn,old,oldDns);}
+    }
+    private static byte[] shareUdpFrame(String host,int port,byte[] body)throws Exception{
+        byte[] ip=java.net.InetAddress.getByName(host).getAddress();
+        java.io.ByteArrayOutputStream b=new java.io.ByteArrayOutputStream();b.write(new byte[]{0,0,0,(byte)(ip.length==4?1:4)});b.write(ip);b.write(port>>8);b.write(port&255);b.write(body);return b.toByteArray();
+    }
+
     private static java.net.Socket shareClient(ShareGateway g)throws Exception{
         java.net.Socket s=new java.net.Socket();
         try{s.bind(new java.net.InetSocketAddress(g.lan.address,0));s.connect(new java.net.InetSocketAddress(g.lan.address,g.port),5000);s.setSoTimeout(5000);return s;}

@@ -58,7 +58,13 @@ final class ShareProtocol {
   }
   return parseAuthority(first[1]);
  }
- static String socks(InputStream in,OutputStream out,String user,String pass)throws IOException{
+ static final class Request {
+  final int command,port;final String host;
+  Request(int command,String host,int port){this.command=command;this.host=host;this.port=port;}
+  String target()throws IOException{return authority(host,port);}
+ }
+ static String socks(InputStream in,OutputStream out,String user,String pass)throws IOException{return socksRequest(in,out,user,pass,false).target();}
+ static Request socksRequest(InputStream in,OutputStream out,String user,String pass,boolean udp)throws IOException{
   if(read(in)!=5)throw new IOException("SOCKS version");
   int n=read(in);boolean method=false;for(byte b:bytes(in,n))if(b==2)method=true;
   out.write(new byte[]{5,(byte)(method?2:255)});out.flush();if(!method)throw new IOException("Authentication required");
@@ -68,13 +74,30 @@ final class ShareProtocol {
   out.write(new byte[]{1,(byte)(ok?0:1)});out.flush();if(!ok)throw new IOException("Authentication");
   if(read(in)!=5)throw new IOException("SOCKS version");
   int cmd=read(in),reserved=read(in),atyp=read(in);
-  if(cmd!=1||reserved!=0){reply(out,false,7);throw new IOException("TCP CONNECT only");}
+  if((cmd!=1&&!(udp&&cmd==3))||reserved!=0){reply(out,false,7);throw new IOException("Unsupported SOCKS command");}
   String host;
   if(atyp==1)host=InetAddress.getByAddress(bytes(in,4)).getHostAddress();
   else if(atyp==4)host=InetAddress.getByAddress(bytes(in,16)).getHostAddress();
   else if(atyp==3)host=new String(bytes(in,read(in)),StandardCharsets.US_ASCII);
   else{reply(out,false,8);throw new IOException("Address type");}
-  int port=(read(in)<<8)|read(in);return authority(host,port);
+  int port=(read(in)<<8)|read(in);if(cmd==1)authority(host,port);else if(atyp!=1){reply(out,false,8);throw new IOException("IPv4 LAN association required");}return new Request(cmd,host,port);
+ }
+ static void relayReply(OutputStream out,Inet4Address address,int port)throws IOException{
+  out.write(new byte[]{5,0,0,1});out.write(address.getAddress());out.write(port>>8);out.write(port&255);out.flush();
+ }
+ // Validate SOCKS UDP RSV, FRAG, destination and payload without resolving names.
+ static boolean validDatagram(byte[] data,int length){
+  if(length<8||length>16384)return false;
+  try{
+   InputStream in=new ByteArrayInputStream(data,0,length);
+   if(read(in)!=0||read(in)!=0||read(in)!=0)return false;
+   int atyp=read(in);String host;
+   if(atyp==1)host=InetAddress.getByAddress(bytes(in,4)).getHostAddress();
+   else if(atyp==4)host=InetAddress.getByAddress(bytes(in,16)).getHostAddress();
+   else if(atyp==3)host=new String(bytes(in,read(in)),StandardCharsets.US_ASCII);
+   else return false;
+   authority(host,(read(in)<<8)|read(in));return in.available()>0;
+  }catch(IOException|RuntimeException bad){return false;}
  }
  static void reply(OutputStream out,boolean ok,int error)throws IOException{out.write(new byte[]{5,(byte)(ok?0:error),0,1,0,0,0,0,0,0});out.flush();}
 }

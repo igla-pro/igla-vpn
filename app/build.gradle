@@ -41,7 +41,7 @@ android {
    if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }
  buildFeatures { buildConfig true }
- defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 44; versionName '0.9.6.1'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false'; buildConfigField 'boolean', 'SINGLE_APK_TUN', singleApk ? 'true' : 'false'; buildConfigField 'boolean', 'QA_PROXY_FIXTURE', providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' ? 'true' : 'false' }
+ defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 45; versionName '0.9.6.2'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false'; buildConfigField 'boolean', 'SINGLE_APK_TUN', singleApk ? 'true' : 'false'; buildConfigField 'boolean', 'QA_PROXY_FIXTURE', providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' ? 'true' : 'false' }
  signingConfigs {
    persistent {
      storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: new File(System.getProperty('user.home'), '.android/debug.keystore').absolutePath)
@@ -94,6 +94,7 @@ dependencies {
         implementation files(privateLibbox)
     }
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'androidx.work:work-runtime:2.10.5'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

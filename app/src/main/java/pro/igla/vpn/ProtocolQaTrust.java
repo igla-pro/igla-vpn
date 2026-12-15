@@ -14,7 +14,7 @@ final class ProtocolQaTrust {
         URI uri=URI.create(p.raw);
         int port=uri.getPort();
         if(!"10.0.2.2".equals(uri.getHost())||
-            !(port==1191&&p.protocol.equals("trojan")||port==1192&&p.protocol.equals("hy2")||port==1193&&p.protocol.equals("tuic")))return config;
+            !(port==1191&&p.protocol.equals("trojan")||port==1192&&p.protocol.equals("hy2")||port==1193&&p.protocol.equals("tuic")||port==1195&&p.protocol.equals("vless")))return config;
         try(InputStream input=ctx.getAssets().open("qa-protocol-ca.crt")){
             java.io.ByteArrayOutputStream buf=new java.io.ByteArrayOutputStream();
             byte[] chunk=new byte[1024];int n;

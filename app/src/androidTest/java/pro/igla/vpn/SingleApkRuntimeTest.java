@@ -1865,6 +1865,16 @@ public class SingleApkRuntimeTest {
             case "tuic-sing":
                 engine=EngineManager.SING;
                 profile="tuic://c05badbe-df6d-4bd9-841d-71bbf05db5ad:igla-qa-password@10.0.2.2:1193?sni=qa-protocol.example&congestionControl=bbr&udpRelayMode=native#QA-TUIC";break;
+            case "reality-xray":
+            case "reality-sing":
+                engine=scenario.endsWith("xray")?EngineManager.XRAY:EngineManager.SING;
+                String pub=InstrumentationRegistry.getArguments().getString("realityPublic","");
+                assertTrue("invalid fixture public key",pub.matches("[A-Za-z0-9_-]{43}"));
+                profile="vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1194?security=reality&type=tcp&encryption=none&flow=xtls-rprx-vision&serverName=qa-protocol.example&publicKey="+pub+"&shortId=deadbeef&fp=chrome#QA-REALITY";break;
+            case "xhttp-packet-xray":
+            case "xhttp-stream-xray":
+                engine=EngineManager.XRAY;
+                profile="vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1195?security=tls&network=splithttp&encryption=none&sni=qa-protocol.example&host=qa-protocol.example&path=%2Fqa-xhttp&mode="+(scenario.contains("packet")?"packet-up":"stream-up")+"&xPaddingBytes=100-500#QA-XHTTP";break;
             default: throw new AssertionError("Unknown QA scenario");
         }
         Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

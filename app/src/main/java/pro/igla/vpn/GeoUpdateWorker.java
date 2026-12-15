@@ -82,6 +82,7 @@ public final class GeoUpdateWorker extends Worker {
    }
    return Result.success();
   }catch(Exception failure){
+   android.util.Log.w("IglaGeo","Geo update failed: "+failure.getClass().getSimpleName());
    try{
     if(stillAllowed(app,initial,network)){
      synchronized(LOCK){

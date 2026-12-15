@@ -390,6 +390,105 @@ public class SingleApkRuntimeTest {
         java.nio.file.Files.write(new java.io.File(dir,"geosite-category-ads-all.json").toPath(),
             "{\"version\":1,\"rules\":[{\"domain_suffix\":[\"blocked.example\"]}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
+    @Test public void downloadedGeoCatalogThroughRealTun() throws Exception {
+        android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
+        IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();
+        await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle before live geo download");
+        Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        RoutingSettings old=repo.routing();ConnectionSettings oldConnection=repo.connection();DnsSettings oldDns=repo.dns();
+        androidx.work.WorkManager wm=androidx.work.WorkManager.getInstance(app);
+        androidx.work.OneTimeWorkRequest request=new androidx.work.OneTimeWorkRequest.Builder(GeoUpdateWorker.class)
+            .setConstraints(new androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build();
+        try{
+            assertFalse("No synthetic Geo database",new java.io.File(app.getFilesDir(),GeoStore.QA).exists());
+            assertFalse("Fresh install required",new java.io.File(app.getFilesDir(),GeoUpdateStore.POINTER).exists());
+            assertFalse("No preinstalled legacy geo assets",new java.io.File(app.getFilesDir(),GeoStore.VERSION).exists());
+            assertTrue(GeoUpdateWorker.configure(app,24,false,true));
+            GeoUpdatePolicy before=GeoUpdateWorker.policy(app);
+            assertEquals(0L,before.lastSuccess);
+            assertNotNull("Validated ordinary network",GeoUpdateWorker.eligible(app,before));
+            // Execute the actual production worker once, without waiting for
+            // the OS periodic initial delay. All production network and consent
+            // gates still apply; the catalog and every asset are real HTTPS.
+            wm.enqueue(request).getResult().get(15,java.util.concurrent.TimeUnit.SECONDS);
+            long end=SystemClock.elapsedRealtime()+460000;
+            androidx.work.WorkInfo info=null;
+            while(SystemClock.elapsedRealtime()<end){
+                info=wm.getWorkInfoById(request.getId()).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                if(info!=null&&info.getState().isFinished())break;
+                SystemClock.sleep(500);
+            }
+            assertNotNull(info);
+            assertEquals("Worker terminal state",androidx.work.WorkInfo.State.SUCCEEDED,info.getState());
+            GeoUpdatePolicy after=GeoUpdateWorker.policy(app);
+            assertTrue("Actual successful check: "+after.result,after.lastSuccess>0);
+            assertEquals("No retry failure",0,after.schedule.failures);
+            assertTrue("Next check scheduled",after.schedule.nextAttemptAt>after.lastSuccess);
+            assertTrue("Stop further scheduled downloads",GeoUpdateWorker.configure(app,0,true,false));
+            GeoStore.Snapshot snapshot=GeoStore.open(app);
+            assertFalse(snapshot.qa);assertEquals("binary",snapshot.format());
+            assertTrue(snapshot.directory.getName().startsWith("geo-catalog-"));
+            java.io.File manifest=new java.io.File(snapshot.directory,GeoUpdateStore.MANIFEST);
+            GeoCatalog catalog=GeoCatalog.parse(new String(java.nio.file.Files.readAllBytes(manifest.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(13,catalog.assets.size());
+            long bytes=0;
+            for(GeoCatalog.Asset asset:catalog.assets.values()){
+                java.io.File downloaded=new java.io.File(snapshot.directory,asset.name);
+                assertTrue(asset.name,downloaded.length()>0);
+                assertEquals(asset.name,asset.hash,GeoStore.hash(downloaded));
+                bytes+=downloaded.length();
+                Log.i("SingleApkQA","LIVE_GEO_ASSET PASS name="+asset.name+" bytes="+downloaded.length());
+            }
+            Log.i("SingleApkQA","LIVE_GEO_HTTPS PASS generation="+catalog.generation+" assets=13 bytes="+bytes);
+            // Actual data: youtube.com in geosite:youtube; doubleclick.net in
+            // category-ads-all. Load the DE IP category as well. Reserved
+            // addresses and local fixture isolate user traffic from the Internet.
+            repo.saveAll(new ConnectionSettings(1500,18,false),new RoutingSettings(RoutingSettings.Mode.CUSTOM,
+                RoutingSettings.Apps.ALL,java.util.Collections.emptyList(),java.util.Collections.emptyList(),
+                RoutingSettings.parseRules("block geosite category-ads-all\nproxy geosite youtube\ndirect geoip de\ndirect ip 198.51.100.42\ndirect ip 2001:db8::42\ndirect ip 10.0.2.2"),
+                false,java.util.Collections.emptyList()),DnsSettings.defaults());
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                ins.runOnMainSync(()->{
+                    app.engines.mode(engine);
+                    if(!app.profiles.isEmpty())app.queueListEdit(null,true);
+                    app.importServers("socks://10.0.2.2:1081#live-geo");
+                });
+                await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"live geo import");
+                ins.runOnMainSync(()->{
+                    app.select(0);app.update(IglaApp.State.STARTING,"QA live geo");
+                    activity.startForegroundService(new Intent(activity,TunnelService.class).setAction(TunnelService.CONNECT));
+                });
+                await(ins,()->app.state==IglaApp.State.ACTIVE||app.state==IglaApp.State.IDLE,60000,"live geo connected "+engine);
+                assertEquals("live geo connect "+engine+" · "+app.detail,IglaApp.State.ACTIVE,app.state);
+                Network vpn=new TunTraffic(app,()->false).awaitVpn();
+                assertVpnNetwork(app,vpn);
+                String tag=engine.equals(EngineManager.XRAY)?"xray":"sing";
+                assertGeoResponse(app,vpn,"10.0.2.2",18080,"ordinary.example","/geo-live-"+tag+"-direct","DIRECT_OK");
+                assertGeoResponse(app,vpn,"198.51.100.42",80,"www.youtube.com","/geo-live-"+tag+"-v4","GEO_PROXY_OK");
+                assertGeoResponse(app,vpn,"2001:db8::42",80,"www.youtube.com","/geo-live-"+tag+"-v6","GEO_PROXY_OK");
+                for(int attempt=0;attempt<2;attempt++){
+                    assertVpnNetwork(app,vpn);
+                    boolean blocked=false;
+                    try{blocked=!routingHttp(vpn,"10.0.2.2",18081,"doubleclick.net","/geo-live-"+tag+"-blocked").contains("DIRECT_OK");}
+                    catch(java.io.IOException expected){blocked=true;}
+                    assertTrue("Downloaded ads category blocks local fixture",blocked);
+                }
+                assertVpnNetwork(app,vpn);
+                Log.i("SingleApkQA","LIVE_GEO_NATIVE PASS engine="+engine+" generation="+catalog.generation);
+                ins.runOnMainSync(()->activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT)));
+                await(ins,()->app.state==IglaApp.State.IDLE,30000,"live geo disconnected");
+            }
+        }finally{
+            wm.cancelWorkById(request.getId());
+            GeoUpdateWorker.configure(app,0,true,false);
+            repo.saveAll(oldConnection,old,oldDns);
+            ins.runOnMainSync(()->{
+                if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));
+                activity.finish();
+            });
+        }
+    }
     @Test public void geoRulesThroughRealTun() throws Exception {
         android.app.Instrumentation ins=InstrumentationRegistry.getInstrumentation();
         IglaApp app=(IglaApp)ins.getTargetContext().getApplicationContext();

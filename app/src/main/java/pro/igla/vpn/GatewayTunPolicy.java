@@ -26,5 +26,15 @@ final class GatewayTunPolicy {
   if(!teardown||!gone||!closed||!removed)return "FAIL_CLEANUP";
   return "PASS";
  }
+ static boolean observerIdentity(int processUid,int packageUid,String pkg){
+  return processUid==2000&&packageUid==processUid&&"com.android.shell".equals(pkg);
+ }
+ static String observedNetworkVerdict(boolean fd,boolean iface,boolean registered,boolean capsObserved,
+  boolean isolated,boolean defaultObserved,boolean defaultSafe,boolean teardown,boolean gone,boolean closed,boolean removed){
+  if(!fd||!iface)return "FAIL_CREATE";
+  if(!registered)return "FAIL_REGISTRATION";
+  if(!capsObserved||!defaultObserved)return "FAIL_OBSERVATION";
+  return networkVerdict(fd,iface,registered,isolated,defaultSafe,teardown,gone,closed,removed);
+ }
  private GatewayTunPolicy(){}
 }

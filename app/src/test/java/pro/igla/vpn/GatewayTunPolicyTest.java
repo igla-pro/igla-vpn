@@ -2,6 +2,19 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void observerMustMatchActualShellUid(){
+  assertTrue(GatewayTunPolicy.observerIdentity(2000,2000,"com.android.shell"));
+  assertFalse(GatewayTunPolicy.observerIdentity(2000,10123,"com.android.shell"));
+  assertFalse(GatewayTunPolicy.observerIdentity(10123,10123,"com.android.shell"));
+  assertFalse(GatewayTunPolicy.observerIdentity(2000,2000,"pro.igla.vpn"));
+ }
+ @Test public void observationFailureIsNotEvidenceOfBrokenIsolation(){
+  assertEquals("FAIL_OBSERVATION",GatewayTunPolicy.observedNetworkVerdict(true,true,true,false,false,true,true,true,true,true,true));
+  assertEquals("FAIL_OBSERVATION",GatewayTunPolicy.observedNetworkVerdict(true,true,true,true,true,false,false,true,true,true,true));
+  assertEquals("FAIL_ISOLATION",GatewayTunPolicy.observedNetworkVerdict(true,true,true,true,false,true,true,true,true,true,true));
+  assertEquals("PASS",GatewayTunPolicy.observedNetworkVerdict(true,true,true,true,true,true,true,true,true,true,true));
+  assertEquals("FAIL_CLEANUP",GatewayTunPolicy.observedNetworkVerdict(true,true,true,true,true,true,true,true,false,true,true));
+ }
  @Test public void registrationNeedsObservedIsolationAndCleanup(){
   assertEquals("PASS",GatewayTunPolicy.networkVerdict(true,true,true,true,true,true,true,true,true));
   assertEquals("FAIL_CREATE",GatewayTunPolicy.networkVerdict(false,true,true,true,true,true,true,true,true));

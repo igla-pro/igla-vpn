@@ -25,7 +25,8 @@ final class GatewayOfflineInventory {
     NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
     String iface=lp==null?"unknown":GatewaySystemSnapshot.safeIface(lp.getInterfaceName());
     if(caps==null||lp==null){out.add(id+":iface="+iface+",capsPresent="+(caps!=null)+",linksPresent="+(lp!=null)+",role=UNVERIFIED");continue;}
-    int defaults=0,gateways=0,stacked=lp.getStackedLinks().size(),nonUnicast=0;
+    int defaults=0,gateways=0,nonUnicast=0;
+    String stacked=stackedCount(lp);
     for(RouteInfo route:lp.getRoutes()){
      if(route.isDefaultRoute())defaults++;
      if(route.hasGateway())gateways++;
@@ -49,6 +50,11 @@ final class GatewayOfflineInventory {
     +" | activeNetId="+(active==null?"none":GatewaySystemSnapshot.safeNetId(active.toString()))
     +" | networkInventory="+(out.isEmpty()?"none":String.join(";",out));
   }catch(Exception e){return "inventoryStatus=ERROR_"+e.getClass().getSimpleName();}
+ }
+ // Optional vendor/API diagnostic: absence or denial must not suppress the inventory.
+ private static String stackedCount(LinkProperties lp){
+  try{Object value=lp.getClass().getMethod("getStackedLinks").invoke(lp);return value instanceof java.util.Collection?Integer.toString(((java.util.Collection<?>)value).size()):"unknown";}
+  catch(Exception e){return "unknown";}
  }
  private GatewayOfflineInventory(){}
 }

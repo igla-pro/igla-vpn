@@ -17,5 +17,11 @@ final class GatewayOfflinePolicy {
   int udpLen=((packet[h+4]&255)<<8)|(packet[h+5]&255);
   return (fragment&0x3fff)==0&&ipLen==n&&udpLen==19&&n==h+udpLen;
  }
+ // A missing, ambiguous or malformed value must never be interpreted as OFF.
+ static String binarySetting(String text){
+  if(text==null)return "UNVERIFIED";
+  String value=text.trim();
+  return "0".equals(value)||"1".equals(value)?value:"UNVERIFIED";
+ }
  private GatewayOfflinePolicy(){}
 }

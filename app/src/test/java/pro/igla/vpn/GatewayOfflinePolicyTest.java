@@ -20,6 +20,13 @@ public class GatewayOfflinePolicyTest {
   assertTrue(GatewaySystemSnapshot.offlineDefaults("default dev testtun1","testtun1"));
   assertFalse(GatewaySystemSnapshot.offlineDefaults("default dev testtun1 nexthop dev wlan0","testtun1"));
  }
+ @Test public void strictRadioSettings(){
+  assertEquals("1",GatewayOfflinePolicy.binarySetting("1\n"));
+  assertEquals("0",GatewayOfflinePolicy.binarySetting("0\r\n"));
+  for(String s:new String[]{"null","","2","-1","false","true","1\n0","Permission denial","0\nerror"})
+   assertEquals("UNVERIFIED",GatewayOfflinePolicy.binarySetting(s));
+  assertEquals("UNVERIFIED",GatewayOfflinePolicy.binarySetting(null));
+ }
  @Test public void markerMustBeExactUnfragmentedUdp(){
   byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});
   byte[] ip=Arrays.copyOfRange(frame,14,frame.length);

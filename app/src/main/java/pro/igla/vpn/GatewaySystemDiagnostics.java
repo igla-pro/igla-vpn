@@ -105,5 +105,13 @@ final class GatewaySystemDiagnostics {
   }
   return true;
  }
+ // Only these two fixed settings reads are available. No arbitrary keys or writes.
+ static String airplaneSetting(){return radioSetting(new String[]{"/system/bin/settings","get","global","airplane_mode_on"});}
+ static String bluetoothSetting(){return radioSetting(new String[]{"/system/bin/settings","get","global","bluetooth_on"});}
+ private static String radioSetting(String[] argv){
+  if(android.os.Process.myUid()!=2000||!GatewayOfflinePolicy.enabled())return "POLICY_DENIED";
+  Capture c=capture(argv);
+  return c.ok()?GatewayOfflinePolicy.binarySetting(c.text):c.status.toUpperCase(Locale.ROOT);
+ }
  private GatewaySystemDiagnostics(){}
 }

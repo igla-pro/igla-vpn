@@ -4,7 +4,6 @@ import android.content.Context;
 import android.net.*;
 import android.net.wifi.WifiManager;
 import android.os.*;
-import android.provider.Settings;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
@@ -42,13 +41,15 @@ final class GatewayOfflineUpstream {
  private static String radios(Context shell,WifiManager wifi,ConnectivityManager cm,String owned){
   String check="AIRPLANE_SETTING";
   try{
-   if(Settings.Global.getInt(shell.getContentResolver(),Settings.Global.AIRPLANE_MODE_ON,0)!=1)return "AIRPLANE_OFF";
+   String airplane=GatewaySystemDiagnostics.airplaneSetting();
+   if(!"1".equals(airplane))return "0".equals(airplane)?"AIRPLANE_OFF":"AIRPLANE_READ_"+airplane;
    check="WIFI_STA_STATE";
    if(wifi==null)return "WIFI_MANAGER_UNAVAILABLE";
    int wifiState=wifi.getWifiState();
    if(wifiState!=WifiManager.WIFI_STATE_DISABLED)return "WIFI_STA_NOT_DISABLED_STATE_"+wifiState;
    check="BLUETOOTH_SETTING";
-   if(Settings.Global.getInt(shell.getContentResolver(),"bluetooth_on",-1)!=0)return "BLUETOOTH_ON_OR_UNKNOWN";
+   String bluetooth=GatewaySystemDiagnostics.bluetoothSetting();
+   if(!"0".equals(bluetooth))return "1".equals(bluetooth)?"BLUETOOTH_ON":"BLUETOOTH_READ_"+bluetooth;
    check="ACTIVE_NETWORK";
    Network active=cm.getActiveNetwork();
    if(active!=null)return "DEFAULT_NETWORK_PRESENT";
@@ -173,6 +174,7 @@ final class GatewayOfflineUpstream {
     while(SystemClock.elapsedRealtime()<deadline){
      requireOffline(shell,wifi,cm,iface);
      if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1)throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
+     if(SystemClock.elapsedRealtime()>=deadline)break;
      if(Os.poll(new StructPollfd[]{poll},200)>0&&(poll.revents&OsConstants.POLLIN)!=0){
       int n=Os.read(tun.getFileDescriptor(),buf,0,buf.length);
       if(GatewayOfflinePolicy.matches(buf,n)){received=true;packetBytes=n;break;}else discarded++;
@@ -207,7 +209,7 @@ final class GatewayOfflineUpstream {
   boolean pass=cleanup&&finalOffline&&error.isEmpty()&&(recovery?reset&&tetherStopped:baselineOffline&&selected&&received&&stable);
   String verdict=pass?(recovery?"PASS_OFFLINE_RESET":"PASS_OFFLINE_CLIENT_UDP"):(recovery?"FAIL_OFFLINE_RESET":"FAIL_OFFLINE_CLIENT_UDP");
   return result(verdict,mutated,reset,cleanup," | offlineBaseline="+baselineOffline+" | offlineFinal="+finalOffline
-   +" | preflightState="+preflightState+" | finalState="+finalState+" | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
+   +" | preflightState="+preflightState+" | finalState="+finalState+" | radioSettingSource=shell_settings_get | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
    +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+received+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
    +" | tetherStopped="+tetherStopped+" | leaseReleased="+leaseReleased+" | networkGone="+netGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed
    +" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error));

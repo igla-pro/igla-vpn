@@ -41,6 +41,8 @@ final class GatewayComplexFixture {
  }
  private static class Stage implements AutoCloseable{
   final int base;final Context context;final AtomicInteger mask=new AtomicInteger(),tcpCount=new AtomicInteger(),errors=new AtomicInteger();
+  final AtomicInteger tlsAccepted=new AtomicInteger(),tlsHandshakes=new AtomicInteger(),tlsRequests=new AtomicInteger(),tlsReplies=new AtomicInteger(),tlsErrors=new AtomicInteger();
+  final AtomicReference<String> tlsLastError=new AtomicReference<>("none"),tlsVersion=new AtomicReference<>("none");
   final AtomicBoolean closed=new AtomicBoolean();final List<Closeable> sockets=new ArrayList<>();final Set<Socket> peers=ConcurrentHashMap.newKeySet();final java.util.function.BooleanSupplier active=SESSION.get();
   final ExecutorService workers=new ThreadPoolExecutor(12,12,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<Runnable>(32));
   final Map<String,Integer> routes=new LinkedHashMap<>();
@@ -68,16 +70,19 @@ final class GatewayComplexFixture {
   void tcp(int id,boolean secure)throws Exception{
    ServerSocket s=secure?tls().getServerSocketFactory().createServerSocket():new ServerSocket();
    s.bind(new InetSocketAddress(loop(),0),8);s.setSoTimeout(400);sockets.add(s);routes.put("tcp:"+id,s.getLocalPort());
-   workers.submit(()->{while(!closed.get())try{check();Socket peer=s.accept();peer.setSoTimeout(3000);peers.add(peer);
-    try{workers.submit(()->{try(Socket x=peer){if(!x.getInetAddress().isLoopbackAddress())return;check();InputStream in=x.getInputStream();OutputStream out=x.getOutputStream();
+   workers.submit(()->{while(!closed.get())try{check();Socket peer=s.accept();peer.setSoTimeout(secure?9000:3000);peers.add(peer);if(secure)tlsAccepted.incrementAndGet();
+    try{workers.submit(()->{String phase="accept";try(Socket x=peer){if(!x.getInetAddress().isLoopbackAddress())return;check();
+     if(secure){phase="handshake";SSLSocket ssl=(SSLSocket)x;ssl.startHandshake();tlsHandshakes.incrementAndGet();String version=ssl.getSession().getProtocol();tlsVersion.set(version.matches("TLSv[0-9.]+")?version:"unknown");}
+     phase="request";InputStream in=x.getInputStream();OutputStream out=x.getOutputStream();
      if(id==5){DataInputStream di=new DataInputStream(in);int len=di.readUnsignedShort();if(len>512)throw new IOException("DNS length");byte[] q=new byte[len];di.readFully(q);byte[] r=GatewayComplexPolicy.dns(q);DataOutputStream data=new DataOutputStream(out);data.writeShort(r.length);data.write(r);data.flush();mark(32);return;}
      String n=nonce;if(n==null)return;String request=line(in);
      if(id==2&&request.equals("TCP:"+n)){send(out,"TCP:"+n+"\n");mark(2);if(tcpCount.incrementAndGet()>=4)mark(64);}
      else if((id==3||id==4)&&request.equals("GET /"+n+" HTTP/1.1")){
       for(int k=0;k<20;k++){if(line(in).isEmpty())break;if(k==19)throw new IOException("headers");}
-      String body="HTTP:"+n;send(out,"HTTP/1.1 200 OK\r\nContent-Length: "+body.length()+"\r\nConnection: close\r\n\r\n"+body);mark(id==3?4:8);
+      if(secure)tlsRequests.incrementAndGet();phase="response";
+      String body="HTTP:"+n;send(out,"HTTP/1.1 200 OK\r\nContent-Length: "+body.length()+"\r\nConnection: close\r\n\r\n"+body);mark(id==3?4:8);if(secure)tlsReplies.incrementAndGet();phase="close";
      }else if(id==6&&request.equals("SPEED:"+n)){byte[] b=new byte[4096];DataInputStream data=new DataInputStream(in);for(int j=0;j<SIZE/b.length;j++){data.readFully(b);for(int k=0;k<b.length;k++)if(b[k]!=(byte)(k&255))throw new IOException("upload mismatch");}send(out,"UPLOAD_OK\n");for(int k=0;k<b.length;k++)b[k]=(byte)(k&255);for(int k=0;k<SIZE/b.length;k++)out.write(b);out.flush();mark(128);}
-    }catch(Exception e){if(!closed.get())errors.incrementAndGet();}finally{peers.remove(peer);}});}catch(RejectedExecutionException e){peers.remove(peer);peer.close();errors.incrementAndGet();}
+    }catch(Exception e){if(!closed.get()){errors.incrementAndGet();if(secure){tlsErrors.incrementAndGet();tlsLastError.set(phase+":"+e.getClass().getSimpleName());}}}finally{peers.remove(peer);}});}catch(RejectedExecutionException e){peers.remove(peer);peer.close();errors.incrementAndGet();}
    }catch(SocketTimeoutException ignored){}catch(Exception e){if(!closed.get())errors.incrementAndGet();}});
   }
   String config(boolean sing)throws Exception{
@@ -98,7 +103,7 @@ final class GatewayComplexFixture {
   String exchange()throws Exception{
    long deadline=SystemClock.elapsedRealtime()+100000;
    while(SystemClock.elapsedRealtime()<deadline){guard(context);if(doneAt!=0&&SystemClock.elapsedRealtime()-doneAt>=1200)break;SystemClock.sleep(100);}
-   return "serverMask="+mask.get()+",clientMask="+clientMask+",tcpConnections="+tcpCount.get()+",socketErrors="+errors.get();
+   return "serverMask="+mask.get()+",clientMask="+clientMask+",tcpConnections="+tcpCount.get()+",socketErrors="+errors.get()+",tlsAccepted="+tlsAccepted.get()+",tlsHandshakes="+tlsHandshakes.get()+",tlsRequests="+tlsRequests.get()+",tlsReplies="+tlsReplies.get()+",tlsErrors="+tlsErrors.get()+",tlsLastError="+tlsLastError.get()+",tlsVersion="+tlsVersion.get();
   }
   boolean passed(){return GatewayComplexPolicy.passed(mask.get(),clientMask);}
   public void close(){closed.set(true);for(Closeable s:sockets)try{s.close();}catch(IOException ignored){}for(Socket p:peers)try{p.close();}catch(IOException ignored){}workers.shutdownNow();try{workers.awaitTermination(4,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
@@ -118,17 +123,17 @@ final class GatewayComplexFixture {
  }
  private static String runSession(Context context,ParcelFileDescriptor fd)throws Exception{
   if(!GatewayOfflinePolicy.enabled()||fd==null||!fd.getFileDescriptor().valid()||android.os.Process.myUid()<10000)throw new SecurityException("Offline fixture only");
-  StringBuilder result=new StringBuilder();boolean all=true,switched=false;
+  StringBuilder result=new StringBuilder();boolean all=true,switched=false,firstObserved=false,switchObserved=false;
   for(int i=0;i<2;i++){
    guard(context);boolean sing=i==1;int base=sing?41500:41400;String name=sing?"singBox":"xray";String detail;boolean pass,stop;
    try(Stage stage=new Stage(context,base)){
     try(ParcelFileDescriptor loan=ParcelFileDescriptor.dup(fd.getFileDescriptor())){
      detail=sing?GatewayCoreFixture.singConfigured(context,loan,stage.config(true),stage::exchange,true):GatewayCoreFixture.xrayConfigured(context,loan,stage.config(false),stage::exchange,true);
     }
-    pass=stage.passed();stop=stoppedMarker(context,fd,base+8,stage.nonce,stage.challenge);if(i==1)switched=all&&pass&&stop;
+    pass=stage.passed();stop=stoppedMarker(context,fd,base+8,stage.nonce,stage.challenge);boolean observed=(stage.mask.get()&1)!=0&&stage.clientMask>=0&&(stage.clientMask&1)!=0&&stop;if(i==0)firstObserved=observed;else{switchObserved=firstObserved&&observed;switched=all&&pass&&stop;}
    }catch(Exception e){return "FAIL_CORE_COMPLEX | "+result+name+"Error="+e.getClass().getSimpleName()+" | switchVerified=false";}
    all&=pass&&stop;result.append(name).append("=").append(detail).append(",stoppedMarker=").append(stop).append(",pass=").append(pass).append(" | ");
   }
-  return (all?"CORE_COMPLEX_OK":"FAIL_CORE_COMPLEX")+" | "+result+"switchVerified="+switched+" | productionKillSwitch=false";
+  return (all?"CORE_COMPLEX_OK":"FAIL_CORE_COMPLEX")+" | "+result+"switchVerified="+switched+" | switchObserved="+switchObserved+" | productionKillSwitch=false";
  }
 }

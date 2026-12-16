@@ -22,8 +22,8 @@ final class GatewayCoreFixture {
   if(type==boolean.class)return false;if(type==int.class)return 0;if(type==long.class)return 0L;if(type==byte.class)return (byte)0;if(type==short.class)return (short)0;return null;
  }
  private static JSONObject obj(String json)throws Exception{return new JSONObject(json);}
- private static String xrayConfig(int port)throws Exception{
-  return obj("{\"log\":{\"loglevel\":\"warning\"},\"inbounds\":[{\"protocol\":\"tun\",\"tag\":\"tun\",\"settings\":{\"name\":\"gatewayqa\",\"mtu\":1500}}],\"outbounds\":[{\"protocol\":\"blackhole\",\"tag\":\"block\"},{\"protocol\":\"freedom\",\"tag\":\"fixture\",\"settings\":{\"redirect\":\"127.0.0.1:"+port+"\"}}],\"routing\":{\"rules\":[{\"type\":\"field\",\"inboundTag\":[\"tun\"],\"network\":\"udp\",\"ip\":[\"203.0.113.2/32\"],\"port\":\"49153\",\"outboundTag\":\"fixture\"}]}}").toString();
+ private static String xrayConfig(int port,boolean offline)throws Exception{
+  return obj("{\"log\":{\"loglevel\":\"warning\"},\"inbounds\":[{\"protocol\":\"tun\",\"tag\":\"tun\",\"settings\":{\"name\":\"gatewayqa\",\"mtu\":1500}}],\"outbounds\":[{\"protocol\":\"blackhole\",\"tag\":\"block\"},{\"protocol\":\"freedom\",\"tag\":\"fixture\",\"settings\":{\"redirect\":\"127.0.0.1:"+port+"\"}}],\"routing\":{\"rules\":[{\"type\":\"field\",\"inboundTag\":[\"tun\"],\"network\":\"udp\",\"ip\":[\""+(offline?"198.51.100.42/32":"203.0.113.2/32")+"\"],\"port\":\""+(offline?"41413":"49153")+"\",\"outboundTag\":\"fixture\"}]}}").toString();
  }
  // The synthetic peer .2 is the implicit libbox DNS address when auto_route=true.
  // Disable only the fixture automatic DNS interception; the production VPN
@@ -43,7 +43,7 @@ final class GatewayCoreFixture {
    });Thread worker=new Thread(server,"gateway-core-echo");worker.setDaemon(true);worker.start();
    String result;
    try{
-    if("Xray".equals(engine))result=xray(context,fd,echo.getLocalPort(),exchange);
+    if("Xray".equals(engine))result=xray(context,fd,echo.getLocalPort(),exchange,false);
     else if("sing-box".equals(engine))result=sing(context,fd,echo.getLocalPort(),exchange);
     else throw new IllegalArgumentException("Engine");
     if(!result.startsWith("PACKET_EXCHANGE_OK"))return result+" | echoReceived="+received.get();
@@ -54,7 +54,28 @@ final class GatewayCoreFixture {
    }finally{echo.close();server.cancel(true);}
   }
  }
- private static String xray(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange)throws Exception{
+ static String offlineXray(Context context,ParcelFileDescriptor fd)throws Exception{
+  if(!GatewayOfflinePolicy.enabled()||fd==null||!fd.getFileDescriptor().valid()||android.os.Process.myUid()<10000)throw new SecurityException("Invalid offline core fixture");
+  try(DatagramSocket echo=new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0))){
+   return xray(context,fd,echo.getLocalPort(),()->{
+    GatewayOfflineEcho protocol=new GatewayOfflineEcho();
+    long deadline=android.os.SystemClock.elapsedRealtime()+50000;
+    echo.setSoTimeout(500);
+    while(android.os.SystemClock.elapsedRealtime()<deadline){
+     if(context.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()!=null)throw new SecurityException("Default network changed");
+     DatagramPacket packet=new DatagramPacket(new byte[128],128);
+     try{echo.receive(packet);}catch(SocketTimeoutException timeout){continue;}
+     if(!packet.getAddress().isLoopbackAddress())continue;
+     String request=new String(packet.getData(),packet.getOffset(),packet.getLength(),java.nio.charset.StandardCharsets.US_ASCII);
+     String response=protocol.receive(request,packet.getPort());
+     if(protocol.done())return "CORE_ECHO_ACK_OK";
+     if(response!=null){byte[] bytes=response.getBytes(java.nio.charset.StandardCharsets.US_ASCII);echo.send(new DatagramPacket(bytes,bytes.length,packet.getAddress(),packet.getPort()));}
+    }
+    return "FAIL_CORE_ECHO_TIMEOUT";
+   },true);
+  }
+ }
+ private static String xray(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange,boolean offline)throws Exception{
   Seq.setContext(context);Libv2ray.initCoreEnv(context.getFilesDir().getAbsolutePath(),"");
   Class<?> protector=Class.forName("io.nekohasekai.libv2ray.SocketProtector");
   java.lang.reflect.Method setter=Libv2ray.class.getMethod("setSocketProtector",protector);
@@ -67,9 +88,11 @@ final class GatewayCoreFixture {
   CoreController core=null;
   try{
    core=Libv2ray.newCoreController(new CoreCallbackHandler(){public long startup(){return 0;}public long shutdown(){return 0;}public long onEmitStatus(long code,String message){return 0;}});
-   core.startLoop(xrayConfig(port),fd.getFd());
+   core.startLoop(xrayConfig(port,offline),fd.getFd());
    if(!core.getIsRunning())throw new IllegalStateException("Xray fixture not running");
-   return exchange.call();
+   String result=exchange.call();
+   if(!core.getIsRunning())throw new IllegalStateException("Xray stopped during fixture");
+   return result;
   }finally{try{if(core!=null)core.stopLoop();}finally{setter.invoke(null,new Object[]{null});}}
  }
  private static StringIterator strings(java.util.List<String> values){return new StringIterator(){private int i;public boolean hasNext(){return i<values.size();}public int len(){return values.size();}public String next(){return values.get(i++);}};}

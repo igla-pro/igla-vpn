@@ -16,8 +16,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Handler main=new Handler(Looper.getMainLooper());
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
- private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset;
+ private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset,offlineXray;
  void setOfflineExperiment(boolean reset){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline diagnostic only");offlineExperiment=true;offlineReset=reset;}
+ void setOfflineXray(){setOfflineExperiment(false);offlineXray=true;}
  void setSystemDiagnostics(){if(started!=0||!upstreamCaps||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device diagnostic only");systemDiagnostics=true;}
  private final boolean network,upstreamCaps,upstreamExperiment,packetProbe;
  private final Context appContext;
@@ -36,7 +37,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
      advance((upstreamExperiment||packetProbe||systemDiagnostics||offlineExperiment)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     if(offlineXray)runOfflineXray(binder);else if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -184,9 +185,27 @@ final class GatewayTunProbeClient implements AutoCloseable {
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-gateway-packet-observer").start();
  }
- private static android.os.ParcelFileDescriptor coreFd(IBinder binder)throws Exception{
+ private void runOfflineXray(IBinder binder){
+  new Thread(()->{
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,GatewayTunProbeService.OFFLINE_XRAY));
+   new Thread(shell,"igla-offline-xray-shell").start();
+   String core="FAIL_CORE_NOT_STARTED",report="FAIL_OFFLINE_XRAY_NO_REPORT";boolean ok=false;
+   try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.OFFLINE_XRAY_FD)){
+    if(appContext.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()!=null)throw new SecurityException("Default network present");
+    core=GatewayCoreQaPolicy.offlineXray(appContext,fd);
+    ok="CORE_ECHO_ACK_OK".equals(core);
+   }catch(Exception e){Throwable cause=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_CORE_"+cause.getClass().getSimpleName();}
+   finally{try{if(!"CORE_RESULT_ACK".equals(call(binder,ok?GatewayTunProbeService.OFFLINE_XRAY_OK:GatewayTunProbeService.OFFLINE_XRAY_FAIL)))ok=false;}catch(Exception e){ok=false;}}
+   try{report=shell.get(110,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_OFFLINE_XRAY_REPORT | error="+e.getClass().getSimpleName();}
+   if(!ok&&report.startsWith("PASS"))report=report.replaceFirst("PASS_OFFLINE_XRAY_UDP","FAIL_OFFLINE_XRAY_UDP");
+   final String result=report+" | appCoreResult="+core+" | clientAck="+ok;
+   main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
+  },"igla-offline-xray-app").start();
+ }
+ private static android.os.ParcelFileDescriptor coreFd(IBinder binder)throws Exception{return coreFd(binder,GatewayTunProbeService.CORE_FD);}
+ private static android.os.ParcelFileDescriptor coreFd(IBinder binder,int code)throws Exception{
   Parcel in=Parcel.obtain(),out=Parcel.obtain();
-  try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);if(!binder.transact(GatewayTunProbeService.CORE_FD,in,out,0))throw new IllegalStateException("Core FD transaction");out.readException();return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(out);}
+  try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);if(!binder.transact(code,in,out,0))throw new IllegalStateException("Core FD transaction");out.readException();return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(out);}
   finally{out.recycle();in.recycle();}
  }
  private static String packetCount(String report,String key){

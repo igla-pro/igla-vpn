@@ -9,6 +9,10 @@ final class GatewayCoreQaPolicy {
   if(!deviceAllowed()||!("Xray".equals(engine)||"sing-box".equals(engine)))throw new SecurityException("Device diagnostic only");
   return (GatewayTunProbeClient.CoreFixture)Class.forName("pro.igla.vpn.GatewayCoreFixture").getDeclaredMethod("create",String.class).invoke(null,engine);
  }
+ static String offlineXray(android.content.Context context,android.os.ParcelFileDescriptor fd)throws Exception{
+  if(!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline Xray QA only");
+  return (String)Class.forName("pro.igla.vpn.GatewayCoreFixture").getDeclaredMethod("offlineXray",android.content.Context.class,android.os.ParcelFileDescriptor.class).invoke(null,context,fd);
+ }
  static byte[] response(byte[] input){byte[] b=input.clone();for(int i=0;i<b.length;i++)b[i]^=0x5a;return b;}
  private GatewayCoreQaPolicy(){}
 }

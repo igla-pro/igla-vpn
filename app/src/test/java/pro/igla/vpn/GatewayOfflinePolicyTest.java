@@ -53,6 +53,16 @@ public class GatewayOfflinePolicyTest {
   assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("fe80::").getAddress(),0));
   assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("2001:db8::").getAddress(),64));
  }
+ @Test public void echoRequiresSameNonceAndPort(){
+  GatewayOfflineEcho e=new GatewayOfflineEcho();String n="0123456789abcdef0123456789abcdef";
+  assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertFalse(e.done());
+  assertNull(e.receive("IGLA-QA-UDP:bad",1234));
+  assertEquals("IGLA-QA-ACK:"+n,e.receive("IGLA-QA-UDP:"+n,1234));
+  assertNull(e.receive("IGLA-QA-DONE:"+n,1235));assertFalse(e.done());
+  assertNull(e.receive("IGLA-QA-DONE:"+n.replace('0','1'),1234));assertFalse(e.done());
+  assertEquals("IGLA-QA-ACK:"+n,e.receive("IGLA-QA-UDP:"+n,1234));
+  assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertTrue(e.done());
+ }
  @Test public void markerMustBeExactUnfragmentedUdp(){
   byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});
   byte[] ip=Arrays.copyOfRange(frame,14,frame.length);

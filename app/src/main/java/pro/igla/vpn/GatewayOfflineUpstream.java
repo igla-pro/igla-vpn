@@ -22,6 +22,25 @@ final class GatewayOfflineUpstream {
  private final AtomicBoolean cancelled=new AtomicBoolean();
  private final CountDownLatch finished=new CountDownLatch(1);
  private boolean started;
+ private final CountDownLatch coreReady=new CountDownLatch(1);
+ private final AtomicReference<Boolean> coreResult=new AtomicReference<>();
+ private ParcelFileDescriptor coreSource;
+ private boolean coreLoaned,coreWindow;
+ synchronized ParcelFileDescriptor loanCore()throws Exception{
+  if(!coreWindow||coreSource==null||coreLoaned||cancelled.get())throw new IllegalStateException("CORE_FD_NOT_READY");
+  ParcelFileDescriptor result=ParcelFileDescriptor.dup(coreSource.getFileDescriptor());coreLoaned=true;return result;
+ }
+ ParcelFileDescriptor awaitCore()throws Exception{
+  if(!coreReady.await(35000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
+  return loanCore();
+ }
+ synchronized void completeCore(boolean ok){
+  if(ok&&(!coreWindow||!coreLoaned))throw new IllegalStateException("CORE_NOT_LOANED");
+  if(!coreResult.compareAndSet(null,ok))throw new IllegalStateException("CORE_ALREADY_COMPLETED");
+ }
+ synchronized void publishCore(ParcelFileDescriptor fd){coreSource=fd;coreWindow=true;coreReady.countDown();}
+ synchronized void closeCoreWindow(){coreWindow=false;coreSource=null;coreReady.countDown();}
+
  synchronized boolean begin(){if(started||cancelled.get())return false;started=true;return true;}
  void cancelAndWait(){cancelled.set(true);boolean wait; synchronized(this){wait=started;}if(wait)try{finished.await(18,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
  private static Object call(Object target,String name,Class<?>[] types,Object... args)throws Exception{return target.getClass().getMethod(name,types).invoke(target,args);}
@@ -88,9 +107,13 @@ final class GatewayOfflineUpstream {
  }
  String run(Context context,boolean recovery){
   if(!begin())return "FAIL_OFFLINE_SESSION";
-  try{return execute(context,recovery);}finally{finished.countDown();}
+  try{return execute(context,recovery,false);}finally{closeCoreWindow();finished.countDown();}
  }
- private String execute(Context context,boolean recovery){
+ String runXray(Context context){
+  if(!begin())return "FAIL_OFFLINE_SESSION";
+  try{return execute(context,false,true);}finally{closeCoreWindow();finished.countDown();}
+ }
+ private String execute(Context context,boolean recovery,boolean xray){
   if(context==null||!GatewayOfflinePolicy.enabled()||android.os.Process.myUid()!=2000)return result("FAIL_OFFLINE_POLICY",false,false,true,"");
   for(String p:new String[]{"MANAGE_TEST_NETWORKS","TETHER_PRIVILEGED","NETWORK_SETTINGS"})if(context.checkSelfPermission("android.permission."+p)!=0)return result("FAIL_OFFLINE_PERMISSION",false,false,true,"");
   Object tm=null,tnm=null,evt=null;Class<?> evtType=null;
@@ -184,6 +207,18 @@ final class GatewayOfflineUpstream {
     if(!selected)throw new IllegalStateException("TEST_UPSTREAM_NOT_SELECTED");
     stage="client_udp";
     android.util.Log.i("IglaGatewayProbe","OFFLINE_UPSTREAM_SELECTED network="+owned+" iface="+iface+" downstream=ap0");
+    if(xray){
+     stage="xray_client_udp";publishCore(tun);
+     long deadline=SystemClock.elapsedRealtime()+75000;
+     while(SystemClock.elapsedRealtime()<deadline){
+      requireOffline(shell,wifi,cm,iface,tm);
+      if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1||!GatewaySystemDiagnostics.offlineRoutes(iface))throw new IllegalStateException("CORE_GUARD_CHANGED");
+      Boolean completed=coreResult.get();
+      if(completed!=null){received=completed;if(!completed)throw new IllegalStateException("CORE_EXCHANGE_FAILED");break;}
+      SystemClock.sleep(100);
+     }
+     closeCoreWindow();
+    }else{
     byte[] buf=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
     long deadline=SystemClock.elapsedRealtime()+40000;
     while(SystemClock.elapsedRealtime()<deadline){
@@ -195,13 +230,15 @@ final class GatewayOfflineUpstream {
       if(GatewayOfflinePolicy.matches(buf,n)){received=true;packetBytes=n;break;}else discarded++;
      }
     }
+    }
     requireOffline(shell,wifi,cm,iface,tm);
     stable=owned.equals(upstream.get())&&!lost.get()&&owned.equals(leased.get())&&oneAp(tm)&&clients.get()==1&&GatewaySystemDiagnostics.offlineRoutes(iface);
     if(!received||!stable)throw new IllegalStateException(received?"FINAL_GUARD_CHANGED":"NO_MATCHING_CLIENT_UDP");
-    // Never write a packet to the TUN, attach a core, or route to the public Internet.
+    // Raw mode remains a sink. Xray mode accepts only the fixed loopback fixture.
    }
   }catch(Exception e){error=stage+":"+reason(e);}
   finally{
+   closeCoreWindow();
    if(mutated&&tm!=null){
     final Object manager=tm;
     try{call(tm,"stopTethering",new Class<?>[]{int.class},0);tetherStopped=await(()->stopped(manager),8000);}catch(Exception e){error+=";stop:"+reason(e);}
@@ -229,12 +266,12 @@ final class GatewayOfflineUpstream {
   }
   boolean cleanup=GatewayOfflinePolicy.cleanup(mutated,tetherStopped,reset,leaseReleased,netGone,fdClosed,ifaceGone,callbackClosed);
   boolean pass=cleanup&&finalOffline&&error.isEmpty()&&(recovery?reset&&tetherStopped:baselineOffline&&selected&&received&&stable);
-  String verdict=pass?(recovery?"PASS_OFFLINE_RESET":"PASS_OFFLINE_CLIENT_UDP"):(recovery?"FAIL_OFFLINE_RESET":"FAIL_OFFLINE_CLIENT_UDP");
+  String verdict=pass?(recovery?"PASS_OFFLINE_RESET":xray?"PASS_OFFLINE_XRAY_UDP":"PASS_OFFLINE_CLIENT_UDP"):(recovery?"FAIL_OFFLINE_RESET":xray?"FAIL_OFFLINE_XRAY_UDP":"FAIL_OFFLINE_CLIENT_UDP");
   return result(verdict,mutated,reset,cleanup," | offlineBaseline="+baselineOffline+" | offlineFinal="+finalOffline
    +" | preflightState="+preflightState+" | finalState="+finalState+" | radioSettingSource=shell_settings_get | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
-   +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+received+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
+   +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+(!xray&&received)+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
    +" | tetherStopped="+tetherStopped+" | leaseReleased="+leaseReleased+" | networkGone="+netGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed
-   +" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error)
+   +" | xrayFixture="+xray+" | coreCompleted="+Boolean.TRUE.equals(coreResult.get())+" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error)
    +"\nДо теста: "+baselineInventory+" | "+baselineRoutes+" | tetherBaseline="+tetherBaseline
    +"\nПосле теста: "+finalInventory+" | "+finalRoutes);
  }

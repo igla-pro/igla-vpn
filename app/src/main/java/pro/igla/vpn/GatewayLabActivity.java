@@ -17,7 +17,7 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton,offlineButton,offlineResetButton;
+ private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton,offlineButton,offlineResetButton,offlineXrayButton;
  private GatewayDirectTunProbe probe;
  private GatewayTunProbeClient userProbe;
  private String userTunReport="не проверен",networkReport="не проверена",upstreamReport="не проверен";
@@ -74,6 +74,7 @@ public final class GatewayLabActivity extends Activity {
    if(GatewayOfflinePolicy.enabled()){
     add(root,label("Офлайн-эксперимент: авиарежим, Wi-Fi-клиент и Bluetooth выключены, USB/Ethernet отсоединены. Обычная точка доступа включена вручную; один тестовый клиент без других подключений. Только UDP-маркер, без интернета. После теста точка доступа выключается.",15,MUTED,false));
     offlineButton=action("Офлайн: проверить выбор Gateway TUN и UDP");offlineButton.setOnClickListener(v->startOffline(false));add(root,offlineButton);
+    offlineXrayButton=action("Офлайн: Xray · двусторонний UDP");offlineXrayButton.setOnClickListener(v->startOffline(false,true));add(root,offlineXrayButton);
     offlineResetButton=action("Восстановление: остановить раздачу и сбросить preference");offlineResetButton.setOnClickListener(v->startOffline(true));add(root,offlineResetButton);
    }
   }
@@ -215,10 +216,12 @@ public final class GatewayLabActivity extends Activity {
  }
  private android.content.SharedPreferences offlinePrefs(){return getSharedPreferences("gateway_offline_recovery",MODE_PRIVATE);}
  private boolean recoveryRequired(){return offlinePrefs().getBoolean("pending",false);}
- private void startOffline(boolean reset){
-  refresh();Button b=reset?offlineResetButton:offlineButton;if(b==null||!b.isEnabled()||userProbe!=null||probe!=null)return;
+ private void startOffline(boolean reset){startOffline(reset,false);}
+ private void startOffline(boolean reset,boolean xray){
+  refresh();Button b=reset?offlineResetButton:xray?offlineXrayButton:offlineButton;if(b==null||!b.isEnabled()||userProbe!=null||probe!=null)return;
   String msg=reset?"Оставьте авиарежим включённым, Wi-Fi-клиент и Bluetooth выключенными; отсоедините USB/Ethernet. Выключение точки доступа и сброс preference=false не восстанавливают неизвестное исходное значение.":"Включите авиарежим; выключите Wi-Fi-клиент и Bluetooth, отсоедините USB/Ethernet и отключите VPN. Вручную включите свою обычную точку доступа и подключите только один ноутбук; на нём отключите другие сети. Не включайте интернет до завершения и очистки. Отправляйте только IGLA-QA-UDP на 198.51.100.42:41413. Согласие: временно меняем глобальный preference, затем сбрасываем в false (исходное значение неизвестно) и выключаем точку доступа. Это не VPN и не проверка Kill Switch.";
-  new android.app.AlertDialog.Builder(this).setTitle(reset?"Офлайн-восстановление":"Контролируемый офлайн-эксперимент")
+  if(xray)msg=msg.replace("Отправляйте только IGLA-QA-UDP на 198.51.100.42:41413.","Отправьте тестовый nonce с ноутбука на 198.51.100.42:41413; проверьте ответ Xray и отправьте подтверждение. Только локальный echo, без VPN-сервера.");
+   new android.app.AlertDialog.Builder(this).setTitle(reset?"Офлайн-восстановление":"Контролируемый офлайн-эксперимент")
    .setMessage(msg).setNegativeButton("Отмена",null).setPositiveButton(reset?"Согласен: сбросить false":"Согласен: тест и сброс false",(d,w)->{
     refresh();if(!b.isEnabled()||userProbe!=null||probe!=null)return;
     if(!offlinePrefs().edit().putBoolean("pending",true).commit()){offlineReport="FAIL_RECOVERY_MARKER";refresh();return;}
@@ -232,7 +235,7 @@ public final class GatewayLabActivity extends Activity {
      if(clean&&(!reset||r.startsWith("PASS_OFFLINE_RESET"))&&(!attempted||GatewayTunPolicy.fieldTrue(r,"preferenceResetAck")))offlinePrefs().edit().putBoolean("pending",false).commit();
      refreshIfVisible();
     });
-    userProbe.setOfflineExperiment(reset);refresh();userProbe.start();
+    if(xray)userProbe.setOfflineXray();else userProbe.setOfflineExperiment(reset);refresh();userProbe.start();
    }).show();
  }
  private void refresh(){
@@ -282,6 +285,7 @@ public final class GatewayLabActivity extends Activity {
   boolean recovery=recoveryRequired();
   if(offlineButton!=null)offlineButton.setEnabled(device&&!recovery);
   if(offlineResetButton!=null)offlineResetButton.setEnabled(device&&recovery);
+   if(offlineXrayButton!=null)offlineXrayButton.setEnabled(device&&!recovery);
   if(recovery){
    if(packetButton!=null)packetButton.setEnabled(false);
    if(networkButton!=null)networkButton.setEnabled(false);

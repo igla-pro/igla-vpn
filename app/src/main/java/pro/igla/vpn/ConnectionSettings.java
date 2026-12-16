@@ -52,8 +52,8 @@ final class ConnectionSettings {
         JSONObject stream=xray?proxy.optJSONObject("streamSettings"):proxy.optJSONObject("transport");
         String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
         if(o.noise) {
-            if(!xray||!"hysteria".equals(protocol)||!"hysteria".equals(network))
-                throw new XrayConfig.InvalidProfile("Noise пока только для Hysteria2 в Xray");
+            if(!xray||!"hysteria".equals(protocol)||!"hysteria".equals(network)||!"tls".equals(stream.optString("security")))
+                throw new XrayConfig.InvalidProfile("UDP Noise: только Hysteria2 с TLS в Xray");
             if(stream.has("finalmask"))throw new XrayConfig.InvalidProfile("Noise: транспорт уже содержит маску");
             stream.put("finalmask",new JSONObject().put("udp",new JSONArray().put(new JSONObject().put("type","noise")
                 .put("settings",new JSONObject().put("noise",new JSONArray().put(new JSONObject().put("rand","32-64").put("delay","0")))))));
@@ -70,8 +70,10 @@ final class ConnectionSettings {
                     .put("settings",new JSONObject().put("packets","tlshello").put("length","100-200").put("delay","0")))));
             } else {
                 JSONObject tls=proxy.optJSONObject("tls");
-                if(tls==null||!tls.optBoolean("enabled")||tls.has("reality")||tls.has("utls"))
-                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: пока только стандартный TLS sing-box без REALITY/uTLS");
+                if(tls==null||!tls.optBoolean("enabled")||tls.has("reality"))
+                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: требуется TLS sing-box без REALITY");
+                if(tls.optString("server_name","").isEmpty())
+                    throw new XrayConfig.InvalidProfile("TLS Fragmentation sing-box: нужен SNI (имя сервера)");
                 tls.put("record_fragment",true);
             }
         }

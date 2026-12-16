@@ -1875,11 +1875,24 @@ public class SingleApkRuntimeTest {
             case "xhttp-stream-xray":
                 engine=EngineManager.XRAY;
                 profile="vless://c05badbe-df6d-4bd9-841d-71bbf05db5ad@10.0.2.2:1195?security=tls&network=splithttp&encryption=none&sni=qa-protocol.example&host=qa-protocol.example&path=%2Fqa-xhttp&mode="+(scenario.contains("packet")?"packet-up":"stream-up")+"&xPaddingBytes=100-500#QA-XHTTP";break;
+            case "fragment-xray":
+            case "fragment-sing":
+            case "fragment-utls-sing":
+                engine=scenario.equals("fragment-xray")?EngineManager.XRAY:EngineManager.SING;
+                profile="trojan://igla-qa-password@10.0.2.2:1197?security=tls&sni=qa-protocol.example"+(scenario.equals("fragment-utls-sing")?"&fp=chrome":"")+"#QA-Fragment";break;
+            case "noise-xray":
+                engine=EngineManager.XRAY;
+                profile="hy2://igla-qa-password@10.0.2.2:1198?sni=qa-protocol.example#QA-UDP-Noise";break;
             default: throw new AssertionError("Unknown QA scenario");
         }
         Activity activity=ins.startActivitySync(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        SettingsRepository repo=new SettingsRepository(app);
+        ConnectionSettings oldConnection=repo.connection();
         try{
             await(ins,()->app.state==IglaApp.State.IDLE,15000,"idle protocol");
+            if(scenario.startsWith("fragment-")||scenario.equals("noise-xray")){
+                repo.saveConnection(new ConnectionSettings(1500,18,false,false,60,15,false,false,scenario.startsWith("fragment-"),scenario.equals("noise-xray"),ConnectionSettings.IpMode.DUAL,true));
+            }
             ins.runOnMainSync(()->{app.engines.mode(engine);if(!app.profiles.isEmpty())app.queueListEdit(null,true);app.importServers(profile);});
             await(ins,()->app.state==IglaApp.State.IDLE&&app.profiles.size()==1,15000,"protocol imported");
             ins.runOnMainSync(()->{
@@ -1909,6 +1922,7 @@ public class SingleApkRuntimeTest {
             assertOrdinary(cm);
             Log.i("SingleApkQA","PROTOCOL_DISCONNECT PASS scenario="+scenario);
         }finally{
+            repo.saveConnection(oldConnection);
             ins.runOnMainSync(()->{if(app.state!=IglaApp.State.IDLE)activity.startService(new Intent(activity,TunnelService.class).setAction(TunnelService.DISCONNECT));activity.finish();});
         }
     }

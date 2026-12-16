@@ -28,11 +28,14 @@ final class GatewayDirectTunProbe implements AutoCloseable {
  private volatile String stage="PRECHECK";
  private boolean closed;
  private long started;
- private final Runnable timeout=()->{
-  cancelled.set(true);
-  if(!closed)progress.accept("FAIL_TIMEOUT_DIRECT | stage="+stage+" | вызов ещё выполняется; повторный тест заблокирован до завершения");
- };
- GatewayDirectTunProbe(Consumer<String> progress,Consumer<String> done){this.progress=progress;this.done=done;}
+ private final Runnable timeout;
+ GatewayDirectTunProbe(Consumer<String> progress,Consumer<String> done){
+  this.progress=progress;this.done=done;
+  timeout=()->{
+   cancelled.set(true);
+   if(!closed)this.progress.accept("FAIL_TIMEOUT_DIRECT | stage="+stage+" | вызов ещё выполняется; повторный тест заблокирован до завершения");
+  };
+ }
  static boolean busy(){return BUSY.get();}
  void start(){
   if(closed)return;

@@ -2,6 +2,14 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void startupAndCallsHaveSeparateTimeouts(){
+  assertEquals(45000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.BIND));
+  assertEquals(10000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.HANDSHAKE));
+  assertEquals(10000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.TUN));
+  assertEquals("FAIL_TIMEOUT_BIND",GatewayTunPolicy.timeout(GatewayTunPolicy.Phase.BIND));
+  assertEquals("FAIL_TIMEOUT_HANDSHAKE",GatewayTunPolicy.timeout(GatewayTunPolicy.Phase.HANDSHAKE));
+  assertEquals("FAIL_TIMEOUT_TUN",GatewayTunPolicy.timeout(GatewayTunPolicy.Phase.TUN));
+ }
  @Test public void requiresShellPermissionAndIdle(){
   assertTrue(GatewayTunPolicy.allowed(35,true,2000,true,true));
   assertFalse(GatewayTunPolicy.allowed(35,true,0,true,true));

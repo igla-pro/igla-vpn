@@ -195,3 +195,7 @@ User reported unresponsive authorization button. Prior code disabled it for miss
 
 ### 0.9.9.3 Gateway Lab — isolated addressless TUN probe (pending QA)
 Physical TECNO API35 report confirms Shizuku 13, shell UID2000, MANAGE_TEST_NETWORKS, TETHER_PRIVILEGED and NETWORK_SETTINGS. Explicit idle-only one-shot non-daemon UserService checks createTunInterface(empty addresses), valid fd, interface presence, close and observed removal. Fixed caller-checked binder transaction only; no shell commands, network registration, upstream changes, traffic forwarding or native rebuild. Unit test validates gating/verdict, real TUN requires device report. References: https://github.com/RikkaApps/Shizuku-API and AOSP TestNetworkManager/TestNetworkInterface.
+
+
+### 0.9.9.4 — Gateway probe startup diagnostic fix (pending QA)
+TECNO API35 reports granted shell permissions but FAIL_TIMEOUT in 0.9.9.3. Remove PackageManager IPC from UserService constructor; add safe no-context fallback and defer caller validation to fixed transaction. Separate BIND (45s), HANDSHAKE (10s), and TUN (10s) timeouts, report stage and elapsed time and failing API stage, increment UserService version. No route/tether changes, no shell commands, no native rebuild. This narrows fault location but does not establish physical-device root cause or TUN availability. Reference: https://github.com/RikkaApps/Shizuku-API/blob/master/server-shared/src/main/java/rikka/shizuku/server/UserService.java .

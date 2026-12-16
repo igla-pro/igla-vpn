@@ -114,7 +114,7 @@ public final class GatewayLabActivity extends Activity {
   refresh();
   if(!probeButton.isEnabled()||probe!=null)return;
   tunReport="выполняется";
-  probe=new GatewayTunProbeClient(this,report->{probe=null;tunReport=report;refreshIfVisible();});
+  probe=new GatewayTunProbeClient(this,progress->{tunReport=progress;refreshIfVisible();},report->{probe=null;tunReport=report;refreshIfVisible();});
   refresh();probe.start();
  }
  private void refresh(){

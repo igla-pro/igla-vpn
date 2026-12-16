@@ -18,6 +18,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Consumer<String> progress,done;
  private boolean closed,connected;
  private final boolean network;
+ private final Context appContext;
  private GatewayTunPolicy.Phase phase=GatewayTunPolicy.Phase.BIND;
  private long started;
  private final Runnable timeout=()->finish(GatewayTunPolicy.timeout(phase)+" | завершение сервиса запрошено");
@@ -29,7 +30,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
      advance(network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     runCall(binder,network?GatewayTunProbeService.NETWORK:GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -39,9 +40,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
   this(context,false,progress,done);
  }
  GatewayTunProbeClient(Context context,boolean network,Consumer<String> progress,Consumer<String> done){
-  this.network=network;this.progress=progress;this.done=done;
+  this.network=network;this.progress=progress;this.done=done;this.appContext=context.getApplicationContext();
   args=new Shizuku.UserServiceArgs(new ComponentName(context,GatewayTunProbeService.class))
-   .processNameSuffix("gateway_probe").daemon(false).version(3);
+   .processNameSuffix("gateway_probe").daemon(false).version(4);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
@@ -69,6 +70,67 @@ final class GatewayTunProbeClient implements AutoCloseable {
    main.post(()->{if(!closed&&phase==requested)completed.accept(result);});
   },"igla-gateway-"+requested.name());
   worker.start();
+ }
+ private static String call(IBinder binder,int code)throws Exception{
+  Parcel in=Parcel.obtain(),out=Parcel.obtain();
+  try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);
+   if(!binder.transact(code,in,out,0))throw new IllegalStateException("Unknown transaction");
+   out.readException();String report=out.readString();
+   if(report==null)throw new IllegalStateException("Empty response");return report;
+  }finally{out.recycle();in.recycle();}
+ }
+ private void runNetwork(IBinder binder){
+  new Thread(()->{
+   String open="",cleanup="",error="",appGone="unknown";
+   boolean registered=false,caps=false,isolated=false,defaultObserved=false,defaultSafe=false;
+   String iface=null,id=null;
+   android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
+   android.net.Network observed=null;
+   try{
+    if(cm==null||android.os.Process.myUid()<10000)throw new SecurityException("Ordinary app observer required");
+    android.net.Network baseline=cm.getActiveNetwork();
+    open=call(binder,GatewayTunProbeService.NETWORK);
+    registered=open.startsWith("READY | UID=2000 | ")&&GatewayTunPolicy.fieldTrue(open,"fd")&&GatewayTunPolicy.fieldTrue(open,"present")&&GatewayTunPolicy.fieldTrue(open,"registered");
+    iface=GatewayTunPolicy.field(open,"interface");id=GatewayTunPolicy.field(open,"network");
+    if(registered&&GatewayTunPolicy.testInterface(iface)&&id!=null&&id.matches("[0-9]+")){
+     android.net.Network active=cm.getActiveNetwork();
+     defaultObserved=true;defaultSafe=java.util.Objects.equals(baseline,active)&&(active==null||!id.equals(active.toString()));
+     long end=SystemClock.elapsedRealtime()+2500;
+     do{
+      for(android.net.Network n:cm.getAllNetworks())if(id.equals(n.toString())){
+       android.net.LinkProperties lp=cm.getLinkProperties(n);
+       if(lp!=null&&iface.equals(lp.getInterfaceName())){observed=n;break;}
+      }
+      if(observed!=null)break;SystemClock.sleep(50);
+     }while(SystemClock.elapsedRealtime()<end);
+     if(observed!=null){
+      android.net.NetworkCapabilities nc=cm.getNetworkCapabilities(observed);
+      caps=nc!=null;
+      // TRANSPORT_TEST=7 in AOSP API 35; public hasTransport(int), no hidden reflection.
+      isolated=caps&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+     }else error="app_visibility:network_not_listed";
+    }
+   }catch(Exception e){error="observe:"+GatewayNetworkProbe.describe(e);}
+   finally{
+    try{cleanup=call(binder,GatewayTunProbeService.NETWORK_CLOSE);}
+    catch(Exception e){cleanup="FAIL_CLEANUP | error="+GatewayNetworkProbe.describe(e);}
+   }
+   if(observed!=null&&cm!=null)try{
+    long end=SystemClock.elapsedRealtime()+2500;boolean gone=false;
+    do{boolean listed=false;for(android.net.Network n:cm.getAllNetworks())if(observed.equals(n)){listed=true;break;}
+     gone=!listed;if(gone)break;SystemClock.sleep(50);
+    }while(SystemClock.elapsedRealtime()<end);
+    appGone=Boolean.toString(gone);
+   }catch(Exception e){error+=";app_cleanup:"+GatewayNetworkProbe.describe(e);}
+   boolean teardown=GatewayTunPolicy.fieldTrue(cleanup,"teardown"),gone=GatewayTunPolicy.fieldTrue(cleanup,"networkGone");
+   boolean closedFd=GatewayTunPolicy.fieldTrue(cleanup,"closed"),removed=GatewayTunPolicy.fieldTrue(cleanup,"removed");
+   String verdict=GatewayTunPolicy.observedNetworkVerdict(GatewayTunPolicy.fieldTrue(open,"fd"),GatewayTunPolicy.fieldTrue(open,"present"),registered,caps,isolated,defaultObserved,defaultSafe,teardown,gone&&"true".equals(appGone),closedFd,removed);
+   String result=verdict+" | observer=app | observerUid="+android.os.Process.myUid()+" | capabilitiesObserved="+caps
+    +" | isolated="+(caps?Boolean.toString(isolated):"unknown")+" | defaultObserved="+defaultObserved
+    +" | defaultUnchanged="+(defaultObserved?Boolean.toString(defaultSafe):"unknown")+" | appNetworkGone="+appGone
+    +" | "+open+" | "+cleanup+(error.isEmpty()?"":" | error="+error);
+   main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.NETWORK)finish(result);});
+  },"igla-gateway-network-observer").start();
  }
  private void finish(String report){
   if(closed)return;

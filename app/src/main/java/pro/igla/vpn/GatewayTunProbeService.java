@@ -13,9 +13,10 @@ import java.lang.reflect.InvocationTargetException;
 /** Fixed TUN and isolated network probes. No arbitrary commands or tethering upstream changes. */
 public final class GatewayTunProbeService extends Binder {
  static final String DESCRIPTOR="pro.igla.vpn.GatewayTunProbe";
- static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, DESTROY=16777115;
+ static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, NETWORK_CLOSE=IBinderFirst()+3, DESTROY=16777115;
  private static int IBinderFirst(){return android.os.IBinder.FIRST_CALL_TRANSACTION;}
  private final Context context;
+ private final GatewayNetworkProbe networkProbe=new GatewayNetworkProbe();
  // Shizuku may fall back to the no-argument constructor. Never access a system service
  // or resolve packages in either constructor; report context/identity failures after binding.
  public GatewayTunProbeService(){this(null);}
@@ -36,7 +37,7 @@ public final class GatewayTunProbeService extends Binder {
    if(reply!=null)reply.writeNoException();
    System.exit(0);return true;
   }
-  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK)return super.onTransact(code,data,reply,flags);
+  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK&&code!=NETWORK_CLOSE)return super.onTransact(code,data,reply,flags);
   data.enforceInterface(DESCRIPTOR);
   if(data.dataAvail()!=0)throw new SecurityException("Unexpected probe parameters");
   if(android.os.Process.myUid()!=2000)throw new SecurityException("Shell probe denied");
@@ -48,7 +49,7 @@ public final class GatewayTunProbeService extends Binder {
   }
   long token=Binder.clearCallingIdentity();
   String result;
-  try{result=code==NETWORK?GatewayNetworkProbe.run(context):probe();}finally{Binder.restoreCallingIdentity(token);}
+  try{result=code==NETWORK?networkProbe.open(context):code==NETWORK_CLOSE?networkProbe.close():probe();}finally{Binder.restoreCallingIdentity(token);}
   reply.writeNoException();reply.writeString(result);return true;
  }
  private synchronized String probe(){

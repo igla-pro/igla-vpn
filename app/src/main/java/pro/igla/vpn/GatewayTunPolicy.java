@@ -36,5 +36,12 @@ final class GatewayTunPolicy {
   if(!capsObserved||!defaultObserved)return "FAIL_OBSERVATION";
   return networkVerdict(fd,iface,registered,isolated,defaultSafe,teardown,gone,closed,removed);
  }
+ static boolean testInterface(String name){return name!=null&&name.matches("testtun[0-9]+");}
+ static String field(String report,String key){
+  if(report==null)return null;
+  for(String part:report.split(" \\| ")){if(part.startsWith(key+"="))return part.substring(key.length()+1);}
+  return null;
+ }
+ static boolean fieldTrue(String report,String key){return "true".equals(field(report,key));}
  private GatewayTunPolicy(){}
 }

@@ -2,6 +2,16 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void parseFixedNetworkSessionReports(){
+  String r="READY | UID=2000 | interface=testtun3 | network=151 | fd=true | present=true | registered=true";
+  assertEquals("testtun3",GatewayTunPolicy.field(r,"interface"));
+  assertTrue(GatewayTunPolicy.testInterface(GatewayTunPolicy.field(r,"interface")));
+  assertFalse(GatewayTunPolicy.testInterface("wlan0"));
+  assertFalse(GatewayTunPolicy.testInterface("testtun"));
+  assertTrue(GatewayTunPolicy.fieldTrue(r,"registered"));
+  assertFalse(GatewayTunPolicy.fieldTrue("CLEANUP | networkGone=false","networkGone"));
+  assertFalse(GatewayTunPolicy.fieldTrue("error=fd=true","fd"));
+ }
  @Test public void observerMustMatchActualShellUid(){
   assertTrue(GatewayTunPolicy.observerIdentity(2000,2000,"com.android.shell"));
   assertFalse(GatewayTunPolicy.observerIdentity(2000,10123,"com.android.shell"));

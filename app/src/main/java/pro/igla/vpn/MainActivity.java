@@ -239,6 +239,10 @@ public final class MainActivity extends Activity {
         share=button("Раздача VPN",MINT,PANEL);share.setTag("share-vpn");
         share.setOnClickListener(v->showSharing());
         header.addView(share,-1,dp(44));
+        Button gatewayLab=button("Gateway Lab · Shizuku",BLUE,PANEL);
+        gatewayLab.setTag("gateway-lab");
+        gatewayLab.setOnClickListener(v->startActivity(new Intent(this,GatewayLabActivity.class)));
+        header.addView(gatewayLab,-1,dp(44));
         LinearLayout bar = box(false);
         bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
         count = text("", 18, INK, true);

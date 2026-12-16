@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.14.2",BuildConfig.VERSION_NAME);
-  assertEquals(66,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.14.3",BuildConfig.VERSION_NAME);
+  assertEquals(67,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -103,6 +103,16 @@ public class GatewayRuntimeTest {
    for(String field:new String[]{"isolated","defaultUnchanged","cleanup","appNetworkGone"})assertTrue(packet,GatewayTunPolicy.fieldTrue(packet,field));
    for(String field:new String[]{"txPackets","rxPackets"})assertEquals(packet,"1",GatewayTunPolicy.field(packet,field));
    for(String field:new String[]{"upstreamSelected","vpnForwarding","externalClient"})assertEquals(packet,"false",GatewayTunPolicy.field(packet,field));
+   if(BuildConfig.QA_GATEWAY_CORE){
+    assertTrue(GatewayCoreQaPolicy.allowed());
+    for(String engine:new String[]{"Xray","sing-box"}){
+     String result=probe(false,false,false,true,engine);
+     android.util.Log.i("IglaGatewayQA","CORE "+result);
+     assertTrue(result,result.startsWith("PASS_CORE_ISOLATED_UDP | "));
+     assertEquals(engine,GatewayTunPolicy.field(result,"engine"));
+     for(String field:new String[]{"isolated","defaultUnchanged","cleanup","appNetworkGone","coreFixture"})assertTrue(result,GatewayTunPolicy.fieldTrue(result,field));
+    }
+   }
    if(BuildConfig.QA_GATEWAY_UPSTREAM){
     String experiment=probe(false,false,true);
     android.util.Log.i("IglaGatewayQA","UPSTREAM_EXPERIMENT "+experiment);
@@ -124,10 +134,17 @@ public class GatewayRuntimeTest {
   return probe(network,caps,experiment,false);
  }
  private String probe(boolean network,boolean caps,boolean experiment,boolean packet)throws Exception{
+  return probe(network,caps,experiment,packet,null);
+ }
+ private String probe(boolean network,boolean caps,boolean experiment,boolean packet,String engine)throws Exception{
+  GatewayTunProbeClient.CoreFixture fixture=null;
+  if(engine!=null){java.lang.reflect.Method create=Class.forName("pro.igla.vpn.GatewayCoreFixture").getDeclaredMethod("create",String.class);create.setAccessible(true);fixture=(GatewayTunProbeClient.CoreFixture)create.invoke(null,engine);}
+  final GatewayTunProbeClient.CoreFixture selected=fixture;
   CountDownLatch latch=new CountDownLatch(1);AtomicReference<String> report=new AtomicReference<>();
   AtomicReference<GatewayTunProbeClient> client=new AtomicReference<>();
   inst.runOnMainSync(()->{
    GatewayTunProbeClient c=new GatewayTunProbeClient(app,network,caps,experiment,packet,p->android.util.Log.i("IglaGatewayQA",p),r->{report.set(r);latch.countDown();});
+   if(selected!=null)c.setCoreFixture(engine,selected);
    client.set(c);c.start();
   });
   try{assertTrue("Runtime callback timeout",latch.await((experiment||packet)?150:85,TimeUnit.SECONDS));return report.get();}

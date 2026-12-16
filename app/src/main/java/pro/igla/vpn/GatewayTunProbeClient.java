@@ -21,6 +21,10 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Context appContext;
  private GatewayTunPolicy.Phase phase=GatewayTunPolicy.Phase.BIND;
  private long started;
+ interface CoreFixture { String run(Context context,android.os.ParcelFileDescriptor fd,java.util.concurrent.Callable<String> exchange)throws Exception; }
+ private CoreFixture coreFixture;
+ private String fixtureEngine="";
+ void setCoreFixture(String engine,CoreFixture fixture){if(started!=0||!packetProbe||!GatewayCoreQaPolicy.allowed()||!("Xray".equals(engine)||"sing-box".equals(engine)))throw new SecurityException("Core fixture only");coreFixture=java.util.Objects.requireNonNull(fixture);fixtureEngine=engine;}
  private final Runnable timeout=()->finish(GatewayTunPolicy.timeout(phase)+" | завершение сервиса запрошено");
  private final ServiceConnection connection=new ServiceConnection(){
   @Override public void onServiceConnected(ComponentName n,IBinder binder){
@@ -54,7 +58,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    // Shizuku keys connections by package + tag. A late death callback from
    // a destroyed session must never terminate the next session's bind.
    .tag(GatewayTunPolicy.newSessionTag(network))
-   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(9);
+   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(10);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
@@ -125,7 +129,12 @@ final class GatewayTunProbeClient implements AutoCloseable {
     isolated=nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
     unchanged=java.util.Objects.equals(baseline,cm.getActiveNetwork())&&observed!=null&&!observed.equals(baseline)&&!vpnPresent(cm);
     if(!isolated||!unchanged)throw new IllegalStateException("App isolation observation failed");
-    exchange=call(binder,GatewayTunProbeService.PACKET_EXCHANGE);
+    if(coreFixture==null)exchange=call(binder,GatewayTunProbeService.PACKET_EXCHANGE);
+    else{
+     try(android.os.ParcelFileDescriptor lease=coreFd(binder)){
+      exchange=coreFixture.run(appContext,lease,()->call(binder,GatewayTunProbeService.CORE_EXCHANGE));
+     }
+    }
     nc=cm.getNetworkCapabilities(observed);
     isolated=isolated&&nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
     unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!vpnPresent(cm);
@@ -144,13 +153,19 @@ final class GatewayTunProbeClient implements AutoCloseable {
    String tx=packetCount(exchange,"txPackets"),rx=packetCount(exchange,"rxPackets");
    String verdict=GatewayPacketProof.verdict(exchangeOk&&"1".equals(tx),exchangeOk&&"1".equals(rx),isolated,unchanged,clean);
    if(!opened)verdict="FAIL_PACKET_OPEN";
+   if(coreFixture!=null&&verdict.equals("PASS_ISOLATED_UDP"))verdict="PASS_CORE_ISOLATED_UDP";
    if(!error.isEmpty()&&verdict.startsWith("PASS"))verdict="FAIL_OBSERVATION";
    String result=verdict+" | txPackets="+tx+" | rxPackets="+rx+" | txBytes="+packetCount(exchange,"txBytes")+" | rxBytes="+packetCount(exchange,"rxBytes")
     +" | isolated="+isolated+" | defaultUnchanged="+unchanged+" | cleanup="+clean
-    +" | observer=app | observerUid="+android.os.Process.myUid()+" | appNetworkGone="+appGone+" | upstreamSelected=false | vpnForwarding=false | externalClient=false"
+    +" | observer=app | observerUid="+android.os.Process.myUid()+" | appNetworkGone="+appGone+" | upstreamSelected=false | vpnForwarding=false | externalClient=false | coreFixture="+(coreFixture!=null)+" | engine="+fixtureEngine
     +" | openReport="+open.replace('|','/')+" | exchangeReport="+exchange.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+(error.isEmpty()?"":" | error="+error);
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-gateway-packet-observer").start();
+ }
+ private static android.os.ParcelFileDescriptor coreFd(IBinder binder)throws Exception{
+  Parcel in=Parcel.obtain(),out=Parcel.obtain();
+  try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);if(!binder.transact(GatewayTunProbeService.CORE_FD,in,out,0))throw new IllegalStateException("Core FD transaction");out.readException();return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(out);}
+  finally{out.recycle();in.recycle();}
  }
  private static String packetCount(String report,String key){
   String v=GatewayTunPolicy.field(report,key);return v!=null&&v.matches("[0-9]+")?v:"0";

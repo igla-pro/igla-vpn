@@ -18,7 +18,7 @@ final class GatewayPacketProbe {
  private ParcelFileDescriptor fd;
  private String iface;
  private final Binder lifetime=new Binder();
- private boolean attempted,registered,finished,exchanged;
+ private boolean attempted,registered,finished,exchanged,coreLoaned;
  private String cleanupReport;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private Network find(){
@@ -59,7 +59,7 @@ final class GatewayPacketProbe {
   }catch(Exception e){return "FAIL_PACKET_OPEN | stage="+stage+" | error="+GatewayNetworkProbe.describe(e)+" | "+close();}
  }
  synchronized String exchange(){
-  if(finished||!registered||exchanged||fd==null||net==null)return "FAIL_PACKET_SESSION";
+  if(finished||!registered||exchanged||coreLoaned||fd==null||net==null)return "FAIL_PACKET_SESSION";
   exchanged=true;
   DatagramSocket socket=null;String stage="baseline_tethering",error="";
   boolean outbound=false,inbound=false;int tx=0,rx=0,txBytes=0,rxBytes=0;
@@ -89,6 +89,26 @@ final class GatewayPacketProbe {
   }catch(Exception e){error=stage+":"+GatewayNetworkProbe.describe(e);}
   finally{if(socket!=null)socket.close();}
   return (outbound&&inbound&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_PACKET_EXCHANGE")+" | txPackets="+tx+" | rxPackets="+rx+" | txBytes="+txBytes+" | rxBytes="+rxBytes+(error.isEmpty()?"":" | exchangeError="+error);
+ }
+ synchronized ParcelFileDescriptor loanCoreFd()throws Exception{
+  if(!GatewayCoreQaPolicy.allowed()||android.os.Process.myUid()!=2000||finished||!registered||exchanged||coreLoaned||fd==null)throw new SecurityException("Isolated core fixture only");
+  requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
+  ParcelFileDescriptor duplicate=ParcelFileDescriptor.dup(fd.getFileDescriptor());coreLoaned=true;return duplicate;
+ }
+ synchronized String coreExchange(){
+  if(!GatewayCoreQaPolicy.allowed()||!coreLoaned||finished||!registered||exchanged||net==null)return "FAIL_PACKET_SESSION";
+  exchanged=true;boolean tx=false,rx=false;String error="";
+  try(DatagramSocket socket=new DatagramSocket(null)){
+   requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
+   byte[] nonce=new byte[24];new SecureRandom().nextBytes(nonce);
+   InetAddress peer=InetAddress.getByAddress(GatewayPacketProof.PEER);
+   net.bindSocket(socket);socket.bind(new InetSocketAddress(InetAddress.getByAddress(GatewayPacketProof.LOCAL),0));socket.setSoTimeout(6000);
+   socket.send(new DatagramPacket(nonce,nonce.length,peer,GatewayPacketProof.PORT));tx=true;
+   DatagramPacket reply=new DatagramPacket(new byte[128],128);socket.receive(reply);
+   rx=peer.equals(reply.getAddress())&&reply.getPort()==GatewayPacketProof.PORT&&Arrays.equals(GatewayCoreQaPolicy.response(nonce),Arrays.copyOfRange(reply.getData(),reply.getOffset(),reply.getOffset()+reply.getLength()));
+   if(!rx)throw new IllegalStateException("Core fixture challenge mismatch");
+  }catch(Exception e){error=GatewayNetworkProbe.describe(e);}
+  return (tx&&rx&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_CORE_EXCHANGE")+" | txPackets="+(tx?1:0)+" | rxPackets="+(rx?1:0)+" | txBytes="+(tx?24:0)+" | rxBytes="+(rx?24:0)+" | counterSource=udp_payload"+(error.isEmpty()?"":" | exchangeError="+error);
  }
  synchronized String close(){
   if(finished)return cleanupReport;

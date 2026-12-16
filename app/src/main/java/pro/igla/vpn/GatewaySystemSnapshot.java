@@ -77,5 +77,19 @@ final class GatewaySystemSnapshot {
   }
   return family+"Rules="+count+" | "+family+"LookupRules="+lookup+" | "+family+"IngressIfaces="+join(in)+" | "+family+"BlockedRules="+blocked;
  }
+ static boolean offlineDefaults(String text,String owned){
+  for(String line:text.split("\\r?\\n")){
+   String s=line.trim();
+   if(s.matches("^(unreachable|blackhole|prohibit|throw)\\s+default(?:\\s.*)?$"))continue;
+   if(s.equals("default")||s.startsWith("default ")){
+    Matcher m=DEV.matcher(s);
+    if(!m.find())return false;
+    String dev=m.group(1);
+    if(!"dummy0".equals(dev)&&!(owned!=null&&owned.equals(dev)&&GatewayTunPolicy.testInterface(owned)))return false;
+    if(m.find()||s.contains("nexthop"))return false;
+   }
+  }
+  return true;
+ }
  private GatewaySystemSnapshot(){}
 }

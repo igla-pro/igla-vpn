@@ -16,7 +16,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Handler main=new Handler(Looper.getMainLooper());
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
- private boolean closed,connected,systemDiagnostics;
+ private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset;
+ void setOfflineExperiment(boolean reset){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline diagnostic only");offlineExperiment=true;offlineReset=reset;}
  void setSystemDiagnostics(){if(started!=0||!upstreamCaps||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device diagnostic only");systemDiagnostics=true;}
  private final boolean network,upstreamCaps,upstreamExperiment,packetProbe;
  private final Context appContext;
@@ -34,8 +35,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
     connected=true;advance(GatewayTunPolicy.Phase.HANDSHAKE);
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
-     advance((upstreamExperiment||packetProbe||systemDiagnostics)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(systemDiagnostics)runCall(binder,GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     advance((upstreamExperiment||packetProbe||systemDiagnostics||offlineExperiment)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
+     if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -63,7 +64,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
-  main.postDelayed(timeout,GatewayTunPolicy.timeoutMs(next));
+  main.postDelayed(timeout,offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?150000:GatewayTunPolicy.timeoutMs(next));
   progress.accept("выполняется | "+phase.name()+" | "+elapsed()+" ms");
  }
  private long elapsed(){return SystemClock.elapsedRealtime()-started;}

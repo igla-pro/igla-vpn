@@ -17,11 +17,11 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton;
+ private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton,offlineButton,offlineResetButton;
  private GatewayDirectTunProbe probe;
  private GatewayTunProbeClient userProbe;
  private String userTunReport="не проверен",networkReport="не проверена",upstreamReport="не проверен";
- private String tunReport="не проверен",packetReport="не проверен",xrayReport="не проверен",singReport="не проверен",clientReport="не проверен",systemReport="не проверена";
+ private String tunReport="не проверен",packetReport="не проверен",xrayReport="не проверен",singReport="не проверен",clientReport="не проверен",systemReport="не проверена",offlineReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
  private GatewayLabPolicy.Action next=GatewayLabPolicy.Action.OPEN_MANAGER;
@@ -71,6 +71,11 @@ public final class GatewayLabActivity extends Activity {
    coreSingButton=action("Проверить sing-box · изолированный Gateway TUN");coreSingButton.setOnClickListener(v->startCore("sing-box"));add(root,coreSingButton);
    clientButton=action("Наблюдать обычную раздачу / клиентов · без изменений");clientButton.setOnClickListener(v->startClientObservation());add(root,clientButton);
    systemButton=action("Расширенная диагностика upstream / маршрутов");systemButton.setOnClickListener(v->startSystemDiagnostics());add(root,systemButton);
+   if(GatewayOfflinePolicy.enabled()){
+    add(root,label("Офлайн-эксперимент: авиарежим, Wi-Fi-клиент и Bluetooth выключены, USB/Ethernet отсоединены. Обычная точка доступа включена вручную; один тестовый клиент без других подключений. Только UDP-маркер, без интернета. После теста точка доступа выключается.",15,MUTED,false));
+    offlineButton=action("Офлайн: проверить выбор Gateway TUN и UDP");offlineButton.setOnClickListener(v->startOffline(false));add(root,offlineButton);
+    offlineResetButton=action("Восстановление: остановить раздачу и сбросить preference");offlineResetButton.setOnClickListener(v->startOffline(true));add(root,offlineResetButton);
+   }
   }
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
@@ -208,6 +213,28 @@ public final class GatewayLabActivity extends Activity {
     userProbe.setSystemDiagnostics();refresh();userProbe.start();
    }).show();
  }
+ private android.content.SharedPreferences offlinePrefs(){return getSharedPreferences("gateway_offline_recovery",MODE_PRIVATE);}
+ private boolean recoveryRequired(){return offlinePrefs().getBoolean("pending",false);}
+ private void startOffline(boolean reset){
+  refresh();Button b=reset?offlineResetButton:offlineButton;if(b==null||!b.isEnabled()||userProbe!=null||probe!=null)return;
+  String msg=reset?"Оставьте авиарежим включённым, Wi-Fi-клиент и Bluetooth выключенными; отсоедините USB/Ethernet. Выключение точки доступа и сброс preference=false не восстанавливают неизвестное исходное значение.":"Включите авиарежим; выключите Wi-Fi-клиент и Bluetooth, отсоедините USB/Ethernet и отключите VPN. Вручную включите свою обычную точку доступа и подключите только один ноутбук; на нём отключите другие сети. Не включайте интернет до завершения и очистки. Отправляйте только IGLA-QA-UDP на 198.51.100.42:41413. Согласие: временно меняем глобальный preference, затем сбрасываем в false (исходное значение неизвестно) и выключаем точку доступа. Это не VPN и не проверка Kill Switch.";
+  new android.app.AlertDialog.Builder(this).setTitle(reset?"Офлайн-восстановление":"Контролируемый офлайн-эксперимент")
+   .setMessage(msg).setNegativeButton("Отмена",null).setPositiveButton(reset?"Согласен: сбросить false":"Согласен: тест и сброс false",(d,w)->{
+    refresh();if(!b.isEnabled()||userProbe!=null||probe!=null)return;
+    if(!offlinePrefs().edit().putBoolean("pending",true).commit()){offlineReport="FAIL_RECOVERY_MARKER";refresh();return;}
+    offlineReport="выполняется; отправьте UDP-маркер с ноутбука";
+    getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    userProbe=new GatewayTunProbeClient(this,false,true,p->{offlineReport=p+" | отправьте UDP-маркер; не включайте интернет";refreshIfVisible();},r->{
+     userProbe=null;offlineReport=r;getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+     boolean clean=GatewayTunPolicy.fieldTrue(r,"cleanupComplete");
+     boolean attempted=GatewayTunPolicy.fieldTrue(r,"preferenceMutationAttempted");
+     // An interrupted recovery must never clear an older unresolved mutation.
+     if(clean&&(!reset||r.startsWith("PASS_OFFLINE_RESET"))&&(!attempted||GatewayTunPolicy.fieldTrue(r,"preferenceResetAck")))offlinePrefs().edit().putBoolean("pending",false).commit();
+     refreshIfVisible();
+    });
+    userProbe.setOfflineExperiment(reset);refresh();userProbe.start();
+   }).show();
+ }
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
@@ -252,6 +279,17 @@ public final class GatewayLabActivity extends Activity {
   if(coreSingButton!=null)coreSingButton.setEnabled(device);
   if(clientButton!=null)clientButton.setEnabled(device);
   if(systemButton!=null)systemButton.setEnabled(device);
+  boolean recovery=recoveryRequired();
+  if(offlineButton!=null)offlineButton.setEnabled(device&&!recovery);
+  if(offlineResetButton!=null)offlineResetButton.setEnabled(device&&recovery);
+  if(recovery){
+   if(packetButton!=null)packetButton.setEnabled(false);
+   if(networkButton!=null)networkButton.setEnabled(false);
+   if(userProbeButton!=null)userProbeButton.setEnabled(false);
+   if(probeButton!=null)probeButton.setEnabled(false);
+   if(coreXrayButton!=null)coreXrayButton.setEnabled(false);
+   if(coreSingButton!=null)coreSingButton.setEnabled(false);
+  }
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
@@ -276,7 +314,8 @@ public final class GatewayLabActivity extends Activity {
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
    +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nTest Network: "+networkReport+"\nДля регистрации сети отключите VPN и раздачу.\nAPI upstream: "+upstreamReport+"\nИзолированный UDP TUN: "+packetReport+"\nВыбор upstream: не выполнялся\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
-  if(GatewayCoreQaPolicy.deviceAllowed())s+="\n\nXray · изолированный TUN: "+xrayReport+"\nsing-box · изолированный TUN: "+singReport+"\nВнешний клиент · обычная раздача: "+clientReport+"\nРасширенная системная диагностика: "+systemReport+"\nИзменение upstream: запрещено в диагностической сборке. UDP внешнего клиента через VPN и Kill Switch: не доказаны.";
+  if(GatewayCoreQaPolicy.deviceAllowed())s+="\n\nXray · изолированный TUN: "+xrayReport+"\nsing-box · изолированный TUN: "+singReport+"\nВнешний клиент · обычная раздача: "+clientReport+"\nРасширенная системная диагностика: "+systemReport+"\nИзменение upstream: только отдельный офлайн-эксперимент. UDP через VPN и Kill Switch: не доказаны.";
+  if(GatewayOfflinePolicy.enabled())s+="\nОфлайн upstream: "+offlineReport+"\nНезавершённое восстановление: "+yes(recoveryRequired())+(recoveryRequired()?"\nНе включайте интернет. Если тест прерван, выключите точку доступа и выполните офлайн-восстановление.":"");
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
   if(GatewayTunPolicy.transsionRegressionCandidate(managerVersion))s+="\n\nShizuku 13.6.0: известны сбои UserService на некоторых MediaTek/Transsion (issues #2048, #1198). Для сравнения можно вручную проверить официальный 13.5.4. Не переустанавливайте автоматически.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;

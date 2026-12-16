@@ -96,5 +96,14 @@ final class GatewaySystemDiagnostics {
    +" | upstreamMutation=false | gatewayEnabled=false | clientDatapathVerified=false | killSwitchVerified=false";
   return report+"\nНачало: "+before+"\nКонец: "+after;
  }
+ /** Refuse all unrecognized default routes, including routes on physical interfaces. */
+ static boolean offlineRoutes(String owned){
+  for(String family:new String[]{"-4","-6"}){
+   Capture result=capture(new String[]{"/system/bin/ip",family,"route","show","table","all"});
+   if("EMPTY".equals(result.status))continue;
+   if(!result.ok()||!GatewaySystemSnapshot.offlineDefaults(result.text,owned))return false;
+  }
+  return true;
+ }
  private GatewaySystemDiagnostics(){}
 }

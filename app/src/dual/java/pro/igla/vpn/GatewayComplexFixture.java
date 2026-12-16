@@ -41,17 +41,18 @@ final class GatewayComplexFixture {
  }
  private static class Stage implements AutoCloseable{
   final int base;final Context context;final AtomicInteger mask=new AtomicInteger(),tcpCount=new AtomicInteger(),errors=new AtomicInteger();
-  final AtomicBoolean closed=new AtomicBoolean();final List<Closeable> sockets=new ArrayList<>();
+  final AtomicBoolean closed=new AtomicBoolean();final List<Closeable> sockets=new ArrayList<>();final Set<Socket> peers=ConcurrentHashMap.newKeySet();final java.util.function.BooleanSupplier active=SESSION.get();
   final ExecutorService workers=new ThreadPoolExecutor(12,12,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<Runnable>(32));
   final Map<String,Integer> routes=new LinkedHashMap<>();
   final String challenge=random();volatile String nonce;volatile int clientMask=-1;volatile long doneAt;
   Stage(Context context,int base)throws Exception{this.context=context;this.base=base;try{
    udp(1);tcp(2,false);tcp(3,false);tcp(4,true);udp(5);tcp(5,false);tcp(6,false);
   }catch(Exception e){close();throw e;}}
+  void check(){if(closed.get()||(active!=null&&!active.getAsBoolean()))throw new SecurityException("SESSION_ENDED");guard(context);}
   void mark(int bit){mask.getAndUpdate(x->x|bit);}
   void udp(int id)throws Exception{
    DatagramSocket s=new DatagramSocket(new InetSocketAddress(loop(),0));s.setSoTimeout(400);sockets.add(s);routes.put("udp:"+id,s.getLocalPort());
-   workers.submit(()->{while(!closed.get()){try{guard(context);DatagramPacket p=new DatagramPacket(new byte[512],512);s.receive(p);if(!p.getAddress().isLoopbackAddress())continue;
+   workers.submit(()->{while(!closed.get()){try{check();DatagramPacket p=new DatagramPacket(new byte[512],512);s.receive(p);if(!p.getAddress().isLoopbackAddress())continue;
     byte[] q=Arrays.copyOf(p.getData(),p.getLength()),r=null;
     if(id==5){r=GatewayComplexPolicy.dns(q);mark(16);}
     else{String v=new String(q,StandardCharsets.US_ASCII);
@@ -67,8 +68,8 @@ final class GatewayComplexFixture {
   void tcp(int id,boolean secure)throws Exception{
    ServerSocket s=secure?tls().getServerSocketFactory().createServerSocket():new ServerSocket();
    s.bind(new InetSocketAddress(loop(),0),8);s.setSoTimeout(400);sockets.add(s);routes.put("tcp:"+id,s.getLocalPort());
-   workers.submit(()->{while(!closed.get())try{guard(context);Socket peer=s.accept();peer.setSoTimeout(3000);
-    try{workers.submit(()->{try(Socket x=peer){if(!x.getInetAddress().isLoopbackAddress())return;guard(context);InputStream in=x.getInputStream();OutputStream out=x.getOutputStream();
+   workers.submit(()->{while(!closed.get())try{check();Socket peer=s.accept();peer.setSoTimeout(3000);peers.add(peer);
+    try{workers.submit(()->{try(Socket x=peer){if(!x.getInetAddress().isLoopbackAddress())return;check();InputStream in=x.getInputStream();OutputStream out=x.getOutputStream();
      if(id==5){DataInputStream di=new DataInputStream(in);int len=di.readUnsignedShort();if(len>512)throw new IOException("DNS length");byte[] q=new byte[len];di.readFully(q);byte[] r=GatewayComplexPolicy.dns(q);DataOutputStream data=new DataOutputStream(out);data.writeShort(r.length);data.write(r);data.flush();mark(32);return;}
      String n=nonce;if(n==null)return;String request=line(in);
      if(id==2&&request.equals("TCP:"+n)){send(out,"TCP:"+n+"\n");mark(2);if(tcpCount.incrementAndGet()>=4)mark(64);}
@@ -76,7 +77,7 @@ final class GatewayComplexFixture {
       for(int k=0;k<20;k++){if(line(in).isEmpty())break;if(k==19)throw new IOException("headers");}
       String body="HTTP:"+n;send(out,"HTTP/1.1 200 OK\r\nContent-Length: "+body.length()+"\r\nConnection: close\r\n\r\n"+body);mark(id==3?4:8);
      }else if(id==6&&request.equals("SPEED:"+n)){byte[] b=new byte[4096];DataInputStream data=new DataInputStream(in);for(int j=0;j<SIZE/b.length;j++){data.readFully(b);for(int k=0;k<b.length;k++)if(b[k]!=(byte)(k&255))throw new IOException("upload mismatch");}send(out,"UPLOAD_OK\n");for(int k=0;k<b.length;k++)b[k]=(byte)(k&255);for(int k=0;k<SIZE/b.length;k++)out.write(b);out.flush();mark(128);}
-    }catch(Exception e){if(!closed.get())errors.incrementAndGet();}});}catch(RejectedExecutionException e){peer.close();errors.incrementAndGet();}
+    }catch(Exception e){if(!closed.get())errors.incrementAndGet();}finally{peers.remove(peer);}});}catch(RejectedExecutionException e){peers.remove(peer);peer.close();errors.incrementAndGet();}
    }catch(SocketTimeoutException ignored){}catch(Exception e){if(!closed.get())errors.incrementAndGet();}});
   }
   String config(boolean sing)throws Exception{
@@ -100,7 +101,7 @@ final class GatewayComplexFixture {
    return "serverMask="+mask.get()+",clientMask="+clientMask+",tcpConnections="+tcpCount.get()+",socketErrors="+errors.get();
   }
   boolean passed(){return GatewayComplexPolicy.passed(mask.get(),clientMask);}
-  public void close(){closed.set(true);for(Closeable s:sockets)try{s.close();}catch(IOException ignored){}workers.shutdownNow();try{workers.awaitTermination(4,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+  public void close(){closed.set(true);for(Closeable s:sockets)try{s.close();}catch(IOException ignored){}for(Socket p:peers)try{p.close();}catch(IOException ignored){}workers.shutdownNow();try{workers.awaitTermination(4,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
  }
  // Observe a fixed post-stop marker in the raw TUN. Never write to the FD.
  private static boolean stoppedMarker(Context context,ParcelFileDescriptor fd,int port,String nonce,String challenge)throws Exception{

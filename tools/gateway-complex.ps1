@@ -1,5 +1,6 @@
 # igLA Gateway diagnostic. Keep phone in airplane mode and only one laptop on its hotspot.
 # No external server or global certificate trust modification.
+param([switch]$CompileOnly)
 $ErrorActionPreference='Stop'
 if(-not ('IglaGatewayComplex' -as [type])) {
 Add-Type -TypeDefinition @'
@@ -63,5 +64,6 @@ public static class IglaGatewayComplex {
 }
 '@
 }
+if($CompileOnly){Write-Host 'CLIENT_COMPILE_OK';return}
 Write-Host 'Start the comprehensive offline Gateway test on the phone now.'
 [IglaGatewayComplex]::Run()

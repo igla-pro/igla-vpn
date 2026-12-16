@@ -55,6 +55,23 @@ final class GatewayUpstreamExperiment {
  private static ParcelFileDescriptor fd(Object iface)throws Exception{return (ParcelFileDescriptor)call(iface,"getFileDescriptor",new Class<?>[0]);}
  private static String name(Object iface)throws Exception{return (String)call(iface,"getInterfaceName",new Class<?>[0]);}
  private static String err(Exception e){return GatewayNetworkProbe.describe(e);}
+ // In Android 15 createPackageContext inherits the container's opPackageName.
+ // Construct a standalone app context from the real installed shell LoadedApk.
+ // Only the already-authorized shell process may do this; no UID substitution.
+ private static Context shellContext(Context context)throws Exception{
+  if(android.os.Process.myUid()!=2000)throw new SecurityException("Shell process required");
+  android.content.pm.ApplicationInfo info=context.getPackageManager().getApplicationInfo("com.android.shell",0);
+  if(info.uid!=android.os.Process.myUid())throw new SecurityException("Shell package UID mismatch");
+  Context installed=context.createPackageContext(info.packageName,0);
+  Class<?> impl=Class.forName("android.app.ContextImpl"),threadType=Class.forName("android.app.ActivityThread"),loadedType=Class.forName("android.app.LoadedApk");
+  if(!impl.isInstance(installed))throw new IllegalStateException("Unexpected shell context class");
+  Field pkg=impl.getDeclaredField("mPackageInfo"),thread=impl.getDeclaredField("mMainThread");pkg.setAccessible(true);thread.setAccessible(true);
+  Method create=impl.getDeclaredMethod("createAppContext",threadType,loadedType);create.setAccessible(true);
+  Context shell=(Context)create.invoke(null,thread.get(installed),pkg.get(installed));
+  if(shell==null||shell.getApplicationInfo().uid!=2000||!info.packageName.equals(shell.getPackageName())||!info.packageName.equals(shell.getOpPackageName())||shell.getAttributionSource().getUid()!=2000||!info.packageName.equals(shell.getAttributionSource().getPackageName()))throw new SecurityException("Standalone shell attribution verification failed");
+  android.util.Log.i("IglaGatewayProbe","UPSTREAM_SHELL_CONTEXT uid=2000 package="+shell.getPackageName()+" op="+shell.getOpPackageName());
+  return shell;
+ }
  static String run(Context context){
   if(!BuildConfig.QA_GATEWAY_UPSTREAM||Build.VERSION.SDK_INT!=35||
      !("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE))||
@@ -65,7 +82,7 @@ final class GatewayUpstreamExperiment {
   Object tm=null,em=null,tnm=null,request=null,event=null;Class<?> eventType=null;
   ParcelFileDescriptor tun=null,tap=null;String up=null,down=null,stage="baseline",error="";
   ConnectivityManager cm=null,leaseManager=null;ConnectivityManager.NetworkCallback lease=null;Network net=null;Binder lifetime=new Binder();
-  AtomicReference<Network> leased=new AtomicReference<>();AtomicBoolean leaseLost=new AtomicBoolean();boolean leaseHeld=false,leaseReleased=false,selectionStable=false;
+  AtomicReference<Network> leased=new AtomicReference<>();AtomicBoolean leaseLost=new AtomicBoolean();boolean leaseHeld=false,leaseReleased=false,selectionStable=false,leaseRequested=false;
   boolean resetNeeded=false,includeNeeded=false,startAttempted=false,selected=false,udp=false,stopped=false,reset=false,tapRemoved=false,tunRemoved=false,netGone=false;
   AtomicReference<Network> upstream=new AtomicReference<>();AtomicBoolean seenUpstream=new AtomicBoolean();
   AtomicInteger clients=new AtomicInteger();boolean wifi=false,externalUdp=false;int tetherType=ETHERNET;
@@ -103,8 +120,7 @@ final class GatewayUpstreamExperiment {
    // A passive tethering observer does not keep a TEST network alive. Request
    // only this TestNetworkSpecifier under the actual shell package attribution.
    stage="request_upstream_lease";
-   Context shell=context.createPackageContext("com.android.shell",0);
-   if(shell.getApplicationInfo().uid!=2000||!"com.android.shell".equals(shell.getOpPackageName()))throw new SecurityException("Shell attribution unavailable: "+shell.getOpPackageName());
+   Context shell=shellContext(context);
    leaseManager=shell.getSystemService(ConnectivityManager.class);
    if(leaseManager==null)throw new IllegalStateException("Shell ConnectivityManager unavailable");
    android.net.NetworkSpecifier spec=(android.net.NetworkSpecifier)Class.forName("android.net.TestNetworkSpecifier").getConstructor(String.class).newInstance(up);
@@ -113,7 +129,7 @@ final class GatewayUpstreamExperiment {
     @Override public void onAvailable(Network n){leased.set(n);android.util.Log.i("IglaGatewayProbe","UPSTREAM_LEASE_AVAILABLE network="+n);}
     @Override public void onLost(Network n){if(n.equals(leased.get()))leaseLost.set(true);android.util.Log.i("IglaGatewayProbe","UPSTREAM_LEASE_LOST network="+n);}
    };
-   leaseManager.requestNetwork(nr,lease);
+   leaseManager.requestNetwork(nr,lease);leaseRequested=true;
    stage="register_upstream";
    call(tnm,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,android.os.IBinder.class},lp,true,lifetime);
    long end=SystemClock.elapsedRealtime()+5000;do{net=find(cm,up);if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);
@@ -192,7 +208,7 @@ final class GatewayUpstreamExperiment {
    if(request!=null)try{call(request,"release",new Class<?>[0]);}catch(Exception e){error+=";release:"+err(e);}
    if(tap!=null)try{tap.close();final String dt=down;tapRemoved=waitFor(()->gone(dt),2500);}catch(Exception e){error+=";tap:"+err(e);}
    if(includeNeeded)try{call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);}catch(Exception e){error+=";include:"+err(e);}
-   if(lease!=null&&leaseManager!=null)try{leaseManager.unregisterNetworkCallback(lease);leaseReleased=true;}catch(Exception e){error+=";leaseRelease:"+err(e);}
+   if(leaseRequested&&lease!=null&&leaseManager!=null)try{leaseManager.unregisterNetworkCallback(lease);leaseReleased=true;}catch(Exception e){error+=";leaseRelease:"+err(e);}
    if(net!=null)try{call(tnm,"teardownTestNetwork",new Class<?>[]{Network.class},net);final ConnectivityManager c=cm;final String ut=up;netGone=waitFor(()->find(c,ut)==null,2500);}catch(Exception e){error+=";teardown:"+err(e);}
    if(tun!=null)try{tun.close();final String ut=up;tunRemoved=waitFor(()->gone(ut),2500);}catch(Exception e){error+=";tun:"+err(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);

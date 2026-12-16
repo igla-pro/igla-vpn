@@ -94,7 +94,10 @@ final class GatewaySystemDiagnostics {
    +" | "+(results[5].ok()?GatewaySystemSnapshot.routeSummary(results[5].text,"v4",ifaces):"v4Routes=unknown")
    +" | "+(results[6].ok()?GatewaySystemSnapshot.routeSummary(results[6].text,"v6",ifaces):"v6Routes=unknown")
    +" | upstreamMutation=false | gatewayEnabled=false | clientDatapathVerified=false | killSwitchVerified=false";
-  return report+"\nНачало: "+before+"\nКонец: "+after;
+  String inventory;
+  try{Context shell=GatewayUpstreamExperiment.shellContext(c);inventory=GatewayOfflineInventory.inspect(shell.getSystemService(ConnectivityManager.class),null);}
+  catch(Exception e){inventory="inventoryStatus=ERROR_"+e.getClass().getSimpleName();}
+  return report+"\nИнвентарь: "+inventory+"\nНачало: "+before+"\nКонец: "+after;
  }
  /** Refuse all unrecognized default routes, including routes on physical interfaces. */
  static boolean offlineRoutes(String owned){
@@ -112,6 +115,20 @@ final class GatewaySystemDiagnostics {
   if(android.os.Process.myUid()!=2000||!GatewayOfflinePolicy.enabled())return "POLICY_DENIED";
   Capture c=capture(argv);
   return c.ok()?GatewayOfflinePolicy.binarySetting(c.text):c.status.toUpperCase(Locale.ROOT);
+ }
+ static String offlineRouteInventory(String owned){
+  StringBuilder out=new StringBuilder();Set<String> names=interfaces();
+  for(String family:new String[]{"-4","-6"}){
+   Capture r=capture(new String[]{"/system/bin/ip",family,"route","show","table","all"});
+   String key=family.equals("-4")?"v4":"v6";
+   if(out.length()>0)out.append(" | ");
+   out.append(key).append("OfflineRouteRead=").append(r.status);
+   if(r.ok())out.append(" | ").append(GatewaySystemSnapshot.routeSummary(r.text,key,names))
+     .append(" | ").append(key).append("OfflineDefaultsSafe=").append(GatewaySystemSnapshot.offlineDefaults(r.text,owned));
+   else if("EMPTY".equals(r.status))out.append(" | ").append(key).append("OfflineDefaultsSafe=true");
+   else out.append(" | ").append(key).append("OfflineDefaultsSafe=false");
+  }
+  return out.toString();
  }
  private GatewaySystemDiagnostics(){}
 }

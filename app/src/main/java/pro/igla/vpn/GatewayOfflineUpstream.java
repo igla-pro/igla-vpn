@@ -92,7 +92,7 @@ final class GatewayOfflineUpstream {
   AtomicInteger clients=new AtomicInteger(-1),changes=new AtomicInteger();
   boolean registered=false,leaseRequested=false,mutated=false,reset=false,tetherStopped=false,leaseReleased=true,netGone=true,fdClosed=true,ifaceGone=true,callbackClosed=true;
   boolean selected=false,received=false,stable=false,baselineOffline=false,finalOffline=false;
-  int discarded=0,packetBytes=0;String error="",stage="offline_preflight",observed="none",actual="none",wifiSource="none",preflightState="not_checked",finalState="not_checked",wifiShellError="none";
+  int discarded=0,packetBytes=0;String error="",stage="offline_preflight",observed="none",actual="none",wifiSource="none",preflightState="not_checked",finalState="not_checked",wifiShellError="none",baselineInventory="inventoryStatus=NOT_CHECKED",finalInventory="inventoryStatus=NOT_CHECKED",baselineRoutes="routeInventory=NOT_CHECKED",finalRoutes="routeInventory=NOT_CHECKED",tetherBaseline="not_checked";
   try{
    stage="shell_context";shell=GatewayUpstreamExperiment.shellContext(context);
    stage="connectivity_manager";cm=shell.getSystemService(ConnectivityManager.class);if(cm==null)throw new IllegalStateException("CONNECTIVITY_UNAVAILABLE");
@@ -105,6 +105,10 @@ final class GatewayOfflineUpstream {
    stage="tethering_manager";tm=shell.getSystemService("tethering");if(tm==null)throw new IllegalStateException("TETHERING_UNAVAILABLE");
    stage="test_network_manager";tnm=context.getSystemService("test_network");if(tnm==null)throw new IllegalStateException("TEST_NETWORK_UNAVAILABLE");
    stage="offline_radios";preflightState=radios(shell,wifi,cm,null);
+   // Collect independent diagnostic evidence even when the guard fails.
+   baselineInventory=GatewayOfflineInventory.inspect(cm,null);
+   baselineRoutes=GatewaySystemDiagnostics.offlineRouteInventory(null);
+   try{String[] a=ifaces(tm);tetherBaseline=a==null?"unknown":"count_"+a.length+"_ap0_"+(a.length==1&&"ap0".equals(a[0]));}catch(Exception e){tetherBaseline="ERROR_"+e.getClass().getSimpleName();}
    if(cancelled.get())throw new IllegalStateException("CANCELLED");
    if(!"OFFLINE".equals(preflightState))throw new IllegalStateException(preflightState);
    stage="offline_routes";if(!GatewaySystemDiagnostics.offlineRoutes(null))throw new IllegalStateException("DEFAULT_ROUTES_UNVERIFIED");
@@ -202,7 +206,11 @@ final class GatewayOfflineUpstream {
     netGone=await(()->find(mgr,name)==null,2500);
    }catch(Exception e){error+=";network:"+reason(e);}
    if(tun!=null)try{tun.close();fdClosed=true;final String name=iface;ifaceGone=await(()->gone(name),2500);}catch(Exception e){error+=";tun:"+reason(e);}
-   if(shell!=null&&cm!=null&&wifi!=null){finalState=radios(shell,wifi,cm,null);finalOffline="OFFLINE".equals(finalState)&&GatewaySystemDiagnostics.offlineRoutes(null);}
+   if(shell!=null&&cm!=null&&wifi!=null){
+    finalState=radios(shell,wifi,cm,null);finalOffline="OFFLINE".equals(finalState)&&GatewaySystemDiagnostics.offlineRoutes(null);
+    finalInventory=GatewayOfflineInventory.inspect(cm,null);
+    finalRoutes=GatewaySystemDiagnostics.offlineRouteInventory(null);
+   }
    java.lang.ref.Reference.reachabilityFence(life);
   }
   boolean cleanup=GatewayOfflinePolicy.cleanup(mutated,tetherStopped,reset,leaseReleased,netGone,fdClosed,ifaceGone,callbackClosed);
@@ -212,6 +220,8 @@ final class GatewayOfflineUpstream {
    +" | preflightState="+preflightState+" | finalState="+finalState+" | radioSettingSource=shell_settings_get | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
    +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+received+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
    +" | tetherStopped="+tetherStopped+" | leaseReleased="+leaseReleased+" | networkGone="+netGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed
-   +" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error));
+   +" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error)
+   +"\nДо теста: "+baselineInventory+" | "+baselineRoutes+" | tetherBaseline="+tetherBaseline
+   +"\nПосле теста: "+finalInventory+" | "+finalRoutes);
  }
 }

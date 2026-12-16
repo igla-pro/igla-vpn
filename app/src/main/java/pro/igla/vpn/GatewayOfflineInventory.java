@@ -1,0 +1,54 @@
+package pro.igla.vpn;
+
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.LinkProperties;
+import android.net.RouteInfo;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeSet;
+
+/** Diagnostic only. No allowance for unowned networks is inferred from these observations. */
+final class GatewayOfflineInventory {
+ private static final int MAX_NETWORKS=32;
+ static String inspect(ConnectivityManager cm,String owned){
+  if(cm==null)return "inventoryStatus=NO_MANAGER";
+  try{
+   Network active=cm.getActiveNetwork();
+   Network[] nets=cm.getAllNetworks();
+   if(nets==null)return "inventoryStatus=UNAVAILABLE";
+   List<String> out=new ArrayList<>();
+   int count=Math.min(nets.length,MAX_NETWORKS);
+   for(int i=0;i<count;i++){
+    Network n=nets[i];String id=GatewaySystemSnapshot.safeNetId(n.toString());
+    NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+    String iface=lp==null?"unknown":GatewaySystemSnapshot.safeIface(lp.getInterfaceName());
+    if(caps==null||lp==null){out.add(id+":iface="+iface+",capsPresent="+(caps!=null)+",linksPresent="+(lp!=null)+",role=UNVERIFIED");continue;}
+    int defaults=0,gateways=0,stacked=lp.getStackedLinks().size(),nonUnicast=0;
+    for(RouteInfo route:lp.getRoutes()){
+     if(route.isDefaultRoute())defaults++;
+     if(route.hasGateway())gateways++;
+     if(route.getType()!=1)nonUnicast++;
+    }
+    TreeSet<String> transports=new TreeSet<>();
+    String[] names={"CELLULAR","WIFI","BLUETOOTH","ETHERNET","VPN","WIFI_AWARE","LOWPAN","TEST","USB","THREAD","SATELLITE"};
+    for(int transport=0;transport<names.length;transport++)if(caps.hasTransport(transport))transports.add(names[transport]);
+    String capsIds=java.util.Arrays.toString(caps.getCapabilities()).replace(" ","").replace('[','(').replace(']',')');
+    boolean internet=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    boolean validated=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    boolean own=owned!=null&&owned.equals(iface)&&caps.hasTransport(7)&&!internet;
+    out.add(id+":iface="+iface+",transports="+GatewaySystemSnapshot.join(transports)+",capIds="+capsIds
+     +",internet="+internet+",validated="+validated+",notVpn="+caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+     +",restricted="+!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+     +",defaultRoutes="+defaults+",gatewayRoutes="+gateways+",routeCount="+lp.getRoutes().size()
+     +",nonUnicastRoutes="+nonUnicast+",stackedLinks="+stacked+",dnsCount="+lp.getDnsServers().size()
+     +",addressCount="+lp.getLinkAddresses().size()+",active="+n.equals(active)+",role="+(own?"OWNED_TEST":"FOREIGN_BLOCKED"));
+   }
+   return "inventoryStatus=OK | inventoryCount="+nets.length+" | inventoryTruncated="+(nets.length>MAX_NETWORKS)
+    +" | activeNetId="+(active==null?"none":GatewaySystemSnapshot.safeNetId(active.toString()))
+    +" | networkInventory="+(out.isEmpty()?"none":String.join(";",out));
+  }catch(Exception e){return "inventoryStatus=ERROR_"+e.getClass().getSimpleName();}
+ }
+ private GatewayOfflineInventory(){}
+}

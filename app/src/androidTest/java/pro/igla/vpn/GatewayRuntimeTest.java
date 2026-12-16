@@ -23,24 +23,62 @@ public class GatewayRuntimeTest {
   assertEquals(35,Build.VERSION.SDK_INT);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
-  Intent i=new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+  Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
   android.app.Activity activity=inst.startActivitySync(i);
   try{
    long end=SystemClock.elapsedRealtime()+20000;
    while(!Shizuku.pingBinder()&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(200);
    assertTrue("Shizuku Binder missing",Shizuku.pingBinder());
    if(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED){
-    inst.runOnMainSync(()->Shizuku.requestPermission(9071));
-    end=SystemClock.elapsedRealtime()+20000;
-    while(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED&&SystemClock.elapsedRealtime()<end){
-     AccessibilityNodeInfo root=inst.getUiAutomation().getRootInActiveWindow();
-     if(root!=null&&"moe.shizuku.privileged.api".contentEquals(root.getPackageName())){
-      for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("Allow all the time")){
-       if("Allow all the time".contentEquals(n.getText())&&n.isClickable()){n.performAction(AccessibilityNodeInfo.ACTION_CLICK);break;}
+    android.app.UiAutomation ui=inst.getUiAutomation();
+    android.accessibilityservice.AccessibilityServiceInfo info=ui.getServiceInfo();
+    info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS|android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+    ui.setServiceInfo(info);
+    AtomicReference<Integer> permissionResult=new AtomicReference<>();
+    Shizuku.OnRequestPermissionResultListener listener=(code,grant)->{if(code==9041)permissionResult.set(grant);};
+    Shizuku.addRequestPermissionResultListener(listener);
+    try{
+     inst.runOnMainSync(()->{
+      android.view.View button=activity.getWindow().getDecorView().findViewWithTag("gateway-authorize");
+      assertNotNull("Gateway authorization button",button);
+      assertTrue("Authorization button enabled",button.isEnabled());
+      assertTrue("Request through actual Gateway Lab",button.performClick());
+     });
+     end=SystemClock.elapsedRealtime()+35000;
+     boolean clicked=false;long nextLog=0;
+     while(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED&&SystemClock.elapsedRealtime()<end){
+      if(permissionResult.get()!=null&&permissionResult.get()!=PackageManager.PERMISSION_GRANTED)break;
+      java.util.List<AccessibilityNodeInfo> roots=new java.util.ArrayList<>();
+      AccessibilityNodeInfo active=ui.getRootInActiveWindow();if(active!=null)roots.add(active);
+      for(android.view.accessibility.AccessibilityWindowInfo window:ui.getWindows()){
+       AccessibilityNodeInfo root=window.getRoot();if(root!=null)roots.add(root);
       }
+      for(AccessibilityNodeInfo root:roots){
+       if(!"moe.shizuku.privileged.api".contentEquals(root.getPackageName()))continue;
+       if(!clicked){
+        for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByViewId("android:id/button1")){
+         if("Allow all the time".contentEquals(n.getText())&&n.isVisibleToUser()){
+          clicked=n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+          android.util.Log.i("IglaGatewayQA","Official authorization button click="+clicked);
+          if(clicked)break;
+         }
+        }
+        if(!clicked)for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("Allow all the time")){
+         if("Allow all the time".contentEquals(n.getText())&&n.isVisibleToUser()){
+          clicked=n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+          if(clicked)break;
+         }
+        }
+       }
+      }
+      if(SystemClock.elapsedRealtime()>=nextLog){
+       nextLog=SystemClock.elapsedRealtime()+3000;
+       android.util.Log.i("IglaGatewayQA","Authorization active="+(active==null?"null":active.getPackageName())+" clicked="+clicked+" callback="+permissionResult.get()+" rationale="+Shizuku.shouldShowRequestPermissionRationale());
+       for(AccessibilityNodeInfo root:roots)logWindow(root,0,new int[]{0});
+      }
+      SystemClock.sleep(250);
      }
-     SystemClock.sleep(250);
-    }
+    }finally{Shizuku.removeRequestPermissionResultListener(listener);}
    }
    assertEquals("Explicit Shizuku grant",PackageManager.PERMISSION_GRANTED,Shizuku.checkSelfPermission());
    assertEquals(2000,Shizuku.getUid());
@@ -52,6 +90,11 @@ public class GatewayRuntimeTest {
    assertTrue(net,net.startsWith("PASS | observer=app | ")&&GatewayTunPolicy.fieldTrue(net,"registered")&&GatewayTunPolicy.fieldTrue(net,"capabilitiesObserved")&&GatewayTunPolicy.fieldTrue(net,"isolated")&&GatewayTunPolicy.fieldTrue(net,"defaultUnchanged")&&GatewayTunPolicy.fieldTrue(net,"teardown")&&GatewayTunPolicy.fieldTrue(net,"networkGone")&&GatewayTunPolicy.fieldTrue(net,"appNetworkGone")&&GatewayTunPolicy.fieldTrue(net,"removed"));
    android.util.Log.i("IglaGatewayQA","GATEWAY_RUNTIME_PASS");
   }finally{inst.runOnMainSync(activity::finish);}
+ }
+ private static void logWindow(AccessibilityNodeInfo node,int depth,int[] count){
+  if(node==null||depth>7||count[0]++>70)return;
+  android.util.Log.i("IglaGatewayQA","UI "+node.getPackageName()+" "+node.getViewIdResourceName()+" "+node.getText()+" clickable="+node.isClickable());
+  for(int i=0;i<node.getChildCount();i++)logWindow(node.getChild(i),depth+1,count);
  }
  private String probe(boolean network)throws Exception{
   CountDownLatch latch=new CountDownLatch(1);AtomicReference<String> report=new AtomicReference<>();

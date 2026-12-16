@@ -33,7 +33,7 @@ final class GatewayPacketProbe {
    NetworkCapabilities base=baseline==null?null:cm.getNetworkCapabilities(baseline);
    if(base!=null&&base.hasTransport(NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException("Disable VPN");
    stage="create";
-   LinkAddress addr=new LinkAddress("203.0.113.1/30");Object t;
+   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("203.0.113.1/30");Object t;
    try{t=call(manager,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)new LinkAddress[]{addr});}
    catch(NoSuchMethodException old){t=call(manager,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Collections.singletonList(addr));}
    fd=(ParcelFileDescriptor)call(t,"getFileDescriptor",new Class<?>[0]);iface=(String)call(t,"getInterfaceName",new Class<?>[0]);
@@ -76,7 +76,7 @@ final class GatewayPacketProbe {
    if(net!=null&&manager!=null)try{call(manager,"teardownTestNetwork",new Class<?>[]{Network.class},net);long until=SystemClock.elapsedRealtime()+2500;do{teardown=find(cm,iface)==null;if(teardown)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);}catch(Exception e){error+=";teardown:"+GatewayNetworkProbe.describe(e);}
    if(fd!=null)try{fd.close();closed=true;}catch(Exception e){error+=";close:"+GatewayNetworkProbe.describe(e);}
    if(closed&&iface!=null)try{long until=SystemClock.elapsedRealtime()+1500;do{removed=NetworkInterface.getByName(iface)==null;if(removed)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);}catch(Exception e){error+=";interface:"+GatewayNetworkProbe.describe(e);}
-   if(cm!=null)unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork());
+   if(cm!=null)try{unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork());}catch(Exception e){unchanged=false;error+=";baseline:"+GatewayNetworkProbe.describe(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
   boolean cleanup=registered&&teardown&&closed&&removed;

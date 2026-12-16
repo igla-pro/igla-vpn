@@ -19,10 +19,11 @@ import java.util.concurrent.atomic.*;
 import java.util.function.BooleanSupplier;
 
 /** Test-only fixed experiment. No physical hotspot, no external clients, no VPN engine.
+ * Wi-Fi fallback observes actual connected clients and never invents client traffic.
  * Only a fresh disposable AOSP emulator with explicitly built fixture may run this. */
 final class GatewayUpstreamExperiment {
  private static final Executor INLINE=Runnable::run;
- private static final int ETHERNET=5;
+ private static final int ETHERNET=5,WIFI=0;
  private static Object call(Object target,String name,Class<?>[] types,Object... values)throws Exception{
   return target.getClass().getMethod(name,types).invoke(target,values);
  }
@@ -44,6 +45,9 @@ final class GatewayUpstreamExperiment {
   try{String[] v=ifaces(tm);return v!=null&&(name==null?v.length==0:v.length==1&&name.equals(v[0]));}
   catch(Exception e){android.util.Log.e("IglaGatewayProbe","Tethered interface observation failed",e);return false;}
  }
+ private static String soleDownstream(Object tm){
+  try{String[] a=ifaces(tm);return a!=null&&a.length==1&&a[0]!=null&&a[0].matches("[a-zA-Z0-9_-]{1,15}")?a[0]:null;}catch(Exception e){return null;}
+ }
  private static Network find(ConnectivityManager cm,String iface){
   for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&iface.equals(lp.getInterfaceName()))return n;}return null;
  }
@@ -63,6 +67,7 @@ final class GatewayUpstreamExperiment {
   ConnectivityManager cm=null;Network net=null;Binder lifetime=new Binder();
   boolean resetNeeded=false,includeNeeded=false,startAttempted=false,selected=false,udp=false,stopped=false,reset=false,tapRemoved=false,tunRemoved=false,netGone=false;
   AtomicReference<Network> upstream=new AtomicReference<>();AtomicBoolean seenUpstream=new AtomicBoolean();
+  AtomicInteger clients=new AtomicInteger();boolean wifi=false,externalUdp=false;int tetherType=ETHERNET;
   try{
    tm=context.getSystemService("tethering");em=context.getSystemService("ethernet");tnm=context.getSystemService("test_network");cm=context.getSystemService(ConnectivityManager.class);
    android.util.Log.i("IglaGatewayProbe","Fixture baseline: tethering="+(tm!=null)+" ethernet="+(em!=null)
@@ -72,14 +77,16 @@ final class GatewayUpstreamExperiment {
    if(tm==null)throw new IllegalStateException("TetheringManager unavailable");
    if(tnm==null)throw new IllegalStateException("TestNetworkManager unavailable");
    if(cm==null)throw new IllegalStateException("ConnectivityManager unavailable");
-   if(em==null)throw new IllegalStateException("EthernetManager unavailable on this image");
+   wifi=em==null;tetherType=wifi?WIFI:ETHERNET;
+   android.util.Log.i("IglaGatewayProbe","UPSTREAM_PATH type="+(wifi?"wifi":"ethernet")+" wifiManager="+(context.getSystemService("wifi")!=null));
+   if(wifi&&context.getSystemService("wifi")==null)throw new IllegalStateException("No downstream manager");
    stage="baseline_tethered_ifaces";
    String[] baselineIfaces=ifaces(tm);
    if(baselineIfaces==null||baselineIfaces.length!=0)throw new IllegalStateException("Fixture requires idle tethering: "+java.util.Arrays.toString(baselineIfaces));
    for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&lp.getInterfaceName()!=null&&lp.getInterfaceName().matches("test(tun|tap)[0-9]+"))throw new IllegalStateException("Existing test network");}
    // No getter exists: establish a known baseline only in the fresh disposable VM.
    stage="baseline_preference";resetNeeded=true;call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);
-   stage="baseline_test_interfaces";includeNeeded=true;call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);
+   if(!wifi){stage="baseline_test_interfaces";includeNeeded=true;call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);}
    stage="create_upstream";
    LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("192.0.2.2/24");
    Object u;
@@ -95,6 +102,7 @@ final class GatewayUpstreamExperiment {
    call(tnm,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,android.os.IBinder.class},lp,true,lifetime);
    long end=SystemClock.elapsedRealtime()+5000;do{net=find(cm,up);if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);
    if(net==null)throw new IllegalStateException("Upstream not registered");
+   if(!wifi){
    stage="create_downstream";
    Object d=call(tnm,"createTapInterface",new Class<?>[0]);tap=fd(d);down=name(d);
    if(tap==null||!tap.getFileDescriptor().valid()||!down.matches("testtap[0-9]+"))throw new IllegalStateException("Invalid test TAP");
@@ -104,15 +112,16 @@ final class GatewayUpstreamExperiment {
    Object ethernetCallback=cb(ec,(p,m,a)->{if(m.getName().equals("onAvailable"))available.set((String)a[0]);return null;});
    request=call(em,"requestTetheredInterface",new Class<?>[]{Executor.class,ec},INLINE,ethernetCallback);
    if(!waitFor(()->available.get()!=null,10000)||!down.equals(available.get()))throw new IllegalStateException("Not our test TAP: "+available.get());
+   }
    stage="observe_and_start";
    eventType=Class.forName("android.net.TetheringManager$TetheringEventCallback");
-   event=cb(eventType,(p,m,a)->{if(m.getName().equals("onUpstreamChanged")){upstream.set((Network)a[0]);seenUpstream.set(true);}return null;});
+   event=cb(eventType,(p,m,a)->{if(m.getName().equals("onUpstreamChanged")){upstream.set((Network)a[0]);seenUpstream.set(true);android.util.Log.i("IglaGatewayProbe","UPSTREAM_SELECTION actual="+a[0]);}else if(m.getName().equals("onClientsChanged")&&a!=null&&a.length==1&&a[0] instanceof java.util.Collection){clients.set(((java.util.Collection<?>)a[0]).size());android.util.Log.i("IglaGatewayProbe","UPSTREAM_CLIENT_COUNT "+clients.get());}return null;});
    call(tm,"registerTetheringEventCallback",new Class<?>[]{Executor.class,eventType},INLINE,event);
    if(!waitFor(seenUpstream::get,5000))throw new IllegalStateException("No baseline callback");
    if(upstream.get()!=null||!only(tm,null))throw new IllegalStateException("Unexpected baseline upstream or tethering");
    call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},true);
    Class<?> reqType=Class.forName("android.net.TetheringManager$TetheringRequest"),builderType=Class.forName("android.net.TetheringManager$TetheringRequest$Builder");
-   Object builder=builderType.getConstructor(int.class).newInstance(ETHERNET);
+   Object builder=builderType.getConstructor(int.class).newInstance(tetherType);
    call(builder,"setShouldShowEntitlementUi",new Class<?>[]{boolean.class},false);
    Object req=call(builder,"build",new Class<?>[0]);
    Class<?> sc=Class.forName("android.net.TetheringManager$StartTetheringCallback");AtomicInteger start=new AtomicInteger(-1);
@@ -120,8 +129,20 @@ final class GatewayUpstreamExperiment {
    startAttempted=true;call(tm,"startTethering",new Class<?>[]{reqType,Executor.class,sc},req,INLINE,startCb);
    if(!waitFor(()->start.get()!=-1,12000)||start.get()!=0)throw new IllegalStateException("Start status "+start.get());
    final Object mt=tm;final String dt=down;final Network expected=net;
-   selected=waitFor(()->expected.equals(upstream.get())&&only(mt,dt),12000);
+   final boolean wifiPath=wifi;
+   selected=waitFor(()->expected.equals(upstream.get())&&(wifiPath?soleDownstream(mt)!=null:only(mt,dt)),12000);
+   android.util.Log.i("IglaGatewayProbe","UPSTREAM_SELECTION_RESULT selected="+selected+" expected="+net+" actual="+upstream.get()+" downstream="+soleDownstream(tm));
    if(!selected)throw new IllegalStateException("Expected "+net+" actual "+upstream.get());
+   if(wifi){
+    stage="external_wifi_udp";down=soleDownstream(tm);
+    byte[] rx=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
+    long deadline=SystemClock.elapsedRealtime()+12000;
+    do{
+     if(!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Wi-Fi upstream changed");
+     if(Os.poll(new StructPollfd[]{poll},250)>0&&(poll.revents&OsConstants.POLLIN)!=0){int count=Os.read(tun.getFileDescriptor(),rx,0,rx.length);if(clients.get()>0&&GatewayFixturePacket.matches(rx,count)){externalUdp=true;break;}}
+    }while(SystemClock.elapsedRealtime()<deadline);
+    if(!externalUdp)throw new IllegalStateException("No matching Wi-Fi client UDP; connected="+clients.get());
+   }else{
    stage="synthetic_udp";
    NetworkInterface nif=NetworkInterface.getByName(down);byte[] routerMac=nif.getHardwareAddress();byte[] router=null;
    for(InterfaceAddress a:nif.getInterfaceAddresses())if(a.getAddress() instanceof Inet4Address&&a.getNetworkPrefixLength()==24){router=a.getAddress().getAddress();break;}
@@ -139,10 +160,11 @@ final class GatewayUpstreamExperiment {
     }
    }while(SystemClock.elapsedRealtime()<until);
    if(!udp)throw new IllegalStateException("No matching synthetic UDP on test TUN");
+   }
   }catch(Exception e){error=stage+":"+err(e);}
   finally{
    final Object mt=tm;
-   if(startAttempted)try{call(tm,"stopTethering",new Class<?>[]{int.class},ETHERNET);stopped=waitFor(()->only(mt,null)&&upstream.get()==null,10000);}catch(Exception e){error+=";stop:"+err(e);}
+   if(startAttempted)try{call(tm,"stopTethering",new Class<?>[]{int.class},tetherType);stopped=waitFor(()->only(mt,null)&&upstream.get()==null,10000);}catch(Exception e){error+=";stop:"+err(e);}
    else stopped=tm!=null&&only(tm,null);
    if(resetNeeded)try{call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);reset=true;}catch(Exception e){error+=";reset:"+err(e);}
    if(event!=null)try{call(tm,"unregisterTetheringEventCallback",new Class<?>[]{eventType},event);}catch(Exception e){error+=";callback:"+err(e);}
@@ -153,8 +175,8 @@ final class GatewayUpstreamExperiment {
    if(tun!=null)try{tun.close();final String ut=up;tunRemoved=waitFor(()->gone(ut),2500);}catch(Exception e){error+=";tun:"+err(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
-  boolean pass=selected&&udp&&stopped&&reset&&tapRemoved&&tunRemoved&&netGone&&error.isEmpty();
-  return (pass?"PASS_UPSTREAM_UDP_FIXTURE":"FAIL_UPSTREAM_UDP_FIXTURE")+" | selected="+selected+" | syntheticUdp="+udp+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | vpnForwarding=false | externalClient=false"+(error.isEmpty()?"":" | error="+error);
+  boolean pass=selected&&(wifi?externalUdp:udp&&tapRemoved)&&stopped&&reset&&tunRemoved&&netGone&&error.isEmpty();
+  return (pass?(wifi?"PASS_UPSTREAM_CLIENT_UDP":"PASS_UPSTREAM_UDP_FIXTURE"):"FAIL_UPSTREAM_UDP_FIXTURE")+" | path="+(wifi?"wifi":"ethernet")+" | selected="+selected+" | syntheticUdp="+udp+" | externalUdp="+externalUdp+" | clients="+clients.get()+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | vpnForwarding=false | externalClient="+externalUdp+(error.isEmpty()?"":" | error="+error);
  }
  private GatewayUpstreamExperiment(){}
 }

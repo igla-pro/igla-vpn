@@ -19,6 +19,15 @@ final class GatewayUpstreamProbe {
   try{
    Object tm=context.getSystemService("tethering");
    if(tm==null)return "FAIL_CAPABILITIES | error=manager_unavailable";
+   Object em=context.getSystemService("ethernet");
+   boolean ethernetFeature=context.getPackageManager().hasSystemFeature("android.hardware.ethernet");
+   boolean usbHostFeature=context.getPackageManager().hasSystemFeature("android.hardware.usb.host");
+   boolean ethernetTestApi=em!=null&&has(em.getClass(),"setIncludeTestInterfaces",boolean.class);
+   boolean ethernetRequest=false;
+   if(em!=null)try{
+    Class<?> cb=Class.forName("android.net.EthernetManager$TetheredInterfaceCallback");
+    ethernetRequest=has(em.getClass(),"requestTetheredInterface",Executor.class,cb);
+   }catch(ClassNotFoundException ignored){}
    Class<?> type=tm.getClass();
    boolean setter=has(type,"setPreferTestNetworks",boolean.class);
    boolean getter=has(type,"getPreferTestNetworks")||has(type,"isPreferTestNetworks");
@@ -39,6 +48,7 @@ final class GatewayUpstreamProbe {
    // claim that stopping tethering is atomic with upstream failure.
    return "CAPABILITIES | readOnly=true | setter="+setter+" | preferenceGetter="+getter
     +" | upstreamCallback="+callback+" | stopAll="+stop+" | activeIfaces="+active
+    +" | ethernetManager="+(em!=null)+" | ethernetFeature="+ethernetFeature+" | usbHostFeature="+usbHostFeature+" | ethernetTestApi="+ethernetTestApi+" | ethernetRequest="+ethernetRequest
     +" | gatewayEnabled=false | release="+GatewayReleasePolicy.blocker(setter,getter,callback,stop,false,false,false,false)+error;
   }catch(Exception e){return "FAIL_CAPABILITIES | error="+GatewayNetworkProbe.describe(e);}
  }

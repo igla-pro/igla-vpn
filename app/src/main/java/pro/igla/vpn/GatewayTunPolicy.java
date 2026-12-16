@@ -13,5 +13,9 @@ final class GatewayTunPolicy {
  enum Phase { BIND, HANDSHAKE, TUN }
  static long timeoutMs(Phase phase){return phase==Phase.BIND?45000:10000;}
  static String timeout(Phase phase){return "FAIL_TIMEOUT_"+phase.name();}
+ static String directVerdict(boolean cancelled,boolean descriptor,boolean present,boolean closed,boolean removed){
+  String result=verdict(descriptor,present,closed,removed);
+  return cancelled?"FAIL_CANCELLED | cleanup="+result:result;
+ }
  private GatewayTunPolicy(){}
 }

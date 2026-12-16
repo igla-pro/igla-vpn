@@ -2,6 +2,12 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void cancelledDirectCallNeverReportsPass(){
+  assertEquals("PASS",GatewayTunPolicy.directVerdict(false,true,true,true,true));
+  assertEquals("FAIL_CANCELLED | cleanup=PASS",GatewayTunPolicy.directVerdict(true,true,true,true,true));
+  assertEquals("FAIL_CANCELLED | cleanup=FAIL_CLEANUP",GatewayTunPolicy.directVerdict(true,true,true,true,false));
+  assertEquals("FAIL_CREATE",GatewayTunPolicy.directVerdict(false,false,false,false,false));
+ }
  @Test public void startupAndCallsHaveSeparateTimeouts(){
   assertEquals(45000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.BIND));
   assertEquals(10000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.HANDSHAKE));

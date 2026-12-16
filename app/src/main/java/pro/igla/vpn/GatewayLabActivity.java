@@ -18,7 +18,7 @@ public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
  private Button request,probeButton;
- private GatewayTunProbeClient probe;
+ private GatewayDirectTunProbe probe;
  private String tunReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
@@ -50,12 +50,12 @@ public final class GatewayLabActivity extends Activity {
   LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(24));scroll.addView(root);
   add(root,label("igLA  /  Gateway Lab",24,INK,true));
   add(root,label("Shizuku · предварительная диагностика",16,BLUE,true));
-  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и создание временного TUN без адресов. Сеть для раздачи не регистрируется, маршрутизация не переключается.",15,MUTED,false));
+  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и временный TUN через прямой Binder Shizuku, без UserService. Сеть для раздачи не регистрируется, маршрутизация не переключается.",15,MUTED,false));
   result=label("Проверка…",15,INK,false);result.setBackground(shape(PANEL));result.setTag("gateway-result");add(root,result);
   request=action("Разрешить через Shizuku");request.setTag("gateway-authorize");request.setEnabled(true);request.setOnClickListener(v->requestAccess());add(root,request);
   Button open=action("Открыть Shizuku / инструкция");open.setOnClickListener(v->openManager());add(root,open);
   Button retry=action("Повторить проверку");retry.setOnClickListener(v->refresh());add(root,retry);
-  probeButton=action("Проверить Test TUN");probeButton.setTag("gateway-tun-probe");
+  probeButton=action("Проверить Test TUN · Direct Binder");probeButton.setTag("gateway-tun-probe");
   probeButton.setEnabled(false);probeButton.setOnClickListener(v->startProbe());add(root,probeButton);
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
@@ -114,7 +114,7 @@ public final class GatewayLabActivity extends Activity {
   refresh();
   if(!probeButton.isEnabled()||probe!=null)return;
   tunReport="выполняется";
-  probe=new GatewayTunProbeClient(this,progress->{tunReport=progress;refreshIfVisible();},report->{probe=null;tunReport=report;refreshIfVisible();});
+  probe=new GatewayDirectTunProbe(progress->{tunReport=progress;refreshIfVisible();},report->{probe=null;tunReport=report;refreshIfVisible();});
   refresh();probe.start();
  }
  private void refresh(){
@@ -145,7 +145,7 @@ public final class GatewayLabActivity extends Activity {
   next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
   request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
   boolean idle=((IglaApp)getApplication()).state==IglaApp.State.IDLE;
-  if(probeButton!=null)probeButton.setEnabled(probe==null&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle));
+  if(probeButton!=null)probeButton.setEnabled(probe==null&&!GatewayDirectTunProbe.busy()&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle));
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;

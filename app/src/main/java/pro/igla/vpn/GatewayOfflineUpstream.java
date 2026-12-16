@@ -38,19 +38,30 @@ final class GatewayOfflineUpstream {
   for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&iface.equals(lp.getInterfaceName()))return n;}return null;
  }
  private static boolean gone(String iface){try{return iface==null||NetworkInterface.getByName(iface)==null;}catch(Exception e){return false;}}
+ private static String failure(String check,Exception e){return check+"_ERROR_"+e.getClass().getSimpleName().toUpperCase(java.util.Locale.ROOT);}
  private static String radios(Context shell,WifiManager wifi,ConnectivityManager cm,String owned){
+  String check="AIRPLANE_SETTING";
   try{
    if(Settings.Global.getInt(shell.getContentResolver(),Settings.Global.AIRPLANE_MODE_ON,0)!=1)return "AIRPLANE_OFF";
-   if(wifi==null||wifi.isWifiEnabled())return "WIFI_STA_ON_OR_UNKNOWN";
+   check="WIFI_STA_STATE";
+   if(wifi==null)return "WIFI_MANAGER_UNAVAILABLE";
+   int wifiState=wifi.getWifiState();
+   if(wifiState!=WifiManager.WIFI_STATE_DISABLED)return "WIFI_STA_NOT_DISABLED_STATE_"+wifiState;
+   check="BLUETOOTH_SETTING";
    if(Settings.Global.getInt(shell.getContentResolver(),"bluetooth_on",-1)!=0)return "BLUETOOTH_ON_OR_UNKNOWN";
+   check="ACTIVE_NETWORK";
    Network active=cm.getActiveNetwork();
    if(active!=null)return "DEFAULT_NETWORK_PRESENT";
+   check="NETWORK_INVENTORY";
    for(Network n:cm.getAllNetworks()){
-    NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+    check="NETWORK_CAPABILITIES";
+    NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+    check="NETWORK_LINK_PROPERTIES";
+    LinkProperties lp=cm.getLinkProperties(n);
     if(owned==null||caps==null||lp==null||!owned.equals(lp.getInterfaceName())||!caps.hasTransport(7)||caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))return "FOREIGN_NETWORK_PRESENT";
    }
    return "OFFLINE";
-  }catch(Exception e){return "OFFLINE_UNVERIFIED_"+e.getClass().getSimpleName();}
+  }catch(Exception e){return failure(check,e);}
  }
  private void requireOffline(Context shell,WifiManager wifi,ConnectivityManager cm,String owned)throws Exception{
   if(cancelled.get())throw new IllegalStateException("CANCELLED");
@@ -58,7 +69,7 @@ final class GatewayOfflineUpstream {
  }
  private static String reason(Exception e){
   Throwable t=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;
-  String s=t.getMessage();return t.getClass().getSimpleName()+(s!=null&&s.matches("[A-Z0-9_ ]{1,80}")?":"+s:"");
+  String s=t.getMessage();return t.getClass().getSimpleName()+(s!=null&&s.matches("[A-Z0-9_ ]{1,120}")?":"+s:"");
  }
  private static String result(String status,boolean mutated,boolean reset,boolean cleanup,String detail){
   return status+" | readOnly="+(!mutated)+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset
@@ -80,13 +91,22 @@ final class GatewayOfflineUpstream {
   AtomicInteger clients=new AtomicInteger(-1),changes=new AtomicInteger();
   boolean registered=false,leaseRequested=false,mutated=false,reset=false,tetherStopped=false,leaseReleased=true,netGone=true,fdClosed=true,ifaceGone=true,callbackClosed=true;
   boolean selected=false,received=false,stable=false,baselineOffline=false,finalOffline=false;
-  int discarded=0,packetBytes=0;String error="",stage="offline_preflight",observed="none",actual="none";
+  int discarded=0,packetBytes=0;String error="",stage="offline_preflight",observed="none",actual="none",wifiSource="none",preflightState="not_checked",finalState="not_checked",wifiShellError="none";
   try{
-   shell=GatewayUpstreamExperiment.shellContext(context);
-   cm=shell.getSystemService(ConnectivityManager.class);wifi=shell.getSystemService(WifiManager.class);tm=shell.getSystemService("tethering");tnm=context.getSystemService("test_network");
-   if(cm==null||tm==null||tnm==null)throw new IllegalStateException("SERVICE_UNAVAILABLE");
-   requireOffline(shell,wifi,cm,null);
-   if(!GatewaySystemDiagnostics.offlineRoutes(null))throw new IllegalStateException("DEFAULT_ROUTES_UNVERIFIED");
+   stage="shell_context";shell=GatewayUpstreamExperiment.shellContext(context);
+   stage="connectivity_manager";cm=shell.getSystemService(ConnectivityManager.class);if(cm==null)throw new IllegalStateException("CONNECTIVITY_UNAVAILABLE");
+   stage="wifi_manager";
+   try{wifi=shell.getSystemService(WifiManager.class);if(wifi!=null)wifiSource="shell";}catch(RuntimeException e){wifiShellError=e.getClass().getSimpleName();}
+   // Some vendor WifiManager wrappers require the original application Context.
+   // The process still runs as UID 2000; only a read-only getWifiState is used.
+   if(wifi==null){wifi=context.getSystemService(WifiManager.class);if(wifi!=null)wifiSource="original";}
+   if(wifi==null)throw new IllegalStateException("WIFI_MANAGER_UNAVAILABLE");
+   stage="tethering_manager";tm=shell.getSystemService("tethering");if(tm==null)throw new IllegalStateException("TETHERING_UNAVAILABLE");
+   stage="test_network_manager";tnm=context.getSystemService("test_network");if(tnm==null)throw new IllegalStateException("TEST_NETWORK_UNAVAILABLE");
+   stage="offline_radios";preflightState=radios(shell,wifi,cm,null);
+   if(cancelled.get())throw new IllegalStateException("CANCELLED");
+   if(!"OFFLINE".equals(preflightState))throw new IllegalStateException(preflightState);
+   stage="offline_routes";if(!GatewaySystemDiagnostics.offlineRoutes(null))throw new IllegalStateException("DEFAULT_ROUTES_UNVERIFIED");
    baselineOffline=true;
    if(recovery){
     if(!stopped(tm)&&!oneAp(tm))throw new IllegalStateException("UNEXPECTED_DOWNSTREAM");
@@ -180,13 +200,14 @@ final class GatewayOfflineUpstream {
     netGone=await(()->find(mgr,name)==null,2500);
    }catch(Exception e){error+=";network:"+reason(e);}
    if(tun!=null)try{tun.close();fdClosed=true;final String name=iface;ifaceGone=await(()->gone(name),2500);}catch(Exception e){error+=";tun:"+reason(e);}
-   if(shell!=null&&cm!=null&&wifi!=null)finalOffline="OFFLINE".equals(radios(shell,wifi,cm,null))&&GatewaySystemDiagnostics.offlineRoutes(null);
+   if(shell!=null&&cm!=null&&wifi!=null){finalState=radios(shell,wifi,cm,null);finalOffline="OFFLINE".equals(finalState)&&GatewaySystemDiagnostics.offlineRoutes(null);}
    java.lang.ref.Reference.reachabilityFence(life);
   }
   boolean cleanup=GatewayOfflinePolicy.cleanup(mutated,tetherStopped,reset,leaseReleased,netGone,fdClosed,ifaceGone,callbackClosed);
   boolean pass=cleanup&&finalOffline&&error.isEmpty()&&(recovery?reset&&tetherStopped:baselineOffline&&selected&&received&&stable);
   String verdict=pass?(recovery?"PASS_OFFLINE_RESET":"PASS_OFFLINE_CLIENT_UDP"):(recovery?"FAIL_OFFLINE_RESET":"FAIL_OFFLINE_CLIENT_UDP");
   return result(verdict,mutated,reset,cleanup," | offlineBaseline="+baselineOffline+" | offlineFinal="+finalOffline
+   +" | preflightState="+preflightState+" | finalState="+finalState+" | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
    +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+received+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
    +" | tetherStopped="+tetherStopped+" | leaseReleased="+leaseReleased+" | networkGone="+netGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed
    +" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error));

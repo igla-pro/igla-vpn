@@ -17,6 +17,16 @@ final class GatewayOfflinePolicy {
   int udpLen=((packet[h+4]&255)<<8)|(packet[h+5]&255);
   return (fragment&0x3fff)==0&&ipLen==n&&udpLen==19&&n==h+udpLen;
  }
+ // Read-only pre-core observation of the exact nonce request. No packet contents logged.
+ static boolean xrayRequest(byte[] packet,int n){
+  if(!GatewayFixturePacket.matches(packet,n))return false;
+  int h=(packet[0]&15)*4,ipLen=((packet[2]&255)<<8)|(packet[3]&255);
+  int fragment=((packet[6]&255)<<8)|(packet[7]&255);
+  int udpLen=((packet[h+4]&255)<<8)|(packet[h+5]&255);
+  if((fragment&0x3fff)!=0||ipLen!=n||udpLen!=52||n!=h+udpLen||packet[h+19]!=':')return false;
+  for(int i=h+20;i<n;i++){int v=packet[i]&255;if(!((v>='0'&&v<='9')||(v>='a'&&v<='f')))return false;}
+  return true;
+ }
  // A missing, ambiguous or malformed value must never be interpreted as OFF.
  static String binarySetting(String text){
   if(text==null)return "UNVERIFIED";

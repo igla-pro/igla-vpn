@@ -59,21 +59,29 @@ final class GatewayCoreFixture {
   try(DatagramSocket echo=new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0))){
    return xray(context,fd,echo.getLocalPort(),()->{
     GatewayOfflineEcho protocol=new GatewayOfflineEcho();
+    int echoPackets=0,loopbackPackets=0,echoReplies=0,rejected=0;
     long deadline=android.os.SystemClock.elapsedRealtime()+50000;
     echo.setSoTimeout(500);
     while(android.os.SystemClock.elapsedRealtime()<deadline){
      if(context.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()!=null)throw new SecurityException("Default network changed");
      DatagramPacket packet=new DatagramPacket(new byte[128],128);
      try{echo.receive(packet);}catch(SocketTimeoutException timeout){continue;}
-     if(!packet.getAddress().isLoopbackAddress())continue;
+     echoPackets++;
+     if(!packet.getAddress().isLoopbackAddress()){rejected++;continue;}
+     loopbackPackets++;
      String request=new String(packet.getData(),packet.getOffset(),packet.getLength(),java.nio.charset.StandardCharsets.US_ASCII);
      String response=protocol.receive(request,packet.getPort());
-     if(protocol.done())return "CORE_ECHO_ACK_OK";
-     if(response!=null){byte[] bytes=response.getBytes(java.nio.charset.StandardCharsets.US_ASCII);echo.send(new DatagramPacket(bytes,bytes.length,packet.getAddress(),packet.getPort()));}
+     if(protocol.done())return "CORE_ECHO_ACK_OK"+echoStats(echoPackets,loopbackPackets,echoReplies,rejected,true);
+     if(response!=null){byte[] bytes=response.getBytes(java.nio.charset.StandardCharsets.US_ASCII);echo.send(new DatagramPacket(bytes,bytes.length,packet.getAddress(),packet.getPort()));echoReplies++;}
+     else rejected++;
     }
-    return "FAIL_CORE_ECHO_TIMEOUT";
+    String reason=echoPackets==0?"FAIL_CORE_NO_ECHO_RX":echoReplies==0?"FAIL_CORE_NO_VALID_REQUEST":"FAIL_CORE_NO_CLIENT_CONFIRM";
+    return reason+echoStats(echoPackets,loopbackPackets,echoReplies,rejected,false);
    },true);
   }
+ }
+ private static String echoStats(int packets,int loopback,int replies,int rejected,boolean confirmed){
+  return " | echoRx="+packets+" | echoLoopbackRx="+loopback+" | echoTx="+replies+" | echoRejected="+rejected+" | echoConfirmed="+confirmed;
  }
  private static String xray(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange,boolean offline)throws Exception{
   Seq.setContext(context);Libv2ray.initCoreEnv(context.getFilesDir().getAbsolutePath(),"");

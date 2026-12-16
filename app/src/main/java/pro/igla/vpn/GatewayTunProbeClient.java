@@ -193,7 +193,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.OFFLINE_XRAY_FD)){
     if(appContext.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()!=null)throw new SecurityException("Default network present");
     core=GatewayCoreQaPolicy.offlineXray(appContext,fd);
-    ok="CORE_ECHO_ACK_OK".equals(core);
+    ok=core.startsWith("CORE_ECHO_ACK_OK | ")&&GatewayTunPolicy.fieldTrue(core,"echoConfirmed");
    }catch(Exception e){Throwable cause=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_CORE_"+cause.getClass().getSimpleName();}
    finally{try{if(!"CORE_RESULT_ACK".equals(call(binder,ok?GatewayTunProbeService.OFFLINE_XRAY_OK:GatewayTunProbeService.OFFLINE_XRAY_FAIL)))ok=false;}catch(Exception e){ok=false;}}
    try{report=shell.get(110,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_OFFLINE_XRAY_REPORT | error="+e.getClass().getSimpleName();}

@@ -64,6 +64,17 @@ public class GatewayOfflinePolicyTest {
   assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertFalse(e.done());
   assertNull(e.receive(done,1234));assertTrue(e.done());
  }
+ @Test public void xrayRequestChecksExactNonceAndLengths(){
+  byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});
+  byte[] ip=Arrays.copyOfRange(frame,14,14+72);
+  byte[] payload="IGLA-QA-UDP:0123456789abcdef0123456789abcdef".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+  System.arraycopy(payload,0,ip,28,payload.length);ip[2]=0;ip[3]=72;ip[24]=0;ip[25]=52;
+  assertTrue(GatewayOfflinePolicy.xrayRequest(ip,ip.length));
+  assertFalse(GatewayOfflinePolicy.xrayRequest(ip,ip.length-1));
+  ip[40]='G';assertFalse(GatewayOfflinePolicy.xrayRequest(ip,ip.length));ip[40]='0';
+  ip[6]=0x20;assertFalse(GatewayOfflinePolicy.xrayRequest(ip,ip.length));ip[6]=0;
+  ip[23]=0;assertFalse(GatewayOfflinePolicy.xrayRequest(ip,ip.length));
+ }
  @Test public void markerMustBeExactUnfragmentedUdp(){
   byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});
   byte[] ip=Arrays.copyOfRange(frame,14,frame.length);

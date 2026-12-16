@@ -31,7 +31,7 @@ final class GatewayOfflineUpstream {
   ParcelFileDescriptor result=ParcelFileDescriptor.dup(coreSource.getFileDescriptor());coreLoaned=true;return result;
  }
  ParcelFileDescriptor awaitCore()throws Exception{
-  if(!coreReady.await(35000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
+  if(!coreReady.await(45000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
   return loanCore();
  }
  synchronized void completeCore(boolean ok){
@@ -125,7 +125,7 @@ final class GatewayOfflineUpstream {
   AtomicInteger clients=new AtomicInteger(-1),changes=new AtomicInteger();
   boolean registered=false,leaseRequested=false,mutated=false,reset=false,tetherStopped=false,leaseReleased=true,netGone=true,fdClosed=true,ifaceGone=true,callbackClosed=true;
   boolean selected=false,received=false,stable=false,baselineOffline=false,finalOffline=false;
-  int discarded=0,packetBytes=0;String error="",stage="offline_preflight",observed="none",actual="none",wifiSource="none",preflightState="not_checked",finalState="not_checked",wifiShellError="none",baselineInventory="inventoryStatus=NOT_CHECKED",finalInventory="inventoryStatus=NOT_CHECKED",baselineRoutes="routeInventory=NOT_CHECKED",finalRoutes="routeInventory=NOT_CHECKED",tetherBaseline="not_checked";
+  int discarded=0,packetBytes=0,preCorePackets=0;boolean preCoreNonce=false;String error="",stage="offline_preflight",observed="none",actual="none",wifiSource="none",preflightState="not_checked",finalState="not_checked",wifiShellError="none",baselineInventory="inventoryStatus=NOT_CHECKED",finalInventory="inventoryStatus=NOT_CHECKED",baselineRoutes="routeInventory=NOT_CHECKED",finalRoutes="routeInventory=NOT_CHECKED",tetherBaseline="not_checked";
   try{
    stage="shell_context";shell=GatewayUpstreamExperiment.shellContext(context);
    stage="connectivity_manager";cm=shell.getSystemService(ConnectivityManager.class);if(cm==null)throw new IllegalStateException("CONNECTIVITY_UNAVAILABLE");
@@ -208,13 +208,26 @@ final class GatewayOfflineUpstream {
     stage="client_udp";
     android.util.Log.i("IglaGatewayProbe","OFFLINE_UPSTREAM_SELECTED network="+owned+" iface="+iface+" downstream=ap0");
     if(xray){
+     stage="xray_precore_udp";
+     // Observe one request before handing off the FD. The laptop retries on the same socket.
+     byte[] probe=new byte[4096];StructPollfd check=new StructPollfd();check.fd=tun.getFileDescriptor();check.events=(short)OsConstants.POLLIN;
+     long probeDeadline=SystemClock.elapsedRealtime()+12000;
+     while(SystemClock.elapsedRealtime()<probeDeadline){
+      requireOffline(shell,wifi,cm,iface,tm);
+      if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1||!GatewaySystemDiagnostics.offlineRoutes(iface))throw new IllegalStateException("PRECORE_GUARD_CHANGED");
+      if(Os.poll(new StructPollfd[]{check},200)>0&&(check.revents&OsConstants.POLLIN)!=0){
+       int n=Os.read(tun.getFileDescriptor(),probe,0,probe.length);preCorePackets++;
+       if(GatewayOfflinePolicy.xrayRequest(probe,n)){preCoreNonce=true;packetBytes=n;break;}
+      }
+     }
+     // Still start the core if no marker was observed: the client may start late.
      stage="xray_client_udp";publishCore(tun);
      long deadline=SystemClock.elapsedRealtime()+75000;
      while(SystemClock.elapsedRealtime()<deadline){
       requireOffline(shell,wifi,cm,iface,tm);
       if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1||!GatewaySystemDiagnostics.offlineRoutes(iface))throw new IllegalStateException("CORE_GUARD_CHANGED");
       Boolean completed=coreResult.get();
-      if(completed!=null){received=completed;if(!completed)throw new IllegalStateException("CORE_EXCHANGE_FAILED");break;}
+      if(completed!=null){received=completed;break;}
       SystemClock.sleep(100);
      }
      closeCoreWindow();
@@ -233,7 +246,7 @@ final class GatewayOfflineUpstream {
     }
     requireOffline(shell,wifi,cm,iface,tm);
     stable=owned.equals(upstream.get())&&!lost.get()&&owned.equals(leased.get())&&oneAp(tm)&&clients.get()==1&&GatewaySystemDiagnostics.offlineRoutes(iface);
-    if(!received||!stable)throw new IllegalStateException(received?"FINAL_GUARD_CHANGED":"NO_MATCHING_CLIENT_UDP");
+    if(!received||!stable)throw new IllegalStateException(!stable?"FINAL_GUARD_CHANGED":xray?"CORE_EXCHANGE_FAILED":"NO_MATCHING_CLIENT_UDP");
     // Raw mode remains a sink. Xray mode accepts only the fixed loopback fixture.
    }
   }catch(Exception e){error=stage+":"+reason(e);}
@@ -271,7 +284,7 @@ final class GatewayOfflineUpstream {
    +" | preflightState="+preflightState+" | finalState="+finalState+" | radioSettingSource=shell_settings_get | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
    +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+(!xray&&received)+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()
    +" | tetherStopped="+tetherStopped+" | leaseReleased="+leaseReleased+" | networkGone="+netGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed
-   +" | xrayFixture="+xray+" | coreCompleted="+Boolean.TRUE.equals(coreResult.get())+" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error)
+   +" | xrayFixture="+xray+" | preCorePackets="+preCorePackets+" | preCoreNonce="+preCoreNonce+" | coreCompleted="+Boolean.TRUE.equals(coreResult.get())+" | externalClientDatapathVerified=false | physicalIsolationRequired=true | originalPreferenceUnknown=true"+(error.isEmpty()?"":" | error="+error)
    +"\nДо теста: "+baselineInventory+" | "+baselineRoutes+" | tetherBaseline="+tetherBaseline
    +"\nПосле теста: "+finalInventory+" | "+finalRoutes);
  }

@@ -116,6 +116,12 @@ final class GatewayCoreFixture {
      monitor.setDaemon(true);monitorWorker.set(monitor);monitor.start();return null;
     case "closeDefaultInterfaceMonitor":monitorClosed.set(true);return null;
     case "registerMyInterface":android.util.Log.i("IglaGatewayQA","CORE_TUN engine=sing-box interface="+a[0]);return null;
+    case "findConnectionOwner":
+     // libbox dereferences a successful result; null with no error panics.
+     // The shell-owned synthetic flow has no app-visible owner. Report the
+     // lookup failure via the declared gomobile error, never invent a UID.
+     android.util.Log.i("IglaGatewayQA","CORE_OWNER_UNAVAILABLE engine=sing-box");
+     throw new java.io.IOException("Owner unavailable for isolated fixture");
     case "clearDNSCache":return null;
     default:return defaultResult(m.getReturnType());
    }

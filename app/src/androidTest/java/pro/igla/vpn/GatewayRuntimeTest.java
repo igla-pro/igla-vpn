@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.14.6",BuildConfig.VERSION_NAME);
-  assertEquals(70,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.14.7",BuildConfig.VERSION_NAME);
+  assertEquals(71,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

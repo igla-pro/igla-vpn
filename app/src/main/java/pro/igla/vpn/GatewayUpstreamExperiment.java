@@ -64,7 +64,8 @@ final class GatewayUpstreamExperiment {
    if(context.checkSelfPermission("android.permission."+p)!=0)return "FAIL_PERMISSION_"+p;
   Object tm=null,em=null,tnm=null,request=null,event=null;Class<?> eventType=null;
   ParcelFileDescriptor tun=null,tap=null;String up=null,down=null,stage="baseline",error="";
-  ConnectivityManager cm=null;Network net=null;Binder lifetime=new Binder();
+  ConnectivityManager cm=null,leaseManager=null;ConnectivityManager.NetworkCallback lease=null;Network net=null;Binder lifetime=new Binder();
+  AtomicReference<Network> leased=new AtomicReference<>();AtomicBoolean leaseLost=new AtomicBoolean();boolean leaseHeld=false,leaseReleased=false,selectionStable=false;
   boolean resetNeeded=false,includeNeeded=false,startAttempted=false,selected=false,udp=false,stopped=false,reset=false,tapRemoved=false,tunRemoved=false,netGone=false;
   AtomicReference<Network> upstream=new AtomicReference<>();AtomicBoolean seenUpstream=new AtomicBoolean();
   AtomicInteger clients=new AtomicInteger();boolean wifi=false,externalUdp=false;int tetherType=ETHERNET;
@@ -99,9 +100,26 @@ final class GatewayUpstreamExperiment {
    Object prefix=prefixType.getConstructor(String.class).newInstance("0.0.0.0/0");
    Object route=routeType.getConstructor(prefixType,InetAddress.class,String.class).newInstance(prefix,InetAddress.getByName("192.0.2.1"),up);
    call(lp,"addRoute",new Class<?>[]{routeType},route);
+   // A passive tethering observer does not keep a TEST network alive. Request
+   // only this TestNetworkSpecifier under the actual shell package attribution.
+   stage="request_upstream_lease";
+   Context shell=context.createPackageContext("com.android.shell",0);
+   if(shell.getApplicationInfo().uid!=2000||!"com.android.shell".equals(shell.getOpPackageName()))throw new SecurityException("Shell attribution unavailable: "+shell.getOpPackageName());
+   leaseManager=shell.getSystemService(ConnectivityManager.class);
+   if(leaseManager==null)throw new IllegalStateException("Shell ConnectivityManager unavailable");
+   android.net.NetworkSpecifier spec=(android.net.NetworkSpecifier)Class.forName("android.net.TestNetworkSpecifier").getConstructor(String.class).newInstance(up);
+   android.net.NetworkRequest nr=new android.net.NetworkRequest.Builder().clearCapabilities().addTransportType(7).setNetworkSpecifier(spec).build();
+   lease=new ConnectivityManager.NetworkCallback(){
+    @Override public void onAvailable(Network n){leased.set(n);android.util.Log.i("IglaGatewayProbe","UPSTREAM_LEASE_AVAILABLE network="+n);}
+    @Override public void onLost(Network n){if(n.equals(leased.get()))leaseLost.set(true);android.util.Log.i("IglaGatewayProbe","UPSTREAM_LEASE_LOST network="+n);}
+   };
+   leaseManager.requestNetwork(nr,lease);
+   stage="register_upstream";
    call(tnm,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,android.os.IBinder.class},lp,true,lifetime);
    long end=SystemClock.elapsedRealtime()+5000;do{net=find(cm,up);if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);
    if(net==null)throw new IllegalStateException("Upstream not registered");
+   final Network owned=net;leaseHeld=waitFor(()->owned.equals(leased.get())&&!leaseLost.get(),4000);
+   if(!leaseHeld)throw new IllegalStateException("Owned TEST lease unavailable");
    if(!wifi){
    stage="create_downstream";
    Object d=call(tnm,"createTapInterface",new Class<?>[0]);tap=fd(d);down=name(d);
@@ -138,9 +156,11 @@ final class GatewayUpstreamExperiment {
     byte[] rx=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
     long deadline=SystemClock.elapsedRealtime()+12000;
     do{
-     if(!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Wi-Fi upstream changed");
+     if(leaseLost.get()||!net.equals(leased.get())||!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Wi-Fi upstream changed or lease lost");
      if(Os.poll(new StructPollfd[]{poll},250)>0&&(poll.revents&OsConstants.POLLIN)!=0){int count=Os.read(tun.getFileDescriptor(),rx,0,rx.length);if(clients.get()>0&&GatewayFixturePacket.matches(rx,count)){externalUdp=true;break;}}
     }while(SystemClock.elapsedRealtime()<deadline);
+    selectionStable=!leaseLost.get()&&net.equals(leased.get())&&net.equals(upstream.get())&&only(tm,down);
+    android.util.Log.i("IglaGatewayProbe","UPSTREAM_STABILITY stable="+selectionStable+" clientUdp="+externalUdp+" clients="+clients.get());
     if(!externalUdp)throw new IllegalStateException("No matching Wi-Fi client UDP; connected="+clients.get());
    }else{
    stage="synthetic_udp";
@@ -152,13 +172,14 @@ final class GatewayUpstreamExperiment {
    byte[] rx=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
    long until=SystemClock.elapsedRealtime()+5000;
    do{
-    if(!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Upstream changed during fixture");
+    if(leaseLost.get()||!net.equals(leased.get())||!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Upstream changed during fixture");
     Os.write(tap.getFileDescriptor(),packet,0,packet.length);
     if(Os.poll(new StructPollfd[]{poll},300)>0&&(poll.revents&OsConstants.POLLIN)!=0){
      int count=Os.read(tun.getFileDescriptor(),rx,0,rx.length);
      if(GatewayFixturePacket.matches(rx,count)){udp=true;break;}
     }
    }while(SystemClock.elapsedRealtime()<until);
+   selectionStable=!leaseLost.get()&&net.equals(leased.get())&&net.equals(upstream.get())&&only(tm,down);
    if(!udp)throw new IllegalStateException("No matching synthetic UDP on test TUN");
    }
   }catch(Exception e){error=stage+":"+err(e);}
@@ -171,12 +192,13 @@ final class GatewayUpstreamExperiment {
    if(request!=null)try{call(request,"release",new Class<?>[0]);}catch(Exception e){error+=";release:"+err(e);}
    if(tap!=null)try{tap.close();final String dt=down;tapRemoved=waitFor(()->gone(dt),2500);}catch(Exception e){error+=";tap:"+err(e);}
    if(includeNeeded)try{call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);}catch(Exception e){error+=";include:"+err(e);}
+   if(lease!=null&&leaseManager!=null)try{leaseManager.unregisterNetworkCallback(lease);leaseReleased=true;}catch(Exception e){error+=";leaseRelease:"+err(e);}
    if(net!=null)try{call(tnm,"teardownTestNetwork",new Class<?>[]{Network.class},net);final ConnectivityManager c=cm;final String ut=up;netGone=waitFor(()->find(c,ut)==null,2500);}catch(Exception e){error+=";teardown:"+err(e);}
    if(tun!=null)try{tun.close();final String ut=up;tunRemoved=waitFor(()->gone(ut),2500);}catch(Exception e){error+=";tun:"+err(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
-  boolean pass=selected&&(wifi?externalUdp:udp&&tapRemoved)&&stopped&&reset&&tunRemoved&&netGone&&error.isEmpty();
-  return (pass?(wifi?"PASS_UPSTREAM_CLIENT_UDP":"PASS_UPSTREAM_UDP_FIXTURE"):"FAIL_UPSTREAM_UDP_FIXTURE")+" | path="+(wifi?"wifi":"ethernet")+" | selected="+selected+" | syntheticUdp="+udp+" | externalUdp="+externalUdp+" | clients="+clients.get()+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | vpnForwarding=false | externalClient="+externalUdp+(error.isEmpty()?"":" | error="+error);
+  boolean pass=selected&&leaseHeld&&leaseReleased&&selectionStable&&(wifi?externalUdp:udp&&tapRemoved)&&stopped&&reset&&tunRemoved&&netGone&&error.isEmpty();
+  return (pass?(wifi?"PASS_UPSTREAM_CLIENT_UDP":"PASS_UPSTREAM_UDP_FIXTURE"):"FAIL_UPSTREAM_UDP_FIXTURE")+" | path="+(wifi?"wifi":"ethernet")+" | selected="+selected+" | syntheticUdp="+udp+" | externalUdp="+externalUdp+" | clients="+clients.get()+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | leaseHeld="+leaseHeld+" | leaseReleased="+leaseReleased+" | selectionStable="+selectionStable+" | vpnForwarding=false | externalClient="+externalUdp+(error.isEmpty()?"":" | error="+error);
  }
  private GatewayUpstreamExperiment(){}
 }

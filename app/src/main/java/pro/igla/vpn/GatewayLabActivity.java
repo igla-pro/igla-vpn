@@ -200,7 +200,7 @@ public final class GatewayLabActivity extends Activity {
    case CHECK_FAILED:status="Ошибка связи; повторите проверку";break;
    default:status="Права доступны. Шлюз ещё не проверен.";
   }
-  String s=status+"\n\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
+  String s=status+"\n\nigLA VPN: "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+")"+"\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
    +"\nВерсия приложения Shizuku: "+managerVersion+" ("+managerCode+")"+"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)

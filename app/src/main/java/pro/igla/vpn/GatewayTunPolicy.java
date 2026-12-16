@@ -43,5 +43,8 @@ final class GatewayTunPolicy {
   return null;
  }
  static boolean fieldTrue(String report,String key){return "true".equals(field(report,key));}
+ static String newSessionTag(boolean network){
+  return (network?"gateway_network_":"gateway_tun_")+java.util.UUID.randomUUID().toString();
+ }
  private GatewayTunPolicy(){}
 }

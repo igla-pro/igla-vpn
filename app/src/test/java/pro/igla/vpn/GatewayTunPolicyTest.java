@@ -2,6 +2,15 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void consecutiveProbesHaveIndependentShizukuSessionTags(){
+  String tun=GatewayTunPolicy.newSessionTag(false);
+  String net=GatewayTunPolicy.newSessionTag(true);
+  assertTrue(tun.startsWith("gateway_tun_"));
+  assertTrue(net.startsWith("gateway_network_"));
+  assertNotEquals(tun,net);
+  assertNotEquals(tun,GatewayTunPolicy.newSessionTag(false));
+  assertNotEquals(net,GatewayTunPolicy.newSessionTag(true));
+ }
  @Test public void parseFixedNetworkSessionReports(){
   String r="READY | UID=2000 | interface=testtun3 | network=151 | fd=true | present=true | registered=true";
   assertEquals("testtun3",GatewayTunPolicy.field(r,"interface"));

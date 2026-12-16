@@ -19,9 +19,10 @@ public final class Profile {
     public static Profile parse(String input) {
         String value = input.trim();
         int start = value.indexOf("://");
-        if (start < 1 || !SCHEMES.contains(value.substring(0, start)) || value.length() <= start + 3)
+        if (start < 1 || !SCHEMES.contains(value.substring(0, start).toLowerCase(java.util.Locale.ROOT)) || value.length() <= start + 3)
             throw new IllegalArgumentException("Unsupported or empty profile");
-        String scheme = value.substring(0, start);
+        String scheme = value.substring(0, start).toLowerCase(java.util.Locale.ROOT);
+        value = scheme + value.substring(start);
         // Providers often append an unescaped human-readable name, including punctuation.
         int hash = value.indexOf('#');
         if (hash >= 0) {

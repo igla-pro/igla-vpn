@@ -5,9 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
-     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh)://");
- private static void addProfile(List<Profile> profiles,String value){
-  try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){}
+     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh)://", java.util.regex.Pattern.CASE_INSENSITIVE);
+ private static void addProfile(List<Profile> profiles,String value,SubscriptionMetadata.Builder meta){
+  try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
  static final int LIMIT=2097152;
  static final class Result {
@@ -28,7 +28,9 @@ public final class Subscription {
  String s=body.trim().replace("\uFEFF","");
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
  if(s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("JSON subscription not supported yet");
- if(!s.contains("://")&&!s.startsWith("#")){try{s=new String(decodeBase64(s),StandardCharsets.UTF_8);}catch(IllegalArgumentException e){throw new IllegalArgumentException("Unsupported subscription format");}}
+ s=unwrapEnvelope(s,meta);
+ s=s.trim().replace("\uFEFF","");
+ if(s.startsWith("<")||s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("Unsupported subscription format");
  List<Profile> profiles=new ArrayList<>();
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
  for(String raw:s.split("\\R")){
@@ -51,16 +53,46 @@ public final class Subscription {
    // Do not split embedded scheme strings inside query parameters.
    if(Character.isWhitespace(line.charAt(at-1)) || Character.isSpaceChar(line.charAt(at-1))
        || line.substring(start,at).indexOf('#')>=0){
-    addProfile(profiles,line.substring(start,at));
+    addProfile(profiles,line.substring(start,at),meta);
     start=at;
    }
   }
-  if(start>=0)addProfile(profiles,line.substring(start));
+  if(start>=0)addProfile(profiles,line.substring(start),meta);
   }
   if(bounded&&profiles.size()>20000)throw new IllegalArgumentException("Too many profiles");
  }
  if(profiles.isEmpty())throw new IllegalArgumentException("No supported profiles");
  return new Result(profiles,meta.build(),source);
+ }
+ /** A provider may send leading passive comments followed by a wrapped Base64 body.
+  * Only decode an entire ASCII Base64 payload, never URLs embedded in metadata. */
+ private static String unwrapEnvelope(String text,SubscriptionMetadata.Builder meta){
+  String[] lines=text.split("\\R",-1);
+  int first=0;
+  while(first<lines.length){
+   String line=lines[first].trim();
+   if(line.isEmpty()||line.startsWith("#"))first++;
+   else break;
+  }
+  if(first==lines.length)return text;
+  String payload=String.join("\n",Arrays.copyOfRange(lines,first,lines.length));
+  String compact=payload.replaceAll("[\\s\\p{Z}]","");
+  if(compact.isEmpty()||!compact.matches("[A-Za-z0-9+/_-]+={0,2}"))return text;
+  try{
+   byte[] bytes=decodeBase64(compact);
+   String decoded=StandardCharsets.UTF_8.newDecoder()
+    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+    .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+   if(!PROFILE_START.matcher(decoded).find())throw new IllegalArgumentException();
+   for(int i=0;i<first;i++){
+    String line=lines[i].trim();
+    if(line.startsWith("#"))meta.comment(line);
+   }
+   return decoded;
+  }catch(IllegalArgumentException|java.nio.charset.CharacterCodingException e){
+   throw new IllegalArgumentException("Unsupported subscription format");
+  }
  }
  static byte[] decodeBase64(String s){String clean=s.replaceAll("\\s","");try{return Base64.getDecoder().decode(clean);}catch(IllegalArgumentException e){return Base64.getUrlDecoder().decode(clean);}}
  static URL validateUrl(String value)throws IOException{
@@ -126,7 +158,7 @@ public final class Subscription {
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
    if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
-   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/0.9.4.3")
+   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/"+BuildConfig.VERSION_NAME)
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);

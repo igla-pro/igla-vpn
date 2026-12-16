@@ -31,6 +31,9 @@ final class GatewayUpstreamProbe {
    Class<?> type=tm.getClass();
    boolean setter=has(type,"setPreferTestNetworks",boolean.class);
    boolean getter=has(type,"getPreferTestNetworks")||has(type,"isPreferTestNetworks");
+   String deviceReport=GatewayCoreQaPolicy.deviceAllowed()?GatewayDeviceObservation.inspect(context,tm):"";
+   // Method presence alone is not a verified restore mechanism on a real device.
+   if(GatewayCoreQaPolicy.deviceAllowed())getter=GatewayTunPolicy.fieldTrue(deviceReport,"preferenceRead");
    boolean stop=has(type,"stopAllTethering");
    boolean callback=false;
    try{
@@ -49,7 +52,7 @@ final class GatewayUpstreamProbe {
    return "CAPABILITIES | readOnly=true | setter="+setter+" | preferenceGetter="+getter
     +" | upstreamCallback="+callback+" | stopAll="+stop+" | activeIfaces="+active
     +" | ethernetManager="+(em!=null)+" | ethernetFeature="+ethernetFeature+" | usbHostFeature="+usbHostFeature+" | ethernetTestApi="+ethernetTestApi+" | ethernetRequest="+ethernetRequest
-    +" | gatewayEnabled=false | release="+GatewayReleasePolicy.blocker(setter,getter,callback,stop,false,false,false,false)+error;
+    +" | gatewayEnabled=false | release="+GatewayReleasePolicy.blocker(setter,getter,callback,stop,false,false,false,false)+error+deviceReport;
   }catch(Exception e){return "FAIL_CAPABILITIES | error="+GatewayNetworkProbe.describe(e);}
  }
  private GatewayUpstreamProbe(){}

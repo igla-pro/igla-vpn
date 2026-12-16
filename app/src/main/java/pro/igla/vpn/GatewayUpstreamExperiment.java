@@ -60,7 +60,7 @@ final class GatewayUpstreamExperiment {
  // In Android 15 createPackageContext inherits the container's opPackageName.
  // Construct a standalone app context from the real installed shell LoadedApk.
  // Only the already-authorized shell process may do this; no UID substitution.
- private static Context shellContext(Context context)throws Exception{
+ static Context shellContext(Context context)throws Exception{
   if(android.os.Process.myUid()!=2000)throw new SecurityException("Shell process required");
   android.content.pm.ApplicationInfo info=context.getPackageManager().getApplicationInfo("com.android.shell",0);
   if(info.uid!=android.os.Process.myUid())throw new SecurityException("Shell package UID mismatch");

@@ -17,11 +17,11 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton;
+ private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton;
  private GatewayDirectTunProbe probe;
  private GatewayTunProbeClient userProbe;
  private String userTunReport="не проверен",networkReport="не проверена",upstreamReport="не проверен";
- private String tunReport="не проверен",packetReport="не проверен";
+ private String tunReport="не проверен",packetReport="не проверен",xrayReport="не проверен",singReport="не проверен",clientReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
  private GatewayLabPolicy.Action next=GatewayLabPolicy.Action.OPEN_MANAGER;
@@ -65,11 +65,17 @@ public final class GatewayLabActivity extends Activity {
   networkButton.setEnabled(false);networkButton.setOnClickListener(v->startNetworkProbe());add(root,networkButton);
   upstreamButton=action("Проверить API upstream · без изменения сети");upstreamButton.setTag("gateway-upstream-probe");upstreamButton.setEnabled(false);upstreamButton.setOnClickListener(v->startUpstreamProbe());add(root,upstreamButton);
   packetButton=action("Проверить пакеты TUN · изолированный UDP");packetButton.setTag("gateway-packet-probe");packetButton.setEnabled(false);packetButton.setOnClickListener(v->startPacketProbe());add(root,packetButton);
+  if(GatewayCoreQaPolicy.deviceAllowed()){
+   add(root,label("Диагностика телефона · сначала выключите VPN и раздачу. Ядра работают только с изолированным UDP-эхо. Для наблюдения клиента включите обычную системную точку доступа вручную после завершения тестов; её трафик не защищён этой диагностикой.",15,MUTED,false));
+   coreXrayButton=action("Проверить Xray · изолированный Gateway TUN");coreXrayButton.setOnClickListener(v->startCore("Xray"));add(root,coreXrayButton);
+   coreSingButton=action("Проверить sing-box · изолированный Gateway TUN");coreSingButton.setOnClickListener(v->startCore("sing-box"));add(root,coreSingButton);
+   clientButton=action("Наблюдать обычную раздачу / клиентов · без изменений");clientButton.setOnClickListener(v->startClientObservation());add(root,clientButton);
+  }
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway Lab",result.getText()));
   });add(root,copy);
-  Button close=action("Назад");close.setOnClickListener(v->finish());add(root,close);
+  Button close=action("Назад");close.setOnClickListener(v->onBackPressed());add(root,close);
   setContentView(scroll);
   // Keep the permission listener alive when Shizuku's confirmation activity covers this screen.
   Shizuku.addBinderReceivedListenerSticky(received);
@@ -165,6 +171,31 @@ public final class GatewayLabActivity extends Activity {
     refresh();userProbe.start();
    }).show();
  }
+ private void setCoreReport(String engine,String report){if("Xray".equals(engine))xrayReport=report;else singReport=report;}
+ private void startCore(String engine){
+  refresh();Button button="Xray".equals(engine)?coreXrayButton:coreSingButton;
+  if(button==null||!button.isEnabled()||userProbe!=null||probe!=null)return;
+  new android.app.AlertDialog.Builder(this).setTitle("Изолированный тест "+engine)
+   .setMessage("Отключите VPN и раздачу, оставьте обычную сеть подключённой. Не включайте VPN или точку доступа до завершения. Только локальный UDP-отклик; настройки upstream не меняются.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Проверить",(d,w)->{
+    refresh();if(!button.isEnabled()||userProbe!=null||probe!=null)return;
+    try{
+     GatewayTunProbeClient.CoreFixture fixture=GatewayCoreQaPolicy.fixture(engine);
+     userProbe=new GatewayTunProbeClient(this,false,false,false,true,p->{setCoreReport(engine,p);refreshIfVisible();},r->{userProbe=null;setCoreReport(engine,r);refreshIfVisible();});
+     userProbe.setCoreFixture(engine,fixture);setCoreReport(engine,"выполняется");refresh();userProbe.start();
+    }catch(Exception e){if(userProbe!=null)userProbe.close();userProbe=null;setCoreReport(engine,"FAIL_CORE_START | "+e.getClass().getSimpleName());refresh();}
+   }).show();
+ }
+ private void startClientObservation(){
+  refresh();if(clientButton==null||!clientButton.isEnabled()||userProbe!=null||probe!=null)return;
+  new android.app.AlertDialog.Builder(this).setTitle("Наблюдение внешнего клиента")
+   .setMessage("Включите обычную точку доступа Android вручную, подключите свой второй телефон или ноутбук. VPN не включайте. Не передавайте чувствительные данные: это обычная раздача, не VPN. Снимок не изменяет настройки и не доказывает прохождение UDP через TUN.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Снять показания",(d,w)->{
+    refresh();if(!clientButton.isEnabled()||userProbe!=null||probe!=null)return;
+    clientReport="выполняется";userProbe=new GatewayTunProbeClient(this,false,true,p->{clientReport=p;refreshIfVisible();},r->{userProbe=null;clientReport=r;refreshIfVisible();});refresh();userProbe.start();
+   }).show();
+ }
+ @Override public void onBackPressed(){if(userProbe!=null){Toast.makeText(this,"Дождитесь завершения проверки",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
@@ -204,6 +235,10 @@ public final class GatewayLabActivity extends Activity {
   if(networkButton!=null)networkButton.setEnabled(canProbe&&settings);
   if(upstreamButton!=null)upstreamButton.setEnabled(canProbe&&settings&&tether);
   if(packetButton!=null)packetButton.setEnabled(canProbe&&settings&&tether&&Build.VERSION.SDK_INT==35);
+  boolean device=canProbe&&settings&&tether&&GatewayCoreQaPolicy.deviceAllowed();
+  if(coreXrayButton!=null)coreXrayButton.setEnabled(device);
+  if(coreSingButton!=null)coreSingButton.setEnabled(device);
+  if(clientButton!=null)clientButton.setEnabled(device);
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
@@ -228,6 +263,7 @@ public final class GatewayLabActivity extends Activity {
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
    +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nTest Network: "+networkReport+"\nДля регистрации сети отключите VPN и раздачу.\nAPI upstream: "+upstreamReport+"\nИзолированный UDP TUN: "+packetReport+"\nВыбор upstream: не выполнялся\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
+  if(GatewayCoreQaPolicy.deviceAllowed())s+="\n\nXray · изолированный TUN: "+xrayReport+"\nsing-box · изолированный TUN: "+singReport+"\nВнешний клиент · обычная раздача: "+clientReport+"\nИзменение upstream: запрещено в диагностической сборке. UDP внешнего клиента через VPN и Kill Switch: не доказаны.";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
   if(GatewayTunPolicy.transsionRegressionCandidate(managerVersion))s+="\n\nShizuku 13.6.0: известны сбои UserService на некоторых MediaTek/Transsion (issues #2048, #1198). Для сравнения можно вручную проверить официальный 13.5.4. Не переустанавливайте автоматически.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;

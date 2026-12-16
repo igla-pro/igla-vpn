@@ -140,11 +140,11 @@ final class GatewayTunProbeClient implements AutoCloseable {
       exchange=coreFixture.run(appContext,lease,()->{
        android.net.NetworkCapabilities before=cm.getNetworkCapabilities(fixtureNetwork);
        android.util.Log.i("IglaGatewayQA","CORE_NETWORK_LIVE_BEFORE engine="+fixtureEngine+" caps="+before+" active="+cm.getActiveNetwork());
-       if(before==null||!before.hasTransport(7)||before.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork())){liveSafe.set(false);throw new IllegalStateException("Core live network not isolated");}
+       if(before==null||!before.hasTransport(7)||before.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||(!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork())||vpnPresent(cm))){liveSafe.set(false);throw new IllegalStateException("Core live network not isolated");}
        String reply=call(binder,GatewayTunProbeService.CORE_EXCHANGE);liveExchange.set(reply);
        android.net.NetworkCapabilities after=cm.getNetworkCapabilities(fixtureNetwork);
        android.util.Log.i("IglaGatewayQA","CORE_NETWORK_LIVE_AFTER engine="+fixtureEngine+" caps="+after+" active="+cm.getActiveNetwork());
-       if(after==null||!after.hasTransport(7)||after.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork())){liveSafe.set(false);throw new IllegalStateException("Core live network disappeared or changed: "+reply);}
+       if(after==null||!after.hasTransport(7)||after.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||(!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork())||vpnPresent(cm))){liveSafe.set(false);throw new IllegalStateException("Core live network disappeared or changed: "+reply);}
        return reply;
       });
      }

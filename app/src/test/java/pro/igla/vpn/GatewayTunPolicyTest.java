@@ -2,6 +2,13 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void knownManagerVersionIsNotTheApiVersion(){
+  assertTrue(GatewayTunPolicy.transsionRegressionCandidate("13.6.0"));
+  assertTrue(GatewayTunPolicy.transsionRegressionCandidate("13.6.0.r1086.2650830"));
+  assertFalse(GatewayTunPolicy.transsionRegressionCandidate("13.5.4.r1049.0e53409"));
+  assertFalse(GatewayTunPolicy.transsionRegressionCandidate("13"));
+  assertFalse(GatewayTunPolicy.transsionRegressionCandidate(null));
+ }
  @Test public void serviceDiscoveryFallsBackToConnectivityWhenStandaloneAbsent(){
   assertEquals("test_network",GatewayTunPolicy.discovery(true));
   assertEquals("connectivity/startOrGetTestNetworkService",GatewayTunPolicy.discovery(false));

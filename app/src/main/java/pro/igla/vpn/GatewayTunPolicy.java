@@ -18,5 +18,6 @@ final class GatewayTunPolicy {
   return cancelled?"FAIL_CANCELLED | cleanup="+result:result;
  }
  static String discovery(boolean standaloneVisible){return standaloneVisible?"test_network":"connectivity/startOrGetTestNetworkService";}
+ static boolean transsionRegressionCandidate(String version){return version!=null&&(version.equals("13.6.0")||version.startsWith("13.6.0."));}
  private GatewayTunPolicy(){}
 }

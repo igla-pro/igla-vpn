@@ -17,8 +17,10 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton;
+ private Button request,probeButton,userProbeButton;
  private GatewayDirectTunProbe probe;
+ private GatewayTunProbeClient userProbe;
+ private String userTunReport="не проверен";
  private String tunReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
@@ -50,13 +52,15 @@ public final class GatewayLabActivity extends Activity {
   LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(24));scroll.addView(root);
   add(root,label("igLA  /  Gateway Lab",24,INK,true));
   add(root,label("Shizuku · предварительная диагностика",16,BLUE,true));
-  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и временный TUN через прямой Binder Shizuku, без UserService. Сеть для раздачи не регистрируется, маршрутизация не переключается.",15,MUTED,false));
+  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и временный TUN двумя независимыми способами: UserService и Direct Binder. Сеть для раздачи не регистрируется, маршрутизация не переключается.",15,MUTED,false));
   result=label("Проверка…",15,INK,false);result.setBackground(shape(PANEL));result.setTag("gateway-result");add(root,result);
   request=action("Разрешить через Shizuku");request.setTag("gateway-authorize");request.setEnabled(true);request.setOnClickListener(v->requestAccess());add(root,request);
   Button open=action("Открыть Shizuku / инструкция");open.setOnClickListener(v->openManager());add(root,open);
   Button retry=action("Повторить проверку");retry.setOnClickListener(v->refresh());add(root,retry);
   probeButton=action("Проверить Test TUN · Direct Binder");probeButton.setTag("gateway-tun-probe");
   probeButton.setEnabled(false);probeButton.setOnClickListener(v->startProbe());add(root,probeButton);
+  userProbeButton=action("Проверить Test TUN · UserService");userProbeButton.setTag("gateway-user-tun-probe");
+  userProbeButton.setEnabled(false);userProbeButton.setOnClickListener(v->startUserProbe());add(root,userProbeButton);
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway Lab",result.getText()));
@@ -74,6 +78,7 @@ public final class GatewayLabActivity extends Activity {
  @Override protected void onDestroy(){
   visible=false;handler.removeCallbacks(timeout);
   if(probe!=null){probe.close();probe=null;}
+  if(userProbe!=null){userProbe.close();userProbe=null;}
   Shizuku.removeBinderReceivedListener(received);Shizuku.removeBinderDeadListener(dead);
   Shizuku.removeRequestPermissionResultListener(permission);super.onDestroy();
  }
@@ -117,11 +122,23 @@ public final class GatewayLabActivity extends Activity {
   probe=new GatewayDirectTunProbe(progress->{tunReport=progress;refreshIfVisible();},report->{probe=null;tunReport=report;refreshIfVisible();});
   refresh();probe.start();
  }
+ private void startUserProbe(){
+  refresh();
+  if(!userProbeButton.isEnabled()||userProbe!=null||probe!=null)return;
+  userTunReport="выполняется";
+  userProbe=new GatewayTunProbeClient(this,progress->{userTunReport=progress;refreshIfVisible();},report->{userProbe=null;userTunReport=report;refreshIfVisible();});
+  refresh();userProbe.start();
+ }
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
   int version=-1,uid=-1;installed=false;
-  try{getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0);installed=true;}catch(PackageManager.NameNotFoundException ignored){}
+  String managerVersion="—";long managerCode=-1;
+  try{
+   android.content.pm.PackageInfo info=getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0);
+   installed=true;managerVersion=info.versionName==null?"—":info.versionName;
+   managerCode=Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
+  }catch(PackageManager.NameNotFoundException ignored){}
   try{
    alive=Shizuku.pingBinder();
    if(alive){
@@ -145,7 +162,9 @@ public final class GatewayLabActivity extends Activity {
   next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
   request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
   boolean idle=((IglaApp)getApplication()).state==IglaApp.State.IDLE;
-  if(probeButton!=null)probeButton.setEnabled(probe==null&&!GatewayDirectTunProbe.busy()&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle));
+  boolean canProbe=probe==null&&userProbe==null&&!GatewayDirectTunProbe.busy()&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle);
+  if(probeButton!=null)probeButton.setEnabled(canProbe);
+  if(userProbeButton!=null)userProbeButton.setEnabled(canProbe);
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
@@ -166,11 +185,12 @@ public final class GatewayLabActivity extends Activity {
    default:status="Права доступны. Шлюз ещё не проверен.";
   }
   String s=status+"\n\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
-   +"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
+   +"\nВерсия приложения Shizuku: "+managerVersion+" ("+managerCode+")"+"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
-   +"\n\nTest TUN: "+tunReport+"\nДля теста отключите VPN.\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
+   +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nДля теста отключите VPN.\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
+  if(GatewayTunPolicy.transsionRegressionCandidate(managerVersion))s+="\n\nShizuku 13.6.0: известны сбои UserService на некоторых MediaTek/Transsion (issues #2048, #1198). Для сравнения можно вручную проверить официальный 13.5.4. Не переустанавливайте автоматически.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;
   result.setText(s);
  }

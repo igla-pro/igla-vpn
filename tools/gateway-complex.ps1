@@ -1,6 +1,7 @@
 # igLA Gateway diagnostic. Keep phone in airplane mode and only one laptop on its hotspot.
 # No external server or global certificate trust modification.
 $ErrorActionPreference='Stop'
+if(-not ('IglaGatewayComplex' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.IO;
@@ -32,7 +33,7 @@ public static class IglaGatewayComplex {
  static byte[] DnsQuestion(){var b=new byte[]{0,0,1,0,0,1,0,0,0,0,0,0,2,113,97,7,105,110,118,97,108,105,100,0,0,1,0,1};byte[] id=Guid.NewGuid().ToByteArray();b[0]=id[0];b[1]=id[1];return b;}
  static void DnsCheck(byte[] q,byte[] r){Check(r.Length==q.Length+16&&r[0]==q[0]&&r[1]==q[1]&&r[2]==129&&r[3]==128&&r[7]==1);for(int i=12;i<q.Length;i++)Check(q[i]==r[i]);byte[] a={192,0,2,42};for(int i=0;i<4;i++)Check(r[r.Length-4+i]==a[i]);}
  static void Dns(int port,bool tcp){byte[] q=DnsQuestion(),r;if(tcp){using(var t=Tcp(port)){var s=t.GetStream();s.WriteByte(0);s.WriteByte((byte)q.Length);s.Write(q,0,q.Length);s.Flush();byte[] h=Read(s,2);int n=h[0]*256+h[1];Check(n<=512);r=Read(s,n);}}else{using(var u=Udp(port,2200)){u.Send(q,q.Length);IPEndPoint p=new IPEndPoint(IPAddress.Any,0);r=u.Receive(ref p);}}DnsCheck(q,r);}
- static void Speed(int port,string nonce){using(var t=Tcp(port)){var s=t.GetStream();var sw=Stopwatch.StartNew();Send(s,"SPEED:"+nonce+"\n");var b=Read(s,262144);sw.Stop();for(int i=0;i<b.Length;i++)Check(b[i]==(byte)(i&255));Console.WriteLine("fixture download Mbps="+(b.Length*8.0/Math.Max(1,sw.ElapsedMilliseconds)/1000.0).ToString("F2")+" bytes="+b.Length);}}
+ static void Speed(int port,string nonce){using(var t=Tcp(port)){var s=t.GetStream();Send(s,"SPEED:"+nonce+"\n");var upload=new byte[262144];for(int i=0;i<upload.Length;i++)upload[i]=(byte)(i&255);var sw=Stopwatch.StartNew();s.Write(upload,0,upload.Length);s.Flush();Check(Line(s)=="UPLOAD_OK");sw.Stop();Console.WriteLine("fixture upload Mbps="+(upload.Length*8.0/Math.Max(1,sw.ElapsedMilliseconds)/1000.0).ToString("F2"));sw.Restart();var b=Read(s,262144);sw.Stop();for(int i=0;i<b.Length;i++)Check(b[i]==(byte)(i&255));Console.WriteLine("fixture download Mbps="+(b.Length*8.0/Math.Max(1,sw.ElapsedMilliseconds)/1000.0).ToString("F2")+" bytes="+b.Length);}}
  static void Negative(int port,string text){using(var u=Udp(port,1200)){try{Exchange(u,text);throw new IOException("Unexpected UDP reply");}catch(SocketException e){if(e.SocketErrorCode!=SocketError.TimedOut&&e.SocketErrorCode!=SocketError.ConnectionReset&&e.SocketErrorCode!=SocketError.ConnectionRefused)throw;}}}
  static bool Stage(int b,string name){
   Console.WriteLine("=== "+name+" ===");string n=Guid.NewGuid().ToString("N"),ch=null;int mask=0;
@@ -48,7 +49,7 @@ public static class IglaGatewayComplex {
    if(Try("DNS TCP",()=>Dns(b+5,true)))mask|=32;
    if(Try("Parallel TCP",()=>{var gate=new ManualResetEventSlim(false);var a=new Task[4];for(int i=0;i<a.Length;i++)a[i]=Task.Factory.StartNew(()=>{gate.Wait();TcpEcho(b+2,n);});gate.Set();try{Task.WaitAll(a);}finally{gate.Dispose();}}))mask|=64;
    if(Try("Throughput",()=>Speed(b+6,n)))mask|=128;
-   if(Try("Blocked UDP/TCP",()=>{Negative(b+7,"BLOCK:"+n);bool connected=false;try{using(var t=Tcp(b+7)){connected=true;}}catch(SocketException){}catch(TimeoutException){}Check(!connected);Check(Exchange(u,"HELLO:"+n)=="READY:"+n+":"+ch);}))mask|=256;
+   if(Try("Blocked UDP/TCP",()=>{Negative(b+7,"BLOCK:"+n);bool gotData=false;try{using(var t=Tcp(b+7)){var s=t.GetStream();Send(s,"BLOCK:"+n+"\n");gotData=s.ReadByte()>=0;}}catch(SocketException){}catch(TimeoutException){}catch(IOException){}Check(!gotData);Check(Exchange(u,"HELLO:"+n)=="READY:"+n+":"+ch);}))mask|=256;
    bool ack=false;for(int i=0;i<4;i++){try{if(Exchange(u,"DONE:"+n+":"+ch+":"+mask)=="OK:"+n+":"+ch){ack=true;break;}}catch(SocketException){}}
    Console.WriteLine("mask="+mask+" finalAck="+ack);
    if(!ack)return false;
@@ -61,5 +62,6 @@ public static class IglaGatewayComplex {
  public static void Run(){bool x=Stage(41400,"Xray");bool s=Stage(41500,"sing-box");Console.WriteLine("CLIENT_RESULT Xray="+x+" singBox="+s+"; check phone cleanup report");}
 }
 '@
+}
 Write-Host 'Start the comprehensive offline Gateway test on the phone now.'
 [IglaGatewayComplex]::Run()

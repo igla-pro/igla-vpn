@@ -13,9 +13,9 @@ final class GatewayCoreQaPolicy {
   if(!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline Xray QA only");
   return (String)Class.forName("pro.igla.vpn.GatewayCoreFixture").getDeclaredMethod("offlineXray",android.content.Context.class,android.os.ParcelFileDescriptor.class).invoke(null,context,fd);
  }
- static String offlineComplex(android.content.Context context,android.os.ParcelFileDescriptor fd)throws Exception{
+ static String offlineComplex(android.content.Context context,android.os.ParcelFileDescriptor fd,java.util.function.BooleanSupplier active)throws Exception{
   if(!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline QA only");
-  return (String)Class.forName("pro.igla.vpn.GatewayComplexFixture").getDeclaredMethod("run",android.content.Context.class,android.os.ParcelFileDescriptor.class).invoke(null,context,fd);
+  return (String)Class.forName("pro.igla.vpn.GatewayComplexFixture").getDeclaredMethod("run",android.content.Context.class,android.os.ParcelFileDescriptor.class,java.util.function.BooleanSupplier.class).invoke(null,context,fd,active);
  }
  static byte[] response(byte[] input){byte[] b=input.clone();for(int i=0;i<b.length;i++)b[i]^=0x5a;return b;}
  private GatewayCoreQaPolicy(){}

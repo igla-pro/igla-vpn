@@ -176,3 +176,10 @@ Previous reboot gates 49666424181 (API35 Xray) and 49668344281 (three remaining 
 
 ### 0.9.8 increment C — provider-format subscription import and signed candidate (pending QA)
 49767307668 passed four TLS/UDP transport scenarios with observed TLS record counts and extra UDP datagrams. Extend clipboard/HTTPS import to passive leading comment + standard or URL-safe wrapped Base64 envelope; normalize case of scheme only; count malformed profile lines in ignored receipt; update versioned user-agent. Test six synthetic protocols, metadata/header precedence, dedup, invalid documents and command exclusion. No private/live provider credentials available: tests establish format/compiler compatibility, not real provider uptime or access. Existing signed protected AAR retained; candidate gate requires focused tests, existing certificate, both ABIs and no fixture CA. No native rebuild or full release qualification.
+
+
+### 0.9.8 — targeted acceptance complete (2026-12-16)
+- Build 49768931368 and private signed candidate 49769076308: SUCCESS. ProviderSubscriptionTest 5/5, ProfileTest 5/5, SubscriptionMetadataTest 9/9, SubscriptionSourcesTest 8/8; 27 total, zero failures/errors/skips.
+- Live protocol/transport gates: 49672298388 (three passed), 49673302265 (Hysteria2 retry passed), 49674171801 (four passed), 49767307668 (four passed): 12/12 targeted scenarios across increments.
+- APK artifact 16984017541, built from 2185dfb64c1d97f51ca369c7767d1f4e163a5634, version 0.9.8 (50), SHA-256 dddbaf857e7d70754c24b913f351f4325243fa781e92817eb2f89dc7e8857145. Existing signing certificate verified; arm64 and x86_64; permanent native AAR reused; fixture CA absent. Archive checksum independently verified.
+- Scope: emulator/local server and synthetic provider-format fixtures; no live commercial provider subscription, physical device, full runtime regression on final commit, or real DPI effectiveness qualification. Targeted stage closed, not a claim of unrestricted interoperability.

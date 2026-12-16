@@ -93,7 +93,7 @@ final class GatewayCoreFixture {
    String result=exchange.call();
    if(!core.getIsRunning())throw new IllegalStateException("Xray stopped during fixture");
    return result;
-  }finally{try{if(core!=null)core.stopLoop();}finally{setter.invoke(null,new Object[]{null});}}
+  }finally{try{if(core!=null){core.stopLoop();if(offline&&core.getIsRunning())throw new IllegalStateException("Xray stop unverified");}}finally{setter.invoke(null,new Object[]{null});}}
  }
  private static StringIterator strings(java.util.List<String> values){return new StringIterator(){private int i;public boolean hasNext(){return i<values.size();}public int len(){return values.size();}public String next(){return values.get(i++);}};}
  private static String sing(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange)throws Exception{

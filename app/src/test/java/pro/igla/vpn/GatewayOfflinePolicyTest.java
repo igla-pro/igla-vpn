@@ -57,11 +57,12 @@ public class GatewayOfflinePolicyTest {
   GatewayOfflineEcho e=new GatewayOfflineEcho();String n="0123456789abcdef0123456789abcdef";
   assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertFalse(e.done());
   assertNull(e.receive("IGLA-QA-UDP:bad",1234));
-  assertEquals("IGLA-QA-ACK:"+n,e.receive("IGLA-QA-UDP:"+n,1234));
-  assertNull(e.receive("IGLA-QA-DONE:"+n,1235));assertFalse(e.done());
+  String ack=e.receive("IGLA-QA-UDP:"+n,1234);assertNotNull(ack);assertTrue(ack.matches("IGLA-QA-ACK:"+n+":[0-9a-f]{32}"));String done=ack.replace("IGLA-QA-ACK:","IGLA-QA-DONE:");
+  assertNull(e.receive(done,1235));assertFalse(e.done());
   assertNull(e.receive("IGLA-QA-DONE:"+n.replace('0','1'),1234));assertFalse(e.done());
-  assertEquals("IGLA-QA-ACK:"+n,e.receive("IGLA-QA-UDP:"+n,1234));
-  assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertTrue(e.done());
+  assertEquals(ack,e.receive("IGLA-QA-UDP:"+n,1234));
+  assertNull(e.receive("IGLA-QA-DONE:"+n,1234));assertFalse(e.done());
+  assertNull(e.receive(done,1234));assertTrue(e.done());
  }
  @Test public void markerMustBeExactUnfragmentedUdp(){
   byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});

@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.14.1",BuildConfig.VERSION_NAME);
-  assertEquals(65,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.14.2",BuildConfig.VERSION_NAME);
+  assertEquals(66,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -98,7 +98,9 @@ public class GatewayRuntimeTest {
    String packet=probe(false,false,false,true);
    android.util.Log.i("IglaGatewayQA","PACKET "+packet);
    assertTrue(packet,packet.startsWith("PASS_ISOLATED_UDP | "));
-   for(String field:new String[]{"isolated","defaultUnchanged","cleanup"})assertTrue(packet,GatewayTunPolicy.fieldTrue(packet,field));
+   assertEquals("app",GatewayTunPolicy.field(packet,"observer"));
+   assertEquals(Integer.toString(android.os.Process.myUid()),GatewayTunPolicy.field(packet,"observerUid"));
+   for(String field:new String[]{"isolated","defaultUnchanged","cleanup","appNetworkGone"})assertTrue(packet,GatewayTunPolicy.fieldTrue(packet,field));
    for(String field:new String[]{"txPackets","rxPackets"})assertEquals(packet,"1",GatewayTunPolicy.field(packet,field));
    for(String field:new String[]{"upstreamSelected","vpnForwarding","externalClient"})assertEquals(packet,"false",GatewayTunPolicy.field(packet,field));
    if(BuildConfig.QA_GATEWAY_UPSTREAM){

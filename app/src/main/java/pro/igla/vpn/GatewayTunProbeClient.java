@@ -30,7 +30,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
      advance((upstreamExperiment||packetProbe)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(packetProbe)runCall(binder,GatewayTunProbeService.PACKET_PROBE,GatewayTunProbeClient.this::finish);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -54,7 +54,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    // Shizuku keys connections by package + tag. A late death callback from
    // a destroyed session must never terminate the next session's bind.
    .tag(GatewayTunPolicy.newSessionTag(network))
-   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(8);
+   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(9);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
@@ -90,6 +90,70 @@ final class GatewayTunProbeClient implements AutoCloseable {
    out.readException();String report=out.readString();
    if(report==null)throw new IllegalStateException("Empty response");return report;
   }finally{out.recycle();in.recycle();}
+ }
+ private static boolean vpnPresent(android.net.ConnectivityManager cm){
+  for(android.net.Network n:cm.getAllNetworks()){
+   android.net.NetworkCapabilities c=cm.getNetworkCapabilities(n);
+   if(c!=null&&c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))return true;
+  }
+  return false;
+ }
+ private void runPacket(IBinder binder){
+  new Thread(()->{
+   String open="",exchange="",cleanup="",error="";
+   boolean isolated=false,unchanged=false,appGone=false,opened=false;
+   android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
+   android.net.Network baseline=null,observed=null;
+   String iface=null,id=null;
+   try{
+    if(cm==null||android.os.Process.myUid()<10000)throw new SecurityException("Ordinary app observer required");
+    baseline=cm.getActiveNetwork();
+    if(vpnPresent(cm))throw new IllegalStateException("Disable VPN");
+    open=call(binder,GatewayTunProbeService.PACKET_PROBE);
+    opened=open.startsWith("PACKET_READY | UID=2000 | ")&&GatewayTunPolicy.fieldTrue(open,"registered");
+    iface=GatewayTunPolicy.field(open,"interface");id=GatewayTunPolicy.field(open,"network");
+    if(!opened||!GatewayTunPolicy.testInterface(iface)||id==null||!id.matches("[0-9]+"))throw new IllegalStateException("Packet network not ready");
+    long end=SystemClock.elapsedRealtime()+2500;
+    do{
+     for(android.net.Network n:cm.getAllNetworks())if(id.equals(n.toString())){
+      android.net.LinkProperties lp=cm.getLinkProperties(n);
+      if(lp!=null&&iface.equals(lp.getInterfaceName())){observed=n;break;}
+     }
+     if(observed!=null)break;SystemClock.sleep(50);
+    }while(SystemClock.elapsedRealtime()<end);
+    android.net.NetworkCapabilities nc=observed==null?null:cm.getNetworkCapabilities(observed);
+    isolated=nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    unchanged=java.util.Objects.equals(baseline,cm.getActiveNetwork())&&observed!=null&&!observed.equals(baseline)&&!vpnPresent(cm);
+    if(!isolated||!unchanged)throw new IllegalStateException("App isolation observation failed");
+    exchange=call(binder,GatewayTunProbeService.PACKET_EXCHANGE);
+    nc=cm.getNetworkCapabilities(observed);
+    isolated=isolated&&nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!vpnPresent(cm);
+   }catch(Exception e){error="app_observer:"+GatewayNetworkProbe.describe(e);}
+   finally{
+    try{cleanup=call(binder,GatewayTunProbeService.PACKET_CLOSE);}
+    catch(Exception e){cleanup="FAIL_CLEANUP | error="+GatewayNetworkProbe.describe(e);}
+   }
+   if(observed!=null&&cm!=null)try{
+    long end=SystemClock.elapsedRealtime()+2500;
+    do{boolean listed=false;for(android.net.Network n:cm.getAllNetworks())if(observed.equals(n)){listed=true;break;}appGone=!listed;if(appGone)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);
+    unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!vpnPresent(cm);
+   }catch(Exception e){unchanged=false;error+=";app_cleanup:"+GatewayNetworkProbe.describe(e);}
+   boolean clean=opened&&appGone&&GatewayTunPolicy.fieldTrue(cleanup,"teardown")&&GatewayTunPolicy.fieldTrue(cleanup,"closed")&&GatewayTunPolicy.fieldTrue(cleanup,"removed");
+   boolean exchangeOk=exchange.startsWith("PACKET_EXCHANGE_OK | ");
+   String tx=packetCount(exchange,"txPackets"),rx=packetCount(exchange,"rxPackets");
+   String verdict=GatewayPacketProof.verdict(exchangeOk&&"1".equals(tx),exchangeOk&&"1".equals(rx),isolated,unchanged,clean);
+   if(!opened)verdict="FAIL_PACKET_OPEN";
+   if(!error.isEmpty()&&verdict.startsWith("PASS"))verdict="FAIL_OBSERVATION";
+   String result=verdict+" | txPackets="+tx+" | rxPackets="+rx+" | txBytes="+packetCount(exchange,"txBytes")+" | rxBytes="+packetCount(exchange,"rxBytes")
+    +" | isolated="+isolated+" | defaultUnchanged="+unchanged+" | cleanup="+clean
+    +" | observer=app | observerUid="+android.os.Process.myUid()+" | appNetworkGone="+appGone+" | upstreamSelected=false | vpnForwarding=false | externalClient=false"
+    +" | openReport="+open.replace('|','/')+" | exchangeReport="+exchange.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+(error.isEmpty()?"":" | error="+error);
+   main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
+  },"igla-gateway-packet-observer").start();
+ }
+ private static String packetCount(String report,String key){
+  String v=GatewayTunPolicy.field(report,key);return v!=null&&v.matches("[0-9]+")?v:"0";
  }
  private void runNetwork(IBinder binder){
   new Thread(()->{

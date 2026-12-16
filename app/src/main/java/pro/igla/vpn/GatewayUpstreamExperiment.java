@@ -42,7 +42,7 @@ final class GatewayUpstreamExperiment {
  private static String[] ifaces(Object tm)throws Exception{return (String[])call(tm,"getTetheredIfaces",new Class<?>[0]);}
  private static boolean only(Object tm,String name){
   try{String[] v=ifaces(tm);return v!=null&&(name==null?v.length==0:v.length==1&&name.equals(v[0]));}
-  catch(Exception e){return false;}
+  catch(Exception e){android.util.Log.e("IglaGatewayProbe","Tethered interface observation failed",e);return false;}
  }
  private static Network find(ConnectivityManager cm,String iface){
   for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&iface.equals(lp.getInterfaceName()))return n;}return null;
@@ -65,11 +65,21 @@ final class GatewayUpstreamExperiment {
   AtomicReference<Network> upstream=new AtomicReference<>();AtomicBoolean seenUpstream=new AtomicBoolean();
   try{
    tm=context.getSystemService("tethering");em=context.getSystemService("ethernet");tnm=context.getSystemService("test_network");cm=context.getSystemService(ConnectivityManager.class);
-   if(tm==null||em==null||tnm==null||cm==null||!only(tm,null))throw new IllegalStateException("Fixture requires idle tethering");
+   android.util.Log.i("IglaGatewayProbe","Fixture baseline: tethering="+(tm!=null)+" ethernet="+(em!=null)
+    +" testNetwork="+(tnm!=null)+" connectivity="+(cm!=null)
+    +" ethernetFeature="+context.getPackageManager().hasSystemFeature("android.hardware.ethernet")
+    +" usbHostFeature="+context.getPackageManager().hasSystemFeature("android.hardware.usb.host"));
+   if(tm==null)throw new IllegalStateException("TetheringManager unavailable");
+   if(tnm==null)throw new IllegalStateException("TestNetworkManager unavailable");
+   if(cm==null)throw new IllegalStateException("ConnectivityManager unavailable");
+   if(em==null)throw new IllegalStateException("EthernetManager unavailable on this image");
+   stage="baseline_tethered_ifaces";
+   String[] baselineIfaces=ifaces(tm);
+   if(baselineIfaces==null||baselineIfaces.length!=0)throw new IllegalStateException("Fixture requires idle tethering: "+java.util.Arrays.toString(baselineIfaces));
    for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&lp.getInterfaceName()!=null&&lp.getInterfaceName().matches("test(tun|tap)[0-9]+"))throw new IllegalStateException("Existing test network");}
    // No getter exists: establish a known baseline only in the fresh disposable VM.
-   resetNeeded=true;call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);
-   includeNeeded=true;call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);
+   stage="baseline_preference";resetNeeded=true;call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);
+   stage="baseline_test_interfaces";includeNeeded=true;call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);
    stage="create_upstream";
    LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("192.0.2.2/24");
    Object u;

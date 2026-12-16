@@ -13,7 +13,7 @@ import java.lang.reflect.InvocationTargetException;
 /** Fixed TUN and isolated network probes. No arbitrary commands or tethering upstream changes. */
 public final class GatewayTunProbeService extends Binder {
  static final String DESCRIPTOR="pro.igla.vpn.GatewayTunProbe";
- static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, NETWORK_CLOSE=IBinderFirst()+3, UPSTREAM_CAPS=IBinderFirst()+4, UPSTREAM_EXPERIMENT=IBinderFirst()+5, PACKET_PROBE=IBinderFirst()+6, PACKET_EXCHANGE=IBinderFirst()+7, PACKET_CLOSE=IBinderFirst()+8, CORE_FD=IBinderFirst()+9, CORE_EXCHANGE=IBinderFirst()+10, DESTROY=16777115;
+ static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, NETWORK_CLOSE=IBinderFirst()+3, UPSTREAM_CAPS=IBinderFirst()+4, UPSTREAM_EXPERIMENT=IBinderFirst()+5, PACKET_PROBE=IBinderFirst()+6, PACKET_EXCHANGE=IBinderFirst()+7, PACKET_CLOSE=IBinderFirst()+8, CORE_FD=IBinderFirst()+9, CORE_EXCHANGE=IBinderFirst()+10, SYSTEM_DIAGNOSTICS=IBinderFirst()+11, DESTROY=16777115;
  private static int IBinderFirst(){return android.os.IBinder.FIRST_CALL_TRANSACTION;}
  private final Context context;
  private final GatewayNetworkProbe networkProbe=new GatewayNetworkProbe();
@@ -39,7 +39,7 @@ public final class GatewayTunProbeService extends Binder {
    long token=Binder.clearCallingIdentity();try{packetProbe.close();}finally{Binder.restoreCallingIdentity(token);}
    System.exit(0);return true;
   }
-  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK&&code!=NETWORK_CLOSE&&code!=UPSTREAM_CAPS&&code!=UPSTREAM_EXPERIMENT&&code!=PACKET_PROBE&&code!=PACKET_EXCHANGE&&code!=PACKET_CLOSE&&code!=CORE_FD&&code!=CORE_EXCHANGE)return super.onTransact(code,data,reply,flags);
+  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK&&code!=NETWORK_CLOSE&&code!=UPSTREAM_CAPS&&code!=UPSTREAM_EXPERIMENT&&code!=PACKET_PROBE&&code!=PACKET_EXCHANGE&&code!=PACKET_CLOSE&&code!=CORE_FD&&code!=CORE_EXCHANGE&&code!=SYSTEM_DIAGNOSTICS)return super.onTransact(code,data,reply,flags);
   data.enforceInterface(DESCRIPTOR);
   if(data.dataAvail()!=0)throw new SecurityException("Unexpected probe parameters");
   if(android.os.Process.myUid()!=2000)throw new SecurityException("Shell probe denied");
@@ -56,7 +56,7 @@ public final class GatewayTunProbeService extends Binder {
    finally{Binder.restoreCallingIdentity(token);}
   }
   String result;
-  try{result=code==NETWORK?networkProbe.open(context):code==NETWORK_CLOSE?networkProbe.close():code==UPSTREAM_CAPS?GatewayUpstreamProbe.inspect(context):code==UPSTREAM_EXPERIMENT?GatewayUpstreamExperiment.run(context):code==PACKET_PROBE?packetProbe.open(context):code==PACKET_EXCHANGE?packetProbe.exchange():code==PACKET_CLOSE?packetProbe.close():code==CORE_EXCHANGE?packetProbe.coreExchange():probe();}finally{Binder.restoreCallingIdentity(token);}
+  try{result=code==NETWORK?networkProbe.open(context):code==NETWORK_CLOSE?networkProbe.close():code==SYSTEM_DIAGNOSTICS?GatewaySystemDiagnostics.inspect(context):code==UPSTREAM_CAPS?GatewayUpstreamProbe.inspect(context):code==UPSTREAM_EXPERIMENT?GatewayUpstreamExperiment.run(context):code==PACKET_PROBE?packetProbe.open(context):code==PACKET_EXCHANGE?packetProbe.exchange():code==PACKET_CLOSE?packetProbe.close():code==CORE_EXCHANGE?packetProbe.coreExchange():probe();}finally{Binder.restoreCallingIdentity(token);}
   reply.writeNoException();reply.writeString(result);return true;
  }
  private synchronized String probe(){

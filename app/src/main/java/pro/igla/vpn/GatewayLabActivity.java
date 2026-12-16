@@ -17,11 +17,11 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton;
+ private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton;
  private GatewayDirectTunProbe probe;
  private GatewayTunProbeClient userProbe;
  private String userTunReport="не проверен",networkReport="не проверена",upstreamReport="не проверен";
- private String tunReport="не проверен",packetReport="не проверен",xrayReport="не проверен",singReport="не проверен",clientReport="не проверен";
+ private String tunReport="не проверен",packetReport="не проверен",xrayReport="не проверен",singReport="не проверен",clientReport="не проверен",systemReport="не проверена";
  private boolean visible, installed, pending;
  private String lastAction="";
  private GatewayLabPolicy.Action next=GatewayLabPolicy.Action.OPEN_MANAGER;
@@ -70,6 +70,7 @@ public final class GatewayLabActivity extends Activity {
    coreXrayButton=action("Проверить Xray · изолированный Gateway TUN");coreXrayButton.setOnClickListener(v->startCore("Xray"));add(root,coreXrayButton);
    coreSingButton=action("Проверить sing-box · изолированный Gateway TUN");coreSingButton.setOnClickListener(v->startCore("sing-box"));add(root,coreSingButton);
    clientButton=action("Наблюдать обычную раздачу / клиентов · без изменений");clientButton.setOnClickListener(v->startClientObservation());add(root,clientButton);
+   systemButton=action("Расширенная диагностика upstream / маршрутов");systemButton.setOnClickListener(v->startSystemDiagnostics());add(root,systemButton);
   }
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
@@ -196,6 +197,17 @@ public final class GatewayLabActivity extends Activity {
    }).show();
  }
  @Override public void onBackPressed(){if(userProbe!=null){Toast.makeText(this,"Дождитесь завершения проверки",Toast.LENGTH_SHORT).show();return;}super.onBackPressed();}
+ private void startSystemDiagnostics(){
+  refresh();if(systemButton==null||!systemButton.isEnabled()||userProbe!=null||probe!=null)return;
+  new android.app.AlertDialog.Builder(this).setTitle("Системная диагностика без изменений")
+   .setMessage("Можно проверить с выключенной раздачей или с обычной точкой доступа и своим клиентом. VPN должен быть выключен. Снимок собирает только структуру сетей, интерфейсы и число правил, без IP-адресов, MAC, SSID и сырых журналов. Не меняйте состояние сети до завершения.")
+   .setNegativeButton("Отмена",null).setPositiveButton("Проверить",(d,w)->{
+    refresh();if(!systemButton.isEnabled()||userProbe!=null||probe!=null)return;
+    systemReport="выполняется";
+    userProbe=new GatewayTunProbeClient(this,false,true,p->{systemReport=p;refreshIfVisible();},r->{userProbe=null;systemReport=r;refreshIfVisible();});
+    userProbe.setSystemDiagnostics();refresh();userProbe.start();
+   }).show();
+ }
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
@@ -239,6 +251,7 @@ public final class GatewayLabActivity extends Activity {
   if(coreXrayButton!=null)coreXrayButton.setEnabled(device);
   if(coreSingButton!=null)coreSingButton.setEnabled(device);
   if(clientButton!=null)clientButton.setEnabled(device);
+  if(systemButton!=null)systemButton.setEnabled(device);
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
@@ -263,7 +276,7 @@ public final class GatewayLabActivity extends Activity {
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
    +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nTest Network: "+networkReport+"\nДля регистрации сети отключите VPN и раздачу.\nAPI upstream: "+upstreamReport+"\nИзолированный UDP TUN: "+packetReport+"\nВыбор upstream: не выполнялся\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
-  if(GatewayCoreQaPolicy.deviceAllowed())s+="\n\nXray · изолированный TUN: "+xrayReport+"\nsing-box · изолированный TUN: "+singReport+"\nВнешний клиент · обычная раздача: "+clientReport+"\nИзменение upstream: запрещено в диагностической сборке. UDP внешнего клиента через VPN и Kill Switch: не доказаны.";
+  if(GatewayCoreQaPolicy.deviceAllowed())s+="\n\nXray · изолированный TUN: "+xrayReport+"\nsing-box · изолированный TUN: "+singReport+"\nВнешний клиент · обычная раздача: "+clientReport+"\nРасширенная системная диагностика: "+systemReport+"\nИзменение upstream: запрещено в диагностической сборке. UDP внешнего клиента через VPN и Kill Switch: не доказаны.";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
   if(GatewayTunPolicy.transsionRegressionCandidate(managerVersion))s+="\n\nShizuku 13.6.0: известны сбои UserService на некоторых MediaTek/Transsion (issues #2048, #1198). Для сравнения можно вручную проверить официальный 13.5.4. Не переустанавливайте автоматически.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;

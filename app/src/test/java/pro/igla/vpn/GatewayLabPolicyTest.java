@@ -3,6 +3,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 import static pro.igla.vpn.GatewayLabPolicy.State.*;
 public class GatewayLabPolicyTest {
+ @Test public void authorizationButtonNeverSilentlyBlocked(){
+  assertEquals(GatewayLabPolicy.Action.OPEN_MANAGER,GatewayLabPolicy.action(35,false,-1,false,false,false,false));
+  assertEquals(GatewayLabPolicy.Action.OPEN_MANAGER,GatewayLabPolicy.action(35,true,12,false,false,false,false));
+  assertEquals(GatewayLabPolicy.Action.REQUEST_PERMISSION,GatewayLabPolicy.action(35,true,13,false,false,false,false));
+  assertEquals(GatewayLabPolicy.Action.OPEN_MANAGER,GatewayLabPolicy.action(35,true,13,false,true,false,false));
+  assertEquals(GatewayLabPolicy.Action.REFRESH,GatewayLabPolicy.action(35,true,13,true,false,false,false));
+  assertEquals(GatewayLabPolicy.Action.PENDING,GatewayLabPolicy.action(35,true,13,false,false,false,true));
+  assertEquals(GatewayLabPolicy.Action.REFRESH,GatewayLabPolicy.action(35,true,13,false,false,true,false));
+  assertEquals(GatewayLabPolicy.Action.UNSUPPORTED,GatewayLabPolicy.action(29,true,13,false,false,false,false));
+ }
  @Test public void unsupportedAndMissingService(){
   assertEquals(UNSUPPORTED,GatewayLabPolicy.evaluate(29,true,13,true,2000,true,true,false));
   assertEquals(NOT_RUNNING,GatewayLabPolicy.evaluate(35,false,-1,false,-1,false,false,false));

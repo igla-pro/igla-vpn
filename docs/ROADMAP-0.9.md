@@ -187,3 +187,7 @@ Previous reboot gates 49666424181 (API35 Xray) and 49668344281 (three remaining 
 
 ### 0.9.9.1 Gateway Lab — Shizuku permission preflight (pending targeted QA)
 Explicit consent via official Shizuku API 13.1.5; read-only binder availability, server version, shell UID and remote permission checks. Android 11–12L module dependent. UI separate from existing LAN sharing and usable when VPN disconnected. No shell commands, hidden API policy modifications, test TUN creation, tethering changes or native rebuild. PREFLIGHT_OK is not routing compatibility. Next gate: physical TECNO report, isolated test TUN and cleanup, then separate verified forwarding and leak prevention. References: https://github.com/RikkaApps/Shizuku-API ; https://github.com/carlelieser/shizzi/blob/main/docs/android-compatibility.md .
+
+
+### 0.9.9.2 Gateway Lab authorization UX hotfix (pending QA)
+User reported unresponsive authorization button. Prior code disabled it for missing binder, denied-rationale, and already granted states. New explicit actions, permission listener retained while confirmation covers activity, 20s bounded pending state, actionable diagnostic messages, explicit Shizuku manifest declarations. Existing provider remains protected. No change to VPN, native libraries, routes or permissions without user confirmation. Root cause on physical phone not yet confirmed.

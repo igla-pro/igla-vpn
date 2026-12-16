@@ -18,10 +18,18 @@ public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
  private Button request;
- private boolean visible, installed;
+ private boolean visible, installed, pending;
+ private String lastAction="";
+ private GatewayLabPolicy.Action next=GatewayLabPolicy.Action.OPEN_MANAGER;
+ private final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
+ private final Runnable timeout=()->{pending=false;lastAction="Ответ Shizuku не получен. Проверьте разрешённые приложения и повторите запрос.";refreshIfVisible();};
  private final Shizuku.OnBinderReceivedListener received=()->runOnUiThread(this::refreshIfVisible);
- private final Shizuku.OnBinderDeadListener dead=()->runOnUiThread(this::refreshIfVisible);
- private final Shizuku.OnRequestPermissionResultListener permission=(code,grant)->{if(code==REQUEST)runOnUiThread(this::refreshIfVisible);};
+ private final Shizuku.OnBinderDeadListener dead=()->runOnUiThread(()->{pending=false;handler.removeCallbacks(timeout);lastAction="Соединение с Shizuku потеряно. Запустите его заново.";refreshIfVisible();});
+ private final Shizuku.OnRequestPermissionResultListener permission=(code,grant)->{if(code==REQUEST)runOnUiThread(()->{
+  pending=false;handler.removeCallbacks(timeout);
+  lastAction=grant==PackageManager.PERMISSION_GRANTED?"Разрешение получено.":"Разрешение отклонено. Проверьте список разрешённых приложений в Shizuku.";
+  refreshIfVisible();
+ });};
  private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
  private TextView label(String s,int size,int color,boolean bold){
   TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);
@@ -42,7 +50,7 @@ public final class GatewayLabActivity extends Activity {
   add(root,label("Shizuku · предварительная диагностика",16,BLUE,true));
   add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Сейчас проверяются только права. Маршруты и точка доступа не изменяются.",15,MUTED,false));
   result=label("Проверка…",15,INK,false);result.setBackground(shape(PANEL));result.setTag("gateway-result");add(root,result);
-  request=action("Разрешить через Shizuku");request.setTag("gateway-authorize");request.setEnabled(false);request.setOnClickListener(v->requestAccess());add(root,request);
+  request=action("Разрешить через Shizuku");request.setTag("gateway-authorize");request.setEnabled(true);request.setOnClickListener(v->requestAccess());add(root,request);
   Button open=action("Открыть Shizuku / инструкция");open.setOnClickListener(v->openManager());add(root,open);
   Button retry=action("Повторить проверку");retry.setOnClickListener(v->refresh());add(root,retry);
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
@@ -51,18 +59,18 @@ public final class GatewayLabActivity extends Activity {
   });add(root,copy);
   Button close=action("Назад");close.setOnClickListener(v->finish());add(root,close);
   setContentView(scroll);
- }
- @Override protected void onStart(){
-  super.onStart();visible=true;
+  // Keep the permission listener alive when Shizuku's confirmation activity covers this screen.
   Shizuku.addBinderReceivedListenerSticky(received);
   Shizuku.addBinderDeadListener(dead);
   Shizuku.addRequestPermissionResultListener(permission);
-  refresh();
  }
+ @Override protected void onStart(){super.onStart();visible=true;refresh();}
  @Override protected void onResume(){super.onResume();refreshIfVisible();}
- @Override protected void onStop(){
-  visible=false;Shizuku.removeBinderReceivedListener(received);Shizuku.removeBinderDeadListener(dead);
-  Shizuku.removeRequestPermissionResultListener(permission);super.onStop();
+ @Override protected void onStop(){visible=false;super.onStop();}
+ @Override protected void onDestroy(){
+  visible=false;handler.removeCallbacks(timeout);
+  Shizuku.removeBinderReceivedListener(received);Shizuku.removeBinderDeadListener(dead);
+  Shizuku.removeRequestPermissionResultListener(permission);super.onDestroy();
  }
  private void refreshIfVisible(){if(visible)refresh();}
  private void openManager(){
@@ -73,18 +81,33 @@ public final class GatewayLabActivity extends Activity {
   }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть Shizuku",Toast.LENGTH_SHORT).show();}
  }
  private void requestAccess(){
+  refresh();
   try{
-   if(Build.VERSION.SDK_INT<30||!Shizuku.pingBinder()||Shizuku.getVersion()<13){refresh();return;}
-   if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED){refresh();return;}
-   if(Shizuku.shouldShowRequestPermissionRationale()){
-    Toast.makeText(this,"Разрешите igLA VPN в Shizuku вручную",Toast.LENGTH_LONG).show();return;
+   switch(next){
+    case OPEN_MANAGER:
+     lastAction="Запустите Shizuku или разрешите igLA VPN в разделе разрешённых приложений. Вернитесь и повторите проверку.";
+     refresh();openManager();return;
+    case REFRESH:refresh();return;
+    case UNSUPPORTED:Toast.makeText(this,"Требуется Android 11+",Toast.LENGTH_SHORT).show();return;
+    case PENDING:return;
+    case REQUEST_PERMISSION:
+     // Recheck immediately: the binder can die between rendering and the click.
+     if(!Shizuku.pingBinder()){refresh();return;}
+     if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED){refresh();return;}
+     if(Shizuku.shouldShowRequestPermissionRationale()){refresh();openManager();return;}
+     pending=true;lastAction="Запрос отправлен. Подтвердите разрешение в окне Shizuku.";
+     handler.removeCallbacks(timeout);handler.postDelayed(timeout,20000);
+     refresh();Shizuku.requestPermission(REQUEST);return;
    }
-   Shizuku.requestPermission(REQUEST);
-  }catch(RuntimeException e){refresh();}
+  }catch(RuntimeException e){
+   pending=false;handler.removeCallbacks(timeout);
+   lastAction="Ошибка запроса: "+e.getClass().getSimpleName()+". Перезапустите Shizuku или проверьте список разрешённых приложений.";
+   refresh();
+  }
  }
  private void refresh(){
   if(result==null)return;
-  boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,canRequest=false;
+  boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
   int version=-1,uid=-1;installed=false;
   try{getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0);installed=true;}catch(PackageManager.NameNotFoundException ignored){}
   try{
@@ -93,7 +116,7 @@ public final class GatewayLabActivity extends Activity {
     version=Shizuku.getVersion();
     if(version>=13){
      granted=Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED;
-     canRequest=!granted&&!Shizuku.shouldShowRequestPermissionRationale();
+     rationale=!granted&&Shizuku.shouldShowRequestPermissionRationale();
      if(granted){
       uid=Shizuku.getUid();
       if(uid==2000){
@@ -106,24 +129,34 @@ public final class GatewayLabActivity extends Activity {
    }
   }catch(RuntimeException e){failed=true;}
   GatewayLabPolicy.State state=GatewayLabPolicy.evaluate(Build.VERSION.SDK_INT,alive,version,granted,uid,test,tether,failed);
-  request.setEnabled(Build.VERSION.SDK_INT>=30&&canRequest&&!failed);
+  if(!alive||granted){pending=false;handler.removeCallbacks(timeout);}
+  next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
+  request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
+  switch(next){
+   case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
+   case REQUEST_PERMISSION:request.setText("Разрешить через Shizuku");break;
+   case REFRESH:request.setText(granted?"Разрешение получено · проверить":"Повторить диагностику");break;
+   case PENDING:request.setText("Ожидаем подтверждение…");break;
+   default:request.setText("Требуется Android 11+");
+  }
   String status;
   switch(state){
    case UNSUPPORTED:status="Android ниже 11 — этап недоступен";break;
-   case NOT_RUNNING:status="Запустите Shizuku";break;
+   case NOT_RUNNING:status=installed?"Shizuku не передал Binder. Убедитесь, что служба запущена. Если она уже запущена, закройте igLA VPN и запустите снова; при необходимости перезапустите Shizuku.":"Shizuku не установлен";break;
    case OLD_SERVER:status="Требуется Shizuku API 13+";break;
-   case NEED_PERMISSION:status="Нужно разрешение в Shizuku";break;
+   case NEED_PERMISSION:status=rationale?"Запрос ранее запрещён. Разрешите igLA VPN вручную в Shizuku.":"Нужно разрешение в Shizuku";break;
    case WRONG_UID:status="Этот эксперимент требует shell UID 2000 (без root)";break;
    case MISSING_PRIVILEGES:status="Нет необходимых системных прав";break;
    case CHECK_FAILED:status="Ошибка связи; повторите проверку";break;
    default:status="Права доступны. Шлюз ещё не проверен.";
   }
   String s=status+"\n\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
-   +"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nUID: "+(uid<0?"—":uid)
+   +"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
    +"\n\nTest TUN: не проверен\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
+  if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;
   result.setText(s);
  }
  private static boolean remote(String name){return Shizuku.checkRemotePermission(name)==PackageManager.PERMISSION_GRANTED;}

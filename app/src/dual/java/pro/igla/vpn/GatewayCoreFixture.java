@@ -26,7 +26,7 @@ final class GatewayCoreFixture {
   return obj("{\"log\":{\"loglevel\":\"warning\"},\"inbounds\":[{\"protocol\":\"tun\",\"tag\":\"tun\",\"settings\":{\"name\":\"gatewayqa\",\"mtu\":1500}}],\"outbounds\":[{\"protocol\":\"blackhole\",\"tag\":\"block\"},{\"protocol\":\"freedom\",\"tag\":\"fixture\",\"settings\":{\"redirect\":\"127.0.0.1:"+port+"\"}}],\"routing\":{\"rules\":[{\"type\":\"field\",\"inboundTag\":[\"tun\"],\"network\":\"udp\",\"ip\":[\"203.0.113.2/32\"],\"port\":\"49153\",\"outboundTag\":\"fixture\"}]}}").toString();
  }
  private static String singConfig(int port)throws Exception{
-  return obj("{\"log\":{\"level\":\"warn\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun\",\"address\":[\"203.0.113.1/30\"],\"mtu\":1500,\"auto_route\":true,\"stack\":\"gvisor\"}],\"outbounds\":[{\"type\":\"direct\",\"tag\":\"fixture\"}],\"route\":{\"rules\":[{\"inbound\":\"tun\",\"network\":\"udp\",\"ip_cidr\":[\"203.0.113.2/32\"],\"port\":[49153],\"action\":\"route\",\"outbound\":\"fixture\",\"override_address\":\"127.0.0.1\",\"override_port\":"+port+"},{\"action\":\"reject\"}],\"final\":\"fixture\"}}").toString();
+  return obj("{\"log\":{\"level\":\"debug\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun\",\"address\":[\"203.0.113.1/30\"],\"mtu\":1500,\"auto_route\":true,\"stack\":\"gvisor\"}],\"outbounds\":[{\"type\":\"direct\",\"tag\":\"fixture\"}],\"route\":{\"rules\":[{\"inbound\":\"tun\",\"network\":\"udp\",\"ip_cidr\":[\"203.0.113.2/32\"],\"port\":[49153],\"action\":\"route\",\"outbound\":\"fixture\",\"override_address\":\"127.0.0.1\",\"override_port\":"+port+"},{\"action\":\"reject\"}],\"final\":\"fixture\"}}").toString();
  }
  private static String run(String engine,Context context,ParcelFileDescriptor fd,Callable<String> exchange)throws Exception{
   if(!GatewayCoreQaPolicy.allowed()||fd==null||!fd.getFileDescriptor().valid())throw new SecurityException("Invalid core fixture");
@@ -43,7 +43,7 @@ final class GatewayCoreFixture {
     if("Xray".equals(engine))result=xray(context,fd,echo.getLocalPort(),exchange);
     else if("sing-box".equals(engine))result=sing(context,fd,echo.getLocalPort(),exchange);
     else throw new IllegalArgumentException("Engine");
-    if(!result.startsWith("PACKET_EXCHANGE_OK"))return result;
+    if(!result.startsWith("PACKET_EXCHANGE_OK"))return result+" | echoReceived="+received.get();
     server.get(3,TimeUnit.SECONDS);
     if(received.get()!=1)throw new IllegalStateException("Missing actual core echo");
     android.util.Log.i("IglaGatewayQA","CORE_ECHO_PASS engine="+engine+" received="+received.get());
@@ -69,27 +69,65 @@ final class GatewayCoreFixture {
    return exchange.call();
   }finally{try{if(core!=null)core.stopLoop();}finally{setter.invoke(null,new Object[]{null});}}
  }
+ private static StringIterator strings(java.util.List<String> values){return new StringIterator(){private int i;public boolean hasNext(){return i<values.size();}public int len(){return values.size();}public String next(){return values.get(i++);}};}
  private static String sing(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange)throws Exception{
   Seq.setContext(context);
   java.io.File dir=new java.io.File(context.getNoBackupFilesDir(),"gateway-core-qa");if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Fixture directory");
   SetupOptions options=new SetupOptions();options.setBasePath(dir.getAbsolutePath());options.setWorkingPath(dir.getAbsolutePath());options.setTempPath(context.getCacheDir().getAbsolutePath());options.setFixAndroidStack(true);options.setCommandServerListenPort(0);Libbox.setup(options);
-  AtomicBoolean opened=new AtomicBoolean();
+  // The native NetworkManager pauses when no default interface is published.
+  // Observe the real ordinary network, never the isolated test TUN. This does
+  // not modify the network or enable a direct fallback for the reserved packet.
+  android.net.ConnectivityManager cm=context.getSystemService(android.net.ConnectivityManager.class);
+  android.net.Network active=cm.getActiveNetwork();
+  android.net.NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
+  android.net.LinkProperties links=active==null?null:cm.getLinkProperties(active);
+  if(caps==null||links==null||links.getInterfaceName()==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException("Ordinary fixture network unavailable");
+  java.net.NetworkInterface device=java.net.NetworkInterface.getByName(links.getInterfaceName());
+  if(device==null||!device.isUp()||device.getIndex()<1)throw new IllegalStateException("Ordinary interface unavailable");
+  io.nekohasekai.libbox.NetworkInterface underlying=new io.nekohasekai.libbox.NetworkInterface();
+  underlying.setName(device.getName());underlying.setIndex(device.getIndex());underlying.setMTU(device.getMTU());
+  underlying.setFlags(NetworkFlags.from(device.isUp(),device.isLoopback(),device.isPointToPoint(),device.supportsMulticast()));
+  java.util.List<String> addresses=new java.util.ArrayList<>(),dns=new java.util.ArrayList<>();
+  for(android.net.LinkAddress a:links.getLinkAddresses())addresses.add(a.getAddress().getHostAddress().split("%",2)[0]+"/"+a.getPrefixLength());
+  for(InetAddress a:links.getDnsServers())dns.add(a.getHostAddress());
+  underlying.setAddresses(strings(addresses));underlying.setDNSServer(strings(dns));
+  underlying.setType(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)?Libbox.InterfaceTypeWIFI:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)?Libbox.InterfaceTypeCellular:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)?Libbox.InterfaceTypeEthernet:Libbox.InterfaceTypeOther);
+  boolean metered=!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);underlying.setMetered(metered);
+  AtomicBoolean opened=new AtomicBoolean(),monitorClosed=new AtomicBoolean();
+  AtomicReference<Throwable> monitorError=new AtomicReference<>();
+  CountDownLatch monitorReady=new CountDownLatch(1);
+  AtomicReference<Thread> monitorWorker=new AtomicReference<>();
   PlatformInterface platform=(PlatformInterface)Proxy.newProxyInstance(PlatformInterface.class.getClassLoader(),new Class<?>[]{PlatformInterface.class},(p,m,a)->{
    switch(m.getName()){
     case "openTun":if(!opened.compareAndSet(false,true))throw new IllegalStateException("Duplicate native TUN");return fd.getFd();
     case "usePlatformAutoDetectInterfaceControl":return true;
     case "autoDetectInterfaceControl":return null; // Only loopback fixture sockets.
-    case "getInterfaces":return new NetworkInterfaceIterator(){public boolean hasNext(){return false;}public io.nekohasekai.libbox.NetworkInterface next(){throw new java.util.NoSuchElementException();}};
-    case "startDefaultInterfaceMonitor":case "closeDefaultInterfaceMonitor":case "registerMyInterface":case "clearDNSCache":return null;
+    case "getInterfaces":return new NetworkInterfaceIterator(){private boolean used;public boolean hasNext(){return !used;}public io.nekohasekai.libbox.NetworkInterface next(){if(used)throw new java.util.NoSuchElementException();used=true;return underlying;}};
+    case "startDefaultInterfaceMonitor":
+     InterfaceUpdateListener listener=(InterfaceUpdateListener)a[0];
+     Thread monitor=new Thread(()->{
+      try{if(!monitorClosed.get()){listener.updateDefaultInterface(device.getName(),device.getIndex(),metered,false);android.util.Log.i("IglaGatewayQA","CORE_MONITOR_READY engine=sing-box interface="+device.getName());}}
+      catch(Throwable e){monitorError.set(e);}
+      finally{monitorReady.countDown();}
+     },"gateway-core-monitor");
+     monitor.setDaemon(true);monitorWorker.set(monitor);monitor.start();return null;
+    case "closeDefaultInterfaceMonitor":monitorClosed.set(true);return null;
+    case "registerMyInterface":android.util.Log.i("IglaGatewayQA","CORE_TUN engine=sing-box interface="+a[0]);return null;
+    case "clearDNSCache":return null;
     default:return defaultResult(m.getReturnType());
    }
   });
-  CommandServerHandler handler=(CommandServerHandler)Proxy.newProxyInstance(CommandServerHandler.class.getClassLoader(),new Class<?>[]{CommandServerHandler.class},(p,m,a)->defaultResult(m.getReturnType()));
+  CommandServerHandler handler=(CommandServerHandler)Proxy.newProxyInstance(CommandServerHandler.class.getClassLoader(),new Class<?>[]{CommandServerHandler.class},(p,m,a)->{
+   if("writeDebugMessage".equals(m.getName())&&a!=null&&a.length==1)android.util.Log.d("IglaGatewayQA","CORE_NATIVE sing-box "+a[0]);
+   return defaultResult(m.getReturnType());
+  });
   CommandServer server=null;
   try{
    String config=singConfig(port);Libbox.checkConfig(config);server=Libbox.newCommandServer(handler,platform);server.start();server.startOrReloadService(config,new OverrideOptions());
    if(!opened.get())throw new IllegalStateException("sing-box did not take external TUN");
+   if(!monitorReady.await(5,TimeUnit.SECONDS)||monitorError.get()!=null||monitorClosed.get())throw new IllegalStateException("sing-box monitor failed",monitorError.get());
+   if(!active.equals(cm.getActiveNetwork()))throw new IllegalStateException("Ordinary fixture network changed");
    return exchange.call();
-  }finally{if(server!=null)try{server.closeService();}finally{server.close();}}
+  }finally{monitorClosed.set(true);if(server!=null)try{server.closeService();}finally{server.close();}Thread m=monitorWorker.get();if(m!=null)m.join(1000);}
  }
 }

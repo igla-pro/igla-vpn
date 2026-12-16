@@ -105,7 +105,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private void runPacket(IBinder binder){
   new Thread(()->{
    String open="",exchange="",cleanup="",error="";
-   boolean isolated=false,unchanged=false,appGone=false,opened=false;
+   boolean isolated=false,unchanged=false,appGone=false,opened=false,isolatedBefore=false,isolatedAfter=false;
    android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
    android.net.Network baseline=null,observed=null;
    String iface=null,id=null;
@@ -128,6 +128,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     android.net.NetworkCapabilities nc=observed==null?null:cm.getNetworkCapabilities(observed);
     isolated=nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
     unchanged=java.util.Objects.equals(baseline,cm.getActiveNetwork())&&observed!=null&&!observed.equals(baseline)&&!vpnPresent(cm);
+    isolatedBefore=isolated;
     if(!isolated||!unchanged)throw new IllegalStateException("App isolation observation failed");
     if(coreFixture==null)exchange=call(binder,GatewayTunProbeService.PACKET_EXCHANGE);
     else{
@@ -136,7 +137,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
      }
     }
     nc=cm.getNetworkCapabilities(observed);
-    isolated=isolated&&nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    isolatedAfter=nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    android.util.Log.i("IglaGatewayQA","CORE_NETWORK_POST engine="+fixtureEngine+" caps="+nc+" observed="+observed+" baseline="+baseline+" active="+cm.getActiveNetwork());
+    isolated=isolated&&isolatedAfter;
     unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!vpnPresent(cm);
    }catch(Exception e){error="app_observer:"+GatewayNetworkProbe.describe(e);}
    finally{
@@ -158,7 +161,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    String result=verdict+" | txPackets="+tx+" | rxPackets="+rx+" | txBytes="+packetCount(exchange,"txBytes")+" | rxBytes="+packetCount(exchange,"rxBytes")
     +" | isolated="+isolated+" | defaultUnchanged="+unchanged+" | cleanup="+clean
     +" | observer=app | observerUid="+android.os.Process.myUid()+" | appNetworkGone="+appGone+" | upstreamSelected=false | vpnForwarding=false | externalClient=false | coreFixture="+(coreFixture!=null)+" | engine="+fixtureEngine
-    +" | openReport="+open.replace('|','/')+" | exchangeReport="+exchange.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+(error.isEmpty()?"":" | error="+error);
+    +" | isolatedBefore="+isolatedBefore+" | isolatedAfter="+isolatedAfter+" | openReport="+open.replace('|','/')+" | exchangeReport="+exchange.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+(error.isEmpty()?"":" | error="+error);
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-gateway-packet-observer").start();
  }

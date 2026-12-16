@@ -17,10 +17,10 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request,probeButton,userProbeButton,networkButton;
+ private Button request,probeButton,userProbeButton,networkButton,upstreamButton;
  private GatewayDirectTunProbe probe;
  private GatewayTunProbeClient userProbe;
- private String userTunReport="не проверен",networkReport="не проверена";
+ private String userTunReport="не проверен",networkReport="не проверена",upstreamReport="не проверен";
  private String tunReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
@@ -63,6 +63,7 @@ public final class GatewayLabActivity extends Activity {
   userProbeButton.setEnabled(false);userProbeButton.setOnClickListener(v->startUserProbe());add(root,userProbeButton);
   networkButton=action("Проверить регистрацию Test Network");networkButton.setTag("gateway-network-probe");
   networkButton.setEnabled(false);networkButton.setOnClickListener(v->startNetworkProbe());add(root,networkButton);
+  upstreamButton=action("Проверить API upstream · без изменения сети");upstreamButton.setTag("gateway-upstream-probe");upstreamButton.setEnabled(false);upstreamButton.setOnClickListener(v->startUpstreamProbe());add(root,upstreamButton);
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway Lab",result.getText()));
@@ -144,6 +145,13 @@ public final class GatewayLabActivity extends Activity {
     refresh();userProbe.start();
    }).show();
  }
+ private void startUpstreamProbe(){
+  refresh();
+  if(!upstreamButton.isEnabled()||userProbe!=null||probe!=null)return;
+  upstreamReport="выполняется";
+  userProbe=new GatewayTunProbeClient(this,false,true,progress->{upstreamReport=progress;refreshIfVisible();},report->{userProbe=null;upstreamReport=report;refreshIfVisible();});
+  refresh();userProbe.start();
+ }
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
@@ -181,6 +189,7 @@ public final class GatewayLabActivity extends Activity {
   if(probeButton!=null)probeButton.setEnabled(canProbe);
   if(userProbeButton!=null)userProbeButton.setEnabled(canProbe);
   if(networkButton!=null)networkButton.setEnabled(canProbe&&settings);
+  if(upstreamButton!=null)upstreamButton.setEnabled(canProbe&&settings&&tether);
 
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
@@ -204,7 +213,7 @@ public final class GatewayLabActivity extends Activity {
    +"\nВерсия приложения Shizuku: "+managerVersion+" ("+managerCode+")"+"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
-   +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nTest Network: "+networkReport+"\nДля регистрации сети отключите VPN и раздачу.\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
+   +"\n\nTest TUN · Direct Binder: "+tunReport+"\nTest TUN · UserService: "+userTunReport+"\nTest Network: "+networkReport+"\nДля регистрации сети отключите VPN и раздачу.\nAPI upstream: "+upstreamReport+"\nВыбор upstream: не выполнялся\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
   if(GatewayTunPolicy.transsionRegressionCandidate(managerVersion))s+="\n\nShizuku 13.6.0: известны сбои UserService на некоторых MediaTek/Transsion (issues #2048, #1198). Для сравнения можно вручную проверить официальный 13.5.4. Не переустанавливайте автоматически.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;

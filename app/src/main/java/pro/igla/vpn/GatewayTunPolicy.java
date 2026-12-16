@@ -17,5 +17,6 @@ final class GatewayTunPolicy {
   String result=verdict(descriptor,present,closed,removed);
   return cancelled?"FAIL_CANCELLED | cleanup="+result:result;
  }
+ static String discovery(boolean standaloneVisible){return standaloneVisible?"test_network":"connectivity/startOrGetTestNetworkService";}
  private GatewayTunPolicy(){}
 }

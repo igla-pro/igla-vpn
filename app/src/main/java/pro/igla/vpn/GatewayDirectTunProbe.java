@@ -26,6 +26,7 @@ final class GatewayDirectTunProbe implements AutoCloseable {
  private final Consumer<String> progress,done;
  private final AtomicBoolean cancelled=new AtomicBoolean();
  private volatile String stage="PRECHECK";
+ private String discovery="none";
  private boolean closed;
  private long started;
  private final Runnable timeout;
@@ -70,12 +71,23 @@ final class GatewayDirectTunProbe implements AutoCloseable {
     throw new SecurityException("Shell permission missing");
    checkCancelled();step("SERVICE_LOOKUP");
    IBinder raw=SystemServiceHelper.getSystemService("test_network");
-   if(raw==null)throw new IllegalStateException("TestNetworkManager not visible");
-   if(!DESCRIPTOR.equals(raw.getInterfaceDescriptor()))throw new SecurityException("Unexpected descriptor");
+   discovery=GatewayTunPolicy.discovery(raw!=null);
+   if(raw==null){
+    checkCancelled();step("CONNECTIVITY_LOOKUP");
+    IBinder connectivity=SystemServiceHelper.getSystemService("connectivity");
+    if(connectivity==null)throw new IllegalStateException("Connectivity service not visible");
+    checkCancelled();step("CONNECTIVITY_PROXY");
+    String connectivityDescriptor="android.net.IConnectivityManager";
+    Class<?> connectivityInterface=Class.forName(connectivityDescriptor);
+    Object connectivityProxy=wrapped(connectivity,connectivityDescriptor);
+    checkCancelled();step("START_OR_GET_TEST_SERVICE");
+    Object response=connectivityInterface.getMethod("startOrGetTestNetworkService").invoke(connectivityProxy);
+    if(!(response instanceof IBinder))throw new IllegalStateException("No test network binder returned");
+    raw=(IBinder)response;
+   }
    checkCancelled();step("WRAPPED_INTERFACE");
-   Class<?> iface=Class.forName(DESCRIPTOR),stub=Class.forName(DESCRIPTOR+"$Stub");
-   Object proxy=stub.getMethod("asInterface",IBinder.class).invoke(null,new ShizukuBinderWrapper(raw));
-   if(proxy==null)throw new IllegalStateException("No proxy");
+   Class<?> iface=Class.forName(DESCRIPTOR);
+   Object proxy=wrapped(raw,DESCRIPTOR);
    step("MANAGER_CONSTRUCTOR");
    Class<?> managerType=Class.forName("android.net.TestNetworkManager");
    Object manager=managerType.getConstructor(iface).newInstance(proxy);
@@ -97,8 +109,14 @@ final class GatewayDirectTunProbe implements AutoCloseable {
    if(present&&closedFd)try{removed=await(name,false);}catch(Exception e){error="VERIFY_CLEANUP:"+e.getClass().getSimpleName();}
   }
   return GatewayTunPolicy.directVerdict(cancelled.get(),descriptor,present,closedFd,removed)
-   +" | backend=ShizukuBinderWrapper | interface="+(name==null?"—":name)+" | fd="+descriptor+
+   +" | backend=ShizukuBinderWrapper | discovery="+discovery+" | interface="+(name==null?"—":name)+" | fd="+descriptor+
    " | present="+present+" | closed="+closedFd+" | removed="+removed+(error.isEmpty()?"":" | error="+error);
+ }
+ private static Object wrapped(IBinder raw,String descriptor)throws Exception{
+  if(!descriptor.equals(raw.getInterfaceDescriptor()))throw new SecurityException("Unexpected descriptor");
+  Object proxy=Class.forName(descriptor+"$Stub").getMethod("asInterface",IBinder.class).invoke(null,new ShizukuBinderWrapper(raw));
+  if(proxy==null)throw new IllegalStateException("No proxy");
+  return proxy;
  }
  private static boolean await(String name,boolean exists)throws java.net.SocketException{
   long end=SystemClock.elapsedRealtime()+1500;

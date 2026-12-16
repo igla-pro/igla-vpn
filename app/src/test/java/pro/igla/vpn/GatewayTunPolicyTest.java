@@ -2,6 +2,10 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void serviceDiscoveryFallsBackToConnectivityWhenStandaloneAbsent(){
+  assertEquals("test_network",GatewayTunPolicy.discovery(true));
+  assertEquals("connectivity/startOrGetTestNetworkService",GatewayTunPolicy.discovery(false));
+ }
  @Test public void cancelledDirectCallNeverReportsPass(){
   assertEquals("PASS",GatewayTunPolicy.directVerdict(false,true,true,true,true));
   assertEquals("FAIL_CANCELLED | cleanup=PASS",GatewayTunPolicy.directVerdict(true,true,true,true,true));

@@ -38,7 +38,7 @@ final class GatewayOfflineUpstream {
  }
  private static boolean gone(String iface){try{return iface==null||NetworkInterface.getByName(iface)==null;}catch(Exception e){return false;}}
  private static String failure(String check,Exception e){return check+"_ERROR_"+e.getClass().getSimpleName().toUpperCase(java.util.Locale.ROOT);}
- private static String radios(Context shell,WifiManager wifi,ConnectivityManager cm,String owned){
+ private static String radios(Context shell,WifiManager wifi,ConnectivityManager cm,String owned,boolean allowLocalAp){
   String check="AIRPLANE_SETTING";
   try{
    String airplane=GatewaySystemDiagnostics.airplaneSetting();
@@ -54,19 +54,29 @@ final class GatewayOfflineUpstream {
    Network active=cm.getActiveNetwork();
    if(active!=null)return "DEFAULT_NETWORK_PRESENT";
    check="NETWORK_INVENTORY";
+   int localApCount=0,ownedCount=0;
    for(Network n:cm.getAllNetworks()){
     check="NETWORK_CAPABILITIES";
     NetworkCapabilities caps=cm.getNetworkCapabilities(n);
     check="NETWORK_LINK_PROPERTIES";
     LinkProperties lp=cm.getLinkProperties(n);
-    if(owned==null||caps==null||lp==null||!owned.equals(lp.getInterfaceName())||!caps.hasTransport(7)||caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))return "FOREIGN_NETWORK_PRESENT";
+    if(caps==null||lp==null)return "FOREIGN_NETWORK_UNVERIFIED";
+    if(owned!=null&&owned.equals(lp.getInterfaceName())&&caps.hasTransport(7)&&!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)){
+     if(++ownedCount>1)return "DUPLICATE_TEST_NETWORK";
+     continue;
+    }
+    if(GatewayOfflineInventory.localAp(caps,lp,allowLocalAp,false)){
+     if(++localApCount>1)return "DUPLICATE_LOCAL_AP";
+     continue;
+    }
+    return "FOREIGN_NETWORK_PRESENT";
    }
    return "OFFLINE";
   }catch(Exception e){return failure(check,e);}
  }
- private void requireOffline(Context shell,WifiManager wifi,ConnectivityManager cm,String owned)throws Exception{
+ private void requireOffline(Context shell,WifiManager wifi,ConnectivityManager cm,String owned,Object tm)throws Exception{
   if(cancelled.get())throw new IllegalStateException("CANCELLED");
-  String state=radios(shell,wifi,cm,owned);if(!"OFFLINE".equals(state))throw new IllegalStateException(state);
+  String state=radios(shell,wifi,cm,owned,oneAp(tm));if(!"OFFLINE".equals(state))throw new IllegalStateException(state);
  }
  private static String reason(Exception e){
   Throwable t=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;
@@ -104,14 +114,15 @@ final class GatewayOfflineUpstream {
    if(wifi==null)throw new IllegalStateException("WIFI_MANAGER_UNAVAILABLE");
    stage="tethering_manager";tm=shell.getSystemService("tethering");if(tm==null)throw new IllegalStateException("TETHERING_UNAVAILABLE");
    stage="test_network_manager";tnm=context.getSystemService("test_network");if(tnm==null)throw new IllegalStateException("TEST_NETWORK_UNAVAILABLE");
-   stage="offline_radios";preflightState=radios(shell,wifi,cm,null);
+   stage="offline_radios";preflightState=radios(shell,wifi,cm,null,oneAp(tm));
    // Collect independent diagnostic evidence even when the guard fails.
-   baselineInventory=GatewayOfflineInventory.inspect(cm,null);
+   baselineInventory=GatewayOfflineInventory.inspect(cm,null,oneAp(tm));
    baselineRoutes=GatewaySystemDiagnostics.offlineRouteInventory(null);
    try{String[] a=ifaces(tm);tetherBaseline=a==null?"unknown":"count_"+a.length+"_ap0_"+(a.length==1&&"ap0".equals(a[0]));}catch(Exception e){tetherBaseline="ERROR_"+e.getClass().getSimpleName();}
    if(cancelled.get())throw new IllegalStateException("CANCELLED");
    if(!"OFFLINE".equals(preflightState))throw new IllegalStateException(preflightState);
    stage="offline_routes";if(!GatewaySystemDiagnostics.offlineRoutes(null))throw new IllegalStateException("DEFAULT_ROUTES_UNVERIFIED");
+   requireOffline(shell,wifi,cm,null,tm);
    baselineOffline=true;
    if(recovery){
     if(!stopped(tm)&&!oneAp(tm))throw new IllegalStateException("UNEXPECTED_DOWNSTREAM");
@@ -156,14 +167,14 @@ final class GatewayOfflineUpstream {
     net=find(cm,iface);final Network owned=net;observed=net.toString();
     if(!await(()->owned.equals(leased.get())&&!lost.get(),4000))throw new IllegalStateException("LEASE_UNAVAILABLE");
     stage="selection";
-    requireOffline(shell,wifi,cm,iface);
+    requireOffline(shell,wifi,cm,iface,tm);
     if(!GatewaySystemDiagnostics.offlineRoutes(iface)||!oneAp(tm)||clients.get()!=1||upstream.get()!=null)throw new IllegalStateException("BASELINE_CHANGED");
     // The user has explicitly accepted resetting the unknown original preference to false.
     // Mark mutation before the binder call, so a partially applied call triggers cleanup.
     mutated=true;call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},true);
     long selectionDeadline=SystemClock.elapsedRealtime()+10000;
     while(SystemClock.elapsedRealtime()<selectionDeadline){
-     requireOffline(shell,wifi,cm,iface);
+     requireOffline(shell,wifi,cm,iface,tm);
      if(lost.get()||!owned.equals(leased.get())||!oneAp(tm)||clients.get()!=1)throw new IllegalStateException("SELECTION_GUARD_CHANGED");
      Network current=upstream.get();if(owned.equals(current)){selected=true;break;}
      if(current!=null)throw new IllegalStateException("FOREIGN_UPSTREAM");
@@ -176,7 +187,7 @@ final class GatewayOfflineUpstream {
     byte[] buf=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
     long deadline=SystemClock.elapsedRealtime()+40000;
     while(SystemClock.elapsedRealtime()<deadline){
-     requireOffline(shell,wifi,cm,iface);
+     requireOffline(shell,wifi,cm,iface,tm);
      if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1)throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
      if(SystemClock.elapsedRealtime()>=deadline)break;
      if(Os.poll(new StructPollfd[]{poll},200)>0&&(poll.revents&OsConstants.POLLIN)!=0){
@@ -184,7 +195,7 @@ final class GatewayOfflineUpstream {
       if(GatewayOfflinePolicy.matches(buf,n)){received=true;packetBytes=n;break;}else discarded++;
      }
     }
-    requireOffline(shell,wifi,cm,iface);
+    requireOffline(shell,wifi,cm,iface,tm);
     stable=owned.equals(upstream.get())&&!lost.get()&&owned.equals(leased.get())&&oneAp(tm)&&clients.get()==1&&GatewaySystemDiagnostics.offlineRoutes(iface);
     if(!received||!stable)throw new IllegalStateException(received?"FINAL_GUARD_CHANGED":"NO_MATCHING_CLIENT_UDP");
     // Never write a packet to the TUN, attach a core, or route to the public Internet.
@@ -207,8 +218,11 @@ final class GatewayOfflineUpstream {
    }catch(Exception e){error+=";network:"+reason(e);}
    if(tun!=null)try{tun.close();fdClosed=true;final String name=iface;ifaceGone=await(()->gone(name),2500);}catch(Exception e){error+=";tun:"+reason(e);}
    if(shell!=null&&cm!=null&&wifi!=null){
-    finalState=radios(shell,wifi,cm,null);finalOffline="OFFLINE".equals(finalState)&&GatewaySystemDiagnostics.offlineRoutes(null);
-    finalInventory=GatewayOfflineInventory.inspect(cm,null);
+    // After a mutated experiment the AP must be stopped; wait for its NetworkAgent to disappear.
+    if(mutated&&tetherStopped){final ConnectivityManager mgr=cm;await(()->find(mgr,"ap0")==null,2500);}
+    boolean allowLocalAp=!mutated&&oneAp(tm);
+    finalState=radios(shell,wifi,cm,null,allowLocalAp);finalOffline="OFFLINE".equals(finalState)&&GatewaySystemDiagnostics.offlineRoutes(null);
+    finalInventory=GatewayOfflineInventory.inspect(cm,null,allowLocalAp);
     finalRoutes=GatewaySystemDiagnostics.offlineRouteInventory(null);
    }
    java.lang.ref.Reference.reachabilityFence(life);

@@ -27,6 +27,32 @@ public class GatewayOfflinePolicyTest {
    assertEquals("UNVERIFIED",GatewayOfflinePolicy.binarySetting(s));
   assertEquals("UNVERIFIED",GatewayOfflinePolicy.binarySetting(null));
  }
+ @Test public void localApExceptionRequiresEveryGuard(){
+  assertTrue(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(false,"ap0",true,true,false,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"wlan0",true,true,false,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",false,true,false,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,false,false,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,true,false,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,true,0,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,1,0,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,1,0,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,0,1,1,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,0,0,0,true,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,0,0,1,false,true));
+  assertFalse(GatewayOfflinePolicy.localAp(true,"ap0",true,true,false,false,0,0,0,1,true,false));
+ }
+ @Test public void localApPrefixesRejectBroadAndPublicRoutes()throws Exception{
+  for(String ip:new String[]{"192.168.1.0","10.0.0.0","172.16.1.0","169.254.1.0"})
+   assertTrue(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName(ip).getAddress(),24));
+  assertTrue(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("fe80::").getAddress(),64));
+  assertTrue(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("fd12::").getAddress(),64));
+  for(String ip:new String[]{"8.8.8.8","192.169.0.0","172.32.0.0","0.0.0.0","198.51.100.42"})
+   assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName(ip).getAddress(),24));
+  assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("192.168.0.0").getAddress(),8));
+  assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("fe80::").getAddress(),0));
+  assertFalse(GatewayOfflinePolicy.localPrefix(java.net.InetAddress.getByName("2001:db8::").getAddress(),64));
+ }
  @Test public void markerMustBeExactUnfragmentedUdp(){
   byte[] frame=GatewayFixturePacket.udp(new byte[6],new byte[]{10,0,0,2});
   byte[] ip=Arrays.copyOfRange(frame,14,frame.length);

@@ -23,5 +23,23 @@ final class GatewayOfflinePolicy {
   String value=text.trim();
   return "0".equals(value)||"1".equals(value)?value:"UNVERIFIED";
  }
+ // The sole manual downstream may be visible as a Wi-Fi NetworkAgent.
+ // Do not allow another Wi-Fi network, an active/default network, or any unknown property.
+ static boolean localAp(boolean oneAp,String iface,boolean wifiOnly,boolean notVpn,boolean internet,boolean active,
+                        int defaultRoutes,int gatewayRoutes,int dnsCount,int addressCount,boolean allLocal,boolean noStacked){
+  return oneAp&&"ap0".equals(iface)&&wifiOnly&&notVpn&&!internet&&!active
+    &&defaultRoutes==0&&gatewayRoutes==0&&dnsCount==0&&addressCount>0&&allLocal&&noStacked;
+ }
+ // Only directly connected RFC1918, IPv4 link-local, IPv6 ULA/link-local prefixes.
+ static boolean localPrefix(byte[] a,int bits){
+  if(a==null)return false;
+  if(a.length==4){
+   int x=a[0]&255,y=a[1]&255;
+   return bits<=32&&((bits>=8&&x==10)||(bits>=12&&x==172&&(y&240)==16)
+      ||(bits>=16&&x==192&&y==168)||(bits>=16&&x==169&&y==254));
+  }
+  if(a.length==16){int x=a[0]&255,y=a[1]&255;return bits<=128&&((bits>=7&&(x&254)==252)||(bits>=10&&x==254&&(y&192)==128));}
+  return false;
+ }
  private GatewayOfflinePolicy(){}
 }

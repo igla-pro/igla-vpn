@@ -12,7 +12,8 @@ import java.util.TreeSet;
 /** Diagnostic only. No allowance for unowned networks is inferred from these observations. */
 final class GatewayOfflineInventory {
  private static final int MAX_NETWORKS=32;
- static String inspect(ConnectivityManager cm,String owned){
+ static String inspect(ConnectivityManager cm,String owned){return inspect(cm,owned,false);}
+ static String inspect(ConnectivityManager cm,String owned,boolean oneAp){
   if(cm==null)return "inventoryStatus=NO_MANAGER";
   try{
    Network active=cm.getActiveNetwork();
@@ -44,7 +45,7 @@ final class GatewayOfflineInventory {
      +",restricted="+!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
      +",defaultRoutes="+defaults+",gatewayRoutes="+gateways+",routeCount="+lp.getRoutes().size()
      +",nonUnicastRoutes="+nonUnicast+",stackedLinks="+stacked+",dnsCount="+lp.getDnsServers().size()
-     +",addressCount="+lp.getLinkAddresses().size()+",active="+n.equals(active)+",role="+(own?"OWNED_TEST":"FOREIGN_BLOCKED"));
+     +",addressCount="+lp.getLinkAddresses().size()+",active="+n.equals(active)+",role="+(own?"OWNED_TEST":localAp(caps,lp,oneAp,n.equals(active))?"LOCAL_AP_ALLOWED":"FOREIGN_BLOCKED"));
    }
    return "inventoryStatus=OK | inventoryCount="+nets.length+" | inventoryTruncated="+(nets.length>MAX_NETWORKS)
     +" | activeNetId="+(active==null?"none":GatewaySystemSnapshot.safeNetId(active.toString()))
@@ -55,6 +56,26 @@ final class GatewayOfflineInventory {
  private static String stackedCount(LinkProperties lp){
   try{Object value=lp.getClass().getMethod("getStackedLinks").invoke(lp);return value instanceof java.util.Collection?Integer.toString(((java.util.Collection<?>)value).size()):"unknown";}
   catch(Exception e){return "unknown";}
+ }
+ // Reused by the actual guard and the diagnostic report, not just display.
+ static boolean localAp(NetworkCapabilities caps,LinkProperties lp,boolean oneAp,boolean active){
+  if(caps==null||lp==null||!"ap0".equals(lp.getInterfaceName()))return false;
+  boolean wifiOnly=caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+  // Android 15 transports; hasTransport returns false for unsupported IDs.
+  for(int transport=0;transport<=10;transport++)if(transport!=NetworkCapabilities.TRANSPORT_WIFI&&caps.hasTransport(transport))wifiOnly=false;
+  int defaults=0,gateways=0;boolean local=true;
+  for(android.net.LinkAddress addr:lp.getLinkAddresses())
+   if(!GatewayOfflinePolicy.localPrefix(addr.getAddress().getAddress(),addr.getPrefixLength()))local=false;
+  for(RouteInfo route:lp.getRoutes()){
+   if(route.isDefaultRoute())defaults++;
+   if(route.hasGateway())gateways++;
+   android.net.IpPrefix prefix=route.getDestination();
+   if(route.getType()!=1||!"ap0".equals(route.getInterface())||prefix==null
+      ||!GatewayOfflinePolicy.localPrefix(prefix.getAddress().getAddress(),prefix.getPrefixLength()))local=false;
+  }
+  return GatewayOfflinePolicy.localAp(oneAp,lp.getInterfaceName(),wifiOnly,
+    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),active,
+    defaults,gateways,lp.getDnsServers().size(),lp.getLinkAddresses().size(),local,"0".equals(stackedCount(lp)));
  }
  private GatewayOfflineInventory(){}
 }

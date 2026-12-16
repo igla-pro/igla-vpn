@@ -84,6 +84,9 @@ final class GatewayCoreFixture {
   return " | echoRx="+packets+" | echoLoopbackRx="+loopback+" | echoTx="+replies+" | echoRejected="+rejected+" | echoConfirmed="+confirmed;
  }
  private static String xray(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange,boolean offline)throws Exception{
+  return xrayConfigured(context,fd,xrayConfig(port,offline),exchange,offline);
+ }
+ static String xrayConfigured(Context context,ParcelFileDescriptor fd,String config,Callable<String> exchange,boolean offline)throws Exception{
   Seq.setContext(context);Libv2ray.initCoreEnv(context.getFilesDir().getAbsolutePath(),"");
   Class<?> protector=Class.forName("io.nekohasekai.libv2ray.SocketProtector");
   java.lang.reflect.Method setter=Libv2ray.class.getMethod("setSocketProtector",protector);
@@ -96,7 +99,7 @@ final class GatewayCoreFixture {
   CoreController core=null;
   try{
    core=Libv2ray.newCoreController(new CoreCallbackHandler(){public long startup(){return 0;}public long shutdown(){return 0;}public long onEmitStatus(long code,String message){return 0;}});
-   core.startLoop(xrayConfig(port,offline),fd.getFd());
+   core.startLoop(config,fd.getFd());
    if(!core.getIsRunning())throw new IllegalStateException("Xray fixture not running");
    String result=exchange.call();
    if(!core.getIsRunning())throw new IllegalStateException("Xray stopped during fixture");
@@ -105,6 +108,9 @@ final class GatewayCoreFixture {
  }
  private static StringIterator strings(java.util.List<String> values){return new StringIterator(){private int i;public boolean hasNext(){return i<values.size();}public int len(){return values.size();}public String next(){return values.get(i++);}};}
  private static String sing(Context context,ParcelFileDescriptor fd,int port,Callable<String> exchange)throws Exception{
+  return singConfigured(context,fd,singConfig(port),exchange,false);
+ }
+ static String singConfigured(Context context,ParcelFileDescriptor fd,String fixtureConfig,Callable<String> exchange,boolean offline)throws Exception{
   Seq.setContext(context);
   java.io.File dir=new java.io.File(context.getNoBackupFilesDir(),"gateway-core-qa");if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Fixture directory");
   SetupOptions options=new SetupOptions();options.setBasePath(dir.getAbsolutePath());options.setWorkingPath(dir.getAbsolutePath());options.setTempPath(context.getCacheDir().getAbsolutePath());options.setFixAndroidStack(true);options.setCommandServerListenPort(0);Libbox.setup(options);
@@ -115,18 +121,20 @@ final class GatewayCoreFixture {
   android.net.Network active=cm.getActiveNetwork();
   android.net.NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
   android.net.LinkProperties links=active==null?null:cm.getLinkProperties(active);
-  if(caps==null||links==null||links.getInterfaceName()==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException("Ordinary fixture network unavailable");
-  java.net.NetworkInterface device=java.net.NetworkInterface.getByName(links.getInterfaceName());
+  if(offline&&active!=null)throw new SecurityException("Offline default present");
+  if(!offline&&(caps==null||links==null||links.getInterfaceName()==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)))throw new IllegalStateException("Ordinary fixture network unavailable");
+  java.net.NetworkInterface device=java.net.NetworkInterface.getByName(offline?"lo":links.getInterfaceName());
   if(device==null||!device.isUp()||device.getIndex()<1)throw new IllegalStateException("Ordinary interface unavailable");
   io.nekohasekai.libbox.NetworkInterface underlying=new io.nekohasekai.libbox.NetworkInterface();
   underlying.setName(device.getName());underlying.setIndex(device.getIndex());underlying.setMTU(device.getMTU());
   underlying.setFlags(NetworkFlags.from(device.isUp(),device.isLoopback(),device.isPointToPoint(),device.supportsMulticast()));
   java.util.List<String> addresses=new java.util.ArrayList<>(),dns=new java.util.ArrayList<>();
-  for(android.net.LinkAddress a:links.getLinkAddresses())addresses.add(a.getAddress().getHostAddress().split("%",2)[0]+"/"+a.getPrefixLength());
-  for(InetAddress a:links.getDnsServers())dns.add(a.getHostAddress());
+  if(offline){addresses.add("127.0.0.1/8");addresses.add("::1/128");}
+  else for(android.net.LinkAddress a:links.getLinkAddresses())addresses.add(a.getAddress().getHostAddress().split("%",2)[0]+"/"+a.getPrefixLength());
+  if(!offline)for(InetAddress a:links.getDnsServers())dns.add(a.getHostAddress());
   underlying.setAddresses(strings(addresses));underlying.setDNSServer(strings(dns));
-  underlying.setType(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)?Libbox.InterfaceTypeWIFI:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)?Libbox.InterfaceTypeCellular:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)?Libbox.InterfaceTypeEthernet:Libbox.InterfaceTypeOther);
-  boolean metered=!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);underlying.setMetered(metered);
+  underlying.setType(offline?Libbox.InterfaceTypeOther:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)?Libbox.InterfaceTypeWIFI:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)?Libbox.InterfaceTypeCellular:caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)?Libbox.InterfaceTypeEthernet:Libbox.InterfaceTypeOther);
+  boolean metered=!offline&&!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);underlying.setMetered(metered);
   AtomicBoolean opened=new AtomicBoolean(),monitorClosed=new AtomicBoolean();
   AtomicReference<Throwable> monitorError=new AtomicReference<>();
   CountDownLatch monitorReady=new CountDownLatch(1);
@@ -164,11 +172,11 @@ final class GatewayCoreFixture {
   CommandServer server=null;
   try{
    java.io.File log=new java.io.File(dir,"core-fixture.log");if(log.exists()&&!log.delete())throw new java.io.IOException("Cannot clear fixture log");
-   JSONObject root=obj(singConfig(port));root.getJSONObject("log").put("output",log.getAbsolutePath());String config=root.toString();
+   JSONObject root=obj(fixtureConfig);root.getJSONObject("log").put("output",log.getAbsolutePath());String config=root.toString();
    android.util.Log.i("IglaGatewayQA","CORE_STACK engine=sing-box stack=system dns_mode=disabled");Libbox.checkConfig(config);server=Libbox.newCommandServer(handler,platform);server.start();server.startOrReloadService(config,new OverrideOptions());
    if(!opened.get())throw new IllegalStateException("sing-box did not take external TUN");
    if(!monitorReady.await(5,TimeUnit.SECONDS)||monitorError.get()!=null||monitorClosed.get())throw new IllegalStateException("sing-box monitor failed",monitorError.get());
-   if(!active.equals(cm.getActiveNetwork()))throw new IllegalStateException("Ordinary fixture network changed");
+   if(!java.util.Objects.equals(active,cm.getActiveNetwork()))throw new IllegalStateException("Ordinary fixture network changed");
    android.util.Log.i("IglaGatewayQA","CORE_NATIVE_FD engine=sing-box valid="+fd.getFileDescriptor().valid()+" fd="+fd.getFd());
    return exchange.call();
   }finally{

@@ -16,8 +16,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Handler main=new Handler(Looper.getMainLooper());
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
- private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset,offlineXray;
+ private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset,offlineXray,offlineComplex;
  void setOfflineExperiment(boolean reset){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline diagnostic only");offlineExperiment=true;offlineReset=reset;}
+ void setOfflineComplex(){setOfflineXray();offlineComplex=true;}
  void setOfflineXray(){setOfflineExperiment(false);offlineXray=true;}
  void setSystemDiagnostics(){if(started!=0||!upstreamCaps||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device diagnostic only");systemDiagnostics=true;}
  private final boolean network,upstreamCaps,upstreamExperiment,packetProbe;
@@ -65,7 +66,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
-  main.postDelayed(timeout,offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?150000:GatewayTunPolicy.timeoutMs(next));
+  main.postDelayed(timeout,offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?(offlineComplex?365000:150000):GatewayTunPolicy.timeoutMs(next));
   progress.accept("выполняется | "+phase.name()+" | "+elapsed()+" ms");
  }
  private long elapsed(){return SystemClock.elapsedRealtime()-started;}
@@ -187,17 +188,17 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void runOfflineXray(IBinder binder){
   new Thread(()->{
-   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,GatewayTunProbeService.OFFLINE_XRAY));
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,offlineComplex?GatewayTunProbeService.OFFLINE_COMPLEX:GatewayTunProbeService.OFFLINE_XRAY));
    new Thread(shell,"igla-offline-xray-shell").start();
    String core="FAIL_CORE_NOT_STARTED",report="FAIL_OFFLINE_XRAY_NO_REPORT";boolean ok=false;
    try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.OFFLINE_XRAY_FD)){
     if(appContext.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork()!=null)throw new SecurityException("Default network present");
-    core=GatewayCoreQaPolicy.offlineXray(appContext,fd);
-    ok=core.startsWith("CORE_ECHO_ACK_OK | ")&&GatewayTunPolicy.fieldTrue(core,"echoConfirmed");
+    core=offlineComplex?GatewayCoreQaPolicy.offlineComplex(appContext,fd):GatewayCoreQaPolicy.offlineXray(appContext,fd);
+    ok=offlineComplex?core.startsWith("CORE_COMPLEX_OK | "):core.startsWith("CORE_ECHO_ACK_OK | ")&&GatewayTunPolicy.fieldTrue(core,"echoConfirmed");
    }catch(Exception e){Throwable cause=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_CORE_"+cause.getClass().getSimpleName();}
    finally{try{if(!"CORE_RESULT_ACK".equals(call(binder,ok?GatewayTunProbeService.OFFLINE_XRAY_OK:GatewayTunProbeService.OFFLINE_XRAY_FAIL)))ok=false;}catch(Exception e){ok=false;}}
-   try{report=shell.get(110,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_OFFLINE_XRAY_REPORT | error="+e.getClass().getSimpleName();}
-   if(!ok&&report.startsWith("PASS"))report=report.replaceFirst("PASS_OFFLINE_XRAY_UDP","FAIL_OFFLINE_XRAY_UDP");
+   try{report=shell.get(offlineComplex?330:110,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_OFFLINE_XRAY_REPORT | error="+e.getClass().getSimpleName();}
+   if(!ok&&report.startsWith("PASS"))report=report.replaceFirst("PASS_OFFLINE_","FAIL_OFFLINE_");
    final String result=report+" | appCoreResult="+core+" | clientAck="+ok;
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-offline-xray-app").start();

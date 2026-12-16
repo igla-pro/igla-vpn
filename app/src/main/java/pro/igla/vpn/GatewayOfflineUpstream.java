@@ -25,7 +25,7 @@ final class GatewayOfflineUpstream {
  private final CountDownLatch coreReady=new CountDownLatch(1);
  private final AtomicReference<Boolean> coreResult=new AtomicReference<>();
  private ParcelFileDescriptor coreSource;
- private boolean coreLoaned,coreWindow;
+ private boolean coreLoaned,coreWindow,complex;
  synchronized ParcelFileDescriptor loanCore()throws Exception{
   if(!coreWindow||coreSource==null||coreLoaned||cancelled.get())throw new IllegalStateException("CORE_FD_NOT_READY");
   ParcelFileDescriptor result=ParcelFileDescriptor.dup(coreSource.getFileDescriptor());coreLoaned=true;return result;
@@ -109,6 +109,7 @@ final class GatewayOfflineUpstream {
   if(!begin())return "FAIL_OFFLINE_SESSION";
   try{return execute(context,recovery,false);}finally{closeCoreWindow();finished.countDown();}
  }
+ String runComplex(Context context){complex=true;return runXray(context);}
  String runXray(Context context){
   if(!begin())return "FAIL_OFFLINE_SESSION";
   try{return execute(context,false,true);}finally{closeCoreWindow();finished.countDown();}
@@ -208,6 +209,7 @@ final class GatewayOfflineUpstream {
     stage="client_udp";
     android.util.Log.i("IglaGatewayProbe","OFFLINE_UPSTREAM_SELECTED network="+owned+" iface="+iface+" downstream=ap0");
     if(xray){
+     if(!complex){
      stage="xray_precore_udp";
      // Observe one request before handing off the FD. The laptop retries on the same socket.
      byte[] probe=new byte[4096];StructPollfd check=new StructPollfd();check.fd=tun.getFileDescriptor();check.events=(short)OsConstants.POLLIN;
@@ -220,9 +222,10 @@ final class GatewayOfflineUpstream {
        if(GatewayOfflinePolicy.xrayRequest(probe,n)){preCoreNonce=true;packetBytes=n;break;}
       }
      }
+     }
      // Still start the core if no marker was observed: the client may start late.
-     stage="xray_client_udp";publishCore(tun);
-     long deadline=SystemClock.elapsedRealtime()+75000;
+     stage=complex?"complex_client":"xray_client_udp";publishCore(tun);
+     long deadline=SystemClock.elapsedRealtime()+(complex?300000:75000);
      while(SystemClock.elapsedRealtime()<deadline){
       requireOffline(shell,wifi,cm,iface,tm);
       if(lost.get()||!owned.equals(leased.get())||!owned.equals(upstream.get())||!oneAp(tm)||clients.get()!=1||!GatewaySystemDiagnostics.offlineRoutes(iface))throw new IllegalStateException("CORE_GUARD_CHANGED");
@@ -280,6 +283,7 @@ final class GatewayOfflineUpstream {
   boolean cleanup=GatewayOfflinePolicy.cleanup(mutated,tetherStopped,reset,leaseReleased,netGone,fdClosed,ifaceGone,callbackClosed);
   boolean pass=cleanup&&finalOffline&&error.isEmpty()&&(recovery?reset&&tetherStopped:baselineOffline&&selected&&received&&stable);
   String verdict=pass?(recovery?"PASS_OFFLINE_RESET":xray?"PASS_OFFLINE_XRAY_UDP":"PASS_OFFLINE_CLIENT_UDP"):(recovery?"FAIL_OFFLINE_RESET":xray?"FAIL_OFFLINE_XRAY_UDP":"FAIL_OFFLINE_CLIENT_UDP");
+  if(complex)verdict=pass?"PASS_OFFLINE_COMPLEX":"FAIL_OFFLINE_COMPLEX";
   return result(verdict,mutated,reset,cleanup," | offlineBaseline="+baselineOffline+" | offlineFinal="+finalOffline
    +" | preflightState="+preflightState+" | finalState="+finalState+" | radioSettingSource=shell_settings_get | wifiManagerSource="+wifiSource+" | wifiShellError="+wifiShellError
    +" | selected="+selected+" | selectionStable="+stable+" | ownedNetId="+observed+" | actualNetId="+actual+" | externalUdpMarker="+(!xray&&received)+" | packetBytes="+packetBytes+" | discardedPackets="+discarded+" | upstreamEvents="+changes.get()+" | clients="+clients.get()

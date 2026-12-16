@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.14.7",BuildConfig.VERSION_NAME);
-  assertEquals(71,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.14.8",BuildConfig.VERSION_NAME);
+  assertEquals(72,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -110,7 +110,7 @@ public class GatewayRuntimeTest {
      android.util.Log.i("IglaGatewayQA","CORE "+result);
      assertTrue(result,result.startsWith("PASS_CORE_ISOLATED_UDP | "));
      assertEquals(engine,GatewayTunPolicy.field(result,"engine"));
-     for(String field:new String[]{"isolated","defaultUnchanged","cleanup","appNetworkGone","coreFixture"})assertTrue(result,GatewayTunPolicy.fieldTrue(result,field));
+     for(String field:new String[]{"isolated","defaultUnchanged","cleanup","appNetworkGone","coreFixture","upstreamObserved","upstreamIdle","upstreamCallbackClosed"})assertTrue(result,GatewayTunPolicy.fieldTrue(result,field));
     }
    }
    if(BuildConfig.QA_GATEWAY_UPSTREAM){

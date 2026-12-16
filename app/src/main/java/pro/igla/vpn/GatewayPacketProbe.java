@@ -20,6 +20,7 @@ final class GatewayPacketProbe {
  private final Binder lifetime=new Binder();
  private boolean attempted,registered,finished,exchanged,coreLoaned;
  private String cleanupReport;
+ private GatewayUpstreamObserver upstreamObserver;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private Network find(){
   if(cm==null||!GatewayTunPolicy.testInterface(iface))return null;
@@ -93,6 +94,7 @@ final class GatewayPacketProbe {
  synchronized ParcelFileDescriptor loanCoreFd()throws Exception{
   if(!GatewayCoreQaPolicy.allowed()||android.os.Process.myUid()!=2000||finished||!registered||exchanged||coreLoaned||fd==null)throw new SecurityException("Isolated core fixture only");
   requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
+  upstreamObserver=GatewayUpstreamObserver.open(tm,net);
   ParcelFileDescriptor duplicate=ParcelFileDescriptor.dup(fd.getFileDescriptor());coreLoaned=true;return duplicate;
  }
  private void logCoreLink(String phase){
@@ -106,6 +108,8 @@ final class GatewayPacketProbe {
   exchanged=true;boolean tx=false,rx=false;String error="";
   try(DatagramSocket socket=new DatagramSocket(null)){
    requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
+   if(upstreamObserver==null)throw new IllegalStateException("Upstream observer missing");
+   upstreamObserver.requireIdle();
    logCoreLink("before_send");byte[] nonce=new byte[24];new SecureRandom().nextBytes(nonce);
    InetAddress peer=InetAddress.getByAddress(GatewayPacketProof.PEER);
    net.bindSocket(socket);socket.bind(new InetSocketAddress(InetAddress.getByAddress(GatewayPacketProof.LOCAL),0));socket.setSoTimeout(6000);
@@ -113,6 +117,7 @@ final class GatewayPacketProbe {
    DatagramPacket reply=new DatagramPacket(new byte[128],128);socket.receive(reply);
    rx=peer.equals(reply.getAddress())&&reply.getPort()==GatewayPacketProof.PORT&&Arrays.equals(GatewayCoreQaPolicy.response(nonce),Arrays.copyOfRange(reply.getData(),reply.getOffset(),reply.getOffset()+reply.getLength()));
    if(!rx)throw new IllegalStateException("Core fixture challenge mismatch");
+   upstreamObserver.requireIdle();
   }catch(Exception e){error=GatewayNetworkProbe.describe(e);}
   logCoreLink("after_exchange");
   return (tx&&rx&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_CORE_EXCHANGE")+" | txPackets="+(tx?1:0)+" | rxPackets="+(rx?1:0)+" | txBytes="+(tx?24:0)+" | rxBytes="+(rx?24:0)+" | counterSource=udp_payload"+(error.isEmpty()?"":" | exchangeError="+error);
@@ -132,7 +137,15 @@ final class GatewayPacketProbe {
    if(closed&&iface!=null)try{long until=SystemClock.elapsedRealtime()+1500;do{removed=NetworkInterface.getByName(iface)==null;if(removed)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);}catch(Exception e){error+=";interface:"+GatewayNetworkProbe.describe(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
-  cleanupReport="PACKET_CLEANUP | teardown="+teardown+" | closed="+closed+" | removed="+removed+(error.isEmpty()?"":" | cleanupError="+error);
+  boolean upstreamObserved=false,upstreamIdle=false,upstreamCallbackClosed=false;
+  if(upstreamObserver!=null){
+   upstreamObserved=upstreamObserver.observed();
+   try{upstreamObserver.requireIdle();upstreamIdle=upstreamObserver.idle();}catch(Exception e){error+=";upstream:"+GatewayNetworkProbe.describe(e);}
+   finally{try{upstreamObserver.close();upstreamCallbackClosed=upstreamObserver.closed();}catch(Exception e){error+=";upstreamClose:"+GatewayNetworkProbe.describe(e);}}
+   upstreamIdle=upstreamIdle&&upstreamObserver.idle()&&!upstreamObserver.selected();
+   android.util.Log.i("IglaGatewayProbe","GATEWAY_UPSTREAM_LIFECYCLE observed="+upstreamObserved+" idle="+upstreamIdle+" callbackClosed="+upstreamCallbackClosed+" selected="+upstreamObserver.selected());
+  }
+  cleanupReport="PACKET_CLEANUP | teardown="+teardown+" | closed="+closed+" | removed="+removed+" | upstreamObserved="+upstreamObserved+" | upstreamIdle="+upstreamIdle+" | upstreamCallbackClosed="+upstreamCallbackClosed+(error.isEmpty()?"":" | cleanupError="+error);
   return cleanupReport;
  }
 }

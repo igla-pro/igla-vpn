@@ -166,6 +166,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
     unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!vpnPresent(cm);
    }catch(Exception e){unchanged=false;error+=";app_cleanup:"+GatewayNetworkProbe.describe(e);}
    boolean clean=opened&&appGone&&GatewayTunPolicy.fieldTrue(cleanup,"teardown")&&GatewayTunPolicy.fieldTrue(cleanup,"closed")&&GatewayTunPolicy.fieldTrue(cleanup,"removed");
+   boolean upstreamObserved=GatewayTunPolicy.fieldTrue(cleanup,"upstreamObserved"),upstreamIdle=GatewayTunPolicy.fieldTrue(cleanup,"upstreamIdle"),upstreamCallbackClosed=GatewayTunPolicy.fieldTrue(cleanup,"upstreamCallbackClosed");
+   if(coreFixture!=null)clean=clean&&upstreamObserved&&upstreamIdle&&upstreamCallbackClosed;
    boolean exchangeOk=exchange.startsWith("PACKET_EXCHANGE_OK | ");
    String tx=packetCount(exchange,"txPackets"),rx=packetCount(exchange,"rxPackets");
    String verdict=GatewayPacketProof.verdict(exchangeOk&&"1".equals(tx),exchangeOk&&"1".equals(rx),isolated,unchanged,clean);
@@ -175,6 +177,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    String result=verdict+" | txPackets="+tx+" | rxPackets="+rx+" | txBytes="+packetCount(exchange,"txBytes")+" | rxBytes="+packetCount(exchange,"rxBytes")
     +" | isolated="+isolated+" | defaultUnchanged="+unchanged+" | cleanup="+clean
     +" | observer=app | observerUid="+android.os.Process.myUid()+" | appNetworkGone="+appGone+" | upstreamSelected=false | vpnForwarding=false | externalClient=false | coreFixture="+(coreFixture!=null)+" | engine="+fixtureEngine
+    +" | upstreamObserved="+upstreamObserved+" | upstreamIdle="+upstreamIdle+" | upstreamCallbackClosed="+upstreamCallbackClosed
     +" | isolatedBefore="+isolatedBefore+" | isolatedAfter="+isolatedAfter+" | openReport="+open.replace('|','/')+" | exchangeReport="+exchange.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+(error.isEmpty()?"":" | error="+error);
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-gateway-packet-observer").start();

@@ -26,7 +26,7 @@ final class GatewayCoreFixture {
   return obj("{\"log\":{\"loglevel\":\"warning\"},\"inbounds\":[{\"protocol\":\"tun\",\"tag\":\"tun\",\"settings\":{\"name\":\"gatewayqa\",\"mtu\":1500}}],\"outbounds\":[{\"protocol\":\"blackhole\",\"tag\":\"block\"},{\"protocol\":\"freedom\",\"tag\":\"fixture\",\"settings\":{\"redirect\":\"127.0.0.1:"+port+"\"}}],\"routing\":{\"rules\":[{\"type\":\"field\",\"inboundTag\":[\"tun\"],\"network\":\"udp\",\"ip\":[\"203.0.113.2/32\"],\"port\":\"49153\",\"outboundTag\":\"fixture\"}]}}").toString();
  }
  private static String singConfig(int port)throws Exception{
-  return obj("{\"log\":{\"level\":\"debug\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun\",\"address\":[\"203.0.113.1/30\"],\"mtu\":1500,\"auto_route\":true,\"stack\":\"gvisor\"}],\"outbounds\":[{\"type\":\"direct\",\"tag\":\"fixture\"}],\"route\":{\"rules\":[{\"inbound\":\"tun\",\"network\":\"udp\",\"ip_cidr\":[\"203.0.113.2/32\"],\"port\":[49153],\"action\":\"route\",\"outbound\":\"fixture\",\"override_address\":\"127.0.0.1\",\"override_port\":"+port+"},{\"action\":\"reject\"}],\"final\":\"fixture\"}}").toString();
+  return obj("{\"log\":{\"level\":\"debug\"},\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun\",\"address\":[\"203.0.113.1/30\"],\"mtu\":1500,\"auto_route\":true,\"stack\":\"system\"}],\"outbounds\":[{\"type\":\"direct\",\"tag\":\"fixture\"}],\"route\":{\"rules\":[{\"inbound\":\"tun\",\"network\":\"udp\",\"ip_cidr\":[\"203.0.113.2/32\"],\"port\":[49153],\"action\":\"route\",\"outbound\":\"fixture\",\"override_address\":\"127.0.0.1\",\"override_port\":"+port+"},{\"action\":\"reject\"}],\"final\":\"fixture\"}}").toString();
  }
  private static String run(String engine,Context context,ParcelFileDescriptor fd,Callable<String> exchange)throws Exception{
   if(!GatewayCoreQaPolicy.allowed()||fd==null||!fd.getFileDescriptor().valid())throw new SecurityException("Invalid core fixture");
@@ -123,11 +123,25 @@ final class GatewayCoreFixture {
   });
   CommandServer server=null;
   try{
-   String config=singConfig(port);Libbox.checkConfig(config);server=Libbox.newCommandServer(handler,platform);server.start();server.startOrReloadService(config,new OverrideOptions());
+   java.io.File log=new java.io.File(dir,"core-fixture.log");if(log.exists()&&!log.delete())throw new java.io.IOException("Cannot clear fixture log");
+   JSONObject root=obj(singConfig(port));root.getJSONObject("log").put("output",log.getAbsolutePath());String config=root.toString();
+   android.util.Log.i("IglaGatewayQA","CORE_STACK engine=sing-box stack=system");Libbox.checkConfig(config);server=Libbox.newCommandServer(handler,platform);server.start();server.startOrReloadService(config,new OverrideOptions());
    if(!opened.get())throw new IllegalStateException("sing-box did not take external TUN");
    if(!monitorReady.await(5,TimeUnit.SECONDS)||monitorError.get()!=null||monitorClosed.get())throw new IllegalStateException("sing-box monitor failed",monitorError.get());
    if(!active.equals(cm.getActiveNetwork()))throw new IllegalStateException("Ordinary fixture network changed");
+   android.util.Log.i("IglaGatewayQA","CORE_NATIVE_FD engine=sing-box valid="+fd.getFileDescriptor().valid()+" fd="+fd.getFd());
    return exchange.call();
-  }finally{monitorClosed.set(true);if(server!=null)try{server.closeService();}finally{server.close();}Thread m=monitorWorker.get();if(m!=null)m.join(1000);}
+  }finally{
+   monitorClosed.set(true);
+   try{if(server!=null)try{server.closeService();}finally{server.close();}}
+   finally{
+    Thread m=monitorWorker.get();if(m!=null)m.join(1000);
+    java.io.File log=new java.io.File(dir,"core-fixture.log");
+    if(log.isFile())try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.FileReader(log))){
+     String line;int count=0;while((line=reader.readLine())!=null&&count++<200)android.util.Log.i("IglaGatewayQA","CORE_FILE sing-box "+line);
+    }catch(java.io.IOException e){android.util.Log.w("IglaGatewayQA","CORE_FILE_READ "+e.getClass().getSimpleName());}
+    else android.util.Log.w("IglaGatewayQA","CORE_FILE_MISSING");
+   }
+  }
  }
 }

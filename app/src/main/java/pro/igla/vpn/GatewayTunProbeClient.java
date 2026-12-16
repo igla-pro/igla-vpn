@@ -132,8 +132,19 @@ final class GatewayTunProbeClient implements AutoCloseable {
     if(!isolated||!unchanged)throw new IllegalStateException("App isolation observation failed");
     if(coreFixture==null)exchange=call(binder,GatewayTunProbeService.PACKET_EXCHANGE);
     else{
+     final android.net.Network fixtureNetwork=observed;
+     final android.net.Network fixtureBaseline=baseline;
      try(android.os.ParcelFileDescriptor lease=coreFd(binder)){
-      exchange=coreFixture.run(appContext,lease,()->call(binder,GatewayTunProbeService.CORE_EXCHANGE));
+      exchange=coreFixture.run(appContext,lease,()->{
+       android.net.NetworkCapabilities before=cm.getNetworkCapabilities(fixtureNetwork);
+       android.util.Log.i("IglaGatewayQA","CORE_NETWORK_LIVE_BEFORE engine="+fixtureEngine+" caps="+before+" active="+cm.getActiveNetwork());
+       if(before==null||!before.hasTransport(7)||before.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork()))throw new IllegalStateException("Core live network not isolated");
+       String reply=call(binder,GatewayTunProbeService.CORE_EXCHANGE);
+       android.net.NetworkCapabilities after=cm.getNetworkCapabilities(fixtureNetwork);
+       android.util.Log.i("IglaGatewayQA","CORE_NETWORK_LIVE_AFTER engine="+fixtureEngine+" caps="+after+" active="+cm.getActiveNetwork());
+       if(after==null||!after.hasTransport(7)||after.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!java.util.Objects.equals(fixtureBaseline,cm.getActiveNetwork()))throw new IllegalStateException("Core live network disappeared or changed: "+reply);
+       return reply;
+      });
      }
     }
     nc=cm.getNetworkCapabilities(observed);

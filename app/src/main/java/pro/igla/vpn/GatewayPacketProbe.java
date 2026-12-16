@@ -95,12 +95,18 @@ final class GatewayPacketProbe {
   requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
   ParcelFileDescriptor duplicate=ParcelFileDescriptor.dup(fd.getFileDescriptor());coreLoaned=true;return duplicate;
  }
+ private void logCoreLink(String phase){
+  try{
+   NetworkInterface nic=NetworkInterface.getByName(iface);
+   android.util.Log.i("IglaGatewayProbe","CORE_LINK phase="+phase+" iface="+iface+" present="+(nic!=null)+" up="+(nic!=null&&nic.isUp())+" fdValid="+(fd!=null&&fd.getFileDescriptor().valid())+" registered="+(find()!=null));
+  }catch(Exception e){android.util.Log.w("IglaGatewayProbe","CORE_LINK_ERROR "+GatewayNetworkProbe.describe(e));}
+ }
  synchronized String coreExchange(){
   if(!GatewayCoreQaPolicy.allowed()||!coreLoaned||finished||!registered||exchanged||net==null)return "FAIL_PACKET_SESSION";
   exchanged=true;boolean tx=false,rx=false;String error="";
   try(DatagramSocket socket=new DatagramSocket(null)){
    requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
-   byte[] nonce=new byte[24];new SecureRandom().nextBytes(nonce);
+   logCoreLink("before_send");byte[] nonce=new byte[24];new SecureRandom().nextBytes(nonce);
    InetAddress peer=InetAddress.getByAddress(GatewayPacketProof.PEER);
    net.bindSocket(socket);socket.bind(new InetSocketAddress(InetAddress.getByAddress(GatewayPacketProof.LOCAL),0));socket.setSoTimeout(6000);
    socket.send(new DatagramPacket(nonce,nonce.length,peer,GatewayPacketProof.PORT));tx=true;
@@ -108,6 +114,7 @@ final class GatewayPacketProbe {
    rx=peer.equals(reply.getAddress())&&reply.getPort()==GatewayPacketProof.PORT&&Arrays.equals(GatewayCoreQaPolicy.response(nonce),Arrays.copyOfRange(reply.getData(),reply.getOffset(),reply.getOffset()+reply.getLength()));
    if(!rx)throw new IllegalStateException("Core fixture challenge mismatch");
   }catch(Exception e){error=GatewayNetworkProbe.describe(e);}
+  logCoreLink("after_exchange");
   return (tx&&rx&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_CORE_EXCHANGE")+" | txPackets="+(tx?1:0)+" | rxPackets="+(rx?1:0)+" | txBytes="+(tx?24:0)+" | rxBytes="+(rx?24:0)+" | counterSource=udp_payload"+(error.isEmpty()?"":" | exchangeError="+error);
  }
  synchronized String close(){

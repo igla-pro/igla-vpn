@@ -144,7 +144,7 @@ public final class GatewayLabActivity extends Activity {
   if(!alive||granted){pending=false;handler.removeCallbacks(timeout);}
   next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
   request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
-  boolean idle=((IglaApp)getApplication()).state==State.IDLE;
+  boolean idle=((IglaApp)getApplication()).state==IglaApp.State.IDLE;
   if(probeButton!=null)probeButton.setEnabled(probe==null&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle));
 
   switch(next){

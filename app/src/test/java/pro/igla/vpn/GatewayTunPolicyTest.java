@@ -63,6 +63,7 @@ public class GatewayTunPolicyTest {
   assertEquals("FAIL_CREATE",GatewayTunPolicy.directVerdict(false,false,false,false,false));
  }
  @Test public void startupAndCallsHaveSeparateTimeouts(){
+  assertEquals(90000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.UPSTREAM_QA));
   assertEquals(45000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.BIND));
   assertEquals(10000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.HANDSHAKE));
   assertEquals(10000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.TUN));

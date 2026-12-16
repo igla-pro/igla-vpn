@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.12",BuildConfig.VERSION_NAME);
-  assertEquals(62,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.13",BuildConfig.VERSION_NAME);
+  assertEquals(63,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -95,6 +95,13 @@ public class GatewayRuntimeTest {
    assertTrue(capabilities,capabilities.startsWith("CAPABILITIES | "));
    assertTrue(capabilities,GatewayTunPolicy.fieldTrue(capabilities,"readOnly"));
    assertEquals("false",GatewayTunPolicy.field(capabilities,"gatewayEnabled"));
+   if(BuildConfig.QA_GATEWAY_UPSTREAM){
+    String experiment=probe(false,false,true);
+    android.util.Log.i("IglaGatewayQA","UPSTREAM_EXPERIMENT "+experiment);
+    assertTrue(experiment,experiment.startsWith("PASS_UPSTREAM_UDP_FIXTURE | "));
+    for(String field:new String[]{"selected","syntheticUdp","tetherStopped","preferenceReset","tapRemoved","tunRemoved","networkGone"})
+     assertTrue(experiment,GatewayTunPolicy.fieldTrue(experiment,field));
+   }
    android.util.Log.i("IglaGatewayQA","GATEWAY_RUNTIME_PASS");
   }finally{inst.runOnMainSync(activity::finish);}
  }
@@ -104,14 +111,15 @@ public class GatewayRuntimeTest {
   for(int i=0;i<node.getChildCount();i++)logWindow(node.getChild(i),depth+1,count);
  }
  private String probe(boolean network)throws Exception{return probe(network,false);}
- private String probe(boolean network,boolean caps)throws Exception{
+ private String probe(boolean network,boolean caps)throws Exception{return probe(network,caps,false);}
+ private String probe(boolean network,boolean caps,boolean experiment)throws Exception{
   CountDownLatch latch=new CountDownLatch(1);AtomicReference<String> report=new AtomicReference<>();
   AtomicReference<GatewayTunProbeClient> client=new AtomicReference<>();
   inst.runOnMainSync(()->{
-   GatewayTunProbeClient c=new GatewayTunProbeClient(app,network,caps,p->android.util.Log.i("IglaGatewayQA",p),r->{report.set(r);latch.countDown();});
+   GatewayTunProbeClient c=new GatewayTunProbeClient(app,network,caps,experiment,p->android.util.Log.i("IglaGatewayQA",p),r->{report.set(r);latch.countDown();});
    client.set(c);c.start();
   });
-  try{assertTrue("Runtime callback timeout",latch.await(85,TimeUnit.SECONDS));return report.get();}
+  try{assertTrue("Runtime callback timeout",latch.await(experiment?150:85,TimeUnit.SECONDS));return report.get();}
   finally{inst.runOnMainSync(()->{if(client.get()!=null)client.get().close();});}
  }
 }

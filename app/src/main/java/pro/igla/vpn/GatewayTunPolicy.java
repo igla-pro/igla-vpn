@@ -10,8 +10,8 @@ final class GatewayTunPolicy {
  static boolean allowed(int sdk,boolean permitted,int uid,boolean testNetwork,boolean idle){
   return sdk>=30&&permitted&&uid==2000&&testNetwork&&idle;
  }
- enum Phase { BIND, HANDSHAKE, TUN, NETWORK }
- static long timeoutMs(Phase phase){return phase==Phase.BIND?45000:phase==Phase.NETWORK?20000:10000;}
+ enum Phase { BIND, HANDSHAKE, TUN, NETWORK, UPSTREAM_QA }
+ static long timeoutMs(Phase phase){return phase==Phase.BIND?45000:phase==Phase.UPSTREAM_QA?90000:phase==Phase.NETWORK?20000:10000;}
  static String timeout(Phase phase){return "FAIL_TIMEOUT_"+phase.name();}
  static String directVerdict(boolean cancelled,boolean descriptor,boolean present,boolean closed,boolean removed){
   String result=verdict(descriptor,present,closed,removed);

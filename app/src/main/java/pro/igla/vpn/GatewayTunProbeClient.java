@@ -17,7 +17,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
  private boolean closed,connected;
- private final boolean network,upstreamCaps;
+ private final boolean network,upstreamCaps,upstreamExperiment;
  private final Context appContext;
  private GatewayTunPolicy.Phase phase=GatewayTunPolicy.Phase.BIND;
  private long started;
@@ -29,8 +29,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
     connected=true;advance(GatewayTunPolicy.Phase.HANDSHAKE);
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
-     advance(network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     advance(upstreamExperiment?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
+     if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -43,12 +43,15 @@ final class GatewayTunProbeClient implements AutoCloseable {
   this(context,network,false,progress,done);
  }
  GatewayTunProbeClient(Context context,boolean network,boolean upstreamCaps,Consumer<String> progress,Consumer<String> done){
-  this.network=network;this.upstreamCaps=upstreamCaps;this.progress=progress;this.done=done;this.appContext=context.getApplicationContext();
+  this(context,network,upstreamCaps,false,progress,done);
+ }
+ GatewayTunProbeClient(Context context,boolean network,boolean upstreamCaps,boolean upstreamExperiment,Consumer<String> progress,Consumer<String> done){
+  this.network=network;this.upstreamCaps=upstreamCaps;this.upstreamExperiment=upstreamExperiment;this.progress=progress;this.done=done;this.appContext=context.getApplicationContext();
   args=new Shizuku.UserServiceArgs(new ComponentName(context,GatewayTunProbeService.class))
    // Shizuku keys connections by package + tag. A late death callback from
    // a destroyed session must never terminate the next session's bind.
    .tag(GatewayTunPolicy.newSessionTag(network))
-   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(5);
+   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(6);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);

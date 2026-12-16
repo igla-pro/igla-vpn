@@ -24,6 +24,8 @@ import java.util.function.BooleanSupplier;
 final class GatewayUpstreamExperiment {
  private static final Executor INLINE=Runnable::run;
  private static final int ETHERNET=5,WIFI=0;
+ // Public, disposable CI fixture credentials; never used by production.
+ private static final String QA_SSID="igla-gateway-qa",QA_PSK="igla-qa-only-2026";
  private static Object call(Object target,String name,Class<?>[] types,Object... values)throws Exception{
   return target.getClass().getMethod(name,types).invoke(target,values);
  }
@@ -86,6 +88,7 @@ final class GatewayUpstreamExperiment {
   boolean resetNeeded=false,includeNeeded=false,startAttempted=false,selected=false,udp=false,stopped=false,reset=false,tapRemoved=false,tunRemoved=false,netGone=false;
   AtomicReference<Network> upstream=new AtomicReference<>();AtomicBoolean seenUpstream=new AtomicBoolean();
   AtomicInteger clients=new AtomicInteger();boolean wifi=false,externalUdp=false;int tetherType=ETHERNET;
+  Object wifiManager=null,previousAp=null;Class<?> apType=null;boolean apChanged=false,apRestored=false;
   try{
    tm=context.getSystemService("tethering");em=context.getSystemService("ethernet");tnm=context.getSystemService("test_network");cm=context.getSystemService(ConnectivityManager.class);
    android.util.Log.i("IglaGatewayProbe","Fixture baseline: tethering="+(tm!=null)+" ethernet="+(em!=null)
@@ -121,6 +124,23 @@ final class GatewayUpstreamExperiment {
    // only this TestNetworkSpecifier under the actual shell package attribution.
    stage="request_upstream_lease";
    Context shell=shellContext(context);
+   if(wifi){
+    stage="configure_lab_hotspot";wifiManager=shell.getSystemService("wifi");
+    if(wifiManager==null)throw new IllegalStateException("Shell WifiManager unavailable");
+    apType=Class.forName("android.net.wifi.SoftApConfiguration");
+    previousAp=call(wifiManager,"getSoftApConfiguration",new Class<?>[0]);
+    if(previousAp==null)throw new IllegalStateException("Cannot restore original SoftAP configuration");
+    Object apBuilder=Class.forName("android.net.wifi.SoftApConfiguration$Builder").getConstructor().newInstance();
+    call(apBuilder,"setSsid",new Class<?>[]{String.class},QA_SSID);
+    call(apBuilder,"setPassphrase",new Class<?>[]{String.class,int.class},QA_PSK,1);
+    call(apBuilder,"setBand",new Class<?>[]{int.class},1);
+    Object labAp=call(apBuilder,"build",new Class<?>[0]);apChanged=true;
+    if(!Boolean.TRUE.equals(call(wifiManager,"setSoftApConfiguration",new Class<?>[]{apType},labAp)))throw new IllegalStateException("Lab SoftAP configuration rejected");
+    Object currentAp=call(wifiManager,"getSoftApConfiguration",new Class<?>[0]);
+    if(!QA_SSID.equals(call(currentAp,"getSsid",new Class<?>[0])))throw new IllegalStateException("Lab SoftAP SSID not applied");
+    android.util.Log.i("IglaGatewayProbe","UPSTREAM_LAB_AP_READY ssid="+QA_SSID);
+   }
+   stage="request_upstream_lease";
    leaseManager=shell.getSystemService(ConnectivityManager.class);
    if(leaseManager==null)throw new IllegalStateException("Shell ConnectivityManager unavailable");
    android.net.NetworkSpecifier spec=(android.net.NetworkSpecifier)Class.forName("android.net.TestNetworkSpecifier").getConstructor(String.class).newInstance(up);
@@ -170,10 +190,10 @@ final class GatewayUpstreamExperiment {
    if(wifi){
     stage="external_wifi_udp";down=soleDownstream(tm);
     byte[] rx=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=tun.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
-    long deadline=SystemClock.elapsedRealtime()+12000;
+    long deadline=SystemClock.elapsedRealtime()+65000;
     do{
      if(leaseLost.get()||!net.equals(leased.get())||!net.equals(upstream.get())||!only(tm,down))throw new IllegalStateException("Wi-Fi upstream changed or lease lost");
-     if(Os.poll(new StructPollfd[]{poll},250)>0&&(poll.revents&OsConstants.POLLIN)!=0){int count=Os.read(tun.getFileDescriptor(),rx,0,rx.length);if(clients.get()>0&&GatewayFixturePacket.matches(rx,count)){externalUdp=true;break;}}
+     if(Os.poll(new StructPollfd[]{poll},250)>0&&(poll.revents&OsConstants.POLLIN)!=0){int count=Os.read(tun.getFileDescriptor(),rx,0,rx.length);if(clients.get()>0&&GatewayFixturePacket.matches(rx,count)){externalUdp=true;android.util.Log.i("IglaGatewayProbe","UPSTREAM_EXTERNAL_UDP_RECEIVED bytes="+count+" clients="+clients.get());break;}}
     }while(SystemClock.elapsedRealtime()<deadline);
     selectionStable=!leaseLost.get()&&net.equals(leased.get())&&net.equals(upstream.get())&&only(tm,down);
     android.util.Log.i("IglaGatewayProbe","UPSTREAM_STABILITY stable="+selectionStable+" clientUdp="+externalUdp+" clients="+clients.get());
@@ -203,6 +223,11 @@ final class GatewayUpstreamExperiment {
    final Object mt=tm;
    if(startAttempted)try{call(tm,"stopTethering",new Class<?>[]{int.class},tetherType);stopped=waitFor(()->only(mt,null)&&upstream.get()==null,10000);}catch(Exception e){error+=";stop:"+err(e);}
    else stopped=tm!=null&&only(tm,null);
+   if(apChanged&&wifiManager!=null&&previousAp!=null)try{
+    apRestored=stopped&&Boolean.TRUE.equals(call(wifiManager,"setSoftApConfiguration",new Class<?>[]{apType},previousAp));
+    if(apRestored)apRestored=previousAp.equals(call(wifiManager,"getSoftApConfiguration",new Class<?>[0]));
+    if(!apRestored)error+=";apRestore:unverified";
+   }catch(Exception e){error+=";apRestore:"+err(e);}
    if(resetNeeded)try{call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);reset=true;}catch(Exception e){error+=";reset:"+err(e);}
    if(event!=null)try{call(tm,"unregisterTetheringEventCallback",new Class<?>[]{eventType},event);}catch(Exception e){error+=";callback:"+err(e);}
    if(request!=null)try{call(request,"release",new Class<?>[0]);}catch(Exception e){error+=";release:"+err(e);}
@@ -213,8 +238,8 @@ final class GatewayUpstreamExperiment {
    if(tun!=null)try{tun.close();final String ut=up;tunRemoved=waitFor(()->gone(ut),2500);}catch(Exception e){error+=";tun:"+err(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
-  boolean pass=selected&&leaseHeld&&leaseReleased&&selectionStable&&(wifi?externalUdp:udp&&tapRemoved)&&stopped&&reset&&tunRemoved&&netGone&&error.isEmpty();
-  return (pass?(wifi?"PASS_UPSTREAM_CLIENT_UDP":"PASS_UPSTREAM_UDP_FIXTURE"):"FAIL_UPSTREAM_UDP_FIXTURE")+" | path="+(wifi?"wifi":"ethernet")+" | selected="+selected+" | syntheticUdp="+udp+" | externalUdp="+externalUdp+" | clients="+clients.get()+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | leaseHeld="+leaseHeld+" | leaseReleased="+leaseReleased+" | selectionStable="+selectionStable+" | vpnForwarding=false | externalClient="+externalUdp+(error.isEmpty()?"":" | error="+error);
+  boolean pass=selected&&leaseHeld&&leaseReleased&&selectionStable&&(wifi?externalUdp&&apRestored:udp&&tapRemoved)&&stopped&&reset&&tunRemoved&&netGone&&error.isEmpty();
+  return (pass?(wifi?"PASS_UPSTREAM_CLIENT_UDP":"PASS_UPSTREAM_UDP_FIXTURE"):"FAIL_UPSTREAM_UDP_FIXTURE")+" | path="+(wifi?"wifi":"ethernet")+" | selected="+selected+" | syntheticUdp="+udp+" | externalUdp="+externalUdp+" | clients="+clients.get()+" | tetherStopped="+stopped+" | preferenceReset="+reset+" | tapRemoved="+tapRemoved+" | tunRemoved="+tunRemoved+" | networkGone="+netGone+" | leaseHeld="+leaseHeld+" | leaseReleased="+leaseReleased+" | selectionStable="+selectionStable+" | apRestored="+apRestored+" | vpnForwarding=false | externalClient="+externalUdp+(error.isEmpty()?"":" | error="+error);
  }
  private GatewayUpstreamExperiment(){}
 }

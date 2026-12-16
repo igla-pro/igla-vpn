@@ -21,8 +21,8 @@ public class GatewayRuntimeTest {
  private final Context app=inst.getTargetContext();
  @Test public void realGatewayLifecycle() throws Exception{
   assertEquals(35,Build.VERSION.SDK_INT);
-  assertEquals("0.9.9.14.11",BuildConfig.VERSION_NAME);
-  assertEquals(75,BuildConfig.VERSION_CODE);
+  assertEquals("0.9.9.14.12",BuildConfig.VERSION_NAME);
+  assertEquals(76,BuildConfig.VERSION_CODE);
   assertTrue(android.os.Process.myUid()>=10000);
   assertEquals(1049,app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api",0).versionCode);
   Intent i=new Intent(app,GatewayLabActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -119,7 +119,7 @@ public class GatewayRuntimeTest {
     boolean wifi="wifi".equals(GatewayTunPolicy.field(experiment,"path"));
     assertTrue(experiment,experiment.startsWith(wifi?"PASS_UPSTREAM_CLIENT_UDP | ":"PASS_UPSTREAM_UDP_FIXTURE | "));
     for(String field:new String[]{"selected","tetherStopped","preferenceReset","tunRemoved","networkGone","leaseHeld","leaseReleased","selectionStable"})assertTrue(experiment,GatewayTunPolicy.fieldTrue(experiment,field));
-    for(String field:wifi?new String[]{"externalUdp","externalClient"}:new String[]{"syntheticUdp","tapRemoved"})assertTrue(experiment,GatewayTunPolicy.fieldTrue(experiment,field));
+    for(String field:wifi?new String[]{"externalUdp","externalClient","apRestored"}:new String[]{"syntheticUdp","tapRemoved"})assertTrue(experiment,GatewayTunPolicy.fieldTrue(experiment,field));
    }
    android.util.Log.i("IglaGatewayQA","GATEWAY_RUNTIME_PASS");
   }finally{inst.runOnMainSync(activity::finish);}

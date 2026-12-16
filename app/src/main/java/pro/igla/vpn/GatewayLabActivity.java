@@ -17,7 +17,9 @@ import rikka.shizuku.Shizuku;
 public final class GatewayLabActivity extends Activity {
  private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
  private TextView result;
- private Button request;
+ private Button request,probeButton;
+ private GatewayTunProbeClient probe;
+ private String tunReport="не проверен";
  private boolean visible, installed, pending;
  private String lastAction="";
  private GatewayLabPolicy.Action next=GatewayLabPolicy.Action.OPEN_MANAGER;
@@ -48,11 +50,13 @@ public final class GatewayLabActivity extends Activity {
   LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(24));scroll.addView(root);
   add(root,label("igLA  /  Gateway Lab",24,INK,true));
   add(root,label("Shizuku · предварительная диагностика",16,BLUE,true));
-  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Сейчас проверяются только права. Маршруты и точка доступа не изменяются.",15,MUTED,false));
+  add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и создание временного TUN без адресов. Сеть для раздачи не регистрируется, маршрутизация не переключается.",15,MUTED,false));
   result=label("Проверка…",15,INK,false);result.setBackground(shape(PANEL));result.setTag("gateway-result");add(root,result);
   request=action("Разрешить через Shizuku");request.setTag("gateway-authorize");request.setEnabled(true);request.setOnClickListener(v->requestAccess());add(root,request);
   Button open=action("Открыть Shizuku / инструкция");open.setOnClickListener(v->openManager());add(root,open);
   Button retry=action("Повторить проверку");retry.setOnClickListener(v->refresh());add(root,retry);
+  probeButton=action("Проверить Test TUN");probeButton.setTag("gateway-tun-probe");
+  probeButton.setEnabled(false);probeButton.setOnClickListener(v->startProbe());add(root,probeButton);
   Button copy=action("Копировать отчёт");copy.setOnClickListener(v->{
    android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
    if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Gateway Lab",result.getText()));
@@ -69,6 +73,7 @@ public final class GatewayLabActivity extends Activity {
  @Override protected void onStop(){visible=false;super.onStop();}
  @Override protected void onDestroy(){
   visible=false;handler.removeCallbacks(timeout);
+  if(probe!=null){probe.close();probe=null;}
   Shizuku.removeBinderReceivedListener(received);Shizuku.removeBinderDeadListener(dead);
   Shizuku.removeRequestPermissionResultListener(permission);super.onDestroy();
  }
@@ -105,6 +110,13 @@ public final class GatewayLabActivity extends Activity {
    refresh();
   }
  }
+ private void startProbe(){
+  refresh();
+  if(!probeButton.isEnabled()||probe!=null)return;
+  tunReport="выполняется";
+  probe=new GatewayTunProbeClient(this,report->{probe=null;tunReport=report;refreshIfVisible();});
+  refresh();probe.start();
+ }
  private void refresh(){
   if(result==null)return;
   boolean alive=false,granted=false,test=false,tether=false,settings=false,failed=false,rationale=false;
@@ -132,6 +144,9 @@ public final class GatewayLabActivity extends Activity {
   if(!alive||granted){pending=false;handler.removeCallbacks(timeout);}
   next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
   request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
+  boolean idle=((IglaApp)getApplication()).state==State.IDLE;
+  if(probeButton!=null)probeButton.setEnabled(probe==null&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle));
+
   switch(next){
    case OPEN_MANAGER:request.setText(rationale?"Разрешить вручную в Shizuku":(installed?"Открыть Shizuku":"Установить Shizuku"));break;
    case REQUEST_PERMISSION:request.setText("Разрешить через Shizuku");break;
@@ -154,7 +169,7 @@ public final class GatewayLabActivity extends Activity {
    +"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)
-   +"\n\nTest TUN: не проверен\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
+   +"\n\nTest TUN: "+tunReport+"\nДля теста отключите VPN.\nВыбор upstream: не проверен\nПередача трафика / Kill Switch: не проверены\nРаздача Gateway: выключена";
   if(Build.VERSION.SDK_INT>=30&&Build.VERSION.SDK_INT<33)s+="\nAndroid 11–12L: зависит от модуля Tethering.";
   if(!lastAction.isEmpty())s+="\n\nПоследнее действие: "+lastAction;
   result.setText(s);

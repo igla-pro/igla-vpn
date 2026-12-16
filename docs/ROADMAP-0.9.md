@@ -191,3 +191,7 @@ Explicit consent via official Shizuku API 13.1.5; read-only binder availability,
 
 ### 0.9.9.2 Gateway Lab authorization UX hotfix (pending QA)
 User reported unresponsive authorization button. Prior code disabled it for missing binder, denied-rationale, and already granted states. New explicit actions, permission listener retained while confirmation covers activity, 20s bounded pending state, actionable diagnostic messages, explicit Shizuku manifest declarations. Existing provider remains protected. No change to VPN, native libraries, routes or permissions without user confirmation. Root cause on physical phone not yet confirmed.
+
+
+### 0.9.9.3 Gateway Lab — isolated addressless TUN probe (pending QA)
+Physical TECNO API35 report confirms Shizuku 13, shell UID2000, MANAGE_TEST_NETWORKS, TETHER_PRIVILEGED and NETWORK_SETTINGS. Explicit idle-only one-shot non-daemon UserService checks createTunInterface(empty addresses), valid fd, interface presence, close and observed removal. Fixed caller-checked binder transaction only; no shell commands, network registration, upstream changes, traffic forwarding or native rebuild. Unit test validates gating/verdict, real TUN requires device report. References: https://github.com/RikkaApps/Shizuku-API and AOSP TestNetworkManager/TestNetworkInterface.

@@ -25,11 +25,26 @@ final class GatewayPacketProbe {
   int tx=0,rx=0,txBytes=0,rxBytes=0;long started=SystemClock.elapsedRealtime();
   Binder lifetime=new Binder();
   try{
-   cm=c.getSystemService(ConnectivityManager.class);tm=c.getSystemService("tethering");manager=c.getSystemService("test_network");
+   // ConnectivityManager uses the context's package attribution for capabilities.
+   // The Shizuku system context may attribute calls to android (UID 1000).
+   // Use only the actual shell package, after validating its UID.
+   stage="shell_context";
+   Context shell=c.createPackageContext("com.android.shell",0);
+   if(!GatewayTunPolicy.observerIdentity(android.os.Process.myUid(),shell.getApplicationInfo().uid,shell.getPackageName()))
+    throw new SecurityException("Shell context identity mismatch");
+   android.app.AppOpsManager ops=shell.getSystemService(android.app.AppOpsManager.class);
+   if(ops==null)throw new IllegalStateException("AppOps unavailable");
+   ops.checkPackage(android.os.Process.myUid(),shell.getPackageName());
+   android.util.Log.i("IglaGatewayProbe","Packet observer identity: "+shell.getPackageName()+" UID="+android.os.Process.myUid());
+   cm=shell.getSystemService(ConnectivityManager.class);tm=c.getSystemService("tethering");manager=c.getSystemService("test_network");
+   stage="baseline_services";
    if(cm==null||tm==null||manager==null)throw new IllegalStateException("Required service unavailable");
+   stage="baseline_tethering";
    String[] active=(String[])call(tm,"getTetheredIfaces",new Class<?>[0]);
    if(active==null||active.length!=0)throw new IllegalStateException("Disable tethering");
+   stage="baseline_active_network";
    baseline=cm.getActiveNetwork();
+   stage="baseline_capabilities";
    NetworkCapabilities base=baseline==null?null:cm.getNetworkCapabilities(baseline);
    if(base!=null&&base.hasTransport(NetworkCapabilities.TRANSPORT_VPN))throw new IllegalStateException("Disable VPN");
    stage="create";
@@ -46,6 +61,7 @@ final class GatewayPacketProbe {
    stage="register";call(manager,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,IBinder.class},lp,true,lifetime);
    long until=SystemClock.elapsedRealtime()+4000;do{net=find(cm,iface);if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);
    registered=net!=null;if(!registered)throw new IllegalStateException("Network not visible");
+   stage="test_capabilities";
    NetworkCapabilities nc=cm.getNetworkCapabilities(net);LinkProperties observed=cm.getLinkProperties(net);
    isolated=nc!=null&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&observed!=null&&iface.equals(observed.getInterfaceName());
    unchanged=java.util.Objects.equals(baseline,cm.getActiveNetwork())&&!net.equals(baseline);
@@ -76,7 +92,7 @@ final class GatewayPacketProbe {
    if(net!=null&&manager!=null)try{call(manager,"teardownTestNetwork",new Class<?>[]{Network.class},net);long until=SystemClock.elapsedRealtime()+2500;do{teardown=find(cm,iface)==null;if(teardown)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);}catch(Exception e){error+=";teardown:"+GatewayNetworkProbe.describe(e);}
    if(fd!=null)try{fd.close();closed=true;}catch(Exception e){error+=";close:"+GatewayNetworkProbe.describe(e);}
    if(closed&&iface!=null)try{long until=SystemClock.elapsedRealtime()+1500;do{removed=NetworkInterface.getByName(iface)==null;if(removed)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);}catch(Exception e){error+=";interface:"+GatewayNetworkProbe.describe(e);}
-   if(cm!=null)try{unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork());}catch(Exception e){unchanged=false;error+=";baseline:"+GatewayNetworkProbe.describe(e);}
+   if(cm!=null&&registered)try{unchanged=unchanged&&java.util.Objects.equals(baseline,cm.getActiveNetwork());}catch(Exception e){unchanged=false;error+=";baseline:"+GatewayNetworkProbe.describe(e);}
    java.lang.ref.Reference.reachabilityFence(lifetime);
   }
   boolean cleanup=registered&&teardown&&closed&&removed;

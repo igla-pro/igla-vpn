@@ -54,7 +54,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
    // Shizuku keys connections by package + tag. A late death callback from
    // a destroyed session must never terminate the next session's bind.
    .tag(GatewayTunPolicy.newSessionTag(network))
-   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(7);
+   .processNameSuffix(network?"gateway_network":"gateway_tun").daemon(false).version(8);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);

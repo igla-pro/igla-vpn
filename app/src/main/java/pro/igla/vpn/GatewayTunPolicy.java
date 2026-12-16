@@ -10,8 +10,8 @@ final class GatewayTunPolicy {
  static boolean allowed(int sdk,boolean permitted,int uid,boolean testNetwork,boolean idle){
   return sdk>=30&&permitted&&uid==2000&&testNetwork&&idle;
  }
- enum Phase { BIND, HANDSHAKE, TUN }
- static long timeoutMs(Phase phase){return phase==Phase.BIND?45000:10000;}
+ enum Phase { BIND, HANDSHAKE, TUN, NETWORK }
+ static long timeoutMs(Phase phase){return phase==Phase.BIND?45000:phase==Phase.NETWORK?20000:10000;}
  static String timeout(Phase phase){return "FAIL_TIMEOUT_"+phase.name();}
  static String directVerdict(boolean cancelled,boolean descriptor,boolean present,boolean closed,boolean removed){
   String result=verdict(descriptor,present,closed,removed);
@@ -19,5 +19,12 @@ final class GatewayTunPolicy {
  }
  static String discovery(boolean standaloneVisible){return standaloneVisible?"test_network":"connectivity/startOrGetTestNetworkService";}
  static boolean transsionRegressionCandidate(String version){return version!=null&&(version.equals("13.6.0")||version.startsWith("13.6.0."));}
+ static String networkVerdict(boolean fd,boolean iface,boolean registered,boolean isolated,boolean defaultSafe,boolean teardown,boolean gone,boolean closed,boolean removed){
+  if(!fd||!iface)return "FAIL_CREATE";
+  if(!registered)return "FAIL_REGISTRATION";
+  if(!isolated||!defaultSafe)return "FAIL_ISOLATION";
+  if(!teardown||!gone||!closed||!removed)return "FAIL_CLEANUP";
+  return "PASS";
+ }
  private GatewayTunPolicy(){}
 }

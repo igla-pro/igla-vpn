@@ -17,6 +17,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
  private boolean closed,connected;
+ private final boolean network;
  private GatewayTunPolicy.Phase phase=GatewayTunPolicy.Phase.BIND;
  private long started;
  private final Runnable timeout=()->finish(GatewayTunPolicy.timeout(phase)+" | завершение сервиса запрошено");
@@ -27,17 +28,20 @@ final class GatewayTunProbeClient implements AutoCloseable {
     connected=true;advance(GatewayTunPolicy.Phase.HANDSHAKE);
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
-     advance(GatewayTunPolicy.Phase.TUN);
-     runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     advance(network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
+     runCall(binder,network?GatewayTunProbeService.NETWORK:GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
   @Override public void onServiceDisconnected(ComponentName n){main.post(()->finish("FAIL_DISCONNECTED_"+phase.name()));}
  };
  GatewayTunProbeClient(Context context,Consumer<String> progress,Consumer<String> done){
-  this.progress=progress;this.done=done;
+  this(context,false,progress,done);
+ }
+ GatewayTunProbeClient(Context context,boolean network,Consumer<String> progress,Consumer<String> done){
+  this.network=network;this.progress=progress;this.done=done;
   args=new Shizuku.UserServiceArgs(new ComponentName(context,GatewayTunProbeService.class))
-   .processNameSuffix("gateway_probe").daemon(false).version(2);
+   .processNameSuffix("gateway_probe").daemon(false).version(3);
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);

@@ -2,6 +2,17 @@ package pro.igla.vpn;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GatewayTunPolicyTest {
+ @Test public void registrationNeedsObservedIsolationAndCleanup(){
+  assertEquals("PASS",GatewayTunPolicy.networkVerdict(true,true,true,true,true,true,true,true,true));
+  assertEquals("FAIL_CREATE",GatewayTunPolicy.networkVerdict(false,true,true,true,true,true,true,true,true));
+  assertEquals("FAIL_REGISTRATION",GatewayTunPolicy.networkVerdict(true,true,false,true,true,true,true,true,true));
+  assertEquals("FAIL_ISOLATION",GatewayTunPolicy.networkVerdict(true,true,true,false,true,true,true,true,true));
+  assertEquals("FAIL_ISOLATION",GatewayTunPolicy.networkVerdict(true,true,true,true,false,true,true,true,true));
+  assertEquals("FAIL_CLEANUP",GatewayTunPolicy.networkVerdict(true,true,true,true,true,false,true,true,true));
+  assertEquals("FAIL_CLEANUP",GatewayTunPolicy.networkVerdict(true,true,true,true,true,true,false,true,true));
+  assertEquals("FAIL_CLEANUP",GatewayTunPolicy.networkVerdict(true,true,true,true,true,true,true,true,false));
+  assertEquals(20000,GatewayTunPolicy.timeoutMs(GatewayTunPolicy.Phase.NETWORK));
+ }
  @Test public void knownManagerVersionIsNotTheApiVersion(){
   assertTrue(GatewayTunPolicy.transsionRegressionCandidate("13.6.0"));
   assertTrue(GatewayTunPolicy.transsionRegressionCandidate("13.6.0.r1086.2650830"));

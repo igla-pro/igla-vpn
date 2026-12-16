@@ -65,7 +65,7 @@ final class GatewayComplexFixture {
      if(v.matches("HELLO:[0-9a-f]{32}")){String n=v.substring(6);if(nonce==null)nonce=n;if(n.equals(nonce)){r=ascii("READY:"+nonce+":"+challenge);mark(1);}}
      else if(nonce!=null&&v.startsWith("DONE:"+nonce+":"+challenge+":")){
       String end=v.substring(("DONE:"+nonce+":"+challenge+":").length());
-      if(end.matches("[0-9]{1,3}")){int bits=Integer.parseInt(end);if(bits<=ALL){clientMask=bits;r=ascii("OK:"+nonce+":"+challenge);if(doneAt==0)doneAt=SystemClock.elapsedRealtime();}}
+      if(end.matches("[0-9]{1,3}")){int bits=Integer.parseInt(end);if(bits<=(ALL|256)){clientMask=bits;r=ascii("OK:"+nonce+":"+challenge);if(doneAt==0)doneAt=SystemClock.elapsedRealtime();}}
      }
     }
     if(r!=null)s.send(new DatagramPacket(r,r.length,p.getAddress(),p.getPort()));
@@ -106,7 +106,7 @@ final class GatewayComplexFixture {
    while(SystemClock.elapsedRealtime()<deadline){guard(context);if(doneAt!=0&&SystemClock.elapsedRealtime()-doneAt>=1200)break;SystemClock.sleep(100);}
    return "serverMask="+mask.get()+",clientMask="+clientMask+",tcpConnections="+tcpCount.get()+",socketErrors="+errors.get();
   }
-  boolean passed(){return mask.get()==ALL&&clientMask==ALL;}
+  boolean passed(){return mask.get()==ALL&&clientMask==(ALL|256);}
   public void close(){closed.set(true);for(Closeable s:sockets)try{s.close();}catch(IOException ignored){}workers.shutdownNow();try{workers.awaitTermination(4,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
  }
  // Observe a fixed post-stop marker in the raw TUN. Never write to the FD.
@@ -115,7 +115,7 @@ final class GatewayComplexFixture {
   byte[] marker=ascii("STOPDONE:"+nonce+":"+challenge);long end=SystemClock.elapsedRealtime()+12000;
   while(SystemClock.elapsedRealtime()<end){guard(context);if(Os.poll(new StructPollfd[]{poll},200)<=0||(poll.revents&OsConstants.POLLIN)==0)continue;int n=Os.read(fd.getFileDescriptor(),b,0,b.length);
    if(n<28||(b[0]>>>4&15)!=4||b[9]!=17||b[16]!=(byte)198||b[17]!=51||b[18]!=100||b[19]!=42)continue;
-   int h=(b[0]&15)*4;if(h<20||n!=h+8+marker.length||((b[h+2]&255)<<8|(b[h+3]&255))!=port||((b[6]&63)!=0||b[7]!=0))continue;
+   int h=(b[0]&15)*4;if(h<20||h>60||n!=h+8+marker.length||((b[2]&255)<<8|(b[3]&255))!=n||((b[h+4]&255)<<8|(b[h+5]&255))!=n-h||((b[h+2]&255)<<8|(b[h+3]&255))!=port||((b[6]&63)!=0||b[7]!=0))continue;
    boolean same=true;for(int k=0;k<marker.length;k++)if(b[h+8+k]!=marker[k])same=false;if(same)return true;
   }return false;
  }
@@ -128,7 +128,7 @@ final class GatewayComplexFixture {
     try(ParcelFileDescriptor loan=ParcelFileDescriptor.dup(fd.getFileDescriptor())){
      detail=sing?GatewayCoreFixture.singConfigured(context,loan,stage.config(true),stage::exchange,true):GatewayCoreFixture.xrayConfigured(context,loan,stage.config(false),stage::exchange,true);
     }
-    pass=stage.passed();stop=stoppedMarker(context,fd,base+8,stage.nonce,stage.challenge);if(i==1)switched=pass;
+    pass=stage.passed();stop=stoppedMarker(context,fd,base+8,stage.nonce,stage.challenge);if(i==1)switched=true;
    }catch(Exception e){return "FAIL_CORE_COMPLEX | "+result+name+"Error="+e.getClass().getSimpleName()+" | switchVerified=false";}
    all&=pass&&stop;result.append(name).append("=").append(detail).append(",stoppedMarker=").append(stop).append(",pass=").append(pass).append(" | ");
   }

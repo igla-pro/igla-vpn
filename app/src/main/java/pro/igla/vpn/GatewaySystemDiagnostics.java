@@ -130,5 +130,57 @@ final class GatewaySystemDiagnostics {
   }
   return out.toString();
  }
+ /** Fixed read-only preflight. Never installs rules, changes offload, starts a core
+  * or enables tethering. No raw dumps are returned. */
+ static String livePreflight(Context c){
+  if(c==null||!GatewayOfflinePolicy.enabled()||android.os.Process.myUid()!=2000)return "LIVE_BLOCKED | blocker=POLICY_DENIED | gatewayEnabled=false";
+  final String[][] args={
+   {"/system/bin/dumpsys","-t","3","tethering"},
+   {"/system/bin/iptables","-w","1","-S","FORWARD"},
+   {"/system/bin/ip6tables","-w","1","-S","FORWARD"},
+   {"/system/bin/cat","/proc/self/status"},
+   {"/system/bin/cat","/proc/sys/net/ipv4/ip_forward"},
+   {"/system/bin/cat","/proc/sys/net/ipv6/conf/all/forwarding"},
+   {"/system/bin/settings","get","global","tether_offload_disabled"},
+   {"/system/bin/device_config","get","connectivity","override_tether_enable_bpf_offload"}
+  };
+  Capture[] a=new Capture[args.length];ExecutorService e=Executors.newFixedThreadPool(args.length);
+  try{
+   List<Callable<Capture>> work=new ArrayList<>();for(String[] command:args)work.add(()->capture(command));
+   List<Future<Capture>> futures=e.invokeAll(work,7,TimeUnit.SECONDS);
+   for(int i=0;i<a.length;i++)try{a[i]=futures.get(i).get();}catch(Exception ignored){a[i]=new Capture("UNAVAILABLE","");}
+  }catch(InterruptedException x){Thread.currentThread().interrupt();return "LIVE_BLOCKED | blocker=INTERRUPTED | gatewayEnabled=false";}
+  finally{e.shutdownNow();}
+  String cap="unknown";
+  // Read the actual Shizuku UserService process status, not just the child command.
+  try(BufferedReader in=new BufferedReader(new FileReader("/proc/self/status"))){
+   StringBuilder b=new StringBuilder();String line;while((line=in.readLine())!=null&&b.length()<16384)b.append(line).append('\n');
+   cap=GatewayLivePolicy.netAdmin(b.toString());
+  }catch(Exception ignored){}
+  String inv="inventoryStatus=UNKNOWN",down="unknown",up="unknown",active="unknown";
+  try{
+   Context shell=GatewayUpstreamExperiment.shellContext(c);
+   ConnectivityManager cm=shell.getSystemService(ConnectivityManager.class);
+   inv=GatewayOfflineInventory.inspect(cm,null,false);
+   Network n=cm.getActiveNetwork();active=n==null?"none":"present";
+   if(a[0].ok()){Set<String> names=interfaces();down=GatewaySystemSnapshot.downstream(a[0].text,names);up=GatewaySystemSnapshot.tetherUpstream(a[0].text,names);}
+  }catch(Exception ignored){}
+  String dump=a[0].ok()?a[0].text:null;
+  String bpfConfig=a[7].ok()?a[7].text.trim():"unknown";
+  if(!Arrays.asList("true","false","null").contains(bpfConfig))bpfConfig="unknown";
+  return "LIVE_BLOCKED | readOnly=true | blocker="+GatewayLivePolicy.currentBlocker()
+    +" | shellUid=2000 | capNetAdmin="+cap+" | childCapNetAdmin="+(a[3].ok()?GatewayLivePolicy.netAdmin(a[3].text):"unknown")
+    +" | v4FilterRead="+a[1].status+" | v4ForwardPolicy="+GatewayLivePolicy.forwardPolicy(a[1].ok()?a[1].text:null)
+    +" | v6FilterRead="+a[2].status+" | v6ForwardPolicy="+GatewayLivePolicy.forwardPolicy(a[2].ok()?a[2].text:null)
+    +" | v4Forwarding="+(a[4].ok()?GatewayOfflinePolicy.binarySetting(a[4].text):"unknown")
+    +" | v6Forwarding="+(a[5].ok()?GatewayOfflinePolicy.binarySetting(a[5].text):"unknown")
+    +" | tetherDump="+a[0].status+" | hardwareOffloadObserved="+GatewayLivePolicy.hardware(dump)
+    +" | bpfOffloadObserved="+GatewayLivePolicy.bpf(dump)
+    +" | hardwareOffloadSetting="+(a[6].ok()?GatewayOfflinePolicy.binarySetting(a[6].text):"unknown")
+    +" | bpfConfigOverride="+bpfConfig+" | activeNetwork="+active+" | downstream="+down+" | upstream="+up
+    +" | independentFilterInstalled=false | fallbackPossible=true | ipv4LeakTest=NOT_RUN | ipv6LeakTest=NOT_RUN | dnsLeakTest=NOT_RUN"
+    +" | vpnDisconnectTest=NOT_RUN | processDeathTest=NOT_RUN | liveSwitchTest=NOT_RUN | vpnForwarding=false | killSwitchVerified=false | gatewayEnabled=false"
+    +"\nLive inventory: "+inv;
+ }
  private GatewaySystemDiagnostics(){}
 }

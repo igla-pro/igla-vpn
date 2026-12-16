@@ -16,10 +16,11 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private final Handler main=new Handler(Looper.getMainLooper());
  private final Shizuku.UserServiceArgs args;
  private final Consumer<String> progress,done;
- private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset,offlineXray,offlineComplex;
+ private boolean closed,connected,systemDiagnostics,offlineExperiment,offlineReset,offlineXray,offlineComplex,livePreflight;
  void setOfflineExperiment(boolean reset){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("Offline diagnostic only");offlineExperiment=true;offlineReset=reset;}
  void setOfflineComplex(){setOfflineXray();offlineComplex=true;}
  void setOfflineXray(){setOfflineExperiment(false);offlineXray=true;}
+ void setLivePreflight(){setSystemDiagnostics();livePreflight=true;}
  void setSystemDiagnostics(){if(started!=0||!upstreamCaps||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device diagnostic only");systemDiagnostics=true;}
  private final boolean network,upstreamCaps,upstreamExperiment,packetProbe;
  private final Context appContext;
@@ -38,7 +39,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
      advance((upstreamExperiment||packetProbe||systemDiagnostics||offlineExperiment)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(offlineXray)runOfflineXray(binder);else if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     if(offlineXray)runOfflineXray(binder);else if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,livePreflight?GatewayTunProbeService.LIVE_PREFLIGHT:GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -199,7 +200,11 @@ final class GatewayTunProbeClient implements AutoCloseable {
    finally{try{if(!"CORE_RESULT_ACK".equals(call(binder,ok?GatewayTunProbeService.OFFLINE_XRAY_OK:GatewayTunProbeService.OFFLINE_XRAY_FAIL)))ok=false;}catch(Exception e){ok=false;}}
    try{report=shell.get(offlineComplex?330:110,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_OFFLINE_XRAY_REPORT | error="+e.getClass().getSimpleName();}
    if(!ok&&report.startsWith("PASS"))report=report.replaceFirst("PASS_OFFLINE_","FAIL_OFFLINE_");
-   final String result=report+" | appCoreResult="+core+" | clientAck="+ok;
+   String live="";
+   if(offlineComplex&&GatewayTunPolicy.fieldTrue(report,"cleanupComplete")&&GatewayTunPolicy.fieldTrue(report,"offlineFinal")){
+    try{live="\n"+call(binder,GatewayTunProbeService.LIVE_PREFLIGHT);}catch(Exception e){live="\nLIVE_BLOCKED | blocker=AUDIT_UNAVAILABLE | gatewayEnabled=false";}
+   }
+   final String result=report+" | appCoreResult="+core+" | clientAck="+ok+live;
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(result);});
   },"igla-offline-xray-app").start();
  }

@@ -71,13 +71,13 @@ final class GatewayUpstreamExperiment {
    resetNeeded=true;call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);
    includeNeeded=true;call(em,"setIncludeTestInterfaces",new Class<?>[]{boolean.class},false);
    stage="create_upstream";
-   LinkAddress addr=new LinkAddress("192.0.2.2/24");
+   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("192.0.2.2/24");
    Object u;
    try{u=call(tnm,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)new LinkAddress[]{addr});}
    catch(NoSuchMethodException e){u=call(tnm,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Collections.singletonList(addr));}
    tun=fd(u);up=name(u);
    if(tun==null||!tun.getFileDescriptor().valid()||!GatewayTunPolicy.testInterface(up))throw new IllegalStateException("Invalid upstream");
-   LinkProperties lp=new LinkProperties();lp.setInterfaceName(up);lp.addLinkAddress(addr);
+   LinkProperties lp=new LinkProperties();lp.setInterfaceName(up);call(lp,"addLinkAddress",new Class<?>[]{LinkAddress.class},addr);
    Class<?> routeType=Class.forName("android.net.RouteInfo"),prefixType=Class.forName("android.net.IpPrefix");
    Object prefix=prefixType.getConstructor(String.class).newInstance("0.0.0.0/0");
    Object route=routeType.getConstructor(prefixType,InetAddress.class,String.class).newInstance(prefix,InetAddress.getByName("192.0.2.1"),up);

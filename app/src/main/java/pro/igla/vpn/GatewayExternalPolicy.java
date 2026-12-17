@@ -28,9 +28,12 @@ final class GatewayExternalPolicy {
   if(m!=null&&m.matches("[A-Z][A-Z0-9_]{1,80}"))return m;
   return t.getClass().getSimpleName();
  }
+ static boolean pairedProviders(String direct,String tunnel){return ("cloudflare".equals(direct)||"ipify".equals(direct))&&direct.equals(tunnel);}
  static String manualProof(String report){
   if(report==null||!report.startsWith("EXTERNAL_CORE_EGRESS | "))return "PROBE_FAILED";
   String direct=GatewayTunPolicy.field(report,"direct"),ip=GatewayTunPolicy.field(report,"ip");
+  String dp=GatewayTunPolicy.field(report,"directProvider"),tp=GatewayTunPolicy.field(report,"tunnelProvider");
+  if((dp!=null||tp!=null)&&!pairedProviders(dp,tp))return "EGRESS_PROVIDER_MISMATCH";
   if(!publicV4(direct)||!publicV4(ip))return "INVALID_IPV4";
   return direct.equals(ip)?"SAME_AS_OPERATOR":"DISTINCT_VPN_IP";
  }

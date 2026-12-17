@@ -87,12 +87,18 @@ final class GatewayCoreFixture {
   return xrayConfigured(context,fd,xrayConfig(port,offline),exchange,offline);
  }
  static String xrayConfigured(Context context,ParcelFileDescriptor fd,String config,Callable<String> exchange,boolean offline)throws Exception{
+  return xrayConfigured(context,fd,config,exchange,offline,null);
+ }
+ static String xrayConfigured(Context context,ParcelFileDescriptor fd,String config,Callable<String> exchange,boolean offline,android.net.Network uplink)throws Exception{
   Seq.setContext(context);Libv2ray.initCoreEnv(context.getFilesDir().getAbsolutePath(),"");
   Class<?> protector=Class.forName("io.nekohasekai.libv2ray.SocketProtector");
   java.lang.reflect.Method setter=Libv2ray.class.getMethod("setSocketProtector",protector);
   Object callback=Proxy.newProxyInstance(protector.getClassLoader(),new Class<?>[]{protector},(p,m,a)->{
-   if("protect".equals(m.getName()))return true; // No VPN present; fixed loopback-only config.
-   if("resolveHost".equals(m.getName()))return "";
+   if("protect".equals(m.getName())){
+    if(uplink==null)return true;
+    try{GatewayOnlineCore.require(context,uplink);try(ParcelFileDescriptor copy=ParcelFileDescriptor.fromFd(((Number)a[0]).intValue())){uplink.bindSocket(copy.getFileDescriptor());}return true;}catch(Exception e){return false;}
+   }
+   if("resolveHost".equals(m.getName())){if(uplink==null)return "";try{GatewayOnlineCore.require(context,uplink);java.util.List<String> ips=new java.util.ArrayList<>();for(InetAddress ip:uplink.getAllByName((String)a[0]))ips.add(ip.getHostAddress());return String.join(",",ips);}catch(Exception e){return "";}}
    return defaultResult(m.getReturnType());
   });
   setter.invoke(null,callback);
@@ -111,6 +117,9 @@ final class GatewayCoreFixture {
   return singConfigured(context,fd,singConfig(port),exchange,false);
  }
  static String singConfigured(Context context,ParcelFileDescriptor fd,String fixtureConfig,Callable<String> exchange,boolean offline)throws Exception{
+  return singConfigured(context,fd,fixtureConfig,exchange,offline,null);
+ }
+ static String singConfigured(Context context,ParcelFileDescriptor fd,String fixtureConfig,Callable<String> exchange,boolean offline,android.net.Network uplink)throws Exception{
   Seq.setContext(context);
   java.io.File dir=new java.io.File(context.getNoBackupFilesDir(),"gateway-core-qa");if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Fixture directory");
   SetupOptions options=new SetupOptions();options.setBasePath(dir.getAbsolutePath());options.setWorkingPath(dir.getAbsolutePath());options.setTempPath(context.getCacheDir().getAbsolutePath());options.setFixAndroidStack(true);options.setCommandServerListenPort(0);Libbox.setup(options);
@@ -143,7 +152,8 @@ final class GatewayCoreFixture {
    switch(m.getName()){
     case "openTun":if(!opened.compareAndSet(false,true))throw new IllegalStateException("Duplicate native TUN");return fd.getFd();
     case "usePlatformAutoDetectInterfaceControl":return true;
-    case "autoDetectInterfaceControl":return null; // Only loopback fixture sockets.
+    case "autoDetectInterfaceControl":
+     if(uplink!=null){GatewayOnlineCore.require(context,uplink);try(ParcelFileDescriptor copy=ParcelFileDescriptor.fromFd(((Number)a[0]).intValue())){uplink.bindSocket(copy.getFileDescriptor());}}return null;
     case "getInterfaces":return new NetworkInterfaceIterator(){private boolean used;public boolean hasNext(){return !used;}public io.nekohasekai.libbox.NetworkInterface next(){if(used)throw new java.util.NoSuchElementException();used=true;return underlying;}};
     case "startDefaultInterfaceMonitor":
      InterfaceUpdateListener listener=(InterfaceUpdateListener)a[0];
@@ -166,13 +176,13 @@ final class GatewayCoreFixture {
    }
   });
   CommandServerHandler handler=(CommandServerHandler)Proxy.newProxyInstance(CommandServerHandler.class.getClassLoader(),new Class<?>[]{CommandServerHandler.class},(p,m,a)->{
-   if("writeDebugMessage".equals(m.getName())&&a!=null&&a.length==1)android.util.Log.d("IglaGatewayQA","CORE_NATIVE sing-box "+a[0]);
+   if(uplink==null&&"writeDebugMessage".equals(m.getName())&&a!=null&&a.length==1)android.util.Log.d("IglaGatewayQA","CORE_NATIVE sing-box "+a[0]);
    return defaultResult(m.getReturnType());
   });
   CommandServer server=null;
   try{
    java.io.File log=new java.io.File(dir,"core-fixture.log");if(log.exists()&&!log.delete())throw new java.io.IOException("Cannot clear fixture log");
-   JSONObject root=obj(fixtureConfig);root.getJSONObject("log").put("output",log.getAbsolutePath());String config=root.toString();
+   JSONObject root=obj(fixtureConfig);if(uplink==null)root.getJSONObject("log").put("output",log.getAbsolutePath());else root.getJSONObject("log").put("disabled",true);String config=root.toString();
    android.util.Log.i("IglaGatewayQA","CORE_STACK engine=sing-box stack=system dns_mode=disabled");Libbox.checkConfig(config);server=Libbox.newCommandServer(handler,platform);server.start();server.startOrReloadService(config,new OverrideOptions());
    if(!opened.get())throw new IllegalStateException("sing-box did not take external TUN");
    if(!monitorReady.await(5,TimeUnit.SECONDS)||monitorError.get()!=null||monitorClosed.get())throw new IllegalStateException("sing-box monitor failed",monitorError.get());
@@ -185,7 +195,7 @@ final class GatewayCoreFixture {
    finally{
     Thread m=monitorWorker.get();if(m!=null)m.join(1000);
     java.io.File log=new java.io.File(dir,"core-fixture.log");
-    if(log.isFile())try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.FileReader(log))){
+    if(uplink==null&&log.isFile())try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.FileReader(log))){
      String line;int count=0;while((line=reader.readLine())!=null&&count++<200)android.util.Log.i("IglaGatewayQA","CORE_FILE sing-box "+line);
     }catch(java.io.IOException e){android.util.Log.w("IglaGatewayQA","CORE_FILE_READ "+e.getClass().getSimpleName());}
     else android.util.Log.w("IglaGatewayQA","CORE_FILE_MISSING");

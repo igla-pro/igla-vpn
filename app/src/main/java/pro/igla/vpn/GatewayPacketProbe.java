@@ -18,7 +18,7 @@ final class GatewayPacketProbe {
  private ParcelFileDescriptor fd;
  private String iface;
  private final Binder lifetime=new Binder();
- private boolean attempted,registered,finished,exchanged,coreLoaned;
+ private boolean attempted,registered,finished,exchanged,coreLoaned,online;private Network ordinary;private int onlineStages;
  private String cleanupReport;
  private GatewayUpstreamObserver upstreamObserver;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
@@ -30,7 +30,9 @@ final class GatewayPacketProbe {
   String[] active=(String[])call(tm,"getTetheredIfaces",new Class<?>[0]);
   if(active==null||active.length!=0)throw new IllegalStateException("Disable tethering");
  }
- synchronized String open(Context c){
+ synchronized String open(Context c){return open(c,false);}
+ synchronized String openOnline(Context c){return open(c,true);}
+ private synchronized String open(Context c,boolean live){
   if(finished||attempted||fd!=null)return "FAIL_PACKET_SESSION";
   if(c==null||Build.VERSION.SDK_INT!=35||android.os.Process.myUid()!=2000)return "FAIL_PACKET_PERMISSION";
   for(String p:new String[]{"MANAGE_TEST_NETWORKS","NETWORK_SETTINGS","TETHER_PRIVILEGED"})
@@ -39,11 +41,11 @@ final class GatewayPacketProbe {
   try{
    cm=c.getSystemService(ConnectivityManager.class);tm=c.getSystemService("tethering");manager=c.getSystemService("test_network");
    if(cm==null||tm==null||manager==null)throw new IllegalStateException("Required service unavailable");
-   stage="baseline_tethering";requireNoTethering();
+   stage="baseline_tethering";requireNoTethering();online=live;if(online){ordinary=cm.getActiveNetwork();requireOnline();}
    stage="create";
-   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("203.0.113.1/30");Object t;
-   try{t=call(manager,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)new LinkAddress[]{addr});}
-   catch(NoSuchMethodException old){t=call(manager,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Collections.singletonList(addr));}
+   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("203.0.113.1/30");LinkAddress addr6=online?new LinkAddress(GatewayOnlineConfig.LOCAL6):null;LinkAddress[] addresses=online?new LinkAddress[]{addr,addr6}:new LinkAddress[]{addr};Object t;
+   try{t=call(manager,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)addresses);}
+   catch(NoSuchMethodException old){t=call(manager,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Arrays.asList(addresses));}
    fd=(ParcelFileDescriptor)call(t,"getFileDescriptor",new Class<?>[0]);iface=(String)call(t,"getInterfaceName",new Class<?>[0]);
    if(fd==null||!fd.getFileDescriptor().valid()||!GatewayTunPolicy.testInterface(iface)||NetworkInterface.getByName(iface)==null)throw new IllegalStateException("Invalid TUN");
    LinkProperties lp=new LinkProperties();lp.setInterfaceName(iface);call(lp,"addLinkAddress",new Class<?>[]{LinkAddress.class},addr);
@@ -51,16 +53,22 @@ final class GatewayPacketProbe {
    Object prefix=prefixType.getConstructor(String.class).newInstance("203.0.113.0/30");
    Object route=routeType.getConstructor(prefixType,InetAddress.class,String.class).newInstance(prefix,null,iface);
    call(lp,"addRoute",new Class<?>[]{routeType},route);
+   if(online){
+    call(lp,"addLinkAddress",new Class<?>[]{LinkAddress.class},addr6);
+    for(String dest:new String[]{"2001:db8:15::/64",GatewayOnlineConfig.V4+"/32",GatewayOnlineConfig.V6+"/128"}){
+     Object pr=prefixType.getConstructor(String.class).newInstance(dest);Object rr=routeType.getConstructor(prefixType,InetAddress.class,String.class).newInstance(pr,null,iface);call(lp,"addRoute",new Class<?>[]{routeType},rr);
+    }
+   }
    if(find()!=null)throw new IllegalStateException("Interface already registered");
    stage="register";attempted=true;call(manager,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,IBinder.class},lp,true,lifetime);
    long until=SystemClock.elapsedRealtime()+4000;do{net=find();if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);
    registered=net!=null;if(!registered)throw new IllegalStateException("Network not visible");
-   Thread watchdog=new Thread(()->{SystemClock.sleep(30000);close();},"igla-packet-watchdog");watchdog.setDaemon(true);watchdog.start();
+   Thread watchdog=new Thread(()->{SystemClock.sleep(online?115000:30000);close();},"igla-packet-watchdog");watchdog.setDaemon(true);watchdog.start();
    return "PACKET_READY | UID=2000 | interface="+iface+" | network="+net+" | registered=true";
   }catch(Exception e){return "FAIL_PACKET_OPEN | stage="+stage+" | error="+GatewayNetworkProbe.describe(e)+" | "+close();}
  }
  synchronized String exchange(){
-  if(finished||!registered||exchanged||coreLoaned||fd==null||net==null)return "FAIL_PACKET_SESSION";
+  if(online||finished||!registered||exchanged||coreLoaned||fd==null||net==null)return "FAIL_PACKET_SESSION";
   exchanged=true;
   DatagramSocket socket=null;String stage="baseline_tethering",error="";
   boolean outbound=false,inbound=false;int tx=0,rx=0,txBytes=0,rxBytes=0;
@@ -104,7 +112,7 @@ final class GatewayPacketProbe {
   }catch(Exception e){android.util.Log.w("IglaGatewayProbe","CORE_LINK_ERROR "+GatewayNetworkProbe.describe(e));}
  }
  synchronized String coreExchange(){
-  if(!GatewayCoreQaPolicy.allowed()||!coreLoaned||finished||!registered||exchanged||net==null)return "FAIL_PACKET_SESSION";
+  if(online||!GatewayCoreQaPolicy.allowed()||!coreLoaned||finished||!registered||exchanged||net==null)return "FAIL_PACKET_SESSION";
   exchanged=true;boolean tx=false,rx=false;String error="";
   try(DatagramSocket socket=new DatagramSocket(null)){
    requireNoTethering();if(!net.equals(find()))throw new IllegalStateException("Test network changed");
@@ -121,6 +129,23 @@ final class GatewayPacketProbe {
   }catch(Exception e){error=GatewayNetworkProbe.describe(e);}
   logCoreLink("after_exchange");
   return (tx&&rx&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_CORE_EXCHANGE")+" | txPackets="+(tx?1:0)+" | rxPackets="+(rx?1:0)+" | txBytes="+(tx?24:0)+" | rxBytes="+(rx?24:0)+" | counterSource=udp_payload"+(error.isEmpty()?"":" | exchangeError="+error);
+ }
+ private void requireOnline()throws Exception{
+  requireNoTethering();
+  if(ordinary==null||!ordinary.equals(cm.getActiveNetwork()))throw new SecurityException("Physical default changed");
+  NetworkCapabilities caps=cm.getNetworkCapabilities(ordinary);
+  if(caps==null||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||!(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)))throw new SecurityException("No validated mobile/Wi-Fi uplink");
+  for(Network n:cm.getAllNetworks()){NetworkCapabilities nc=cm.getNetworkCapabilities(n);if(nc!=null&&nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN))throw new SecurityException("VPN present");}
+  if(registered&&(net==null||!net.equals(find())))throw new SecurityException("TEST network lost");
+  if(upstreamObserver!=null)upstreamObserver.requireIdle();
+ }
+ synchronized String onlineExchange(boolean stop){
+  if(!online||!coreLoaned||finished||!registered||net==null||onlineStages>=4||stop!=(onlineStages%2==1))return "FAIL_ONLINE_SEQUENCE";
+  try{requireOnline();onlineStages++;
+   if(stop)return "ONLINE_STOP | isolatedTcpBlocked="+GatewayOnlineProbe.stopped(net,()->{requireOnline();return null;});
+   GatewayOnlineProbe.Result r=GatewayOnlineProbe.run(net,()->{requireOnline();return null;});
+   return "ONLINE_EXCHANGE | "+r.summary();
+  }catch(Exception e){return "FAIL_ONLINE_EXCHANGE | error="+GatewayNetworkProbe.describe(e);}
  }
  synchronized String close(){
   if(finished)return cleanupReport;

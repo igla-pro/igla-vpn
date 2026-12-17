@@ -29,6 +29,15 @@ public class GatewayExternalConfigTest {
   for(int i=0;i<2;i++){assertEquals("0.0.0.0/0",xr.getJSONObject(i).getJSONArray("ip").getString(0));assertEquals("proxy",xr.getJSONObject(i).getString("outboundTag"));assertEquals("0.0.0.0/0",sr.getJSONObject(i).getJSONArray("ip_cidr").getString(0));assertEquals("proxy",sr.getJSONObject(i).getString("outbound"));}
   assertEquals("reject",sr.getJSONObject(2).getString("action"));assertEquals("NO_INDEPENDENT_ENFORCEMENT_BACKEND",GatewayLivePolicy.currentBlocker());
  }
+ @Test public void manualProofNeverConfusesProbeFailureWithVpnProof(){
+  assertEquals("DISTINCT_VPN_IP",GatewayExternalPolicy.manualProof("EXTERNAL_CORE_EGRESS | ip=38.121.43.102 | direct=46.133.50.213"));
+  assertEquals("SAME_AS_OPERATOR",GatewayExternalPolicy.manualProof("EXTERNAL_CORE_EGRESS | ip=46.133.50.213 | direct=46.133.50.213"));
+  assertEquals("PROBE_FAILED",GatewayExternalPolicy.manualProof("FAIL_EXTERNAL_CORE_PROBE | direct=46.133.50.213 | error=tls_handshake:SSLHandshakeException:CLOSED"));
+  assertEquals("INVALID_IPV4",GatewayExternalPolicy.manualProof("EXTERNAL_CORE_EGRESS | ip=unknown | direct=46.133.50.213"));
+  assertEquals("PHYSICAL_UPLINK_OR_APP_STATE",GatewayExternalPolicy.safeFailure(new SecurityException("Physical uplink or app state changed")));
+  assertEquals("tls_handshake:SSLHandshakeException:CLOSED",GatewayExternalPolicy.safeFailure(new java.io.IOException("tls_handshake:SSLHandshakeException:CLOSED")));
+  assertEquals("SecurityException",GatewayExternalPolicy.safeFailure(new SecurityException("private profile content")));
+ }
  @Test public void rejectPrivateSpeedAndArbitraryPort()throws Exception{
   try{GatewayOnlineConfig.createExternal(P,false,"192.168.1.1",41601,40001);fail();}catch(SecurityException expected){}
   try{GatewayOnlineConfig.createExternal(P,true,"104.16.1.1",80,40001);fail();}catch(SecurityException expected){}

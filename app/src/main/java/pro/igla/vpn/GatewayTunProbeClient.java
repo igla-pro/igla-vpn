@@ -127,7 +127,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
     java.lang.reflect.Method m=Class.forName("pro.igla.vpn.GatewayManualFixture").getDeclaredMethod("run",Context.class,android.os.ParcelFileDescriptor.class,Profile.class,boolean.class,java.util.concurrent.Callable.class,java.util.concurrent.Callable.class,java.util.function.BooleanSupplier.class,java.util.function.Consumer.class);
     core=(String)m.invoke(null,appContext,fd,externalProfile,manualSing,observe,proof,(java.util.function.BooleanSupplier)()->manualStop,(java.util.function.Consumer<String>)r->main.post(()->{if(!closed)progress.accept(r);}));
     ok=!externalCancelled&&core.startsWith("MANUAL_CORE_CLOSED | ");
-   }catch(Exception e){Throwable t=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_MANUAL_CORE | "+t.getClass().getSimpleName();}
+   }catch(Exception e){Throwable t=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_MANUAL_CORE | exception="+t.getClass().getSimpleName()+" | coreReason="+GatewayExternalPolicy.safeFailure(t);}
    finally{try{if(!"EXTERNAL_ACK".equals(call(binder,ok?GatewayTunProbeService.EXTERNAL_OK:GatewayTunProbeService.EXTERNAL_FAIL)))ok=false;}catch(Exception e){ok=false;}}
    try{report=shell.get(60,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_MANUAL_REPORT | error="+e.getClass().getSimpleName();}
    boolean clean=ok&&report.startsWith("MANUAL_SESSION_CLOSED | ")&&GatewayTunPolicy.fieldTrue(report,"cleanupComplete")&&GatewayTunPolicy.fieldTrue(report,"tetherStopped");

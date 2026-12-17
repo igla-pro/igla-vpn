@@ -50,8 +50,13 @@ final class GatewayExternalUpstream {
   if(!ready.await(45000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
   synchronized(this){guard();if(loaned||fd==null)throw new IllegalStateException("NO_CORE_FD");ParcelFileDescriptor copy=ParcelFileDescriptor.dup(fd.getFileDescriptor());loaned=true;return copy;}
  }
- String coreProbe()throws Exception{guard();String ip=GatewayOnlineProbe.egressV4(net);guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;}
- String observe(){try{guard();return "EXTERNAL_GUARD_OK";}catch(Exception e){return "EXTERNAL_GUARD_FAIL";}}
+ String coreProbe()throws Exception{
+  guard();String ip;
+  try{ip=manual?GatewayOnlineProbe.egressV4Bounded(net,12000):GatewayOnlineProbe.egressV4(net);}
+  catch(Exception e){if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
+  guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;
+ }
+ String observe(){try{guard();return "EXTERNAL_GUARD_OK";}catch(Exception e){return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}
  void requestCancel(){cancelled.set(true);}
  void cancelAndWait(){requestCancel();if(started)try{finished.await(18000,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
@@ -129,6 +134,6 @@ final class GatewayExternalUpstream {
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
   boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?(manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | manual="+manual+" | selected="+selected+" | selectionStable="+(stable&&!fallback.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+direct+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  return (pass?(manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+direct+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

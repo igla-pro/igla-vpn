@@ -64,7 +64,7 @@ public final class GatewayTunProbeService extends Binder {
   }
   if(code==EXTERNAL_CORE_PROBE){
    try{String report=external.coreProbe();reply.writeNoException();reply.writeString(report);return true;}
-   catch(Exception e){reply.writeNoException();reply.writeString("FAIL_EXTERNAL_CORE_PROBE | error="+e.getClass().getSimpleName());return true;}
+   catch(Exception e){reply.writeNoException();reply.writeString("FAIL_EXTERNAL_CORE_PROBE | error="+GatewayExternalPolicy.safeFailure(e));return true;}
    finally{Binder.restoreCallingIdentity(token);}
   }
   if(code==OFFLINE_XRAY_FD){

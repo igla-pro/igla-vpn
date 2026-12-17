@@ -51,8 +51,9 @@ final class ShareUpstream {
    else if(match instanceof JSONArray){JSONArray tags=(JSONArray)match;boolean tun=false;for(int j=0;j<tags.length();j++)if("tun".equals(tags.optString(j)))tun=true;if(tun)tags.put(GATEWAY_TAG);}
    rules.put(rule);
   }
-  // Explicit default for the private inlet; existing user TUN fallback rules precede it.
-  rules.put(xray?new JSONObject().put("type","field").put("inboundTag",new JSONArray().put(GATEWAY_TAG)).put("outboundTag","proxy"):new JSONObject().put("inbound",GATEWAY_TAG).put("action","route").put("outbound","proxy"));
+  // Xray IPIfNonMatch intentionally has no unconditional route: preserve its second DNS pass.
+  if(!xray||!"IPIfNonMatch".equals(route.optString("domainStrategy")))
+   rules.put(xray?new JSONObject().put("type","field").put("inboundTag",new JSONArray().put(GATEWAY_TAG)).put("outboundTag","proxy"):new JSONObject().put("inbound",GATEWAY_TAG).put("action","route").put("outbound","proxy"));
   route.put("rules",rules);return root.toString();
  }
  InetSocketAddress associate(Socket s)throws IOException{

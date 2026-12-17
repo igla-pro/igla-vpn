@@ -47,7 +47,7 @@ public final class GatewaySharingService extends Service {
    IglaApp app=(IglaApp)getApplication();
    boolean attach=START.equals(action)&&i.getBooleanExtra("attached",false);
    GatewayAttachedSession session=attach?app.attachedSession:null;
-   if(attach&&(session==null||!session.valid(this)))throw new IllegalStateException("ACTIVE_VPN_ATTACH_UNAVAILABLE");
+   if(attach&&(session==null||!session.valid(this)||app.shareGateway!=null&&app.shareGateway.running()))throw new IllegalStateException("ACTIVE_VPN_ATTACH_UNAVAILABLE");
    if(!attach&&!recovering&&(app.state!=IglaApp.State.IDLE||app.checking||app.importing||app.speedChecking))throw new IllegalStateException("APP_BUSY");
    if(recovering){
     int t=pendingType(this);if(!GatewaySharingPolicy.validType(t)){finish("FAIL_SHARING_RECOVERY | error=NO_MARKER");return START_NOT_STICKY;}

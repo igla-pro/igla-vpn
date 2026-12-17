@@ -35,6 +35,7 @@ final class GatewayOnlineProbe {
    r.httpsBytes+=b.size();r.httpsMs+=android.os.SystemClock.elapsedRealtime()-start;return address;
   }catch(Exception e){String reason=stage+":"+e.getClass().getSimpleName();if(stage.equals("connect")&&ipv6&&e.getMessage()!=null&&e.getMessage().matches("(network_bind|source_bind|tcp_connect):[A-Za-z0-9]+"))reason=e.getMessage();throw new IOException(reason+(stage.equals("tls_handshake")?":"+tlsCategory(e):""),e);}
  }
+ static String egressV4(Network n)throws Exception{return trace(n,GatewayOnlineConfig.V4,new Result());}
  static byte[] question(){byte[] q={0,0,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1};byte[] id=new byte[2];new SecureRandom().nextBytes(id);q[0]=id[0];q[1]=id[1];return q;}
  static boolean validDns(byte[] q,byte[] r){if(q==null||r==null||r.length<q.length+12||r.length>4096||q[0]!=r[0]||q[1]!=r[1]||(r[2]&128)==0||(r[2]&2)!=0||(r[3]&15)!=0||r[4]!=0||r[5]!=1||((r[6]&255)*256+(r[7]&255))==0)return false;for(int i=12;i<q.length;i++)if(q[i]!=r[i])return false;return true;}
  private static boolean dns(Network n,boolean tcp)throws Exception{

@@ -31,6 +31,24 @@ final class GatewayOnlineConfig {
   }
   return root.toString();
  }
+ static String createExternal(Profile p,boolean sing,String speedIp,int controlPort,int localPort)throws Exception{
+  if(!GatewayExternalPolicy.publicV4(speedIp)||(controlPort!=GatewayExternalPolicy.X_PORT&&controlPort!=GatewayExternalPolicy.S_PORT)||localPort<1024||localPort>65535)throw new SecurityException("External fixture parameters");
+  JSONObject root=new JSONObject(create(p,sing,true));
+  JSONArray rules=sing?root.getJSONObject("route").getJSONArray("rules"):root.getJSONObject("routing").getJSONArray("rules");
+  JSONArray next=new JSONArray();
+  if(sing){
+   root.getJSONArray("inbounds").getJSONObject(0).put("address",new JSONArray().put("192.0.2.2/24"));
+   root.getJSONArray("outbounds").put(new JSONObject().put("type","direct").put("tag","qa-control"));
+   next.put(new JSONObject().put("inbound","tun").put("network","udp").put("ip_cidr",new JSONArray().put(GatewayExternalPolicy.CONTROL+"/32")).put("port",new JSONArray().put(controlPort)).put("action","route").put("outbound","qa-control").put("override_address","127.0.0.1").put("override_port",localPort));
+   next.put(new JSONObject().put("inbound","tun").put("network","tcp").put("ip_cidr",new JSONArray().put(speedIp+"/32")).put("port",new JSONArray().put(443)).put("action","route").put("outbound","proxy"));
+  }else{
+   root.getJSONArray("outbounds").put(new JSONObject().put("protocol","freedom").put("tag","qa-control").put("settings",new JSONObject().put("redirect","127.0.0.1:"+localPort)));
+   next.put(new JSONObject().put("type","field").put("inboundTag",new JSONArray().put("tun")).put("network","udp").put("ip",new JSONArray().put(GatewayExternalPolicy.CONTROL+"/32")).put("port",Integer.toString(controlPort)).put("outboundTag","qa-control"));
+   next.put(new JSONObject().put("type","field").put("inboundTag",new JSONArray().put("tun")).put("network","tcp").put("ip",new JSONArray().put(speedIp+"/32")).put("port","443").put("outboundTag","proxy"));
+  }
+  for(int i=0;i<rules.length();i++)next.put(rules.get(i));
+  root.getJSONObject(sing?"route":"routing").put("rules",next);return root.toString();
+ }
  private static JSONArray destinations(boolean ipv4Only){JSONArray a=new JSONArray().put(V4+"/32");if(!ipv4Only)a.put(V6+"/128");return a;}
  private GatewayOnlineConfig(){}
 }

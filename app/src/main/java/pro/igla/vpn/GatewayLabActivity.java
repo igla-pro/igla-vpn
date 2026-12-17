@@ -346,7 +346,7 @@ public final class GatewayLabActivity extends Activity {
   next=GatewayLabPolicy.action(Build.VERSION.SDK_INT,alive,version,granted,rationale,failed,pending);
   request.setEnabled(next!=GatewayLabPolicy.Action.PENDING);
   boolean idle=((IglaApp)getApplication()).state==IglaApp.State.IDLE;
-  boolean canProbe=probe==null&&userProbe==null&&!GatewayDirectTunProbe.busy()&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle);
+  boolean canProbe=!GatewaySharingService.blocksVpn(this)&&probe==null&&userProbe==null&&!GatewayDirectTunProbe.busy()&&!failed&&GatewayTunPolicy.allowed(Build.VERSION.SDK_INT,granted,uid,test,idle);
   if(probeButton!=null)probeButton.setEnabled(canProbe);
   if(userProbeButton!=null)userProbeButton.setEnabled(canProbe);
   if(networkButton!=null)networkButton.setEnabled(canProbe&&settings);

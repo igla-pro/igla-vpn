@@ -87,7 +87,7 @@ final class GatewayExternalUpstream {
   if(!window||!selected||fallback.get()||clientViolation.get()||lost.get()||net==null||!net.equals(leased.get())||!net.equals(find())||!net.equals(upstream.get())||!oneAp()||!clientCountOk())throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
  }
  ParcelFileDescriptor awaitLoan()throws Exception{
-  if(!ready.await(45000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
+  if(!ready.await(80000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
   synchronized(this){guard();if(loaned||fd==null)throw new IllegalStateException("NO_CORE_FD");ParcelFileDescriptor copy=ParcelFileDescriptor.dup(fd.getFileDescriptor());loaned=true;return copy;}
  }
  String coreProbe()throws Exception{

@@ -1,0 +1,46 @@
+package pro.igla.vpn;
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+/** No profile secrets in intents or statistics. The profile list is selected locally. */
+public final class GatewaySharingActivity extends Activity {
+ private final Handler handler=new Handler(Looper.getMainLooper());private TextView report,warning;private Button wifi,usb,change,stop,recover,lab;private Spinner servers,engine;private IglaApp app;
+ private final Runnable tick=new Runnable(){public void run(){render();handler.postDelayed(this,1000);}};
+ @Override public void onCreate(Bundle state){
+  super.onCreate(state);app=(IglaApp)getApplication();ScrollView sc=new ScrollView(this);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(16),dp(20),dp(16));sc.addView(root);setContentView(sc);
+  TextView title=new TextView(this);title.setText("Прозрачная VPN-раздача");title.setTextSize(24);root.addView(title);
+  warning=new TextView(this);warning.setText("Эксперимент без Kill Switch. Возможен прямой выход через оператора до запуска, при сбое и смене сервера. Подключайте только доверенные устройства; IPv6 и DNS-утечки не исключены. Только мобильный upstream, Wi-Fi-клиент телефона и обычный VPN выключены.");root.addView(warning);
+  servers=new Spinner(this);java.util.ArrayList<String> names=new java.util.ArrayList<>();for(int i=0;i<app.profiles.size();i++)names.add("#"+(i+1)+" · "+ProfileList.displayName(app.profiles.get(i)));
+  ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names);servers.setAdapter(a);if(!names.isEmpty())servers.setSelection(Math.max(0,Math.min(app.selected,names.size()-1)));root.addView(servers);
+  engine=new Spinner(this);engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Xray","sing-box"}));root.addView(engine);
+  wifi=button(root,"Включить Wi-Fi-раздачу",()->consent(0));usb=button(root,"Включить USB-раздачу",()->consent(1));
+  change=button(root,"Переключить сервер / ядро",()->new AlertDialog.Builder(this).setTitle("Сменить сервер").setMessage("Точка доступа остаётся включённой. Текущие соединения могут оборваться; прямой выход через оператора не исключён.").setNegativeButton("Отмена",null).setPositiveButton("Сменить",(d,w)->send(GatewaySharingService.SWITCH,-1,false)).show());
+  stop=button(root,"Остановить раздачу",()->send(GatewaySharingService.STOP,-1,false));
+  recover=button(root,"Восстановить сеть",()->send(GatewaySharingService.RECOVER,-1,false));
+  lab=button(root,"Права Shizuku / Gateway Lab",()->startActivity(new Intent(this,GatewayLabActivity.class)));
+  report=new TextView(this);report.setTextIsSelectable(true);report.setPadding(0,dp(16),0,dp(16));root.addView(report);button(root,"Назад",this::finish);
+ }
+ private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+ private Button button(LinearLayout root,String label,Runnable run){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->run.run());root.addView(b);return b;}
+ private void consent(int type){
+  if(GatewaySharingService.busy)return;
+  CheckBox ack=new CheckBox(this);ack.setText("Я понимаю, что это раздача без защиты от утечек.");
+  new AlertDialog.Builder(this).setTitle(type==0?"Включить Wi-Fi":"Включить USB").setMessage((type==0?"Будет использована системная точка доступа и её пароль.":"Подключите USB-кабель с передачей данных.")+" При остановке выбранная раздача выключается. Существующий downstream этого типа будет принят под управление; другие типы не изменяются.").setView(ack).setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{if(ack.isChecked())send(GatewaySharingService.START,type,true);}).show();
+ }
+ private void send(String action,int type,boolean consent){
+  try{Intent i=new Intent(this,GatewaySharingService.class).setAction(action).putExtra("type",type).putExtra("profile",servers.getSelectedItemPosition()).putExtra("sing",engine.getSelectedItemPosition()==1).putExtra("consent",consent);
+   if(GatewaySharingService.START.equals(action)||GatewaySharingService.RECOVER.equals(action))startForegroundService(i);else startService(i);
+  }catch(RuntimeException e){Toast.makeText(this,"Не удалось запустить Gateway: "+e.getClass().getSimpleName(),Toast.LENGTH_LONG).show();}
+ }
+ private String amount(String r,String key,boolean speed){try{long n=Long.parseLong(GatewayTunPolicy.field(r,key));if(n<0)return "недоступно";return speed?String.format(java.util.Locale.ROOT,"%.2f Мбит/с",n/1000000.0):String.format(java.util.Locale.ROOT,"%.2f МиБ",n/1048576.0);}catch(Exception e){return "—";}}
+ private void render(){
+  boolean busy=GatewaySharingService.busy,permitted=GatewaySharingService.allowed(this),pending=GatewaySharingService.prefs(this).getBoolean("pending",false);
+  boolean eligible=permitted&&!pending&&!busy&&app.state==IglaApp.State.IDLE&&!app.checking&&!app.importing&&!app.speedChecking&&!app.profiles.isEmpty();
+  wifi.setEnabled(eligible);usb.setEnabled(eligible);change.setEnabled(busy&&GatewaySharingService.ready);stop.setEnabled(busy&&!GatewaySharingService.recovering);recover.setEnabled(!busy&&permitted&&GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this)));lab.setEnabled(!busy);
+  String r=GatewaySharingService.status;String count=GatewayTunPolicy.field(r,"clients");report.setText((permitted?"Shizuku: права доступны":"Shizuku: запустите и разрешите доступ")+"\n"+(pending&&!busy?"Требуется восстановление\n":"")+"Клиенты: "+(count==null||"-1".equals(count)?"неизвестно":count)+"\nОтдача: "+amount(r,"uploadBps",true)+" / "+amount(r,"uploadBytes",false)+"\nЗагрузка: "+amount(r,"downloadBps",true)+" / "+amount(r,"downloadBytes",false)+"\nСчётчики TUN включают контрольные запросы; не учитывают возможный обход.\n\n"+r);
+ }
+ @Override protected void onResume(){super.onResume();GatewaySharingService.maybeRecover(this);handler.post(tick);}
+ @Override protected void onPause(){handler.removeCallbacks(tick);super.onPause();}
+}

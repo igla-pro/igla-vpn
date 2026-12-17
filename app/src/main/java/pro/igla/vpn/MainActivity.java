@@ -239,6 +239,7 @@ public final class MainActivity extends Activity {
         share=button("Раздача VPN",MINT,PANEL);share.setTag("share-vpn");
         share.setOnClickListener(v->showSharing());
         header.addView(share,-1,dp(44));
+        if(GatewayOfflinePolicy.enabled()){Button transparent=button("Прозрачная раздача · Wi-Fi / USB",MINT,PANEL);transparent.setTag("gateway-sharing");transparent.setOnClickListener(v->startActivity(new Intent(this,GatewaySharingActivity.class)));header.addView(transparent,-1,dp(44));}
         Button gatewayLab=button("Gateway Lab · Shizuku",BLUE,PANEL);
         gatewayLab.setTag("gateway-lab");
         gatewayLab.setOnClickListener(v->startActivity(new Intent(this,GatewayLabActivity.class)));
@@ -1089,7 +1090,7 @@ public final class MainActivity extends Activity {
         },"config-export").start();
     }
 
-    private boolean canChoose() { return !app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
+    private boolean canChoose() { return !GatewaySharingService.blocksVpn(this)&&!app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
@@ -1108,6 +1109,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        GatewaySharingService.maybeRecover(this);
         app.listener = this::render;
         render();
     }
@@ -1415,6 +1417,7 @@ public final class MainActivity extends Activity {
     }
 
     private void requestVpn() {
+        if(GatewaySharingService.blocksVpn(this)){Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
         app.update(State.PERMISSION, "Ожидание разрешения…");
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

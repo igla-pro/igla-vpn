@@ -41,14 +41,18 @@ final class GatewayOnlineProbe {
  static String egressV4(Network n)throws Exception{return trace(n,GatewayOnlineConfig.V4,new Result());}
  static String egressV4Bounded(Network n,long budgetMs)throws Exception{return trace(n,GatewayOnlineConfig.V4,new Result(),budgetMs); }
  /** Manual sharing only: every socket and DNS lookup uses the supplied Network. */
- static String sharingEgress(Network n,long budgetMs,String role)throws Exception{
+ static final class SharingEgress {
+  final String provider,ip;
+  SharingEgress(String provider,String ip){this.provider=provider;this.ip=ip;}
+ }
+ static SharingEgress sharingEgress(Network n,long budgetMs,String role,String required)throws Exception{
   long end=android.os.SystemClock.elapsedRealtime()+budgetMs;
   String first="none";
-  try{
-   String ip=trace(n,GatewayOnlineConfig.V4,new Result(),Math.max(1000,budgetMs/2));
+  if(!"ipify".equals(required))try{
+   String ip=trace(n,GatewayOnlineConfig.V4,new Result(),"cloudflare".equals(required)?budgetMs:Math.max(1000,budgetMs/2));
    if(!GatewayExternalPolicy.publicV4(ip))throw new IOException("INVALID_IPV4");
-   GatewayDiagnostics.note("egress "+role+" cloudflare PASS");return ip;
-  }catch(Exception e){first=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("egress "+role+" cloudflare",e);}
+   GatewayDiagnostics.note("egress "+role+" cloudflare PASS");return new SharingEgress("cloudflare",ip);
+  }catch(Exception e){first=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("egress "+role+" cloudflare",e);if("cloudflare".equals(required))throw e;}
   long left=end-android.os.SystemClock.elapsedRealtime();
   if(left<=0)throw new IOException("EGRESS_BUDGET_EXHAUSTED");
   java.util.concurrent.FutureTask<InetAddress[]> dns=new java.util.concurrent.FutureTask<>(()->n.getAllByName("api.ipify.org"));
@@ -61,7 +65,7 @@ final class GatewayOnlineProbe {
     left=end-android.os.SystemClock.elapsedRealtime();if(left<=0)break;
     String ip=trace(n,address.getHostAddress(),new Result(),left,"api.ipify.org","/",false);
     if(!GatewayExternalPolicy.publicV4(ip))throw new IOException("INVALID_IPV4");
-    GatewayDiagnostics.note("egress "+role+" ipify PASS");return ip;
+    GatewayDiagnostics.note("egress "+role+" ipify PASS");return new SharingEgress("ipify",ip);
    }
    throw new IOException("NO_PUBLIC_IPV4");
   }catch(Exception e){GatewayDiagnostics.failure("egress "+role+" ipify first="+first,e);throw e;}

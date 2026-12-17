@@ -28,8 +28,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private long started;
  interface CoreFixture { String run(Context context,android.os.ParcelFileDescriptor fd,java.util.concurrent.Callable<String> exchange)throws Exception; }
  private CoreFixture coreFixture;
- private Profile onlineProfile;
+ private Profile onlineProfile;private boolean onlineIpv4Only;
  void setOnlineProfile(Profile profile){if(started!=0||!packetProbe||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device QA only");onlineProfile=java.util.Objects.requireNonNull(profile);}
+ void setOnlineIpv4Only(){if(started!=0||onlineProfile==null)throw new SecurityException("Online QA only");onlineIpv4Only=true;}
  private String fixtureEngine="";
  void setCoreFixture(String engine,CoreFixture fixture){if(started!=0||!packetProbe||!GatewayCoreQaPolicy.allowed()||!("Xray".equals(engine)||"sing-box".equals(engine)))throw new SecurityException("Core fixture only");coreFixture=java.util.Objects.requireNonNull(fixture);fixtureEngine=engine;}
  private final Runnable timeout=()->finish(GatewayTunPolicy.timeout(phase)+" | завершение сервиса запрошено");
@@ -138,8 +139,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
       guard.call();boolean sb=stageIndex==1;stage=sb?"sing_box_run":"xray_run";String result;
       try(android.os.ParcelFileDescriptor fd=android.os.ParcelFileDescriptor.dup(master.getFileDescriptor())){
        try{
-        java.lang.reflect.Method run=Class.forName("pro.igla.vpn.GatewayOnlineCore").getDeclaredMethod("run",Context.class,android.os.ParcelFileDescriptor.class,Profile.class,boolean.class,android.net.Network.class,java.util.concurrent.Callable.class);
-        result=(String)run.invoke(null,appContext,fd,onlineProfile,sb,uplink,(java.util.concurrent.Callable<String>)()->{guard.call();String r=call(binder,GatewayTunProbeService.ONLINE_EXCHANGE);guard.call();return r;});
+        java.lang.reflect.Method run=Class.forName("pro.igla.vpn.GatewayOnlineCore").getDeclaredMethod("run",Context.class,android.os.ParcelFileDescriptor.class,Profile.class,boolean.class,boolean.class,android.net.Network.class,java.util.concurrent.Callable.class);
+        result=(String)run.invoke(null,appContext,fd,onlineProfile,sb,onlineIpv4Only,uplink,(java.util.concurrent.Callable<String>)()->{guard.call();String r=call(binder,onlineIpv4Only?GatewayTunProbeService.ONLINE_IPV4_EXCHANGE:GatewayTunProbeService.ONLINE_EXCHANGE);guard.call();return r;});
        }catch(java.lang.reflect.InvocationTargetException e){throw new IllegalStateException("Core invocation",e.getCause());}
       }
       if(!sb)xray=result;else sing=result;
@@ -157,9 +158,10 @@ final class GatewayTunProbeClient implements AutoCloseable {
    defaultStable=defaultStable&&baseline!=null&&baseline.equals(cm.getActiveNetwork())&&!vpnPresent(cm);
    try{audit=call(binder,GatewayTunProbeService.LIVE_PREFLIGHT);}catch(Exception e){audit="LIVE_BLOCKED | blocker=AUDIT_UNAVAILABLE";}
    boolean localV6="PASS_BIDIRECTIONAL".equals(GatewayTunPolicy.field(open,"localV6Proof"));
-   boolean pass=localV6&&GatewayOnlinePolicy.pass(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
-   boolean partial=GatewayOnlinePolicy.ipv4Only(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
-   final String report=(pass?"PASS_ISOLATED_ONLINE":partial?"PARTIAL_ISOLATED_IPV4":"FAIL_ISOLATED_ONLINE")+" | localV6Proof="+GatewayTunPolicy.field(open,"localV6Proof")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | openReport="+open.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
+   boolean restricted=onlineIpv4Only&&localV6&&GatewayOnlinePolicy.ipv4Restricted(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
+   boolean pass=!onlineIpv4Only&&localV6&&GatewayOnlinePolicy.pass(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
+   boolean partial=!onlineIpv4Only&&GatewayOnlinePolicy.ipv4Only(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
+   final String report=(restricted?"PASS_ISOLATED_IPV4_RESTRICTED":pass?"PASS_ISOLATED_ONLINE":partial?"PARTIAL_ISOLATED_IPV4":"FAIL_ISOLATED_ONLINE")+" | ipv4Only="+onlineIpv4Only+" | localV6Proof="+GatewayTunPolicy.field(open,"localV6Proof")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | openReport="+open.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(report);});
   },"igla-gateway-online").start();
  }

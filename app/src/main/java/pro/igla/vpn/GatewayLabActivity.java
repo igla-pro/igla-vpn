@@ -224,12 +224,13 @@ public final class GatewayLabActivity extends Activity {
   try{GatewayOnlineConfig.create(chosen,false);GatewayOnlineConfig.create(chosen,true);}catch(Exception e){onlineReport="FAIL_PROFILE | выберите VLESS, VMess, Trojan или SS, поддерживаемый обоими ядрами";refresh();return;}
   new android.app.AlertDialog.Builder(this).setTitle("Изолированный онлайн-тест Gateway")
    .setMessage("Обычную раздачу и VPN выключить. Оставьте мобильные данные или Wi-Fi. Будет использован выбранный профиль с обоими ядрами и только фиксированные HTTPS/DNS запросы к Cloudflare. Возможен DNS-bootstrap адреса VPN-сервера. IP выхода попадёт в отчёт. Ноутбук не нужен; пользовательский трафик не пересылается. Это не проверка реального Kill Switch.")
-   .setNegativeButton("Отмена",null).setPositiveButton("Запустить",(d,w)->{
+   .setNegativeButton("Отмена",null).setNeutralButton("IPv4-only",(d,w)->runOnlineSelected(chosen,true)).setPositiveButton("Dual Stack",(d,w)->runOnlineSelected(chosen,false)).show();
+ }
+ private void runOnlineSelected(Profile chosen,boolean ipv4Only){
     refresh();if(!onlineButton.isEnabled()||userProbe!=null||probe!=null)return;
     onlineReport="выполняется";getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     userProbe=new GatewayTunProbeClient(this,false,false,false,true,p->{onlineReport=p;refreshIfVisible();},r->{userProbe=null;onlineReport=r;getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);refreshIfVisible();});
-    userProbe.setOnlineProfile(chosen);refresh();userProbe.start();
-   }).show();
+    userProbe.setOnlineProfile(chosen);if(ipv4Only)userProbe.setOnlineIpv4Only();refresh();userProbe.start();
  }
  private void startLivePreflight(){
   refresh();if(liveButton==null||!liveButton.isEnabled()||userProbe!=null||probe!=null)return;

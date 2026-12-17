@@ -6,3 +6,6 @@ Use the same verified shell attribution and exact TEST Network request as the ph
 
 ## 0.9.9.15.2
 Before loading either core, verify a bidirectional IPv6 UDP nonce over the owned TUN using an explicit source and a checksummed synthetic response. Report localV6Proof separately from real IPv6 TLS egress, and categorize failures by TCP/TLS/HTTP stage. IPv4-only success is PARTIAL, never a full PASS or live admission. No native changes.
+
+## 0.9.9.15.3
+Physical 0.9.9.15.2 proved local IPv6 UDP bidirectionally, but both online TLS handshakes failed. IPv4-only isolated mode removes IPv6 from proxy allowlists, retains local IPv6 routes for negative tests, checks attempted UDP and unsuccessful TLS, and preserves post-stop checks. PASS_ISOLATED_IPV4_RESTRICTED is not a production leak proof or independent kill switch. Dual Stack remains separate; TLS errors now have safe cause categories and explicit SNI. No native rebuild.

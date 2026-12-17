@@ -174,7 +174,8 @@ final class GatewayPacketProbe {
   if(registered&&(net==null||!net.equals(find())||(online&&(!net.equals(leased.get())||leaseLost.get()))))throw new SecurityException("TEST network lost");
   if(upstreamObserver!=null)upstreamObserver.requireIdle();
  }
- synchronized String onlineExchange(boolean stop){
+ synchronized String onlineExchange(boolean stop){return onlineExchange(stop,false);}
+ synchronized String onlineExchange(boolean stop,boolean ipv4Only){
   if(!online||!coreLoaned||finished||!registered||net==null||onlineStages>=4||stop!=(onlineStages%2==1))return "FAIL_ONLINE_SEQUENCE";
   try{requireOnline();onlineStages++;
    if(stop){
@@ -184,7 +185,7 @@ final class GatewayPacketProbe {
     for(int i=0;i<256;i++){requireOnline();if(Os.poll(new StructPollfd[]{poll},0)<=0||(poll.revents&OsConstants.POLLIN)==0)break;if(Os.read(fd.getFileDescriptor(),buf,0,buf.length)<=0)break;discarded++;}
     return result+" | discardedAfterStop="+discarded;
    }
-   GatewayOnlineProbe.Result r=GatewayOnlineProbe.run(net,()->{requireOnline();return null;});
+   GatewayOnlineProbe.Result r=GatewayOnlineProbe.run(net,()->{requireOnline();return null;},ipv4Only);
    return "ONLINE_EXCHANGE | "+r.summary();
   }catch(Exception e){return "FAIL_ONLINE_EXCHANGE | error="+GatewayNetworkProbe.describe(e);}
  }

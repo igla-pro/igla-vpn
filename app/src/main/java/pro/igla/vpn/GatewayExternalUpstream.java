@@ -19,6 +19,7 @@ final class GatewayExternalUpstream {
  private volatile ConnectivityManager cm;private volatile Network physical,net;
  private volatile Object tm,tnm;private volatile ParcelFileDescriptor fd;
  private volatile String directProvider="unknown";private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private boolean combined;private int ownerUid=-1;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
+ private final AtomicReference<String> rejectedNetwork=new AtomicReference<>("");
  private WifiManager wifi;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private static String[] ifaces(Object tm)throws Exception{return (String[])call(tm,"getTetheredIfaces",new Class<?>[0]);}
@@ -75,11 +76,13 @@ final class GatewayExternalUpstream {
   for(Network n:cm.getAllNetworks()){
    if(n.equals(physical))continue;
    NetworkCapabilities nc=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
-   if(nc==null||lp==null)throw new IllegalStateException("UNKNOWN_NETWORK");
+   if(nc==null||lp==null){rejectedNetwork.compareAndSet(""," | rejectedNet="+n+" | rejectedReason=UNKNOWN_NETWORK | capabilitiesPresent="+(nc!=null)+" | linkPropertiesPresent="+(lp!=null));throw new IllegalStateException("UNKNOWN_NETWORK");}
    if(iface!=null&&iface.equals(lp.getInterfaceName())&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
    if(ap&&(persistent?GatewaySharingPolicy.localDownstream(downstream,nc,lp):GatewayOfflineInventory.localAp(nc,lp,true,false)))continue;
    if(persistent&&GatewayCombinedPolicy.ownVpn(combined,nc,lp,ownerUid))continue;
-   GatewayDiagnostics.note("foreign network id="+n+" vpn="+nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)+" test="+nc.hasTransport(7)+" owner="+nc.getOwnerUid()+" expectedOwner="+ownerUid+" iface="+lp.getInterfaceName()+" ownPhoneAddress="+lp.getLinkAddresses().stream().anyMatch(a->GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress())));
+   String detail=GatewayCombinedPolicy.rejectedNetwork(n.toString(),lp.getInterfaceName(),combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,lp.getLinkAddresses().stream().anyMatch(a->a.getPrefixLength()==30&&GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress())),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
+   rejectedNetwork.compareAndSet("",detail);
+   GatewayDiagnostics.note("foreign network"+detail);
    throw new IllegalStateException("OTHER_NETWORK_PRESENT");
   }
  }
@@ -122,7 +125,7 @@ final class GatewayExternalUpstream {
   catch(Exception e){GatewayDiagnostics.failure("gateway core probe",e);if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
   guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress+(persistent?" | directProvider="+directProvider+" | tunnelProvider="+tunnelProvider:"");
  }
- String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){GatewayDiagnostics.failure("external guard",e);return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
+ String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){GatewayDiagnostics.failure("external guard",e);return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e)+rejectedNetwork.get();}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}
  String trip(){if(!persistent||!started)return "TRIP_UNAVAILABLE";cancelled.set(true);boolean off=waitFor(this::stopped,10000);return "PROTECTION_TRIP | downstreamStopped="+off+" | independentFilterInstalled=false";}
  void requestCancel(){cancelled.set(true);}
@@ -210,6 +213,6 @@ final class GatewayExternalUpstream {
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
   boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+rejectedNetwork.get()+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

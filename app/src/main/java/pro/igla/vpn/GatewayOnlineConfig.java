@@ -49,6 +49,19 @@ final class GatewayOnlineConfig {
   for(int i=0;i<rules.length();i++)next.put(rules.get(i));
   root.getJSONObject(sing?"route":"routing").put("rules",next);return root.toString();
  }
+ /** Explicitly consented manual lab only; no direct outbound for client traffic. */
+ static String createManual(Profile p,boolean sing)throws Exception{
+  JSONObject root=new JSONObject(create(p,sing,true));JSONArray rules=new JSONArray();
+  if(sing){
+   root.getJSONArray("inbounds").getJSONObject(0).put("address",new JSONArray().put("192.0.2.2/24"));
+   for(String network:new String[]{"tcp","udp"})rules.put(new JSONObject().put("inbound","tun").put("network",network).put("ip_cidr",new JSONArray().put("0.0.0.0/0")).put("action","route").put("outbound","proxy"));
+   rules.put(new JSONObject().put("action","reject"));root.getJSONObject("route").put("rules",rules);
+  }else{
+   for(String network:new String[]{"tcp","udp"})rules.put(new JSONObject().put("type","field").put("inboundTag",new JSONArray().put("tun")).put("network",network).put("ip",new JSONArray().put("0.0.0.0/0")).put("outboundTag","proxy"));
+   root.getJSONObject("routing").put("rules",rules);
+  }
+  return root.toString();
+ }
  private static JSONArray destinations(boolean ipv4Only){JSONArray a=new JSONArray().put(V4+"/32");if(!ipv4Only)a.put(V6+"/128");return a;}
  private GatewayOnlineConfig(){}
 }

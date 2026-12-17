@@ -21,6 +21,14 @@ public class GatewayExternalConfigTest {
   assertEquals("104.16.1.1/32",rules.getJSONObject(1).getJSONArray("ip_cidr").getString(0));
   assertEquals("reject",rules.getJSONObject(rules.length()-1).getString("action"));assertFalse(rules.toString().contains("2606:"));assertFalse(rules.toString().contains("0.0.0.0/0"));
  }
+ @Test public void manualIpv4OnlyHasNoDirectClientOutbound()throws Exception{
+  JSONObject x=new JSONObject(GatewayOnlineConfig.createManual(P,false)),s=new JSONObject(GatewayOnlineConfig.createManual(P,true));
+  assertEquals(2,x.getJSONArray("outbounds").length());assertEquals("blackhole",x.getJSONArray("outbounds").getJSONObject(0).getString("protocol"));
+  JSONArray xr=x.getJSONObject("routing").getJSONArray("rules"),sr=s.getJSONObject("route").getJSONArray("rules");
+  assertEquals(2,xr.length());assertEquals(3,sr.length());assertEquals(1,s.getJSONArray("outbounds").length());
+  for(int i=0;i<2;i++){assertEquals("0.0.0.0/0",xr.getJSONObject(i).getJSONArray("ip").getString(0));assertEquals("proxy",xr.getJSONObject(i).getString("outboundTag"));assertEquals("0.0.0.0/0",sr.getJSONObject(i).getJSONArray("ip_cidr").getString(0));assertEquals("proxy",sr.getJSONObject(i).getString("outbound"));}
+  assertEquals("reject",sr.getJSONObject(2).getString("action"));assertEquals("NO_INDEPENDENT_ENFORCEMENT_BACKEND",GatewayLivePolicy.currentBlocker());
+ }
  @Test public void rejectPrivateSpeedAndArbitraryPort()throws Exception{
   try{GatewayOnlineConfig.createExternal(P,false,"192.168.1.1",41601,40001);fail();}catch(SecurityException expected){}
   try{GatewayOnlineConfig.createExternal(P,true,"104.16.1.1",80,40001);fail();}catch(SecurityException expected){}

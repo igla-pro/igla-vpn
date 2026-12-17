@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, share, transparentShare;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share, transparentShare;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -375,6 +375,10 @@ public final class MainActivity extends Activity {
         protocolChoice.setSingleLine(true);
         engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
         header.addView(choices,-1,dp(42));
+        autoChoice=button("Подключить автоматически",MINT,PANEL);
+        autoChoice.setTag("auto-connect");
+        autoChoice.setOnClickListener(v->autoConnect());
+        if(BuildConfig.SINGLE_APK_TUN)header.addView(autoChoice,-1,dp(44));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -1467,6 +1471,7 @@ public final class MainActivity extends Activity {
         protocolChoice.setEnabled(canChoose());
         engineChoice.setText("Ядро: "+app.engines.mode());
         engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking && !app.speedChecking);
+        autoChoice.setEnabled(BuildConfig.SINGLE_APK_TUN&&idle&&!empty&&!app.importing&&!app.checking&&!app.speedChecking);
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
@@ -1480,7 +1485,7 @@ public final class MainActivity extends Activity {
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
         adapter.refreshVisibleRows();
-        // Row taps are the only user-facing connection action.
+        // Row taps select a server; auto-connect uses the existing balance plan.
     }
 
     private void renderSources(){

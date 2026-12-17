@@ -18,7 +18,7 @@ final class GatewayExternalUpstream {
  private final AtomicReference<Boolean> complete=new AtomicReference<>();
  private volatile ConnectivityManager cm;private volatile Network physical,net;
  private volatile Object tm,tnm;private volatile ParcelFileDescriptor fd;
- private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private boolean combined;private int ownerUid=-1;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
+ private volatile String directProvider="unknown";private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private boolean combined;private int ownerUid=-1;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
  private WifiManager wifi;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private static String[] ifaces(Object tm)throws Exception{return (String[])call(tm,"getTetheredIfaces",new Class<?>[0]);}
@@ -96,7 +96,7 @@ final class GatewayExternalUpstream {
  private String probeDirect()throws Exception{
   for(int i=0;i<2;i++){
    baseline(true);baselineAttempts++;
-   try{String ip=GatewayOnlineProbe.sharingEgress(physical,10000,"physical");if(!GatewayExternalPolicy.publicV4(ip))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baselineError="none";return ip;}
+   try{GatewayOnlineProbe.SharingEgress p=GatewayOnlineProbe.sharingEgress(physical,10000,"physical",null);String ip=p.ip;directProvider=p.provider;if(!GatewayExternalPolicy.publicV4(ip))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baselineError="none";return ip;}
    catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("physical baseline",e);}
    baseline(true);if(i==0)SystemClock.sleep(400);
   }
@@ -105,11 +105,22 @@ final class GatewayExternalUpstream {
  String coreProbe()throws Exception{
   guard();String ip;
   if(persistent&&!GatewayExternalPolicy.publicV4(directEgress)){
-   baselineAttempts++;try{String d=GatewayOnlineProbe.sharingEgress(physical,10000,"physical");if(GatewayExternalPolicy.publicV4(d)){directEgress=d;baselineError="none";}else baselineError="INVALID_DIRECT_EGRESS";}catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("physical baseline retry",e);}guard();
+   baselineAttempts++;try{GatewayOnlineProbe.SharingEgress p=GatewayOnlineProbe.sharingEgress(physical,10000,"physical",null);String d=p.ip;if(GatewayExternalPolicy.publicV4(d)){directEgress=d;directProvider=p.provider;baselineError="none";}else baselineError="INVALID_DIRECT_EGRESS";}catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("physical baseline retry",e);}guard();
   }
-  try{ip=manual?GatewayOnlineProbe.sharingEgress(net,12000,"gateway"):GatewayOnlineProbe.egressV4(net);}
+  String tunnelProvider="cloudflare";
+  try{
+   if(persistent){
+    GatewayOnlineProbe.SharingEgress p=GatewayOnlineProbe.sharingEgress(net,12000,"gateway",null);ip=p.ip;tunnelProvider=p.provider;
+    if(!GatewayExternalPolicy.pairedProviders(directProvider,tunnelProvider)){
+     guard();baselineAttempts++;
+     GatewayOnlineProbe.SharingEgress d=GatewayOnlineProbe.sharingEgress(physical,10000,"physical paired",tunnelProvider);
+     directEgress=d.ip;directProvider=d.provider;baselineError="none";
+    }
+    if(!GatewayExternalPolicy.pairedProviders(directProvider,tunnelProvider))throw new IllegalStateException("EGRESS_PROVIDER_MISMATCH");
+   }else ip=manual?GatewayOnlineProbe.egressV4Bounded(net,12000):GatewayOnlineProbe.egressV4(net);
+  }
   catch(Exception e){GatewayDiagnostics.failure("gateway core probe",e);if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
-  guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;
+  guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress+(persistent?" | directProvider="+directProvider+" | tunnelProvider="+tunnelProvider:"");
  }
  String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){GatewayDiagnostics.failure("external guard",e);return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}

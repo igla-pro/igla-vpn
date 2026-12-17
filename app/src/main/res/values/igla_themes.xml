@@ -1,0 +1,16 @@
+<resources>
+<style name="IglaDark" parent="android:style/Theme.Material.NoActionBar">
+<item name="android:colorAccent">#67DBFA</item><item name="android:windowBackground">#080E30</item>
+<item name="android:colorBackground">#080E30</item><item name="android:statusBarColor">#080E30</item><item name="android:navigationBarColor">#080E30</item>
+<item name="android:textColorPrimary">#F5F7FF</item><item name="android:textColorSecondary">#B2C2E4</item>
+<item name="android:colorControlNormal">#91ACFF</item><item name="android:colorControlActivated">#67DBFA</item>
+<item name="android:fontFamily">sans</item>
+</style>
+<style name="IglaLight" parent="android:style/Theme.Material.Light.NoActionBar">
+<item name="android:colorAccent">#155CC9</item><item name="android:windowBackground">#EFF4FC</item>
+<item name="android:colorBackground">#EFF4FC</item><item name="android:statusBarColor">#EFF4FC</item><item name="android:navigationBarColor">#EFF4FC</item>
+<item name="android:windowLightStatusBar">true</item><item name="android:windowLightNavigationBar">true</item>
+<item name="android:textColorPrimary">#17284B</item><item name="android:textColorSecondary">#4C6184</item>
+<item name="android:colorControlNormal">#2456A8</item><item name="android:colorControlActivated">#155CC9</item>
+<item name="android:fontFamily">sans</item>
+</style></resources>

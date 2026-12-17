@@ -5,7 +5,7 @@ import java.util.regex.*;
 final class CallLogPolicy {
  enum Level { WARNING, INFO, DEBUG }
  static final String[] FILTERS={"Все","Warning/Error","UDP","TCP/TLS","DNS","Routing/TUN"};
- private static final Pattern LINE=Pattern.compile("^(\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFAS])\\s+([^:]*): ?(.*)$");
+ private static final Pattern LINE=Pattern.compile("^\\s*(\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFAS])\\s+([^:]*): ?(.*)$");
  static final class Entry {
   final String time,pid,tid,level,tag,category,detail,original;
   Entry(String t,String p,String th,String l,String g,String c,String d,String raw){time=t;pid=p;tid=th;level=l;tag=g;category=c;detail=d;original=raw;}

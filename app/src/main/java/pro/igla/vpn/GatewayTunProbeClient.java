@@ -103,10 +103,12 @@ final class GatewayTunProbeClient implements AutoCloseable {
   worker.start();
  }
  private static String call(IBinder binder,int code)throws Exception{return call(binder,code,null);}
- private static String call(IBinder binder,int code,IBinder check)throws Exception{
+ private static String call(IBinder binder,int code,IBinder check)throws Exception{return call(binder,code,check,null);}
+ private static String call(IBinder binder,int code,IBinder check,GatewayAttachedSession session)throws Exception{
   Parcel in=Parcel.obtain(),out=Parcel.obtain();
   try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);
    if(check!=null)in.writeStrongBinder(check);
+   if(session!=null){session.vpn.writeToParcel(in,0);session.physical.writeToParcel(in,0);}
    if(!binder.transact(code,in,out,0))throw new IllegalStateException("Unknown transaction");
    out.readException();String report=out.readString();
    if(report==null)throw new IllegalStateException("Empty response");return report;
@@ -129,7 +131,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
     if(data.dataAvail()!=0)throw new SecurityException("Unexpected owner check parameters");
     boolean verified=false;long identity=android.os.Binder.clearCallingIdentity();
     try{
-     if(!closed&&sharing!=null&&sharing.combined&&!sharing.stopped()&&GatewaySharingService.combinedActive&&iface!=null){
+     if(!closed&&sharing!=null&&sharing.attached!=null&&iface!=null){
+      GatewayAttachedSession s=sharing.attached;verified=s.vpn.equals(network)&&s.iface.equals(iface)&&s.valid(appContext);
+     }else if(!closed&&sharing!=null&&sharing.combined&&!sharing.stopped()&&GatewaySharingService.combinedActive&&iface!=null){
       android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
       android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(network);
       android.net.LinkProperties lp=cm.getLinkProperties(network);
@@ -145,7 +149,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
   externalBinder=binder;
   new Thread(()->{
    if(sharing.stopped()){main.post(()->finish("FAIL_SHARING_STOPPED_BEFORE_START"));return;}
-   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.combined?(sharing.type==0?GatewayTunProbeService.COMBINED_WIFI:GatewayTunProbeService.COMBINED_USB):(sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB),sharing.combined?ownerCheck():null));
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.attached!=null?(sharing.type==0?GatewayTunProbeService.ATTACHED_WIFI:GatewayTunProbeService.ATTACHED_USB):sharing.combined?(sharing.type==0?GatewayTunProbeService.COMBINED_WIFI:GatewayTunProbeService.COMBINED_USB):(sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB),sharing.combined||sharing.attached!=null?ownerCheck():null,sharing.attached));
    new Thread(shell,"igla-sharing-shell").start();
    String core="FAIL_SHARING_CORE_NOT_STARTED",report="FAIL_SHARING_NO_REPORT";boolean ok=false;
    try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.EXTERNAL_FD)){

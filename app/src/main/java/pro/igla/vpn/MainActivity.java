@@ -238,7 +238,7 @@ public final class MainActivity extends Activity {
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
-        navHome=button("Главная",MINT,SELECTED);navServers=button("Серверы",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
+        navHome=button("Главная",MINT,SELECTED);navServers=button("Подписки",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
         navHome.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_home,0,0);navServers.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_servers,0,0);navSettings.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_settings,0,0);
         for(Button b:new Button[]{navHome,navServers,navSettings}){b.setTextSize(11);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setGravity(Gravity.CENTER);}
         navHome.setTag("nav-home");navServers.setTag("nav-servers");navSettings.setTag("nav-settings");
@@ -857,6 +857,9 @@ public final class MainActivity extends Activity {
                 child.setMinimumHeight(dp(48));
                 child.setBackground(shape(PANEL,14,EDGE));
                 child.setPadding(dp(12),dp(8),dp(12),dp(8));
+            } else if(child instanceof Switch) {
+                Switch sw=(Switch)child;sw.setTextColor(INK);sw.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));sw.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{palette.light?0xffafcdf7:0xff235bb0,EDGE}));
+                sw.setPadding(dp(14),dp(10),dp(14),dp(10));sw.setMinimumHeight(dp(58));sw.setBackground(shape(PANEL,16,EDGE));sw.setShowText(false);
             } else if(child instanceof CheckBox) {
                 child.setMinimumHeight(dp(48));
                 child.setPadding(dp(4),dp(8),dp(8),dp(8));
@@ -880,25 +883,25 @@ public final class MainActivity extends Activity {
         EditText mtu=field("1500");mtu.setInputType(InputType.TYPE_CLASS_NUMBER);mtu.setText(String.valueOf(initial.mtu));mtu.setTag("settings-mtu");wrap.addView(mtu,-1,-2);
         wrap.addView(text("Бюджет HTTPS-проверки одного ядра, секунды (6–60)",14,INK,false));
         EditText timeout=field("18");timeout.setInputType(InputType.TYPE_CLASS_NUMBER);timeout.setText(String.valueOf(initial.probeSeconds));wrap.addView(timeout,-1,-2);
-        CheckBox sniff=new CheckBox(this);sniff.setText("Sniffing · распознавать домен для маршрутизации");sniff.setChecked(initial.sniff);wrap.addView(sniff);
+        Switch sniff=new Switch(this);sniff.setText("Sniffing · распознавать домен для маршрутизации");sniff.setChecked(initial.sniff);wrap.addView(sniff);
         wrap.addView(text("TCP · параметры транспорта",16,INK,true));
-        CheckBox keepAlive=new CheckBox(this);keepAlive.setText("Настраиваемый TCP Keep Alive");keepAlive.setChecked(initial.keepAlive);wrap.addView(keepAlive);
+        Switch keepAlive=new Switch(this);keepAlive.setText("Настраиваемый TCP Keep Alive");keepAlive.setChecked(initial.keepAlive);wrap.addView(keepAlive);
         wrap.addView(text("Время простоя, сек. (5–3600)",14,INK,false));
         EditText idle=field("60");idle.setInputType(InputType.TYPE_CLASS_NUMBER);idle.setText(String.valueOf(initial.keepIdle));wrap.addView(idle,-1,-2);
         wrap.addView(text("Интервал Keep Alive, сек. (1–300)",14,INK,false));
         EditText interval=field("15");interval.setInputType(InputType.TYPE_CLASS_NUMBER);interval.setText(String.valueOf(initial.keepInterval));wrap.addView(interval,-1,-2);
         idle.setEnabled(initial.keepAlive);interval.setEnabled(initial.keepAlive);
         keepAlive.setOnCheckedChangeListener((v,on)->{idle.setEnabled(on);interval.setEnabled(on);});
-        CheckBox tfo=new CheckBox(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
-        CheckBox mux=new CheckBox(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
+        Switch tfo=new Switch(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
+        Switch mux=new Switch(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
         wrap.addView(text("TLS и сетевые параметры",16,INK,true));
-        CheckBox fragment=new CheckBox(this);fragment.setText("TLS Fragmentation · TLS ClientHello");fragment.setChecked(initial.fragment);wrap.addView(fragment);
-        CheckBox noise=new CheckBox(this);noise.setText("UDP Noise · Hysteria2 / Xray (эксперимент)");noise.setChecked(initial.noise);wrap.addView(noise);
+        Switch fragment=new Switch(this);fragment.setText("TLS Fragmentation · TLS ClientHello");fragment.setChecked(initial.fragment);wrap.addView(fragment);
+        Switch noise=new Switch(this);noise.setText("UDP Noise · Hysteria2 / Xray (эксперимент)");noise.setChecked(initial.noise);wrap.addView(noise);
         wrap.addView(text("IP-протокол трафика в VPN",14,INK,false));
         Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);
-        CheckBox udp=new CheckBox(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
-        return new SettingsPage<>("Подключение",
+        Switch udp=new Switch(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
+        return new SettingsPage<>("Транспорт",
             "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). Не REALITY и не QUIC. UDP Noise — дополнительные случайные UDP-датаграммы перед Hysteria2 в Xray, а не шум внутри TLS. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. Неподдерживаемый профиль отклоняется. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN.",
             wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
                 keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked(),fragment.isChecked(),noise.isChecked(),ConnectionSettings.IpMode.values()[ip.getSelectedItemPosition()],udp.isChecked()));
@@ -1336,7 +1339,7 @@ public final class MainActivity extends Activity {
         boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
         power.setText(powerStop?"⏻\nОтключить":"⏻\nПодключить");
         power.setContentDescription(powerStop?"Отключить VPN":"Подключить VPN");
-        power.setBackground(brandGradient(connected?0xff10d6ed:0xff4276ec,connected?0xff1744d3:0xff272ba9,100,true));
+        power.setBackground(brandGradient(connected?0xff007fba:0xff315bd3,connected?0xff1634b6:0xff2828a4,100,true));
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
         badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);

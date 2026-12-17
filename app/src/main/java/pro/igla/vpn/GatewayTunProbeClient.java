@@ -28,9 +28,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private long started;
  interface CoreFixture { String run(Context context,android.os.ParcelFileDescriptor fd,java.util.concurrent.Callable<String> exchange)throws Exception; }
  private CoreFixture coreFixture;
- private Profile onlineProfile,externalProfile;private boolean onlineIpv4Only;private volatile boolean externalCancelled;
+ private Profile onlineProfile,externalProfile;private boolean onlineIpv4Only;private volatile boolean externalCancelled;private volatile IBinder externalBinder;
  void setExternalProfile(Profile p){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("External diagnostic only");externalProfile=java.util.Objects.requireNonNull(p);}
- void cancelExternal(){externalCancelled=true;}
+ void cancelExternal(){externalCancelled=true;IBinder b=externalBinder;if(b!=null)new Thread(()->{try{call(b,GatewayTunProbeService.EXTERNAL_CANCEL);}catch(Exception ignored){}},"igla-external-cancel").start();}
  void setOnlineProfile(Profile profile){if(started!=0||!packetProbe||!GatewayCoreQaPolicy.deviceAllowed())throw new SecurityException("Device QA only");onlineProfile=java.util.Objects.requireNonNull(profile);}
  void setOnlineIpv4Only(){if(started!=0||onlineProfile==null)throw new SecurityException("Online QA only");onlineIpv4Only=true;}
  private String fixtureEngine="";
@@ -113,6 +113,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
   return false;
  }
  private void runExternal(IBinder binder){
+  externalBinder=binder;
   new Thread(()->{
    if(externalCancelled){main.post(()->finish("FAIL_EXTERNAL_CANCELLED_BEFORE_START"));return;}
    java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,GatewayTunProbeService.EXTERNAL_RUN));

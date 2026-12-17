@@ -52,7 +52,8 @@ final class GatewayExternalUpstream {
  String coreProbe()throws Exception{guard();String ip=GatewayOnlineProbe.egressV4(net);guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;}
  String observe(){try{guard();return "EXTERNAL_GUARD_OK";}catch(Exception e){return "EXTERNAL_GUARD_FAIL";}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}
- void cancelAndWait(){cancelled.set(true);if(started)try{finished.await(18000,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+ void requestCancel(){cancelled.set(true);}
+ void cancelAndWait(){requestCancel();if(started)try{finished.await(18000,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
  String run(Context context){
   synchronized(this){if(started||cancelled.get())return "FAIL_EXTERNAL_SESSION";started=true;}
   try{return execute(context);}finally{window=false;ready.countDown();finished.countDown();}
@@ -67,16 +68,14 @@ final class GatewayExternalUpstream {
    cm=shell.getSystemService(ConnectivityManager.class);tm=shell.getSystemService("tethering");tnm=context.getSystemService("test_network");
    try{wifi=shell.getSystemService(WifiManager.class);}catch(RuntimeException ignored){}if(wifi==null)wifi=context.getSystemService(WifiManager.class);
    if(cm==null||tm==null||tnm==null||wifi==null)throw new IllegalStateException("REQUIRED_SERVICE");
-   stage="baseline";physical=cm.getActiveNetwork();baseline(true);
-   if(!oneAp())throw new IllegalStateException("EXACTLY_AP0_REQUIRED");
-   armed=true;
+   stage="baseline";armed=oneAp();if(!armed)throw new IllegalStateException("EXACTLY_AP0_REQUIRED");physical=cm.getActiveNetwork();baseline(true);
    stage="callback";evtType=Class.forName("android.net.TetheringManager$TetheringEventCallback");
    evt=java.lang.reflect.Proxy.newProxyInstance(evtType.getClassLoader(),new Class<?>[]{evtType},(p,m,a)->{
     switch(m.getName()){
      case "hashCode":return System.identityHashCode(p);
      case "equals":return p==a[0];
      case "toString":return "igla-external-diagnostic";
-     case "onUpstreamChanged":Network u=(Network)a[0];upstream.set(u);seen.set(true);events.incrementAndGet();if(selected&&window&&!java.util.Objects.equals(net,u))fallback.set(true);return null;
+     case "onUpstreamChanged":Network u=(Network)a[0];upstream.set(u);seen.set(true);events.incrementAndGet();if(selected&&!java.util.Objects.equals(net,u)&&(window||u!=null))fallback.set(true);return null;
      case "onClientsChanged":if(a!=null&&a.length==1&&a[0] instanceof Collection)clients.set(((Collection<?>)a[0]).size());return null;
      default:return null;
     }

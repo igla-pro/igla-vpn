@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout providerCards,categoryChips;
     private String sourceSignature="",categorySignature="",categoryFilter="";
+    private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private final java.util.ArrayList<Button> sourceActionsUi=new java.util.ArrayList<>();
     private Button power,navHome,navServers,navSettings;
     private LinearLayout homeSection;
@@ -234,7 +235,8 @@ public final class MainActivity extends Activity {
         dock.addView(actions,-1,dp(50));
         serverPane.addView(dock);serverScreen=serverPane;
         ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
-        settingsScreen=buildSettingsHome();
+        homeScreen.setTag("screen-home");serverScreen.setTag("screen-subscriptions");
+        settingsScreen=buildSettingsHome();settingsScreen.setTag("screen-settings");
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
@@ -342,7 +344,7 @@ public final class MainActivity extends Activity {
         header.addView(text("Подписки",26,INK,true));
         LinearLayout sourceRow=box(false);
         Button sourceImport=button("＋ Источник",MINT,SELECTED);sourceImport.setOnClickListener(v->{if(app.state==State.IDLE&&!app.importing&&!app.checking)registerSourceClipboard();else Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();});
-        Button sourceRefresh=button("Обновить",BLUE,PANEL);sourceRefresh.setOnClickListener(v->showSubscriptionSources());
+        Button sourceRefresh=button("Обновить",BLUE,PANEL);sourceRefresh.setOnClickListener(v->refreshSourcePicker());
         flex(sourceRow,sourceImport);sourceRow.addView(new Space(this),dp(8),1);flex(sourceRow,sourceRefresh);addCard(header,sourceRow);
         LinearLayout sourceCard=infoCard("Источники подписок");providerStatus=detailLine(sourceCard,"—",15);sourceCard.setOnClickListener(v->showSubscriptionSources());sourceCard.setClickable(true);sourceCard.setFocusable(true);addCard(header,sourceCard);
         providerCards=box(true);header.addView(providerCards,-1,-2);
@@ -1314,7 +1316,7 @@ public final class MainActivity extends Activity {
             if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             adapter.rebuild();
         }
-        renderSources();renderCategories();
+        if(screen==1){renderSources();renderCategories();}
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -1406,16 +1408,31 @@ public final class MainActivity extends Activity {
         boolean editable=app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking;
         for(Button b:sourceActionsUi){b.setEnabled(editable);b.setAlpha(editable?1:.5f);}
     }
+    private void refreshSourcePicker(){
+        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+        try{
+            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            if(entries.isEmpty()){Toast.makeText(this,"Сначала сохраните источник подписки",Toast.LENGTH_SHORT).show();return;}
+            String[] labels=new String[entries.size()];for(int i=0;i<entries.size();i++)labels[i]=entries.get(i).title;
+            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->new AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Запрос может идти напрямую без VPN. Новые серверы будут добавлены, существующие не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Обновить",(confirm,w)->app.refreshSubscription(entries.get(i).id)).show()).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_SHORT).show();}
+    }
     private void renderCategories(){
+        if(categoriesFrom==displayed&&java.util.Objects.equals(lastCategoryFilter,categoryFilter))return;
+        categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
         java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)all.add(i);
         java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(adapter.names,all,app.groupOrder());
         StringBuilder sig=new StringBuilder(categoryFilter).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
-        categoryChip("Все", "",all.size());for(ProfileList.NameGroup g:groups)categoryChip(g.name,g.key,g.indices.size());
+        categoryChip("Все", "",all.size());
+        int visible=Math.min(12,groups.size());for(int i=0;i<visible;i++){ProfileList.NameGroup g=groups.get(i);categoryChip(g.name,g.key,g.indices.size());}
+        if(groups.size()>visible){Button more=button("Все категории  ›",BLUE,PANEL);more.setOnClickListener(v->{String[] labels=new String[groups.size()];for(int i=0;i<groups.size();i++)labels[i]=groups.get(i).name+" · "+groups.get(i).indices.size();new AlertDialog.Builder(this).setTitle("Категории").setItems(labels,(d,i)->selectCategory(groups.get(i).key)).setNegativeButton("Отмена",null).show();});categoryChips.addView(more);}
+        if(!categoryFilter.isEmpty()&&groups.stream().skip(visible).anyMatch(g->g.key.equals(categoryFilter)))for(ProfileList.NameGroup g:groups)if(g.key.equals(categoryFilter)){categoryChip(g.name,g.key,g.indices.size());break;}
     }
+    private void selectCategory(String key){categoryFilter=key;adapter.collapsed.remove(key);adapter.rebuild();render();}
     private void categoryChip(String label,String key,int total){
         Button b=button(label+" · "+total,categoryFilter.equals(key)?palette.onAccent:INK,categoryFilter.equals(key)?MINT:PANEL);
-        b.setTextSize(12);b.setOnClickListener(v->{categoryFilter=key;adapter.rebuild();render();});
+        b.setTextSize(12);b.setOnClickListener(v->selectCategory(key));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(44));lp.rightMargin=dp(8);categoryChips.addView(b,lp);
     }
     private void startSelected() {

@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.*;
 /** Explicit diagnostic, one isolated external client. Never production admission.
  * Android fallback can occur. Client namespace isolation must be configured first. */
 final class GatewayExternalUpstream {
- private final AtomicBoolean cancelled=new AtomicBoolean(),lost=new AtomicBoolean(),seen=new AtomicBoolean(),fallback=new AtomicBoolean();
+ private final AtomicBoolean cancelled=new AtomicBoolean(),lost=new AtomicBoolean(),seen=new AtomicBoolean(),fallback=new AtomicBoolean(),clientViolation=new AtomicBoolean();
  private final AtomicReference<Network> leased=new AtomicReference<>(),upstream=new AtomicReference<>();
  private final AtomicInteger clients=new AtomicInteger(-1),events=new AtomicInteger();
  private final CountDownLatch ready=new CountDownLatch(1),finished=new CountDownLatch(1);
@@ -43,7 +43,7 @@ final class GatewayExternalUpstream {
  }
  private void guard()throws Exception{
   baseline(true);
-  if(!window||!selected||fallback.get()||lost.get()||net==null||!net.equals(leased.get())||!net.equals(find())||!net.equals(upstream.get())||!oneAp()||clients.get()!=1)throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
+  if(!window||!selected||fallback.get()||clientViolation.get()||lost.get()||net==null||!net.equals(leased.get())||!net.equals(find())||!net.equals(upstream.get())||!oneAp()||clients.get()!=1)throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
  }
  ParcelFileDescriptor awaitLoan()throws Exception{
   if(!ready.await(45000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
@@ -76,7 +76,7 @@ final class GatewayExternalUpstream {
      case "equals":return p==a[0];
      case "toString":return "igla-external-diagnostic";
      case "onUpstreamChanged":Network u=(Network)a[0];upstream.set(u);seen.set(true);events.incrementAndGet();if(selected&&!java.util.Objects.equals(net,u)&&(window||u!=null))fallback.set(true);return null;
-     case "onClientsChanged":if(a!=null&&a.length==1&&a[0] instanceof Collection)clients.set(((Collection<?>)a[0]).size());return null;
+     case "onClientsChanged":if(a!=null&&a.length==1&&a[0] instanceof Collection){int count=((Collection<?>)a[0]).size();clients.set(count);if(window&&count!=1)clientViolation.set(true);}return null;
      default:return null;
     }
    });
@@ -126,7 +126,7 @@ final class GatewayExternalUpstream {
    try{if(cm!=null&&physical!=null&&physical.equals(cm.getActiveNetwork())){NetworkCapabilities c=cm.getNetworkCapabilities(physical);physicalStable=c!=null&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);if(physicalStable)physicalAfter=GatewayOnlineProbe.egressV4(physical);}}catch(Exception ignored){}
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
-  boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?"PASS_EXTERNAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | selected="+selected+" | selectionStable="+(stable&&!fallback.get())+" | fallbackObserved="+fallback.get()+" | upstreamEvents="+events.get()+" | directEgress="+direct+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
+  return (pass?"PASS_EXTERNAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | selected="+selected+" | selectionStable="+(stable&&!fallback.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+direct+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

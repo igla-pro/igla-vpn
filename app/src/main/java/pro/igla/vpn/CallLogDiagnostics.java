@@ -12,6 +12,8 @@ final class CallLogDiagnostics {
  private static volatile CallLogPolicy.Level armedLevel=CallLogPolicy.Level.WARNING;
  private static volatile String sessionLevel="выключено",sessionEngine="";
  private static Capture capture;
+ private static CoreFileLog coreFile;
+ private static String fileStatus="не запрошен";
  private static boolean finishing;
  private static final java.time.format.DateTimeFormatter CLOCK=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS",Locale.ROOT);
  private static String now(){return java.time.LocalDateTime.now().format(CLOCK);}
@@ -30,16 +32,22 @@ final class CallLogDiagnostics {
  static boolean armed(){return SystemClock.elapsedRealtime()<armedUntil;}
  static boolean logging(){return !sessionLevel.equals("выключено");}
  static String activeLevel(){return sessionLevel;}
- static synchronized String configure(String config,boolean xray)throws JSONException{
-  sessionLevel="выключено";sessionEngine=xray?"Xray":"sing-box";
+ static synchronized String configure(android.content.Context context,String config,boolean xray)throws JSONException{
+  if(coreFile!=null){coreFile.close();coreFile=null;}
+  fileStatus="не запрошен";sessionLevel="выключено";sessionEngine=xray?"Xray":"sing-box";
   if(!armed())return config;
   JSONObject root=new JSONObject(config),log=root.optJSONObject("log");if(log==null){log=new JSONObject();root.put("log",log);}
   String value=armedLevel.name().toLowerCase(Locale.ROOT);
   if(xray)log.put("loglevel",value).put("access","none").put("error","");
   else log.put("level",armedLevel==CallLogPolicy.Level.WARNING?"warn":value).put("timestamp",true).put("disabled",false).remove("output");
+  try{
+   coreFile=CoreFileLog.create(context.getCacheDir(),xray);
+   CoreFileLog.configure(log,xray,coreFile.files,armedLevel);
+   fileStatus="настроен, запись проверяется";
+  }catch(IOException|RuntimeException e){if(coreFile!=null){coreFile.close();coreFile=null;}fileStatus="недоступен: "+e.getClass().getSimpleName();}
   sessionLevel=armedLevel.name();armedUntil=0;Log.i(TAG,"CALL_LOG_ENABLED "+sessionEngine+" "+sessionLevel);return root.toString();
  }
- static void stopped(){sessionLevel="выключено";Log.i(TAG,"CORE_STOPPED");}
+ static synchronized void stopped(){sessionLevel="выключено";if(coreFile!=null){coreFile.close();coreFile=null;}fileStatus="сеанс завершён";Log.i(TAG,"CORE_STOPPED");}
  static synchronized boolean observing(){return capture!=null;}
  static synchronized void start(String activeEngine){
   if(capture!=null||finishing)return;
@@ -58,13 +66,14 @@ final class CallLogDiagnostics {
  }
  private static final class Capture {
   final String engine,level,marker="CALL_WINDOW_"+UUID.randomUUID(),pid=Integer.toString(android.os.Process.myPid());
+  final CoreFileLog.Cursor fileCursor;final String fileAtStart;
   final String wallStart=now();final long startElapsed=SystemClock.elapsedRealtime();
   final CallLogWindow live=new CallLogWindow(pid,marker,wallStart,MAX_ENTRIES,MAX_CHARS);
   final CountDownLatch done=new CountDownLatch(1);
   final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
   volatile Process process;volatile boolean abortRequested;volatile String failure="",wallEnd;
   volatile long endElapsed;volatile int exitCode=Integer.MIN_VALUE;
-  Capture(String engine,String level){this.engine=engine;this.level=level;}
+  Capture(String engine,String level){this.engine=engine;this.level=level;fileCursor=coreFile==null?null:coreFile.cursor();fileAtStart=fileStatus;}
   void start(){
    Log.i(TAG,marker);
    timer.schedule(()->{requestEnd();abort();},5,TimeUnit.MINUTES);
@@ -114,7 +123,10 @@ final class CallLogDiagnostics {
     finally{if(p!=null)p.destroy();watchdog.shutdownNow();}
    }
    timer.shutdownNow();
-   return new Snapshot(engine,level,(endElapsed-startElapsed)/1000,chosen.complete(),chosen.entries(),info);
+   List<CallLogPolicy.Entry> merged=chosen.entries();
+   if(fileCursor!=null){CoreFileLog.Result nativeResult=fileCursor.read();merged.addAll(nativeResult.entries);info+="\n"+nativeResult.info;}
+   else info+="\nПрямой файл ядра: "+fileAtStart;
+   return new Snapshot(engine,level,(endElapsed-startElapsed)/1000,chosen.complete(),merged,info);
   }
  }
  private CallLogDiagnostics(){}

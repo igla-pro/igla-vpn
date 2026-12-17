@@ -19,23 +19,30 @@ public final class UdpCallTestActivity extends Activity {
   arm=button(root,"Уровень журнала при следующем подключении",false,this::armLogs);
   observe=button(root,CallLogDiagnostics.observing()?"Завершить наблюдение":"Начать наблюдение за звонком",false,this::observeCall);
   button(root,"Журнал звонков · сравнение ядер",false,()->startActivity(new Intent(this,CallJournalActivity.class)));
-  report=label("Результатов пока нет",14);report.setTextIsSelectable(true);report.setPadding(dp(14),dp(12),dp(14),dp(12));report.setBackground(palette.shape(this,palette.panel,16,true));palette.space(root,report);
-  copy=button(root,"Копировать отчёт",false,()->{android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("igLA UDP",report.getText()));});button(root,"Назад",false,this::finish);
+  report=label("Результатов пока нет",14);report.setTextIsSelectable(false);report.setPadding(dp(14),dp(12),dp(14),dp(12));report.setBackground(palette.shape(this,palette.panel,16,true));palette.space(root,report);
+  copy=button(root,"Копировать отчёт",false,this::copyReport);button(root,"Назад",false,this::finish);
   refreshHistory();
+ }
+ private void copyReport(){
+  String value=report.getText().toString();
+  if(value.length()>150000){Toast.makeText(this,"Большой журнал: откройте Журнал звонков и экспортируйте TXT",Toast.LENGTH_LONG).show();return;}
+  new AlertDialog.Builder(this).setTitle("Копирование отчёта").setMessage("Журнал без маскировки может содержать IP, домены, UUID и ключи. Проверьте получателя перед отправкой.").setNegativeButton("Отмена",null).setPositiveButton("Копировать",(d,w)->{
+   android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);if(cm!=null){ClipData clip=ClipData.newPlainText("igLA UDP",value);android.os.PersistableBundle extras=new android.os.PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);cm.setPrimaryClip(clip);}
+  }).show();
  }
  private void armLogs(){
   String[] labels={"Warning — предупреждения","Info — события соединений","Debug — расширенная диагностика"};
   final int[] selected={0};
   new AlertDialog.Builder(this).setTitle("Журнал Xray / sing-box").setSingleChoiceItems(labels,0,(d,w)->selected[0]=w)
    .setMessage(null).setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)->new AlertDialog.Builder(this)
-    .setTitle("Временное журналирование").setMessage("Переподключите выбранное ядро в течение 10 минут. Нативный системный журнал может содержать адреса или параметры. В приложении и при экспорте сохраняются только время, уровень и известные диагностические слова; неизвестный текст скрывается. Не отправляйте необработанный logcat. Подробный режим действует на один сеанс.")
+    .setTitle("Временное журналирование").setMessage("Переподключите выбранное ядро в течение 10 минут. Нативный системный журнал может содержать адреса или параметры. Полный текст сообщений процесса igLA сохраняется без маскировки вместе с временем, тегом, PID и TID. Может содержать секреты; экспорт только по вашему действию. Подробный режим действует на один сеанс.")
     .setNegativeButton("Отмена",null).setPositiveButton("Включить",(confirm,which)->{CallLogDiagnostics.arm(CallLogPolicy.Level.values()[selected[0]]);Toast.makeText(this,"Переподключите VPN",Toast.LENGTH_LONG).show();}).show()).show();
  }
  private void observeCall(){
   if(CallLogDiagnostics.observing()){
    observe.setEnabled(false);new Thread(()->{
     String value;try{value=CallLogDiagnostics.finish();}catch(Exception e){value="Журнал недоступен: "+e.getClass().getSimpleName();}
-    final String text=value;runOnUiThread(()->{if(destroyed)return;observe.setEnabled(true);observe.setText("Начать наблюдение за звонком");report.append("\n\n"+text);copy.setEnabled(true);});
+    final String text=value;runOnUiThread(()->{if(destroyed)return;observe.setEnabled(true);observe.setText("Начать наблюдение за звонком");report.append("\n\n"+(text.length()>100000?"Наблюдение сохранено. Полный текст доступен в Журнале звонков (экспорт TXT).":text));copy.setEnabled(true);});
    },"igla-call-log").start();return;
   }
   IglaApp app=(IglaApp)getApplication();

@@ -495,6 +495,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
+        CallLogDiagnostics.stopped();
         invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
@@ -842,6 +843,7 @@ public final class TunnelService extends VpnService {
                 liveConfig=experiment.compile(liveConfig);
             }
         }
+        liveConfig=CallLogDiagnostics.configure(liveConfig,c.engine.usesHostTun());
         int fd=c.engine.usesHostTun()?hostTun():-1;
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");

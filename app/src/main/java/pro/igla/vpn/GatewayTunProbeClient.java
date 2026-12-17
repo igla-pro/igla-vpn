@@ -28,6 +28,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
  private long started;
  interface CoreFixture { String run(Context context,android.os.ParcelFileDescriptor fd,java.util.concurrent.Callable<String> exchange)throws Exception; }
  private CoreFixture coreFixture;
+ private GatewaySharingController sharing;private int recoverType=-1;
+ void setSharing(GatewaySharingController c){setExternalProfile(c.first.profile);sharing=c;}
+ void setSharingRecovery(int type){if(started!=0||!GatewayOfflinePolicy.enabled()||!GatewaySharingPolicy.validType(type))throw new SecurityException("Recovery policy");recoverType=type;}
  private Profile onlineProfile,externalProfile;private boolean onlineIpv4Only;private volatile boolean externalCancelled,manualStop;private boolean manualMode,manualSing;private volatile IBinder externalBinder;
  void setExternalProfile(Profile p){if(started!=0||!upstreamCaps||!GatewayOfflinePolicy.enabled())throw new SecurityException("External diagnostic only");externalProfile=java.util.Objects.requireNonNull(p);}
  void setManualProfile(Profile p,boolean sing){setExternalProfile(p);manualMode=true;manualSing=sing;}
@@ -45,8 +48,8 @@ final class GatewayTunProbeClient implements AutoCloseable {
     connected=true;advance(GatewayTunPolicy.Phase.HANDSHAKE);
     runCall(binder,GatewayTunProbeService.HANDSHAKE,report->{
      if(!"HANDSHAKE_OK | UID=2000".equals(report)){finish(report);return;}
-     advance((upstreamExperiment||packetProbe||systemDiagnostics||offlineExperiment||externalProfile!=null)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
-     if(manualMode)runManual(binder);else if(externalProfile!=null)runExternal(binder);else if(offlineXray)runOfflineXray(binder);else if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,livePreflight?GatewayTunProbeService.LIVE_PREFLIGHT:GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(onlineProfile!=null)runOnline(binder);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
+     advance((upstreamExperiment||packetProbe||systemDiagnostics||offlineExperiment||externalProfile!=null||recoverType>=0)?GatewayTunPolicy.Phase.UPSTREAM_QA:network?GatewayTunPolicy.Phase.NETWORK:GatewayTunPolicy.Phase.TUN);
+     if(recoverType>=0)runCall(binder,recoverType==0?GatewayTunProbeService.RECOVER_WIFI:GatewayTunProbeService.RECOVER_USB,GatewayTunProbeClient.this::finish);else if(sharing!=null)runSharing(binder);else if(manualMode)runManual(binder);else if(externalProfile!=null)runExternal(binder);else if(offlineXray)runOfflineXray(binder);else if(offlineExperiment)runCall(binder,offlineReset?GatewayTunProbeService.OFFLINE_RESET:GatewayTunProbeService.OFFLINE_UPSTREAM,GatewayTunProbeClient.this::finish);else if(systemDiagnostics)runCall(binder,livePreflight?GatewayTunProbeService.LIVE_PREFLIGHT:GatewayTunProbeService.SYSTEM_DIAGNOSTICS,GatewayTunProbeClient.this::finish);else if(onlineProfile!=null)runOnline(binder);else if(packetProbe)runPacket(binder);else if(upstreamExperiment)runCall(binder,GatewayTunProbeService.UPSTREAM_EXPERIMENT,GatewayTunProbeClient.this::finish);else if(upstreamCaps)runCall(binder,GatewayTunProbeService.UPSTREAM_CAPS,GatewayTunProbeClient.this::finish);else if(network)runNetwork(binder);else runCall(binder,GatewayTunProbeService.PROBE,GatewayTunProbeClient.this::finish);
     });
    });
   }
@@ -74,7 +77,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
-  main.postDelayed(timeout,externalProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?365000:onlineProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?195000:offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?(offlineComplex?365000:150000):GatewayTunPolicy.timeoutMs(next));
+  main.postDelayed(timeout,sharing!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?110000:externalProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?365000:onlineProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?195000:offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?(offlineComplex?365000:150000):GatewayTunPolicy.timeoutMs(next));
   progress.accept("выполняется | "+phase.name()+" | "+elapsed()+" ms");
  }
  private long elapsed(){return SystemClock.elapsedRealtime()-started;}
@@ -113,6 +116,26 @@ final class GatewayTunProbeClient implements AutoCloseable {
    if(c!=null&&c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))return true;
   }
   return false;
+ }
+ private void runSharing(IBinder binder){
+  externalBinder=binder;
+  new Thread(()->{
+   if(sharing.stopped()){main.post(()->finish("FAIL_SHARING_STOPPED_BEFORE_START"));return;}
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB));
+   new Thread(shell,"igla-sharing-shell").start();
+   String core="FAIL_SHARING_CORE_NOT_STARTED",report="FAIL_SHARING_NO_REPORT";boolean ok=false;
+   try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.EXTERNAL_FD)){
+    java.util.concurrent.Callable<String> observe=()->{if(closed||externalCancelled||shell.isDone()||!binder.isBinderAlive())return "EXTERNAL_GUARD_FAIL";return call(binder,GatewayTunProbeService.EXTERNAL_OBSERVE);};
+    java.util.concurrent.Callable<String> proof=()->{if(!observe.call().startsWith("EXTERNAL_GUARD_OK | "))throw new SecurityException("MANUAL_UPSTREAM_LOST");return call(binder,GatewayTunProbeService.EXTERNAL_CORE_PROBE);};
+    java.lang.reflect.Method m=Class.forName("pro.igla.vpn.GatewaySharingCore").getDeclaredMethod("run",Context.class,android.os.ParcelFileDescriptor.class,GatewaySharingController.class,java.util.concurrent.Callable.class,java.util.concurrent.Callable.class,java.util.function.Consumer.class);
+    core=(String)m.invoke(null,appContext,fd,sharing,observe,proof,(java.util.function.Consumer<String>)r->main.post(()->{if(!closed){if(r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED"))main.removeCallbacks(timeout);progress.accept(r);}}));
+    ok=!externalCancelled&&core.startsWith("SHARING_CORE_CLOSED | ");
+   }catch(Exception e){Throwable t=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;core="FAIL_SHARING_CORE | exception="+t.getClass().getSimpleName()+" | coreReason="+GatewayExternalPolicy.safeFailure(t);}
+   finally{try{if(!"EXTERNAL_ACK".equals(call(binder,ok?GatewayTunProbeService.EXTERNAL_OK:GatewayTunProbeService.EXTERNAL_FAIL)))ok=false;}catch(Exception e){ok=false;}}
+   try{report=shell.get(60,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){report="FAIL_SHARING_REPORT | error="+e.getClass().getSimpleName();}
+   final String result=(ok&&report.startsWith("SHARING_SESSION_CLOSED")&&GatewaySharingPolicy.cleanupConfirmed(report)?"SHARING_STOPPED":"FAIL_SHARING")+" | "+report+" | appCoreResult="+core+" | productionKillSwitch=false";
+   main.post(()->{if(!closed)finish(result);});
+  },"igla-sharing-app").start();
  }
  private void runManual(IBinder binder){
   externalBinder=binder;

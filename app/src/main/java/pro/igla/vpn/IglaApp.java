@@ -408,7 +408,7 @@ public final class IglaApp extends Application {
         }catch(Exception e){error("Не удалось удалить источник");refresh();}
     }
     private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket) {
-        if(importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
+        if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
         if((register||sourceId!=null)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
         final String value=input.trim();
         if(value.isEmpty()&&sourceId==null){finishAuto(ticket);return;}

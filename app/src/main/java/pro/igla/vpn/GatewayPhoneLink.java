@@ -5,7 +5,7 @@ import java.util.function.Consumer;
 final class GatewayPhoneLink implements AutoCloseable {
  private final Context context;private final Consumer<String> report;private final Handler main=new Handler(Looper.getMainLooper());
  private boolean bound,closed;private Messenger remote;private GatewaySharingController.Choice pending;private int generation,sent;
- private final Messenger local=new Messenger(new Handler(Looper.getMainLooper(),m->{if(!closed&&m.sendingUid==android.os.Process.myUid()&&m.what==GatewayPhoneVpnService.STATUS)report.accept(m.getData().getString("status","PHONE_UNKNOWN"));return true;}));
+ private final Messenger local;
  private final Runnable heartbeat=new Runnable(){public void run(){if(closed)return;if(remote!=null){send(GatewayPhoneVpnService.PING,null,0);flush();}main.postDelayed(this,2000);}};
  private final ServiceConnection connection=new ServiceConnection(){
   public void onServiceConnected(ComponentName n,IBinder b){if(closed)return;remote=new Messenger(b);send(GatewayPhoneVpnService.PING,null,0);flush();}
@@ -13,7 +13,7 @@ final class GatewayPhoneLink implements AutoCloseable {
   public void onBindingDied(ComponentName n){onServiceDisconnected(n);}
   public void onNullBinding(ComponentName n){onServiceDisconnected(n);}
  };
- GatewayPhoneLink(Context c,Consumer<String> r){context=c;report=r;}
+ GatewayPhoneLink(Context c,Consumer<String> r){context=c;report=r;local=new Messenger(new Handler(Looper.getMainLooper(),m->{if(!closed&&m.sendingUid==android.os.Process.myUid()&&m.what==GatewayPhoneVpnService.STATUS)report.accept(m.getData().getString("status","PHONE_UNKNOWN"));return true;}));}
  void start(){
   context.startForegroundService(new Intent(context,GatewayPhoneVpnService.class).setAction(GatewayPhoneVpnService.WAIT));
   bound=context.bindService(new Intent(context,GatewayPhoneVpnService.class).setAction(GatewayPhoneVpnService.CONTROL),connection,Context.BIND_AUTO_CREATE);

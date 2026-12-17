@@ -56,7 +56,7 @@ public final class GatewayPhoneVpnService extends VpnService {
  }
  private void publish(String text){main.post(()->{if(parent!=null)try{Message m=Message.obtain(null,STATUS);Bundle b=new Bundle();b.putString("status",text);m.setData(b);parent.send(m);}catch(RemoteException e){end();}});}
  private synchronized void closeTun(){ParcelFileDescriptor t=master;master=null;if(t!=null)try{t.close();}catch(Exception ignored){}}
- private void end(){if(stopped.compareAndSet(false,true)){main.removeCallbacks(watchdog);closeTun();stopSelf();}}
+ private void end(){if(stopped.compareAndSet(false,true)){main.removeCallbacks(watchdog);closeTun();if(foreground){stopForeground(STOP_FOREGROUND_REMOVE);foreground=false;}stopSelf();}}
  @Override public void onRevoke(){publish("PHONE_FAILED | reason=VPN_REVOKED");end();super.onRevoke();}
  @Override public void onDestroy(){stopped.set(true);main.removeCallbacks(watchdog);closeTun();if(parentBinder!=null)parentBinder.unlinkToDeath(parentDead,0);if(foreground)stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
 }

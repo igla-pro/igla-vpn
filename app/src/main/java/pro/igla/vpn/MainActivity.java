@@ -23,17 +23,18 @@ import java.util.Locale;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
-    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3;
+    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5;
     private int BG,PANEL,INK,MUTED,MINT,BLUE,PEACH,EDGE,SELECTED;
     private IglaUi palette;
     private FrameLayout screens;
     private View homeScreen,serverScreen,settingsScreen;
     private int screen;
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
-    private LinearLayout providerCards,categoryChips;
-    private String sourceSignature="",categorySignature="",categoryFilter="";
+    private LinearLayout categoryChips;
+    private String sourceFilter="",categorySignature="",categoryFilter="";
+    private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
-    private final java.util.ArrayList<Button> sourceActionsUi=new java.util.ArrayList<>();
+    private boolean readingImportFile;
     private Button power,navHome,navServers,navSettings;
     private LinearLayout homeSection;
     private IglaApp app;
@@ -125,6 +126,7 @@ public final class MainActivity extends Activity {
         palette.bars(this);
         screen=saved==null?0:IglaUiPolicy.screen(saved.getInt("screen",0));
         categoryFilter=saved==null?"":saved.getString("categoryFilter","");
+        sourceFilter=saved==null?getPreferences(MODE_PRIVATE).getString("selectedSubscription",""):saved.getString("sourceFilter","");
         checkOnly = saved != null && saved.getBoolean("checkOnly");
         scanPending = saved != null && saved.getBoolean("scanPending");
         scanResume = saved != null && saved.getBoolean("scanResume");
@@ -168,8 +170,9 @@ public final class MainActivity extends Activity {
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
                 .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
         toolbar.addView(journal);
-        load = button("＋ Импорт", MINT, SELECTED);
-        load.setOnClickListener(v -> importClipboard());
+        load = button("Подписки ▾", MINT, SELECTED);
+        load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
+        load.setOnClickListener(v -> showSubscriptionsMenu());
         load.setOnLongClickListener(v -> { if(canChoose()) showImport(); return true; });
         toolbar.addView(load);
         root.addView(toolbar, -1, dp(compact ? 54 : 62));
@@ -235,12 +238,12 @@ public final class MainActivity extends Activity {
         dock.addView(actions,-1,dp(50));
         serverPane.addView(dock);serverScreen=serverPane;
         ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
-        homeScreen.setTag("screen-home");serverScreen.setTag("screen-subscriptions");
+        homeScreen.setTag("screen-home");serverScreen.setTag("screen-servers");
         settingsScreen=buildSettingsHome();settingsScreen.setTag("screen-settings");
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
-        navHome=button("Главная",MINT,SELECTED);navServers=button("Подписки",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
+        navHome=button("Главная",MINT,SELECTED);navServers=button("Серверы",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
         navHome.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_home,0,0);navServers.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_servers,0,0);navSettings.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_settings,0,0);
         for(Button b:new Button[]{navHome,navServers,navSettings}){b.setTextSize(11);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setGravity(Gravity.CENTER);}
         navHome.setTag("nav-home");navServers.setTag("nav-servers");navSettings.setTag("nav-settings");
@@ -308,7 +311,10 @@ public final class MainActivity extends Activity {
         status = text("", compact ? 20 : 22, INK, true);
         status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
-        power=button("⏻\nПодключить",0xffffffff,SELECTED);
+        power=button("Подключить",0xffffffff,SELECTED);
+        android.graphics.drawable.Drawable powerIcon=getDrawable(R.drawable.ic_vpn_power).mutate();
+        powerIcon.setBounds(0,0,dp(42),dp(42));powerIcon.setTint(0xffffffff);
+        power.setCompoundDrawables(null,powerIcon,null,null);power.setCompoundDrawablePadding(dp(6));
         power.setTag("vpn-power");power.setTextSize(15);power.setSingleLine(false);power.setElevation(dp(5));power.setContentDescription("Подключить VPN");
         power.setOnClickListener(v->{
             if(app.systemAlwaysOn){openVpnSettings();return;}
@@ -343,35 +349,16 @@ public final class MainActivity extends Activity {
         homeStatus=detailLine(homeSection,"",13);homeStatus.setTextColor(MUTED);homeStatus.setTextIsSelectable(true);
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
-        header.addView(text("Подписки",26,INK,true));
-        LinearLayout sourceRow=box(false);
-        Button sourceImport=button("＋ Источник",MINT,SELECTED);sourceImport.setOnClickListener(v->{if(app.state==State.IDLE&&!app.importing&&!app.checking)registerSourceClipboard();else Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();});
-        Button sourceRefresh=button("Обновить",BLUE,PANEL);sourceRefresh.setOnClickListener(v->refreshSourcePicker());
-        flex(sourceRow,sourceImport);sourceRow.addView(new Space(this),dp(8),1);flex(sourceRow,sourceRefresh);addCard(header,sourceRow);
-        LinearLayout sourceCard=infoCard("Источники подписок");providerStatus=detailLine(sourceCard,"—",15);sourceCard.setOnClickListener(v->showSubscriptionSources());sourceCard.setClickable(true);sourceCard.setFocusable(true);addCard(header,sourceCard);
-        providerCards=box(true);header.addView(providerCards,-1,-2);
-        header.addView(text("Категории",16,INK,true));
+        header.addView(text("Серверы",26,INK,true));
+        providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
+        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);header.addView(providerStatus,-1,-2);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(false);categoryChips=box(false);chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));addCard(header,chipScroll);
-        header.addView(text("Импортированные профили",18,INK,true));
-        LinearLayout bar = box(false);
-        bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
-        count = text("", 18, INK, true);
-        flex(bar, count);
-        Button subscriptions=button("Подписки",BLUE,PANEL);
-        subscriptions.setTag("subscription-history");subscriptions.setTextSize(12);
-        subscriptions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("История подписок")
-            .setMessage(app.subscriptionHistory()).setPositiveButton("Закрыть",null)
-            .setNegativeButton("Управление",(d,w)->showSubscriptionActions())
-            .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?")
-                .setMessage("Список серверов не изменится.").setNegativeButton("Отмена",null)
-                .setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show());
-        bar.addView(subscriptions);
-        header.addView(bar);
-        engineChoice=button("Настройки",BLUE,PANEL);
-        engineChoice.setContentDescription("Настройки VPN");
-        engineChoice.setOnClickListener(v->showSettings(0));
+        LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
+        engineChoice=button("Ядро",BLUE,PANEL);engineChoice.setTag("server-engine-choice");
+        engineChoice.setContentDescription("Выбрать ядро VPN");
+        engineChoice.setOnClickListener(v->showEngineChoice());
         protocolChoice=button("Протокол: все",BLUE,PANEL);
-        protocolChoice.setOnClickListener(v->showProtocolChoice());
+        protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
         LinearLayout choices=box(false);
         flex(choices,engineChoice);
         Space choiceGap=new Space(this); choices.addView(choiceGap,dp(6),1);
@@ -401,6 +388,102 @@ public final class MainActivity extends Activity {
         return header;
     }
 
+    private void showSubscriptionsMenu(){
+        PopupMenu p=new PopupMenu(this,load);
+        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками","История подписок","Правила маршрутизации"};
+        for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i,items[i]);
+        p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
+            case 1:importClipboard();break;
+            case 2:scanImportQr();break;
+            case 3:pickImportFile();break;
+            case 4:refreshSourcePicker();break;
+            case 5:showSubscriptionPicker();break;
+            case 6:if(importReady())showImport();break;
+            case 7:showSubscriptionSources();break;
+            case 8:showSubscriptionHistory();break;
+            case 9:showRoutingImport();break;
+            default:return false;
+        }return true;});p.show();
+    }
+    private void showSubscriptionHistory(){
+        new AlertDialog.Builder(this).setTitle("История подписок").setMessage(app.subscriptionHistory())
+            .setPositiveButton("Закрыть",null).setNegativeButton("Управление",(d,w)->showSubscriptionActions())
+            .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?").setMessage("Список серверов не изменится.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show();
+    }
+    private void showSubscriptionPicker(){
+        try{
+            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            String[] labels=new String[entries.size()+1];labels[0]="Все серверы";int checked=0;
+            for(int i=0;i<entries.size();i++){SubscriptionSources.Entry e=entries.get(i);labels[i+1]=e.title+" · "+e.members.size()+" серверов";if(e.id.equals(sourceFilter))checked=i+1;}
+            new AlertDialog.Builder(this).setTitle("Подписки").setSingleChoiceItems(labels,checked,(d,i)->{
+                sourceFilter=i==0?"":entries.get(i-1).id;categoryFilter="";categoriesFrom=null;categorySignature="";
+                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
+                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}d.dismiss();showScreen(1);
+            }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources()).show();
+        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
+    }
+    private boolean importReady(){
+        if(canChoose()&&!app.speedChecking&&!readingImportFile)return true;
+        Toast.makeText(this,"Завершите текущую операцию",Toast.LENGTH_SHORT).show();return false;
+    }
+    private void importPayload(String value){
+        if(!importReady())return;
+        try{value=ServerImportPolicy.checked(value);}catch(Exception e){Toast.makeText(this,"Пустые, слишком большие или некорректные данные",Toast.LENGTH_LONG).show();return;}
+        final String payload=value;
+        if(ServerImportPolicy.isUrl(payload)){
+            try{Subscription.validateUrl(payload);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
+            if(app.state!=State.IDLE||app.checking){
+                new AlertDialog.Builder(this).setTitle("Импорт подписки").setMessage("Для сохранения источника отключите VPN. Сейчас можно загрузить список без сохранения ссылки.").setNegativeButton("Отмена",null).setPositiveButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);}).show();
+            }else{
+                new AlertDialog.Builder(this).setTitle("Добавить подписку").setMessage("Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. Запрос без VPN может идти напрямую. Новые серверы добавляются без дубликатов.")
+                    .setNegativeButton("Отмена",null).setNeutralButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);})
+                    .setPositiveButton("Сохранить",(d,w)->{if(importReady()&&app.state==State.IDLE&&!app.checking)app.registerSubscription(payload);}).show();
+            }
+        }else{
+            // The same bounded parser validates clipboard, files and QR. Do not execute arbitrary JSON.
+            app.importServers(payload);
+        }
+        showScreen(1);
+    }
+    private void scanImportQr(){
+        if(!importReady())return;
+        try{new com.google.zxing.integration.android.IntentIntegrator(this)
+            .setRequestCode(IMPORT_QR).setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+            .setPrompt("Наведите камеру на QR-код подписки или сервера").setBeepEnabled(false).setOrientationLocked(false).initiateScan();}
+        catch(RuntimeException e){Toast.makeText(this,"Камера недоступна",Toast.LENGTH_SHORT).show();}
+    }
+    private void pickImportFile(){
+        if(!importReady())return;
+        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),IMPORT_FILE);}
+        catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть выбор файла",Toast.LENGTH_SHORT).show();}
+    }
+    private void readImportFile(android.net.Uri uri){
+        if(!importReady())return;
+        if(!"content".equals(uri.getScheme())){Toast.makeText(this,"Выберите файл через системный диалог",Toast.LENGTH_SHORT).show();return;}
+        readingImportFile=true;
+        new Thread(()->{
+            String value=null;try(java.io.InputStream in=getContentResolver().openInputStream(uri)){if(in!=null)value=ServerImportPolicy.read(in);}catch(Exception ignored){}
+            final String payload=value;
+            runOnUiThread(()->{readingImportFile=false;if(isFinishing()||isDestroyed())return;if(payload==null)Toast.makeText(this,"Не удалось прочитать текстовый файл (UTF-8, до 2 МиБ)",Toast.LENGTH_LONG).show();else importPayload(payload);});
+        },"igla-import-file").start();
+    }
+    private void showEngineChoice(){
+        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
+        java.util.List<String> modes=new java.util.ArrayList<>();
+        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})if(app.engines.available(mode))modes.add(mode);
+        new AlertDialog.Builder(this).setTitle("Ядро VPN").setSingleChoiceItems(modes.toArray(new String[0]),Math.max(0,modes.indexOf(app.engines.mode())),(d,i)->{
+            if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){d.dismiss();return;}
+            String mode=modes.get(i);
+            try{
+                if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
+                    if(EngineManager.SING.equals(mode)&&(c.noise||!route.supports(false)))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
+                    if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
+                }
+                app.engines.mode(mode);app.refresh();d.dismiss();
+            }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
+        }).setNegativeButton("Отмена",null).show();
+    }
     private void showSubscriptionActions(){
         new AlertDialog.Builder(this).setTitle("Управление подписками")
             .setItems(new String[]{"Правила маршрутизации","Сохранённые источники"},(d,i)->{if(i==0)showRoutingImport();else showSubscriptionSources();})
@@ -506,7 +589,7 @@ public final class MainActivity extends Activity {
     }
 
     private void importClipboard() {
-        if(!canChoose() || app.speedChecking) return;
+        if(!importReady()) return;
         android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
         android.content.ClipData clip=clipboard==null?null:clipboard.getPrimaryClip();
         if(clip==null || clip.getItemCount()==0) { showImport(); return; }
@@ -519,7 +602,7 @@ public final class MainActivity extends Activity {
             }
         }
         if(value.toString().trim().isEmpty()) { showImport(); return; }
-        app.importServers(value.toString());
+        importPayload(value.toString());
     }
 
     private void autoConnect() {
@@ -576,7 +659,7 @@ public final class MainActivity extends Activity {
                 .setView(wrap).setNegativeButton("Отмена", null)
                 .setPositiveButton(R.string.import_servers, (d, which) -> {
                     String value = input.getText().toString().trim();
-                    if (!value.isEmpty() && canChoose()) app.importServers(value);
+                    if (!value.isEmpty() && canChoose()) importPayload(value);
                 }).show();
     }
 
@@ -1252,7 +1335,7 @@ public final class MainActivity extends Activity {
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putBoolean("scanAfterStop",scanAfterStop);
         out.putString("protocolFilter",protocolFilter);
-        out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);
+        out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
         super.onSaveInstanceState(out);
     }
 
@@ -1319,7 +1402,7 @@ public final class MainActivity extends Activity {
             if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             adapter.rebuild();
         }
-        if(screen==1){renderSources();renderCategories();}
+        renderSources();if(screen==1)renderCategories();
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -1342,7 +1425,7 @@ public final class MainActivity extends Activity {
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
         boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
-        power.setText(powerStop?"⏻\nОтключить":"⏻\nПодключить");
+        power.setText(powerStop?"Отключить":"Подключить");
         power.setContentDescription(powerStop?"Отключить VPN":"Подключить VPN");
         power.setBackground(brandGradient(connected?0xff007fba:0xff315bd3,connected?0xff1634b6:0xff2828a4,100,true));
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
@@ -1365,8 +1448,7 @@ public final class MainActivity extends Activity {
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         export.setEnabled(canExport());
         export.setAlpha(export.isEnabled() ? 1 : .5f);
-        load.setEnabled(canChoose() && !app.speedChecking);
-        load.setAlpha(load.isEnabled() ? 1 : .45f);
+        load.setEnabled(true);load.setAlpha(1f);
         clear.setText(empty && idle && app.hasBackup()?"Восстановить список":"Очистить список");
         clear.setEnabled(canChoose() && (!empty || (idle && app.hasBackup())));
         clear.setAlpha(clear.isEnabled()?1:.45f);
@@ -1377,8 +1459,8 @@ public final class MainActivity extends Activity {
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         protocolChoice.setText("Протокол: "+protocolName);
         protocolChoice.setEnabled(canChoose());
-        engineChoice.setText("Настройки");
-        engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking);
+        engineChoice.setText("Ядро: "+app.engines.mode());
+        engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking && !app.speedChecking);
         autoChoice.setEnabled(BuildConfig.SINGLE_APK_TUN&&idle&&!empty&&!app.importing&&!app.checking);
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
@@ -1398,18 +1480,16 @@ public final class MainActivity extends Activity {
 
     private void renderSources(){
         java.util.List<SubscriptionSources.Entry> entries;
-        try{entries=app.subscriptionSources();}catch(RuntimeException e){providerStatus.setText("Источники недоступны");providerCards.removeAllViews();sourceSignature="";sourceActionsUi.clear();return;}
-        long newest=0;StringBuilder sig=new StringBuilder();for(SubscriptionSources.Entry e:entries){newest=Math.max(newest,e.updatedAt);sig.append(e.id).append(':').append(e.updatedAt).append(':').append(e.title).append(':').append(e.members.size()).append(':').append(e.schedule.enabled()).append(';');}
-        providerStatus.setText(entries.isEmpty()?"Нет сохранённых источников":entries.size()+" · "+(newest>0?java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(newest)):"Не обновлялись"));
-        if(!sig.toString().equals(sourceSignature)){
-            sourceSignature=sig.toString();providerCards.removeAllViews();sourceActionsUi.clear();
-            for(SubscriptionSources.Entry e:entries){
-                LinearLayout card=infoCard(e.members.size()+" серверов · "+(e.schedule.enabled()?"автообновление":"ручное обновление"));
-                detailLine(card,e.title,15);Button action=button("Управление  ›",BLUE,SELECTED);action.setOnClickListener(v->sourceActions(e));card.addView(action,-1,-2);sourceActionsUi.add(action);addCard(providerCards,card);
-            }
+        try{entries=app.subscriptionSources();}catch(RuntimeException e){entries=java.util.Collections.emptyList();}
+        SubscriptionSources.Entry selected=sourceFilter.isEmpty()?null:SubscriptionSources.find(entries,sourceFilter);
+        if(selected==null&&!sourceFilter.isEmpty()){sourceFilter="";getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();}
+        java.util.Set<String> next=selected==null?null:selected.members;
+        providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
+        if(!java.util.Objects.equals(next,sourceMembers)){
+            sourceMembers=next;categoriesFrom=null;categorySignature="";
+            if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&ProfileList.groupKey(adapter.names.get(i)).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
+            if(displayed!=null)adapter.rebuild();
         }
-        boolean editable=app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking;
-        for(Button b:sourceActionsUi){b.setEnabled(editable);b.setAlpha(editable?1:.5f);}
     }
     private void refreshSourcePicker(){
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
@@ -1423,7 +1503,7 @@ public final class MainActivity extends Activity {
     private void renderCategories(){
         if(categoriesFrom==displayed&&java.util.Objects.equals(lastCategoryFilter,categoryFilter))return;
         categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
-        java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)all.add(i);
+        java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);
         java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(adapter.names,all,app.groupOrder());
         StringBuilder sig=new StringBuilder(categoryFilter).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
@@ -1465,7 +1545,7 @@ public final class MainActivity extends Activity {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
-                if((categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
+                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
@@ -1664,6 +1744,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==IMPORT_FILE){if(result==RESULT_OK&&data!=null&&data.getData()!=null)readImportFile(data.getData());return;}
+        if(request==IMPORT_QR){
+            if(result==RESULT_OK&&data!=null){
+                com.google.zxing.integration.android.IntentResult scanned=com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(result,data);
+                if(scanned!=null&&scanned.getContents()!=null&&"QR_CODE".equals(scanned.getFormatName()))importPayload(scanned.getContents());
+                else Toast.makeText(this,"QR-код не распознан",Toast.LENGTH_SHORT).show();
+            }return;
+        }
         if (request == EXPORT) {
             if (result == RESULT_OK) saveExport(data);
             else app.pendingExport=null;

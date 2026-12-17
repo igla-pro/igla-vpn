@@ -12,8 +12,8 @@ final class GatewaySharingCore {
  }
  static String run(Context context,ParcelFileDescriptor master,GatewaySharingController controller,Callable<String> observe,Callable<String> proof,Callable<String> trip,Consumer<String> progress)throws Exception{
   if(!GatewayOfflinePolicy.enabled()||master==null||!master.getFileDescriptor().valid())throw new SecurityException("DEVICE_DIAGNOSTIC_REQUIRED");
-  Network uplink=context.getSystemService(ConnectivityManager.class).getActiveNetwork();if(uplink==null)throw new SecurityException("NO_MOBILE_UPLINK");
-  Callable<String> guard=()->{GatewayOnlineCore.require(context,uplink);String r=observe.call();if(!r.startsWith("EXTERNAL_GUARD_OK | ")){GatewayDiagnostics.note("guard "+r);throw new SecurityException("MANUAL_UPSTREAM_LOST");}return r;};
+  Network uplink=controller.attached!=null?controller.attached.physical:context.getSystemService(ConnectivityManager.class).getActiveNetwork();if(uplink==null)throw new SecurityException("NO_MOBILE_UPLINK");
+  Callable<String> guard=()->{if(controller.attached!=null){if(!controller.attached.valid(context))throw new SecurityException("ACTIVE_VPN_CHANGED");}else GatewayOnlineCore.require(context,uplink);String r=observe.call();if(!r.startsWith("EXTERNAL_GUARD_OK | ")){GatewayDiagnostics.note("guard "+r);throw new SecurityException("MANUAL_UPSTREAM_LOST");}return r;};
   int mode=controller.protection;boolean protectedMode=GatewayProtectionPolicy.protectedMode(mode);
   String protection=" | protection="+GatewayProtectionPolicy.name(mode)+" | independentKillSwitch=false";
   GatewaySharingController.Choice choice=controller.first;int generation=0,retries=0;
@@ -21,7 +21,7 @@ final class GatewaySharingCore {
   while(!controller.stopped()){
    guard.call();final GatewaySharingController.Choice c=choice;final int gen=++generation;controller.current=c;controller.generation=gen;
    final int attempt=retries;final boolean[] healthy={false};
-   String config=GatewayOnlineConfig.createManual(c.profile,c.sing);
+   String config=controller.attached==null?GatewayOnlineConfig.createManual(c.profile,c.sing):null;
    progress.accept("SHARING_STARTING | generation="+gen+" | engine="+(c.sing?"sing-box":"Xray")+protection);
    Callable<String> exchange=()->{
     long nextProbe=0;int failures=0;String verdict="NOT_RUN",detail="";
@@ -51,9 +51,9 @@ final class GatewaySharingCore {
     guard.call();return verdict;
    };
    try(ParcelFileDescriptor loan=ParcelFileDescriptor.dup(master.getFileDescriptor())){
-    lastProof=c.sing?GatewayCoreFixture.singConfigured(context,loan,config,exchange,false,uplink):GatewayCoreFixture.xrayConfigured(context,loan,config,exchange,false,uplink);
+    lastProof=controller.attached!=null?GatewayAttachedBridge.run(context,loan,controller.attached,exchange):c.sing?GatewayCoreFixture.singConfigured(context,loan,config,exchange,false,uplink):GatewayCoreFixture.xrayConfigured(context,loan,config,exchange,false,uplink);
    }catch(Exception failure){
-    if(!protectedMode)throw failure;
+    if(!protectedMode){if(controller.attached!=null)tripSafely(trip);throw failure;}
     if(controller.stopped()){tripSafely(trip);throw failure;}
     // The old core's finally block has returned. Never read the TUN alongside a native core.
     // A working generation earns a fresh retry budget, bounded consecutive recovery attempts.

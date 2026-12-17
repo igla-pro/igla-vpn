@@ -27,7 +27,8 @@ public final class MainActivity extends Activity {
     private static final int BG = 0xff09121f, PANEL = 0xff132135, INK = 0xfff2f6ff,
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
-    private TextView status, heroName, badge, count, summary, report;
+    private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
+    private GatewayTrafficGraph gatewayGraph;
     private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share, transparentShare;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
@@ -236,14 +237,22 @@ public final class MainActivity extends Activity {
         card.addView(labels, -1, -2);
         card.setMinimumHeight(dp(compact ? 104 : 130));
         header.addView(card, -1, -2);
-        share=button("Раздача VPN",MINT,PANEL);share.setTag("share-vpn");
-        share.setOnClickListener(v->showSharing());
-        header.addView(share,-1,dp(44));
-        if(GatewayOfflinePolicy.enabled()){transparentShare=button("Прозрачная раздача · Wi-Fi / USB",MINT,PANEL);transparentShare.setTag("gateway-sharing");transparentShare.setOnClickListener(v->startActivity(new Intent(this,GatewaySharingActivity.class)));header.addView(transparentShare,-1,dp(44));}
-        Button gatewayLab=button("Gateway Lab · Shizuku",BLUE,PANEL);
-        gatewayLab.setTag("gateway-lab");
-        gatewayLab.setOnClickListener(v->startActivity(new Intent(this,GatewayLabActivity.class)));
-        header.addView(gatewayLab,-1,dp(44));
+        LinearLayout sharingCard=box(true);
+        sharingCard.setBackground(shape(PANEL,22,0));
+        sharingCard.setPadding(dp(12),dp(10),dp(12),dp(10));
+        LinearLayout shareRow=box(false);
+        transparentShare=button("Раздача VPN",MINT,0xff163733);transparentShare.setTag("gateway-sharing");
+        transparentShare.setOnClickListener(v->toggleGateway());
+        transparentShare.setOnLongClickListener(v->{openGatewayOptions();return true;});
+        flex(shareRow,transparentShare);
+        Space shareGap=new Space(this);shareRow.addView(shareGap,dp(8),1);
+        Button details=button("⋯",BLUE,BG);details.setContentDescription("Настройки раздачи");details.setOnClickListener(v->openGatewayOptions());shareRow.addView(details,dp(48),dp(44));
+        sharingCard.addView(shareRow,-1,dp(44));
+        gatewayTraffic=text("Wi-Fi / USB · через активный VPN",12,MUTED,false);gatewayTraffic.setPadding(dp(4),dp(6),dp(4),0);sharingCard.addView(gatewayTraffic);
+        gatewayGraph=new GatewayTrafficGraph(this);sharingCard.addView(gatewayGraph,-1,dp(48));gatewayGraph.setVisibility(View.GONE);
+        LinearLayout.LayoutParams shareParams=new LinearLayout.LayoutParams(-1,-2);shareParams.setMargins(0,dp(10),0,dp(4));header.addView(sharingCard,shareParams);
+        // Legacy manual proxy remains available from the sharing options menu.
+        share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
         LinearLayout bar = box(false);
         bar.setPadding(0, dp(compact ? 6 : 12), 0, dp(6));
         count = text("", 18, INK, true);
@@ -917,6 +926,39 @@ public final class MainActivity extends Activity {
             }).show();
     }
 
+    private void toggleGateway(){
+        if(GatewaySharingService.busy){
+            if(GatewaySharingService.attachedActive){startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP));return;}
+            startActivity(new Intent(this,GatewaySharingActivity.class));return;
+        }
+        if(GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))){startActivity(new Intent(this,GatewaySharingActivity.class));return;}
+        if(app.state!=State.ACTIVE||app.attachedSession==null||!app.attachedSession.valid(this)){Toast.makeText(this,"Сначала подключите совместимый VPN через мобильную сеть",Toast.LENGTH_LONG).show();return;}
+        if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
+        gatewayStart(GatewaySharingService.options(this).getInt("type",0));
+    }
+    private void openGatewayOptions(){
+        String[] modes={"Wi-Fi · использовать активный VPN","USB · использовать активный VPN","Статистика и диагностика","Прокси-раздача (HTTP/SOCKS)","Gateway Lab / Shizuku"};
+        new AlertDialog.Builder(this).setTitle("Раздача VPN").setItems(modes,(d,i)->{
+            if(i==0||i==1){if(GatewaySharingService.busy){startActivity(new Intent(this,GatewaySharingActivity.class));return;}gatewayStart(i);}
+            else if(i==2)startActivity(new Intent(this,GatewaySharingActivity.class));
+            else if(i==3)showSharing();else startActivity(new Intent(this,GatewayLabActivity.class));
+        }).setNegativeButton("Закрыть",null).show();
+    }
+    private void gatewayStart(int type){
+        if(app.attachedSession==null||!app.attachedSession.valid(this)){Toast.makeText(this,"Сначала подключите совместимый VPN через мобильную сеть",Toast.LENGTH_LONG).show();return;}
+        if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
+        int initial=GatewaySharingService.options(this).getInt("protection",GatewayProtectionPolicy.STOP);
+        if(!GatewayProtectionPolicy.valid(initial))initial=GatewayProtectionPolicy.STOP;
+        final int[] mode={initial};
+        new AlertDialog.Builder(this).setTitle(type==0?"Раздача по Wi-Fi":"Раздача по USB")
+            .setSingleChoiceItems(new String[]{"Защита выключена","Остановить при сбое","До двух попыток восстановления"},initial,(d,w)->mode[0]=w)
+             .setNegativeButton("Отмена",null).setPositiveButton("Включить · возможны утечки",(d,w)->{
+                if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy)return;
+                GatewaySharingService.options(this).edit().putInt("type",type).putInt("protection",mode[0]).apply();
+                try{startForegroundService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.START).putExtra("attached",true).putExtra("consent",true).putExtra("type",type).putExtra("protection",mode[0]));}
+                catch(RuntimeException e){app.error("Не удалось включить раздачу");app.refresh();}
+            }).show();
+    }
     private void showSharing(){
         if(app.state!=State.ACTIVE)return;
         ShareGateway g=app.shareGateway;
@@ -1174,7 +1216,15 @@ public final class MainActivity extends Activity {
         boolean same = connected && app.selected == app.active;
         boolean stopping = app.state == State.STOPPING;
         boolean canStop = app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING;
-        if(transparentShare!=null)transparentShare.setText(GatewaySharingService.ready?"Прозрачная раздача · активна":GatewaySharingService.busy?"Прозрачная раздача · выполняется":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Gateway · требуется восстановление":"Прозрачная раздача · Wi-Fi / USB");
+        if(transparentShare!=null){
+            boolean gb=GatewaySharingService.busy,gr=GatewaySharingService.ready;
+            transparentShare.setText(gr?"Раздача VPN · выключить":gb?"Раздача · остановить":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Восстановить Gateway":"Раздача VPN · включить");
+            transparentShare.setTextColor(gr?BG:MINT);transparentShare.setBackground(shape(gr?MINT:0xff163733,14,0));
+            String gs=GatewaySharingService.status;long up=GatewayTrafficGraph.number(gs,"uploadBps"),down=GatewayTrafficGraph.number(gs,"downloadBps");
+            String clients=GatewayTunPolicy.field(gs,"clients");
+            gatewayTraffic.setText(gr?"↓ "+GatewayTrafficGraph.rate(down)+"   ↑ "+GatewayTrafficGraph.rate(up)+"   ·   Клиенты: "+(clients==null||"-1".equals(clients)?"—":clients):gb?"Подготовка / остановка · "+GatewaySharingService.phoneStatus:app.state==State.ACTIVE?"Wi-Fi / USB · "+app.activeEngine:"Wi-Fi / USB · сначала подключите VPN");
+            gatewayGraph.setVisibility(gr?View.VISIBLE:View.GONE);if(gr)gatewayGraph.sample(down,up);else gatewayGraph.reset();
+        }
         ShareGateway gateway=app.shareGateway;
         share.setText(gateway!=null&&gateway.running()?"Раздача VPN · включена":"Раздача VPN");
         share.setEnabled(BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
@@ -1482,6 +1532,9 @@ public final class MainActivity extends Activity {
     }
     private void disconnect() {
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}
+        if(GatewaySharingService.attachedActive&&GatewaySharingService.busy){
+            startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP).putExtra("disconnectVpn",true));return;
+        }
         app.cancelChecks();
         State previous = app.state;
         app.update(State.STOPPING, "Отключение…");

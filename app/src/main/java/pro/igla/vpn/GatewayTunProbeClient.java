@@ -156,8 +156,10 @@ final class GatewayTunProbeClient implements AutoCloseable {
    boolean clean=gone&&GatewayTunPolicy.fieldTrue(cleanup,"teardown")&&GatewayTunPolicy.fieldTrue(cleanup,"closed")&&GatewayTunPolicy.fieldTrue(cleanup,"removed")&&GatewayTunPolicy.fieldTrue(cleanup,"leaseReleased")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamIdle")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamCallbackClosed");
    defaultStable=defaultStable&&baseline!=null&&baseline.equals(cm.getActiveNetwork())&&!vpnPresent(cm);
    try{audit=call(binder,GatewayTunProbeService.LIVE_PREFLIGHT);}catch(Exception e){audit="LIVE_BLOCKED | blocker=AUDIT_UNAVAILABLE";}
-   boolean pass=GatewayOnlinePolicy.pass(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
-   final String report=(pass?"PASS_ISOLATED_ONLINE":"FAIL_ISOLATED_ONLINE")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | openReport="+open.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
+   boolean localV6="PASS_BIDIRECTIONAL".equals(GatewayTunPolicy.field(open,"localV6Proof"));
+   boolean pass=localV6&&GatewayOnlinePolicy.pass(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
+   boolean partial=GatewayOnlinePolicy.ipv4Only(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
+   final String report=(pass?"PASS_ISOLATED_ONLINE":partial?"PARTIAL_ISOLATED_IPV4":"FAIL_ISOLATED_ONLINE")+" | localV6Proof="+GatewayTunPolicy.field(open,"localV6Proof")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | openReport="+open.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(report);});
   },"igla-gateway-online").start();
  }

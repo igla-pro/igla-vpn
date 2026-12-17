@@ -3,3 +3,6 @@ Select a profile supported by both cores (VLESS, VMess, Trojan, SS). Stop normal
 
 ## 0.9.9.15.1
 Use the same verified shell attribution and exact TEST Network request as the physical offline suite. Acquire lease before registration, verify lease remains current, release on cleanup. Reports include open and cleanup results and stage; native exception messages omitted to protect profiles. No change to live admission.
+
+## 0.9.9.15.2
+Before loading either core, verify a bidirectional IPv6 UDP nonce over the owned TUN using an explicit source and a checksummed synthetic response. Report localV6Proof separately from real IPv6 TLS egress, and categorize failures by TCP/TLS/HTTP stage. IPv4-only success is PARTIAL, never a full PASS or live admission. No native changes.

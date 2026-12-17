@@ -20,7 +20,7 @@ final class GatewayPacketProbe {
  private final Binder lifetime=new Binder();
  private boolean attempted,registered,finished,exchanged,coreLoaned,online;private Network ordinary;private int onlineStages;
  private ConnectivityManager.NetworkCallback onlineLease;private final java.util.concurrent.atomic.AtomicReference<Network> leased=new java.util.concurrent.atomic.AtomicReference<>();private final java.util.concurrent.atomic.AtomicBoolean leaseLost=new java.util.concurrent.atomic.AtomicBoolean();private boolean leaseRequested;
- private String cleanupReport;
+ private String cleanupReport,onlineV6Proof="NOT_RUN";
  private GatewayUpstreamObserver upstreamObserver;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private Network find(){
@@ -77,10 +77,10 @@ final class GatewayPacketProbe {
    stage="observe_registered";registered=net!=null;if(!registered)throw new IllegalStateException("Network not visible");
    if(online){stage="observe_lease";long end=SystemClock.elapsedRealtime()+4000;while(!net.equals(leased.get())&&!leaseLost.get()&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(50);
     if(!net.equals(leased.get())||leaseLost.get())throw new IllegalStateException("Network lease unavailable");
-    stage="verify_online";requireOnline();
+    stage="verify_online";requireOnline();onlineV6Proof=verifyOnlineV6();requireOnline();
    }
    Thread watchdog=new Thread(()->{SystemClock.sleep(online?180000:30000);close();},"igla-packet-watchdog");watchdog.setDaemon(true);watchdog.start();
-   return "PACKET_READY | UID=2000 | interface="+iface+" | network="+net+" | registered=true";
+   return "PACKET_READY | UID=2000 | interface="+iface+" | network="+net+" | registered=true"+(online?" | localV6Proof="+onlineV6Proof:"");
   }catch(Exception e){return "FAIL_PACKET_OPEN | stage="+stage+" | error="+GatewayNetworkProbe.describe(e)+" | "+close();}
  }
  synchronized String exchange(){
@@ -145,6 +145,25 @@ final class GatewayPacketProbe {
   }catch(Exception e){error=GatewayNetworkProbe.describe(e);}
   logCoreLink("after_exchange");
   return (tx&&rx&&error.isEmpty()?"PACKET_EXCHANGE_OK":"FAIL_CORE_EXCHANGE")+" | txPackets="+(tx?1:0)+" | rxPackets="+(rx?1:0)+" | txBytes="+(tx?24:0)+" | rxBytes="+(rx?24:0)+" | counterSource=udp_payload"+(error.isEmpty()?"":" | exchangeError="+error);
+ }
+ private String verifyOnlineV6()throws Exception{
+  // No core or ordinary tethering exists yet. Prove the local bidirectional IPv6 path
+  // with a nonce and a synthetic reply on this exact test FD, never a physical network.
+  requireOnline();
+  InetAddress local=InetAddress.getByName(GatewayOnlineConfig.LOCAL6.split("/")[0]),remote=InetAddress.getByName(GatewayOnlineConfig.V6);
+  byte[] nonce=new byte[16];new SecureRandom().nextBytes(nonce);boolean tx=false,rx=false;String stage="bind";
+  try(DatagramSocket sock=new DatagramSocket(null)){
+   net.bindSocket(sock);sock.bind(new InetSocketAddress(local,0));sock.setSoTimeout(2000);sock.connect(remote,53);
+   stage="send";sock.send(new DatagramPacket(nonce,nonce.length));stage="capture";
+   byte[] buf=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=fd.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;long until=SystemClock.elapsedRealtime()+2500;
+   while(SystemClock.elapsedRealtime()<until){requireOnline();if(Os.poll(new StructPollfd[]{poll},150)<=0||(poll.revents&OsConstants.POLLIN)==0)continue;
+    int n=Os.read(fd.getFileDescriptor(),buf,0,buf.length);byte[] response=GatewayOnlineV6Packet.reply(buf,n,local.getAddress(),remote.getAddress(),sock.getLocalPort(),nonce);if(response==null)continue;
+    tx=true;stage="inject";if(Os.write(fd.getFileDescriptor(),response,0,response.length)!=response.length)throw new java.io.IOException("short write");break;
+   }
+   if(!tx)return "FAIL_NO_TUN_PACKET";
+   stage="receive";DatagramPacket reply=new DatagramPacket(new byte[128],128);sock.receive(reply);rx=remote.equals(reply.getAddress())&&reply.getPort()==53&&Arrays.equals(GatewayCoreQaPolicy.response(nonce),Arrays.copyOf(reply.getData(),reply.getLength()));
+   return rx?"PASS_BIDIRECTIONAL":"FAIL_REPLY_MISMATCH";
+  }catch(Exception e){return "FAIL_"+stage+"_"+e.getClass().getSimpleName();}finally{requireOnline();}
  }
  private void requireOnline()throws Exception{
   requireNoTethering();

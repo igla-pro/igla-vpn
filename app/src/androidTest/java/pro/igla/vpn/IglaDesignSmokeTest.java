@@ -33,7 +33,7 @@ public class IglaDesignSmokeTest {
     IglaApp app=(IglaApp)a.getApplication();
     Profile fixture=Profile.parse("vless://123e4567-e89b-12d3-a456-426614174000@192.0.2.99:443?encryption=none&security=tls&sni=example.com&type=tcp#Example%20EU");
     assertNotNull(fixture);app.profiles=Collections.singletonList(fixture);app.selected=0;app.refresh();
-    page(a,0);assertTrue(tagged(a,"vpn-power").isShown());assertNotNull(((Button)tagged(a,"vpn-power")).getCompoundDrawables()[1]);assertEquals("Подключить",((Button)tagged(a,"vpn-power")).getText().toString());assertTrue(tagged(a,"gateway-sharing").isShown());
+    page(a,0);assertTrue(tagged(a,"vpn-power").isShown());assertTrue(tagged(a,"home-theme-toggle").isShown());assertNotNull(((Button)tagged(a,"vpn-power")).getCompoundDrawables()[1]);assertEquals("Подключить",((Button)tagged(a,"vpn-power")).getText().toString());assertTrue(tagged(a,"gateway-sharing").isShown());
    });shot("01-home-dark");
    s.onActivity(a->{tagged(a,"nav-servers").performClick();page(a,1);assertEquals("Серверы",((Button)tagged(a,"nav-servers")).getText().toString());assertTrue(tagged(a,"subscriptions-menu").isShown());assertTrue(tagged(a,"server-engine-choice").isShown());assertTrue(tagged(a,"server-protocol-choice").isShown());assertNull(a.getWindow().getDecorView().findViewWithTag("auto-connect"));assertFalse(tagged(a,"vpn-power").isShown());});shot("02-servers-dark");
    s.onActivity(a->{tagged(a,"nav-settings").performClick();page(a,2);});shot("03-settings-dark");

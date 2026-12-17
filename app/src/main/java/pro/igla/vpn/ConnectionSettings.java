@@ -5,7 +5,7 @@ import org.json.*;
 final class ConnectionSettings {
     final int mtu,probeSeconds;
     enum IpMode { DUAL, IPV4, IPV6 }
-    final boolean sniff,keepAlive,tfo,mux,fragment,noise,allowUdp;
+    final boolean sniff,keepAlive,tfo,mux,fragment,noise,allowUdp,visionUdp443;
     final int keepIdle,keepInterval;
     final IpMode ipMode;
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff) {
@@ -15,30 +15,37 @@ final class ConnectionSettings {
         this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,false,false,IpMode.DUAL,true);
     }
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp) {
+        this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,fragment,noise,ipMode,allowUdp,true);
+    }
+    ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp,boolean visionUdp443) {
         if(mtu<1280||mtu>1500)throw new IllegalArgumentException("MTU: от 1280 до 1500");
         if(probeSeconds<6||probeSeconds>60)throw new IllegalArgumentException("HTTPS-проверка: от 6 до 60 секунд");
         if(keepIdle<5||keepIdle>3600||keepInterval<1||keepInterval>300)throw new IllegalArgumentException("Keep Alive: ожидание 5–3600, интервал 1–300 секунд");
         this.mtu=mtu;this.probeSeconds=probeSeconds;this.sniff=sniff;
         this.keepAlive=keepAlive;this.keepIdle=keepIdle;this.keepInterval=keepInterval;this.tfo=tfo;this.mux=mux;
-        this.fragment=fragment;this.noise=noise;this.ipMode=java.util.Objects.requireNonNull(ipMode);this.allowUdp=allowUdp;
+        this.fragment=fragment;this.noise=noise;this.ipMode=java.util.Objects.requireNonNull(ipMode);this.allowUdp=allowUdp;this.visionUdp443=visionUdp443;
         if(noise&&(fragment||keepAlive||tfo||mux))throw new IllegalArgumentException("Noise для UDP-транспорта несовместим с выбранными TCP/Mux/TLS-параметрами");
     }
     static ConnectionSettings defaults(){return new ConnectionSettings(XrayConfig.MTU,18,false);}
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mtu",mtu).put("probeSeconds",probeSeconds).put("sniff",sniff)
             .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux)
-            .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).toString();
+            .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).put("visionUdp443",visionUdp443).toString();
     }
     static ConnectionSettings deserialize(String saved) throws JSONException {
         JSONObject j=new JSONObject(saved);
         if(j.getInt("version")!=1)throw new JSONException("connection settings version");
         return new ConnectionSettings(j.getInt("mtu"),j.getInt("probeSeconds"),j.getBoolean("sniff"),
             j.optBoolean("keepAlive",false),j.optInt("keepIdle",60),j.optInt("keepInterval",15),j.optBoolean("tfo",false),j.optBoolean("mux",false),
-            j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true));
+            j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true),j.optBoolean("visionUdp443",true));
     }
     /** Apply outbound options before BOTH preflight and real tunnel. Reject unsupported
      * combinations rather than silently connecting without the requested options. */
     static String compileOutbound(String base,boolean xray,ConnectionSettings o) throws JSONException,XrayConfig.InvalidProfile {
+        // Xray's ordinary Vision flow rejects UDP/443. Match sing-box's
+        // behavior when UDP is allowed, without changing credentials or server.
+        // This is a client-side compatibility option, not proof of call success.
+        if(xray&&o.allowUdp&&o.visionUdp443)base=CallTransportPolicy.allowVisionUdp443(base);
         if(!o.keepAlive&&!o.tfo&&!o.mux&&!o.fragment&&!o.noise)return base;
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");

@@ -23,7 +23,7 @@ public final class GatewaySharingActivity extends Activity {
   stop=button(root,"Остановить раздачу",()->send(GatewaySharingService.STOP,-1,false));
   recover=button(root,"Восстановить сеть",()->send(GatewaySharingService.RECOVER,-1,false));
   lab=button(root,"Права Shizuku / Gateway Lab",()->startActivity(new Intent(this,GatewayLabActivity.class)));
-  report=new TextView(this);report.setTextIsSelectable(true);report.setPadding(0,dp(16),0,dp(16));root.addView(report);button(root,"Экспорт диагностики",()->{Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,"igLA Gateway 0.9.9.20").putExtra(Intent.EXTRA_TEXT,report.getText()+"\n\n"+GatewayDiagnostics.snapshot());startActivity(Intent.createChooser(i,"Экспорт диагностики"));});button(root,"Назад",this::finish);
+  report=new TextView(this);report.setTextIsSelectable(true);report.setPadding(0,dp(16),0,dp(16));root.addView(report);button(root,"Экспорт диагностики",()->{Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,"igLA Gateway 0.9.9.21").putExtra(Intent.EXTRA_TEXT,report.getText()+"\n\n"+GatewayDiagnostics.snapshot());startActivity(Intent.createChooser(i,"Экспорт диагностики"));});button(root,"Назад",this::finish);
  }
  private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  private Button button(LinearLayout root,String label,Runnable run){Button b=new Button(this);b.setText(label);b.setOnClickListener(v->run.run());root.addView(b);return b;}

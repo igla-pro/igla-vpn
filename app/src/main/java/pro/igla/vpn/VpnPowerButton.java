@@ -16,13 +16,13 @@ final class VpnPowerButton extends Button {
  private ValueAnimator transition,spinner;
  VpnPowerButton(Context c){
   super(c);density=getResources().getDisplayMetrics().density;
-  setAllCaps(false);setSingleLine(true);setTextSize(15);setTextColor(Color.WHITE);
+  setAllCaps(false);setSingleLine(true);setTextSize(17);setTextColor(Color.WHITE);
   setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-  setBackground(null);setStateListAnimator(null);setPadding(0,0,0,0);
+  setBackground(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));setWillNotDraw(false);setStateListAnimator(null);setPadding(0,0,0,0);
   setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);
   Drawable icon=c.getDrawable(R.drawable.ic_vpn_power).mutate();icon.setTint(Color.WHITE);
   // Retain a normal Button and its accessibility/compound-drawable semantics.
-  icon.setBounds(0,0,dp(34),dp(34));setCompoundDrawables(null,icon,null,null);
+  icon.setBounds(0,0,dp(44),dp(44));setCompoundDrawables(null,icon,null,null);
   setText(PowerMotionPolicy.label(phase));
  }
  private int dp(float n){return Math.round(n*density);}
@@ -73,9 +73,9 @@ final class VpnPowerButton extends Button {
   }else if(flash>0){p.setStrokeWidth(dp(2));p.setColor((Math.round(180*flash)<<24)|0x0077dcff);c.drawCircle(cx,cy,r+dp(3+6*flash),p);}
   p.setStyle(Paint.Style.FILL);p.setColor(Color.WHITE);p.setTypeface(getTypeface());p.setTextAlign(Paint.Align.CENTER);p.setTextSize(Math.min(getTextSize(),r*.26f));
   String label=getText().toString();while(p.measureText(label)>r*1.72f&&p.getTextSize()>dp(9))p.setTextSize(p.getTextSize()-1);
-  Paint.FontMetrics fm=p.getFontMetrics();float th=fm.descent-fm.ascent,iconSize=Math.min(dp(34),r*.57f),gap=dp(10);
+  Paint.FontMetrics fm=p.getFontMetrics();float th=fm.descent-fm.ascent,iconSize=Math.min(dp(44),r*.57f),gap=dp(12);
   float top=PowerMotionPolicy.iconTop(cy,r,iconSize,gap,th);
-  Drawable icon=getCompoundDrawables()[1];if(icon!=null){c.save();c.translate(cx-iconSize/2,top);c.scale(iconSize/dp(34),iconSize/dp(34));icon.draw(c);c.restore();}
+  Drawable icon=getCompoundDrawables()[1];if(icon!=null){c.save();c.translate(cx-iconSize/2,top);c.scale(iconSize/dp(44),iconSize/dp(44));icon.draw(c);c.restore();}
   c.drawText(label,cx,top+iconSize+gap-fm.ascent,p);
   c.restore();
  }

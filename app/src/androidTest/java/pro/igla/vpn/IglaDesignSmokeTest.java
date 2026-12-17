@@ -17,7 +17,7 @@ import java.util.*;
 public class IglaDesignSmokeTest {
  private static View tagged(MainActivity a,String tag){View v=a.getWindow().getDecorView().findViewWithTag(tag);assertNotNull(tag,v);return v;}
  private static void page(MainActivity a,int i){
-  String[] tags={"screen-home","screen-subscriptions","screen-settings"};
+  String[] tags={"screen-home","screen-servers","screen-settings"};
   for(int j=0;j<3;j++)assertEquals(tags[j],i==j,tagged(a,tags[j]).isShown());
  }
  private static void shot(String name)throws Exception{
@@ -33,15 +33,15 @@ public class IglaDesignSmokeTest {
     IglaApp app=(IglaApp)a.getApplication();
     Profile fixture=Profile.parse("vless://123e4567-e89b-12d3-a456-426614174000@192.0.2.99:443?encryption=none&security=tls&sni=example.com&type=tcp#Example%20EU");
     assertNotNull(fixture);app.profiles=Collections.singletonList(fixture);app.selected=0;app.refresh();
-    page(a,0);assertTrue(tagged(a,"vpn-power").isShown());assertTrue(tagged(a,"gateway-sharing").isShown());
+    page(a,0);assertTrue(tagged(a,"vpn-power").isShown());assertNotNull(((Button)tagged(a,"vpn-power")).getCompoundDrawables()[1]);assertEquals("Подключить",((Button)tagged(a,"vpn-power")).getText().toString());assertTrue(tagged(a,"gateway-sharing").isShown());
    });shot("01-home-dark");
-   s.onActivity(a->{tagged(a,"nav-servers").performClick();page(a,1);assertFalse(tagged(a,"vpn-power").isShown());});shot("02-subscriptions-dark");
+   s.onActivity(a->{tagged(a,"nav-servers").performClick();page(a,1);assertEquals("Серверы",((Button)tagged(a,"nav-servers")).getText().toString());assertTrue(tagged(a,"subscriptions-menu").isShown());assertTrue(tagged(a,"server-engine-choice").isShown());assertTrue(tagged(a,"server-protocol-choice").isShown());assertFalse(tagged(a,"vpn-power").isShown());});shot("02-servers-dark");
    s.onActivity(a->{tagged(a,"nav-settings").performClick();page(a,2);});shot("03-settings-dark");
    final Dialog[] dialog={null};
    s.onActivity(a->{dialog[0]=a.showSettings(1);assertNotNull(dialog[0]);assertTrue(dialog[0].isShowing());assertNotNull(dialog[0].getWindow().getDecorView().findViewWithTag("settings-save"));assertNotNull(dialog[0].getWindow().getDecorView().findViewWithTag("settings-cancel"));});
    shot("04-transport-dark");s.onActivity(a->dialog[0].dismiss());
    IglaUi.save(c,true);s.recreate();s.onActivity(a->{page(a,2);assertTrue(IglaUi.load(a).light);tagged(a,"nav-home").performClick();page(a,0);});shot("05-home-light");
-   s.onActivity(a->{tagged(a,"nav-servers").performClick();page(a,1);});shot("06-subscriptions-light");
+   s.onActivity(a->{tagged(a,"nav-servers").performClick();page(a,1);});shot("06-servers-light");
    s.onActivity(a->{tagged(a,"nav-settings").performClick();page(a,2);});shot("07-settings-light");
   }finally{IglaUi.save(c,false);}
  }

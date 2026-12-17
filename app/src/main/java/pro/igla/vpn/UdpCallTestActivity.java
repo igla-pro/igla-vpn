@@ -35,7 +35,7 @@ public final class UdpCallTestActivity extends Activity {
   final int[] selected={0};
   new AlertDialog.Builder(this).setTitle("Журнал Xray / sing-box").setSingleChoiceItems(labels,0,(d,w)->selected[0]=w)
    .setMessage(null).setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,w)->new AlertDialog.Builder(this)
-    .setTitle("Временное журналирование").setMessage("Переподключите выбранное ядро в течение 10 минут. Нативный системный журнал может содержать адреса или параметры. Полный текст сообщений процесса igLA сохраняется без маскировки вместе с временем, тегом, PID и TID. Может содержать секреты; экспорт только по вашему действию. Подробный режим действует на один сеанс.")
+    .setTitle("Временное журналирование").setMessage("Переподключите выбранное ядро в течение 10 минут. Нативный системный журнал может содержать адреса или параметры. Полный текст сообщений процесса igLA сохраняется без маскировки вместе с временем, тегом, PID и TID. Может содержать секреты; экспорт только по вашему действию. В течение одного сеанса будут также записываться файлы журнала ядра во внутреннем кэше приложения, включая адреса соединений и ошибки. После остановки ядра файлы удаляются; сохранённые наблюдения остаются в памяти. Размер файлов периодически ограничивается. Подробный режим действует на один сеанс.")
     .setNegativeButton("Отмена",null).setPositiveButton("Включить",(confirm,which)->{CallLogDiagnostics.arm(CallLogPolicy.Level.values()[selected[0]]);Toast.makeText(this,"Переподключите VPN",Toast.LENGTH_LONG).show();}).show()).show();
  }
  private void observeCall(){

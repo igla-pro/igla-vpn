@@ -309,7 +309,16 @@ public final class MainActivity extends Activity {
         labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(16),dp(14),dp(14));
         badge = text("", 12, BLUE, true);
         badge.setLetterSpacing(.08f);
-        labels.addView(badge);
+        LinearLayout heroTop=box(false);
+        Space leftBalance=new Space(this);heroTop.addView(leftBalance,dp(40),dp(40));
+        badge.setGravity(Gravity.CENTER);flex(heroTop,badge);
+        Button themeToggle=button("",MINT,0x00000000);themeToggle.setTag("home-theme-toggle");
+        android.graphics.drawable.Drawable themeIcon=getDrawable(palette.light?R.drawable.ic_theme_moon:R.drawable.ic_theme_sun).mutate();
+        themeIcon.setTint(INK);themeIcon.setBounds(0,0,dp(22),dp(22));
+        themeToggle.setCompoundDrawables(themeIcon,null,null,null);themeToggle.setPadding(dp(9),dp(9),dp(9),dp(9));
+        themeToggle.setContentDescription(palette.light?"Включить тёмную тему":"Включить светлую тему");
+        themeToggle.setOnClickListener(v->{IglaUi.save(this,!palette.light);recreate();});
+        heroTop.addView(themeToggle,dp(40),dp(40));labels.addView(heroTop,-1,dp(40));
         status = text("", compact ? 20 : 22, INK, true);
         status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);

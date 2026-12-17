@@ -20,6 +20,19 @@ final class GatewayExternalUpstream {
  private volatile Object tm,tnm;private volatile ParcelFileDescriptor fd;
  private volatile String directProvider="unknown";private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private boolean combined;private int ownerUid=-1;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
  private final AtomicReference<String> rejectedNetwork=new AtomicReference<>("");
+ private volatile IBinder ownerCheck;
+ private final AtomicBoolean ownerVerifiedByApp=new AtomicBoolean();
+ private boolean verifyAppOwner(Network n,String name){
+  IBinder check=ownerCheck;if(check==null||!check.isBinderAlive())return false;
+  Parcel in=Parcel.obtain(),out=Parcel.obtain();
+  try{in.writeInterfaceToken(GatewayCombinedPolicy.OWNER_CHECK_DESCRIPTOR);n.writeToParcel(in,0);in.writeString(name);
+   if(!check.transact(GatewayCombinedPolicy.OWNER_CHECK,in,out,0))return false;
+   out.readException();boolean verified=out.readInt()==1&&out.dataAvail()==0;
+   if(verified&&ownerVerifiedByApp.compareAndSet(false,true))GatewayDiagnostics.note("own phone VPN verified by app UID");
+   return verified;
+  }catch(Exception e){GatewayDiagnostics.failure("app owner check",e);return false;}
+  finally{in.recycle();out.recycle();}
+ }
  private WifiManager wifi;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private static String[] ifaces(Object tm)throws Exception{return (String[])call(tm,"getTetheredIfaces",new Class<?>[0]);}
@@ -80,7 +93,11 @@ final class GatewayExternalUpstream {
    if(iface!=null&&iface.equals(lp.getInterfaceName())&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
    if(ap&&(persistent?GatewaySharingPolicy.localDownstream(downstream,nc,lp):GatewayOfflineInventory.localAp(nc,lp,true,false)))continue;
    if(persistent&&GatewayCombinedPolicy.ownVpn(combined,nc,lp,ownerUid))continue;
+   boolean phoneAddress=lp.getLinkAddresses().stream().anyMatch(a->a.getPrefixLength()==30&&GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress()));
+   boolean candidate=GatewayCombinedPolicy.needsOwnerProof(persistent&&combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,phoneAddress);
+   if(candidate&&GatewayCombinedPolicy.ownerProofAccepted(candidate,verifyAppOwner(n,lp.getInterfaceName())))continue;
    String detail=GatewayCombinedPolicy.rejectedNetwork(n.toString(),lp.getInterfaceName(),combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,lp.getLinkAddresses().stream().anyMatch(a->a.getPrefixLength()==30&&GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress())),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
+   if(candidate)detail+=" | ownerProof=APP_REJECTED_OR_UNAVAILABLE";
    rejectedNetwork.compareAndSet("",detail);
    GatewayDiagnostics.note("foreign network"+detail);
    throw new IllegalStateException("OTHER_NETWORK_PRESENT");
@@ -133,9 +150,10 @@ final class GatewayExternalUpstream {
  String run(Context context){return run(context,false);}
  String run(Context context,boolean manualMode){return run(context,manualMode,-1);}
  String run(Context context,boolean manualMode,int type){return run(context,manualMode,type,false);}
- String run(Context context,boolean manualMode,int type,boolean phone){
-  synchronized(this){if(started||cancelled.get())return "FAIL_EXTERNAL_SESSION";manual=manualMode;persistent=GatewaySharingPolicy.validType(type);combined=persistent&&phone;ownerUid=context==null?-1:context.getApplicationInfo().uid;tetherType=persistent?type:0;started=true;}
-  try{return execute(context);}finally{window=false;ready.countDown();finished.countDown();}
+ String run(Context context,boolean manualMode,int type,boolean phone){return run(context,manualMode,type,phone,null);}
+ String run(Context context,boolean manualMode,int type,boolean phone,IBinder check){
+  synchronized(this){if(started||cancelled.get())return "FAIL_EXTERNAL_SESSION";manual=manualMode;persistent=GatewaySharingPolicy.validType(type);combined=persistent&&phone;ownerCheck=combined?check:null;ownerUid=context==null?-1:context.getApplicationInfo().uid;tetherType=persistent?type:0;started=true;}
+  try{return execute(context);}finally{ownerCheck=null;window=false;ready.countDown();finished.countDown();}
  }
  private String execute(Context context){
   if(context==null||!GatewayCoreQaPolicy.deviceAllowed()||!GatewayOfflinePolicy.enabled()||android.os.Process.myUid()!=2000)return "FAIL_EXTERNAL_POLICY";
@@ -213,6 +231,6 @@ final class GatewayExternalUpstream {
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
   boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+rejectedNetwork.get()+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | ownerVerifiedByApp="+ownerVerifiedByApp.get()+rejectedNetwork.get()+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

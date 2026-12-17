@@ -10,9 +10,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <application android:name=".IglaApp" android:label="@string/app_name" android:icon="@drawable/ic_igla"
+    <application android:name=".IglaApp" android:label="@string/app_name" android:icon="@drawable/ic_igla_launcher"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:theme="@android:style/Theme.Material.NoActionBar" android:fullBackupContent="false" android:allowBackup="false">
+        android:theme="@style/IglaDark" android:fullBackupContent="false" android:allowBackup="false">
         <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true"/>
         <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku" android:multiprocess="false" android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
         <activity android:name=".GatewayLabActivity" android:exported="false"/>

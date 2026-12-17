@@ -1,0 +1,8 @@
+package pro.igla.vpn;
+import org.json.*;import org.junit.Test;import static org.junit.Assert.*;
+public class GatewayCombinedPolicyTest {
+ private static final Profile P=Profile.parse("vless://123e4567-e89b-12d3-a456-426614174000@192.0.2.99:443?encryption=none&security=tls&sni=example.com&type=tcp");
+ @Test public void onlyOwnExactVpnMayCoexist(){assertTrue(GatewayCombinedPolicy.owns(true,true,10123,10123,true));assertFalse(GatewayCombinedPolicy.owns(false,true,10123,10123,true));assertFalse(GatewayCombinedPolicy.owns(true,true,10124,10123,true));assertFalse(GatewayCombinedPolicy.owns(true,true,-1,10123,true));assertFalse(GatewayCombinedPolicy.owns(true,false,10123,10123,true));assertFalse(GatewayCombinedPolicy.owns(true,true,10123,10123,false));}
+ @Test public void phoneTunSeparateAndNoDirectOutbound()throws Exception{JSONObject s=new JSONObject(GatewayOnlineConfig.createPhone(P,true)),x=new JSONObject(GatewayOnlineConfig.createPhone(P,false));JSONArray a=s.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address");assertEquals(GatewayCombinedPolicy.PHONE_CIDR,a.getString(0));assertEquals(GatewayCombinedPolicy.PHONE6_CIDR,a.getString(1));assertEquals(1,s.getJSONArray("outbounds").length());assertEquals("blackhole",x.getJSONArray("outbounds").getJSONObject(0).getString("protocol"));assertFalse(s.getJSONObject("route").getJSONArray("rules").toString().contains("::/0"));}
+ @Test public void heartbeatAndMode(){assertTrue(GatewayCombinedPolicy.fresh(100,15100));assertFalse(GatewayCombinedPolicy.fresh(100,15101));assertFalse(GatewayCombinedPolicy.fresh(100,99));assertFalse(new GatewaySharingController(P,false,0).combined);assertTrue(new GatewaySharingController(P,true,1,2,true).combined);}
+}

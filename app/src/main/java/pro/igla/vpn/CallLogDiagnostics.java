@@ -11,16 +11,19 @@ final class CallLogDiagnostics {
  private static volatile long armedUntil;
  private static volatile CallLogPolicy.Level armedLevel=CallLogPolicy.Level.WARNING;
  private static volatile String sessionLevel="выключено",sessionEngine="";
- private static String marker,engine,level;private static long started;
+ private static Capture capture;
+ private static boolean finishing;
+ private static final java.time.format.DateTimeFormatter CLOCK=java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS",Locale.ROOT);
+ private static String now(){return java.time.LocalDateTime.now().format(CLOCK);}
  private static final ArrayDeque<Snapshot> results=new ArrayDeque<>();
  private static final int MAX_ENTRIES=12000, MAX_CHARS=2_000_000, MAX_SNAPSHOTS=4;
  static final class Snapshot {
-  final String engine,level;final long seconds;final boolean complete;final List<CallLogPolicy.Entry> entries;
-  Snapshot(String e,String l,long s,boolean c,List<CallLogPolicy.Entry> a){engine=e;level=l;seconds=s;complete=c;entries=Collections.unmodifiableList(new ArrayList<>(a));}
+  final String engine,level,status;final long seconds;final boolean complete;final List<CallLogPolicy.Entry> entries;
+  Snapshot(String e,String l,long s,boolean c,List<CallLogPolicy.Entry> a,String info){engine=e;level=l;seconds=s;complete=c;entries=Collections.unmodifiableList(new ArrayList<>(a));status=info;}
   String render(int filter){
    StringBuilder b=new StringBuilder(engine+" · "+level+" · "+seconds+" с · "+(complete?"интервал найден":"интервал неполный / недоступен")+"\n");
    int count=0;for(CallLogPolicy.Entry e:entries)if(e.matches(filter)){b.append(e.line()).append('\n');count++;}
-   return b.append("Сообщений: ").append(count).append(" / ").append(entries.size()).append("\nПолный текст доступных записей, без маскировки. Может содержать конфиденциальные данные. Отсутствие событий не доказывает отсутствие ошибки.").toString();
+   return b.append("Сообщений: ").append(count).append(" / ").append(entries.size()).append("\n").append(status).append("\nПолный текст доступных записей, без маскировки. Может содержать конфиденциальные данные. Отсутствие событий не доказывает отсутствие ошибки.").toString();
   }
  }
  static synchronized void arm(CallLogPolicy.Level l){armedLevel=l;armedUntil=SystemClock.elapsedRealtime()+10*60_000L;}
@@ -37,32 +40,82 @@ final class CallLogDiagnostics {
   sessionLevel=armedLevel.name();armedUntil=0;Log.i(TAG,"CALL_LOG_ENABLED "+sessionEngine+" "+sessionLevel);return root.toString();
  }
  static void stopped(){sessionLevel="выключено";Log.i(TAG,"CORE_STOPPED");}
- static synchronized boolean observing(){return marker!=null;}
- static synchronized void start(String activeEngine){marker="CALL_WINDOW_"+UUID.randomUUID();engine=activeEngine;level=sessionLevel;started=SystemClock.elapsedRealtime();Log.i(TAG,marker);}
+ static synchronized boolean observing(){return capture!=null;}
+ static synchronized void start(String activeEngine){
+  if(capture!=null||finishing)return;
+  Capture current=new Capture(activeEngine,sessionLevel);capture=current;current.start();
+ }
  static synchronized List<Snapshot> snapshots(){return new ArrayList<>(results);}
  static synchronized void clear(){results.clear();}
  static String finish()throws Exception{
-  final String mark,e,l;final long duration;
-  synchronized(CallLogDiagnostics.class){mark=marker;if(mark==null)return "Наблюдение не запущено";marker=null;e=engine;l=level;duration=SystemClock.elapsedRealtime()-started;}
-  String end=mark+"_END";Log.i(TAG,end);
-  Process p=new ProcessBuilder("logcat","-d","-t","16000","--pid="+android.os.Process.myPid(),"-v","threadtime").redirectErrorStream(true).start();
-  ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor();watchdog.schedule(p::destroy,5,TimeUnit.SECONDS);
-  int lines=0,chars=0;boolean found=false,ended=false,limited=false;List<CallLogPolicy.Entry> entries=new ArrayList<>();
-  String ownPid=Integer.toString(android.os.Process.myPid());
-  try(BufferedReader in=new BufferedReader(new InputStreamReader(p.getInputStream(),java.nio.charset.StandardCharsets.UTF_8))){
-   String line;while((line=in.readLine())!=null){
-    if(++lines>17000){limited=true;break;}
-    CallLogPolicy.Entry entry=CallLogPolicy.parse(line);
-    if(entry==null||!ownPid.equals(entry.pid))continue;
-    if(TAG.equals(entry.tag)&&end.equals(entry.detail)){ended=true;break;}
-    if(TAG.equals(entry.tag)&&mark.equals(entry.detail)){found=true;continue;}if(!found)continue;
-    if(entries.size()>=MAX_ENTRIES||chars+line.length()>MAX_CHARS){limited=true;continue;}
-    entries.add(entry);chars+=line.length();
+  final Capture current;
+  synchronized(CallLogDiagnostics.class){current=capture;if(current==null||finishing)return "Наблюдение не запущено или завершается";finishing=true;}
+  try{
+   Snapshot snap=current.finish();
+   synchronized(CallLogDiagnostics.class){results.addLast(snap);while(results.size()>MAX_SNAPSHOTS)results.removeFirst();}
+   return snap.render(0);
+  }finally{synchronized(CallLogDiagnostics.class){capture=null;finishing=false;}current.abort();}
+ }
+ private static final class Capture {
+  final String engine,level,marker="CALL_WINDOW_"+UUID.randomUUID(),pid=Integer.toString(android.os.Process.myPid());
+  final String wallStart=now();final long startElapsed=SystemClock.elapsedRealtime();
+  final CallLogWindow live=new CallLogWindow(pid,marker,wallStart,MAX_ENTRIES,MAX_CHARS);
+  final CountDownLatch done=new CountDownLatch(1);
+  final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
+  volatile Process process;volatile boolean abortRequested;volatile String failure="",wallEnd;
+  volatile long endElapsed;volatile int exitCode=Integer.MIN_VALUE;
+  Capture(String engine,String level){this.engine=engine;this.level=level;}
+  void start(){
+   Log.i(TAG,marker);
+   timer.schedule(()->{requestEnd();abort();},5,TimeUnit.MINUTES);
+   new Thread(this::readLive,"igla-call-live").start();
+  }
+  synchronized void requestEnd(){
+   if(wallEnd!=null)return;
+   endElapsed=SystemClock.elapsedRealtime();wallEnd=now();live.requestEnd(wallEnd);
+   Log.i(TAG,marker+"_END");
+  }
+  void abort(){abortRequested=true;Process p=process;if(p!=null)p.destroy();timer.shutdownNow();}
+  private Process open(boolean dump)throws IOException{
+   // -T keeps following logcat; -t reads a bounded snapshot and exits.
+   return new ProcessBuilder("logcat",dump?"-t":"-T",dump?"3000":"1200","--pid="+pid,"-v","threadtime","*:V").redirectErrorStream(true).start();
+  }
+  void readLive(){
+   try{
+    Process p=open(false);process=p;
+    if(abortRequested){p.destroy();return;}
+    try(BufferedReader in=new BufferedReader(new InputStreamReader(p.getInputStream(),java.nio.charset.StandardCharsets.UTF_8))){
+     String line;while((line=in.readLine())!=null){if(live.accept(line,now()))break;}
+    }
+    p.destroy();if(p.waitFor(1,TimeUnit.SECONDS))exitCode=p.exitValue();
+   }catch(Exception e){failure=e.getClass().getSimpleName();}
+   finally{Process p=process;if(p!=null)p.destroy();done.countDown();}
+  }
+  Snapshot finish()throws InterruptedException{
+   requestEnd();
+   if(!done.await(4,TimeUnit.SECONDS)){abort();done.await(1,TimeUnit.SECONDS);}
+   CallLogWindow chosen=live;
+   String info="Непрерывный захват · "+live.status()+(failure.isEmpty()?"":" · "+failure)+(exitCode==Integer.MIN_VALUE?"":" · exit "+exitCode);
+   if(!live.complete()&&(!live.hasStart()||!live.hasEnd())){
+    // Same proven short dump as earlier versions; never discard partial live data
+    // merely because the second reader did not find the marker.
+    CallLogWindow fallback=new CallLogWindow(pid,marker,wallStart,MAX_ENTRIES,MAX_CHARS);
+    fallback.requestEnd(wallEnd);
+    ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor();
+    Process p=null;
+    try{
+     p=open(true);final Process fp=p;watchdog.schedule(fp::destroy,4,TimeUnit.SECONDS);
+     try(BufferedReader in=new BufferedReader(new InputStreamReader(p.getInputStream(),java.nio.charset.StandardCharsets.UTF_8))){
+      String line;while((line=in.readLine())!=null){if(fallback.accept(line,now()))break;}
+     }
+     if(fallback.complete()||!live.complete()&&fallback.entries().size()>live.entries().size())chosen=fallback;
+     info+="\nРезервный снимок · "+fallback.status()+(chosen==fallback?" · выбран":" · сохранён непрерывный захват");
+    }catch(IOException e){info+="\nРезервный снимок: "+e.getClass().getSimpleName();}
+    finally{if(p!=null)p.destroy();watchdog.shutdownNow();}
    }
-  }finally{p.destroy();watchdog.shutdownNow();}
-  Snapshot snap=new Snapshot(e,l,duration/1000,found&&ended&&!limited,entries);
-  synchronized(CallLogDiagnostics.class){results.addLast(snap);while(results.size()>MAX_SNAPSHOTS)results.removeFirst();}
-  return snap.render(0);
+   timer.shutdownNow();
+   return new Snapshot(engine,level,(endElapsed-startElapsed)/1000,chosen.complete(),chosen.entries(),info);
+  }
  }
  private CallLogDiagnostics(){}
 }

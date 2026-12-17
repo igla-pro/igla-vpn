@@ -7,18 +7,34 @@ import android.view.*;
 import java.util.*;
 /** User-triggered test only. Per-profile engine comparison stays in process memory. */
 public final class UdpCallTestActivity extends Activity {
- private IglaUi palette;private TextView report,heading;private Button run,copy;private volatile UdpCallProbe probe;private int generation;private boolean destroyed;
+ private IglaUi palette;private TextView report,heading;private Button run,copy,observe,arm;private volatile UdpCallProbe probe;private int generation;private boolean destroyed;
  private static Profile priorProfile;private static final LinkedHashMap<String,String> results=new LinkedHashMap<>();
  @Override protected void onCreate(Bundle saved){
   palette=IglaUi.load(this);setTheme(palette.theme());super.onCreate(saved);palette.bars(this);
   ScrollView sc=new ScrollView(this);sc.setBackgroundColor(palette.bg);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(16),dp(16),dp(20));sc.addView(root);setContentView(sc);
   root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(16)+insets.getSystemWindowInsetLeft(),dp(16)+insets.getSystemWindowInsetTop(),dp(16)+insets.getSystemWindowInsetRight(),dp(20)+insets.getSystemWindowInsetBottom());return insets;});
   heading=label("UDP / звонки",25);palette.space(root,heading);
-  TextView info=label("Проверка новых UDP-сокетов, STUN, IPv4/IPv6 и изменения отображения адресов. Используется только текущий VPN. Для сравнения выполните тест на одном сервере через Xray и sing-box.",15);info.setTextColor(palette.muted);palette.space(root,info);
+  TextView info=label("STUN, параллельные UDP-сокеты, серии пакетов, TURN/QUIC UDP 443, IPv4/IPv6. Используется только текущий VPN. Для сравнения выполните тест на одном сервере через Xray и sing-box.",15);info.setTextColor(palette.muted);palette.space(root,info);
   run=button(root,"Запустить UDP-тест",true,()->{if(probe!=null){stop();return;}consent();});
+  arm=button(root,"Включить предупреждения Xray при следующем подключении",false,this::armLogs);
+  observe=button(root,CallLogDiagnostics.observing()?"Завершить наблюдение":"Начать наблюдение за звонком",false,this::observeCall);
   report=label("Результатов пока нет",14);report.setTextIsSelectable(true);report.setPadding(dp(14),dp(12),dp(14),dp(12));report.setBackground(palette.shape(this,palette.panel,16,true));palette.space(root,report);
   copy=button(root,"Копировать отчёт",false,()->{android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("igLA UDP",report.getText()));});button(root,"Назад",false,this::finish);
   refreshHistory();
+ }
+ private void armLogs(){
+  new AlertDialog.Builder(this).setTitle("Временное журналирование Xray").setMessage("После подтверждения отключите и снова подключите Xray в течение 10 минут. В текущем сеансе ядро будет писать предупреждения в системный журнал, если библиотека это поддерживает. Они могут содержать сетевые адреса; в экспортируемый отчёт включаются только количества категорий. При следующем переподключении подробный режим выключится.").setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{CallLogDiagnostics.arm();Toast.makeText(this,"Переподключите Xray",Toast.LENGTH_LONG).show();}).show();
+ }
+ private void observeCall(){
+  if(CallLogDiagnostics.observing()){
+   observe.setEnabled(false);new Thread(()->{
+    String value;try{value=CallLogDiagnostics.finish();}catch(Exception e){value="Журнал недоступен: "+e.getClass().getSimpleName();}
+    final String text=value;runOnUiThread(()->{if(destroyed)return;observe.setEnabled(true);observe.setText("Начать наблюдение за звонком");report.append("\n\n"+text);copy.setEnabled(true);});
+   },"igla-call-log").start();return;
+  }
+  IglaApp app=(IglaApp)getApplication();
+  if(app.state!=IglaApp.State.ACTIVE){Toast.makeText(this,"Сначала подключите VPN",Toast.LENGTH_SHORT).show();return;}
+  new AlertDialog.Builder(this).setTitle("Наблюдение за звонком").setMessage("После запуска откройте Telegram, попробуйте позвонить, вернитесь сюда и завершите наблюдение. Записывается интервал процесса igLA, без перехвата звонка. Предупреждения Xray в текущем сеансе: "+(CallLogDiagnostics.logging()?"включены":"не включены")).setNegativeButton("Отмена",null).setPositiveButton("Начать",(d,w)->{CallLogDiagnostics.start();observe.setText("Завершить наблюдение");}).show();
  }
  private int dp(int n){return palette.dp(this,n);}
  private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(palette.ink);return v;}
@@ -29,7 +45,7 @@ public final class UdpCallTestActivity extends Activity {
   else{report.setText("Результатов для этого сервера пока нет");copy.setEnabled(false);}
  }
  private void consent(){
-  new AlertDialog.Builder(this).setTitle("UDP-диагностика").setMessage("Будут отправлены небольшие STUN-запросы через текущий VPN на Cloudflare и Google. Сервисы увидят внешний адрес выхода VPN. IP-адреса и пароли не включаются в отчёт. Тест не проверяет звонок Telegram напрямую.").setNegativeButton("Отмена",null).setPositiveButton("Запустить",(d,w)->start()).show();
+  new AlertDialog.Builder(this).setTitle("UDP-диагностика").setMessage("Будут отправлены небольшие STUN-запросы через текущий VPN на Cloudflare и Google, включая TURN и QUIC UDP/443. Сервисы увидят внешний адрес выхода VPN. IP-адреса и пароли не включаются в отчёт. Тест не проверяет звонок Telegram напрямую.").setNegativeButton("Отмена",null).setPositiveButton("Запустить",(d,w)->start()).show();
  }
  private void start(){
   final UdpCallProbe job;try{job=new UdpCallProbe(this);}catch(Exception e){report.setText(e.getMessage()==null?"VPN недоступен":e.getMessage());copy.setEnabled(false);return;}

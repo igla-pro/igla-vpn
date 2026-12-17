@@ -15,7 +15,7 @@ final class GatewayOnlineProbe {
  }
  private static Socket connect(Network n,String ip,int port,int timeout)throws Exception{return connect(n,ip,port,timeout,false);}
  private static Socket connect(Network n,String ip,int port,int timeout,boolean explicitV6)throws Exception{
-  Socket s=new Socket();String stage="network_bind";try{n.bindSocket(s);if(explicitV6){stage="source_bind";s.bind(new InetSocketAddress(InetAddress.getByName(GatewayOnlineConfig.LOCAL6.split("/")[0]),0));}stage="tcp_connect";s.connect(new InetSocketAddress(InetAddress.getByName(ip),port),timeout);s.setSoTimeout(timeout);return s;}catch(Exception e){s.close();throw new IOException(stage+":"+e.getClass().getSimpleName(),e);}
+  Socket s=new Socket();String stage="network_bind";try{n.bindSocket(s);if(explicitV6){stage="source_bind";s.bind(new InetSocketAddress(InetAddress.getByName(GatewayOnlineConfig.LOCAL6.split("/")[0]),0));}stage="tcp_connect";s.connect(new InetSocketAddress(InetAddress.getByName(ip),port),timeout);s.setSoTimeout(timeout);return s;}catch(Exception e){s.close();if(explicitV6)throw new IOException(stage+":"+e.getClass().getSimpleName(),e);throw e;}
  }
  private static String line(InputStream in)throws IOException{
   ByteArrayOutputStream b=new ByteArrayOutputStream();for(int i=0;i<4096;i++){int c=in.read();if(c<0)throw new EOFException();if(c==10)return b.toString("US-ASCII").replace("\r","");b.write(c);}throw new IOException("line");

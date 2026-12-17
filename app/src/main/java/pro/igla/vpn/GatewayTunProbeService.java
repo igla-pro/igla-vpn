@@ -13,12 +13,13 @@ import java.lang.reflect.InvocationTargetException;
 /** Fixed TUN and isolated network probes. No arbitrary commands or tethering upstream changes. */
 public final class GatewayTunProbeService extends Binder {
  static final String DESCRIPTOR="pro.igla.vpn.GatewayTunProbe";
- static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, NETWORK_CLOSE=IBinderFirst()+3, UPSTREAM_CAPS=IBinderFirst()+4, UPSTREAM_EXPERIMENT=IBinderFirst()+5, PACKET_PROBE=IBinderFirst()+6, PACKET_EXCHANGE=IBinderFirst()+7, PACKET_CLOSE=IBinderFirst()+8, CORE_FD=IBinderFirst()+9, CORE_EXCHANGE=IBinderFirst()+10, SYSTEM_DIAGNOSTICS=IBinderFirst()+11, OFFLINE_UPSTREAM=IBinderFirst()+12, OFFLINE_RESET=IBinderFirst()+13, OFFLINE_XRAY=IBinderFirst()+14, OFFLINE_XRAY_FD=IBinderFirst()+15, OFFLINE_XRAY_OK=IBinderFirst()+16, OFFLINE_XRAY_FAIL=IBinderFirst()+17, OFFLINE_COMPLEX=IBinderFirst()+18, LIVE_PREFLIGHT=IBinderFirst()+19, ONLINE_OPEN=IBinderFirst()+20, ONLINE_EXCHANGE=IBinderFirst()+21, ONLINE_STOP=IBinderFirst()+22, ONLINE_IPV4_EXCHANGE=IBinderFirst()+23, DESTROY=16777115;
+ static final int PROBE=IBinderFirst(), HANDSHAKE=IBinderFirst()+1, NETWORK=IBinderFirst()+2, NETWORK_CLOSE=IBinderFirst()+3, UPSTREAM_CAPS=IBinderFirst()+4, UPSTREAM_EXPERIMENT=IBinderFirst()+5, PACKET_PROBE=IBinderFirst()+6, PACKET_EXCHANGE=IBinderFirst()+7, PACKET_CLOSE=IBinderFirst()+8, CORE_FD=IBinderFirst()+9, CORE_EXCHANGE=IBinderFirst()+10, SYSTEM_DIAGNOSTICS=IBinderFirst()+11, OFFLINE_UPSTREAM=IBinderFirst()+12, OFFLINE_RESET=IBinderFirst()+13, OFFLINE_XRAY=IBinderFirst()+14, OFFLINE_XRAY_FD=IBinderFirst()+15, OFFLINE_XRAY_OK=IBinderFirst()+16, OFFLINE_XRAY_FAIL=IBinderFirst()+17, OFFLINE_COMPLEX=IBinderFirst()+18, LIVE_PREFLIGHT=IBinderFirst()+19, ONLINE_OPEN=IBinderFirst()+20, ONLINE_EXCHANGE=IBinderFirst()+21, ONLINE_STOP=IBinderFirst()+22, ONLINE_IPV4_EXCHANGE=IBinderFirst()+23, EXTERNAL_RUN=IBinderFirst()+24, EXTERNAL_FD=IBinderFirst()+25, EXTERNAL_OBSERVE=IBinderFirst()+26, EXTERNAL_CORE_PROBE=IBinderFirst()+27, EXTERNAL_OK=IBinderFirst()+28, EXTERNAL_FAIL=IBinderFirst()+29, DESTROY=16777115;
  private static int IBinderFirst(){return android.os.IBinder.FIRST_CALL_TRANSACTION;}
  private final Context context;
  private final GatewayNetworkProbe networkProbe=new GatewayNetworkProbe();
  private final GatewayPacketProbe packetProbe=new GatewayPacketProbe();
  private final GatewayOfflineUpstream offline=new GatewayOfflineUpstream();
+ private final GatewayExternalUpstream external=new GatewayExternalUpstream();
  // Shizuku may fall back to the no-argument constructor. Never access a system service
  // or resolve packages in either constructor; report context/identity failures after binding.
  public GatewayTunProbeService(){this(null);}
@@ -37,10 +38,10 @@ public final class GatewayTunProbeService extends Binder {
    int caller=Binder.getCallingUid();
    if(caller!=2000&&caller!=0&&!isOwner(caller))throw new SecurityException("Unauthorized destroy");
    if(reply!=null)reply.writeNoException();
-   long token=Binder.clearCallingIdentity();try{offline.cancelAndWait();packetProbe.close();}finally{Binder.restoreCallingIdentity(token);}
+   long token=Binder.clearCallingIdentity();try{external.cancelAndWait();offline.cancelAndWait();packetProbe.close();}finally{Binder.restoreCallingIdentity(token);}
    System.exit(0);return true;
   }
-  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK&&code!=NETWORK_CLOSE&&code!=UPSTREAM_CAPS&&code!=UPSTREAM_EXPERIMENT&&code!=PACKET_PROBE&&code!=PACKET_EXCHANGE&&code!=PACKET_CLOSE&&code!=CORE_FD&&code!=CORE_EXCHANGE&&code!=SYSTEM_DIAGNOSTICS&&code!=OFFLINE_UPSTREAM&&code!=OFFLINE_RESET&&code!=OFFLINE_XRAY&&code!=OFFLINE_XRAY_FD&&code!=OFFLINE_XRAY_OK&&code!=OFFLINE_XRAY_FAIL&&code!=OFFLINE_COMPLEX&&code!=LIVE_PREFLIGHT&&code!=ONLINE_OPEN&&code!=ONLINE_EXCHANGE&&code!=ONLINE_STOP&&code!=ONLINE_IPV4_EXCHANGE)return super.onTransact(code,data,reply,flags);
+  if(code!=PROBE&&code!=HANDSHAKE&&code!=NETWORK&&code!=NETWORK_CLOSE&&code!=UPSTREAM_CAPS&&code!=UPSTREAM_EXPERIMENT&&code!=PACKET_PROBE&&code!=PACKET_EXCHANGE&&code!=PACKET_CLOSE&&code!=CORE_FD&&code!=CORE_EXCHANGE&&code!=SYSTEM_DIAGNOSTICS&&code!=OFFLINE_UPSTREAM&&code!=OFFLINE_RESET&&code!=OFFLINE_XRAY&&code!=OFFLINE_XRAY_FD&&code!=OFFLINE_XRAY_OK&&code!=OFFLINE_XRAY_FAIL&&code!=OFFLINE_COMPLEX&&code!=LIVE_PREFLIGHT&&code!=ONLINE_OPEN&&code!=ONLINE_EXCHANGE&&code!=ONLINE_STOP&&code!=ONLINE_IPV4_EXCHANGE&&code!=EXTERNAL_RUN&&code!=EXTERNAL_FD&&code!=EXTERNAL_OBSERVE&&code!=EXTERNAL_CORE_PROBE&&code!=EXTERNAL_OK&&code!=EXTERNAL_FAIL)return super.onTransact(code,data,reply,flags);
   data.enforceInterface(DESCRIPTOR);
   if(data.dataAvail()!=0)throw new SecurityException("Unexpected probe parameters");
   if(android.os.Process.myUid()!=2000)throw new SecurityException("Shell probe denied");
@@ -51,6 +52,20 @@ public final class GatewayTunProbeService extends Binder {
    reply.writeNoException();reply.writeString("HANDSHAKE_OK | UID=2000");return true;
   }
   long token=Binder.clearCallingIdentity();
+  if(code==EXTERNAL_FD){
+   try(ParcelFileDescriptor loan=external.awaitLoan()){reply.writeNoException();loan.writeToParcel(reply,0);return true;}
+   catch(Exception e){throw new IllegalStateException("External TUN loan: "+e.getClass().getSimpleName());}
+   finally{Binder.restoreCallingIdentity(token);}
+  }
+  if(code==EXTERNAL_OK||code==EXTERNAL_FAIL){
+   try{external.complete(code==EXTERNAL_OK);reply.writeNoException();reply.writeString("EXTERNAL_ACK");return true;}
+   finally{Binder.restoreCallingIdentity(token);}
+  }
+  if(code==EXTERNAL_CORE_PROBE){
+   try{String report=external.coreProbe();reply.writeNoException();reply.writeString(report);return true;}
+   catch(Exception e){reply.writeNoException();reply.writeString("FAIL_EXTERNAL_CORE_PROBE | error="+e.getClass().getSimpleName());return true;}
+   finally{Binder.restoreCallingIdentity(token);}
+  }
   if(code==OFFLINE_XRAY_FD){
    try(ParcelFileDescriptor loan=offline.awaitCore()){reply.writeNoException();loan.writeToParcel(reply,0);return true;}
    catch(Exception e){throw new IllegalStateException("Offline Xray loan: "+GatewayNetworkProbe.describe(e));}
@@ -66,7 +81,7 @@ public final class GatewayTunProbeService extends Binder {
    finally{Binder.restoreCallingIdentity(token);}
   }
   String result;
-  try{result=code==NETWORK?networkProbe.open(context):code==NETWORK_CLOSE?networkProbe.close():code==ONLINE_OPEN?packetProbe.openOnline(context):code==ONLINE_EXCHANGE||code==ONLINE_STOP||code==ONLINE_IPV4_EXCHANGE?packetProbe.onlineExchange(code==ONLINE_STOP,code==ONLINE_IPV4_EXCHANGE):code==LIVE_PREFLIGHT?GatewaySystemDiagnostics.livePreflight(context):code==OFFLINE_COMPLEX?offline.runComplex(context):code==OFFLINE_XRAY?offline.runXray(context):code==OFFLINE_UPSTREAM||code==OFFLINE_RESET?offline.run(context,code==OFFLINE_RESET):code==SYSTEM_DIAGNOSTICS?GatewaySystemDiagnostics.inspect(context):code==UPSTREAM_CAPS?GatewayUpstreamProbe.inspect(context):code==UPSTREAM_EXPERIMENT?GatewayUpstreamExperiment.run(context):code==PACKET_PROBE?packetProbe.open(context):code==PACKET_EXCHANGE?packetProbe.exchange():code==PACKET_CLOSE?packetProbe.close():code==CORE_EXCHANGE?packetProbe.coreExchange():probe();}finally{Binder.restoreCallingIdentity(token);}
+  try{result=code==EXTERNAL_RUN?external.run(context):code==EXTERNAL_OBSERVE?external.observe():code==NETWORK?networkProbe.open(context):code==NETWORK_CLOSE?networkProbe.close():code==ONLINE_OPEN?packetProbe.openOnline(context):code==ONLINE_EXCHANGE||code==ONLINE_STOP||code==ONLINE_IPV4_EXCHANGE?packetProbe.onlineExchange(code==ONLINE_STOP,code==ONLINE_IPV4_EXCHANGE):code==LIVE_PREFLIGHT?GatewaySystemDiagnostics.livePreflight(context):code==OFFLINE_COMPLEX?offline.runComplex(context):code==OFFLINE_XRAY?offline.runXray(context):code==OFFLINE_UPSTREAM||code==OFFLINE_RESET?offline.run(context,code==OFFLINE_RESET):code==SYSTEM_DIAGNOSTICS?GatewaySystemDiagnostics.inspect(context):code==UPSTREAM_CAPS?GatewayUpstreamProbe.inspect(context):code==UPSTREAM_EXPERIMENT?GatewayUpstreamExperiment.run(context):code==PACKET_PROBE?packetProbe.open(context):code==PACKET_EXCHANGE?packetProbe.exchange():code==PACKET_CLOSE?packetProbe.close():code==CORE_EXCHANGE?packetProbe.coreExchange():probe();}finally{Binder.restoreCallingIdentity(token);}
   reply.writeNoException();reply.writeString(result);return true;
  }
  private synchronized String probe(){

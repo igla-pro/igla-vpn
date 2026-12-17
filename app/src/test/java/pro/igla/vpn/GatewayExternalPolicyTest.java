@@ -1,0 +1,10 @@
+package pro.igla.vpn;
+import org.junit.Test;
+import static org.junit.Assert.*;
+import java.nio.charset.StandardCharsets;
+public class GatewayExternalPolicyTest {
+ @Test public void egressMustMatchAndDiffer(){assertTrue(GatewayExternalPolicy.egress("8.8.8.8","1.1.1.1","1.1.1.1"));assertFalse(GatewayExternalPolicy.egress("1.1.1.1","1.1.1.1","1.1.1.1"));assertFalse(GatewayExternalPolicy.egress("8.8.8.8","1.1.1.1","9.9.9.9"));assertFalse(GatewayExternalPolicy.publicV4("192.168.0.1"));assertFalse(GatewayExternalPolicy.publicV4("198.51.100.42"));assertFalse(GatewayExternalPolicy.publicV4("100.64.1.1"));}
+ @Test public void metricsRequireBothDirectionsAndNegativeV6(){assertTrue(GatewayExternalPolicy.metrics(31,262144,262144,100,200,"NO_ROUTE"));assertTrue(GatewayExternalPolicy.metrics(31,262144,262144,100,200,"NO_TLS_NO_DNS"));assertFalse(GatewayExternalPolicy.metrics(31,262144,262144,100,200,"LEAK"));assertFalse(GatewayExternalPolicy.metrics(31,262144,0,100,200,"NO_ROUTE"));assertFalse(GatewayExternalPolicy.metrics(15,262144,262144,100,200,"NO_ROUTE"));}
+ @Test public void stopMarkerBoundToExactPacket(){byte[] m="STOP:abc:def:OK".getBytes(StandardCharsets.US_ASCII);byte[] b=new byte[28+m.length];b[0]=0x45;b[2]=(byte)(b.length>>8);b[3]=(byte)b.length;b[9]=17;b[16]=(byte)198;b[17]=51;b[18]=100;b[19]=42;b[22]=(byte)(41602>>8);b[23]=(byte)41602;b[24]=0;b[25]=(byte)(8+m.length);System.arraycopy(m,0,b,28,m.length);assertTrue(GatewayExternalPolicy.marker(b,b.length,41602,"STOP:abc:def:OK"));assertFalse(GatewayExternalPolicy.marker(b,b.length,41602,"STOP:abc:def:LEAK"));assertFalse(GatewayExternalPolicy.marker(b,b.length,41702,"STOP:abc:def:OK"));b[6]=32;assertFalse(GatewayExternalPolicy.marker(b,b.length,41602,"STOP:abc:def:OK"));}
+ @Test public void productionRemainsBlocked(){assertTrue(GatewayExternalPolicy.pass(true,true,true,true,true,true));assertFalse(GatewayExternalPolicy.pass(true,true,true,false,true,true));assertFalse(GatewayExternalPolicy.pass(true,true,true,true,false,true));assertEquals("NO_INDEPENDENT_ENFORCEMENT_BACKEND",GatewayLivePolicy.currentBlocker());}
+}

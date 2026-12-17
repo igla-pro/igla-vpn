@@ -14,6 +14,6 @@ final class GatewaySharingPolicy {
   for(RouteInfo r:lp.getRoutes())if(r.isDefaultRoute()||r.hasGateway()||!expected.equals(r.getInterface())||!GatewayOfflinePolicy.localPrefix(r.getDestination().getAddress().getAddress(),r.getDestination().getPrefixLength()))return false;
   return true;
  }
- static boolean cleanupConfirmed(String report){return GatewayTunPolicy.fieldTrue(report,"cleanupComplete")&&GatewayTunPolicy.fieldTrue(report,"tetherStopped")&&(!GatewayTunPolicy.fieldTrue(report,"preferenceMutationAttempted")||GatewayTunPolicy.fieldTrue(report,"preferenceResetAck"));}
+ static boolean cleanupConfirmed(String report){return GatewayTunPolicy.fieldTrue(report,"cleanupComplete")&&GatewayTunPolicy.fieldTrue(report,"tetherStopped")&&GatewayTunPolicy.fieldTrue(report,"networkGone")&&(!GatewayTunPolicy.fieldTrue(report,"preferenceMutationAttempted")||GatewayTunPolicy.fieldTrue(report,"preferenceResetAck"));}
  private GatewaySharingPolicy(){}
 }

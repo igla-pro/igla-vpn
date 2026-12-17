@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
             MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share, transparentShare;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -239,7 +239,7 @@ public final class MainActivity extends Activity {
         share=button("Раздача VPN",MINT,PANEL);share.setTag("share-vpn");
         share.setOnClickListener(v->showSharing());
         header.addView(share,-1,dp(44));
-        if(GatewayOfflinePolicy.enabled()){Button transparent=button("Прозрачная раздача · Wi-Fi / USB",MINT,PANEL);transparent.setTag("gateway-sharing");transparent.setOnClickListener(v->startActivity(new Intent(this,GatewaySharingActivity.class)));header.addView(transparent,-1,dp(44));}
+        if(GatewayOfflinePolicy.enabled()){transparentShare=button("Прозрачная раздача · Wi-Fi / USB",MINT,PANEL);transparentShare.setTag("gateway-sharing");transparentShare.setOnClickListener(v->startActivity(new Intent(this,GatewaySharingActivity.class)));header.addView(transparentShare,-1,dp(44));}
         Button gatewayLab=button("Gateway Lab · Shizuku",BLUE,PANEL);
         gatewayLab.setTag("gateway-lab");
         gatewayLab.setOnClickListener(v->startActivity(new Intent(this,GatewayLabActivity.class)));
@@ -1174,6 +1174,7 @@ public final class MainActivity extends Activity {
         boolean same = connected && app.selected == app.active;
         boolean stopping = app.state == State.STOPPING;
         boolean canStop = app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING;
+        if(transparentShare!=null)transparentShare.setText(GatewaySharingService.ready?"Прозрачная раздача · активна":GatewaySharingService.busy?"Прозрачная раздача · выполняется":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Gateway · требуется восстановление":"Прозрачная раздача · Wi-Fi / USB");
         ShareGateway gateway=app.shareGateway;
         share.setText(gateway!=null&&gateway.running()?"Раздача VPN · включена":"Раздача VPN");
         share.setEnabled(BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);

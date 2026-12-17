@@ -11,7 +11,7 @@ public final class GatewaySharingService extends Service {
  static volatile boolean busy,ready,recovering;
  static volatile String status="Раздача выключена";
  private GatewayTunProbeClient client;private GatewaySharingController controller;
- private android.os.PowerManager.WakeLock wake;private boolean foreground;
+ private android.os.PowerManager.WakeLock wake;private boolean foreground;private String failureBeforeRecovery="";
  static SharedPreferences prefs(Context c){return c.getSharedPreferences("gateway_offline_recovery",MODE_PRIVATE);}
  static int pendingType(Context c){SharedPreferences p=prefs(c);return p.getBoolean("pending",false)?p.getInt("sharingType",-1):-1;}
  static boolean allowed(Context c){
@@ -29,7 +29,7 @@ public final class GatewaySharingService extends Service {
  @Override public int onStartCommand(Intent i,int flags,int id){
   String action=i==null?null:i.getAction();
   if(STOP.equals(action)){
-   if(controller!=null){controller.stop();ready=false;status="Остановка · трафик может идти напрямую";updateNotification();}
+   if(controller!=null){boolean wasReady=ready;controller.stop();ready=false;status="Остановка · трафик может идти напрямую";if(!wasReady&&client!=null)client.cancelExternal();updateNotification();}
    else if(!busy)stopSelf();return START_NOT_STICKY;
   }
   if(SWITCH.equals(action)){
@@ -56,7 +56,7 @@ public final class GatewaySharingService extends Service {
    android.os.PowerManager pm=getSystemService(android.os.PowerManager.class);wake=pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,"igla:gateway-sharing");wake.setReferenceCounted(false);wake.acquire();
    controller=new GatewaySharingController(p,i.getBooleanExtra("sing",false),type);
    status="Подготовка Gateway · без Kill Switch";updateNotification();
-   client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharing(controller);client.start();
+   client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharing(controller);client.start();app.refresh();
   }catch(Exception e){finish("FAIL_SHARING_START | error="+GatewayExternalPolicy.safeFailure(e));}
   return START_NOT_STICKY;
  }
@@ -66,7 +66,7 @@ public final class GatewaySharingService extends Service {
  }
  private void progress(String r){
   if(controller!=null&&controller.stopped())return;
-  status=r;ready=r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED");updateNotification();
+  boolean old=ready;status=r;ready=r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED");if(old!=ready){updateNotification();((IglaApp)getApplication()).refresh();}
  }
  private Notification notification(){
   NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Прозрачная VPN-раздача",NotificationManager.IMPORTANCE_LOW));
@@ -77,10 +77,18 @@ public final class GatewaySharingService extends Service {
  }
  private void updateNotification(){if(foreground)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());}
  private void finish(String report){
-  if(GatewaySharingPolicy.cleanupConfirmed(report)){
+  boolean clean=GatewaySharingPolicy.cleanupConfirmed(report);
+  int type=pendingType(this);
+  if(!clean&&!recovering&&controller!=null&&GatewaySharingPolicy.validType(type)&&allowed(this)){
+   failureBeforeRecovery=report;controller=null;client=null;ready=false;recovering=true;status="Автовосстановление после сбоя";updateNotification();
+   try{client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharingRecovery(type);client.start();return;}
+   catch(Exception e){report+=" | recoveryStart="+GatewayExternalPolicy.safeFailure(e);}
+  }
+  if(clean){
    if(!prefs(this).edit().putBoolean("pending",false).remove("sharingType").commit())report+=" | RECOVERY_MARKER_NOT_CLEARED";
   }
-  status=report;ready=false;busy=false;recovering=false;controller=null;client=null;
+  status=(failureBeforeRecovery.isEmpty()?"":failureBeforeRecovery+"\n")+report;failureBeforeRecovery="";ready=false;busy=false;recovering=false;controller=null;client=null;
+  ((IglaApp)getApplication()).refresh();
   if(wake!=null&&wake.isHeld())wake.release();wake=null;
   if(foreground){stopForeground(STOP_FOREGROUND_REMOVE);foreground=false;}stopSelf();
  }

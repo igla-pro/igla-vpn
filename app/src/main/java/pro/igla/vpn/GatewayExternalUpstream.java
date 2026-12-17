@@ -60,7 +60,7 @@ final class GatewayExternalUpstream {
    boolean gone=waitFor(()->{for(Network n:cm.getAllNetworks()){LinkProperties lp=cm.getLinkProperties(n);if(lp!=null&&GatewayTunPolicy.testInterface(lp.getInterfaceName()))return false;}return true;},15000);
    if(!gone)throw new IllegalStateException("TEST_NETWORK_STILL_PRESENT");
    call(tm,"setPreferTestNetworks",new Class<?>[]{boolean.class},false);
-   return "PASS_SHARING_RECOVERY | cleanupComplete=true | tetherStopped=true | preferenceResetAck=true | preferenceRestoreVerified=false | networkGone=true";
+   return "PASS_SHARING_RECOVERY | cleanupComplete=true | tetherStopped=true | preferenceMutationAttempted=true | preferenceResetAck=true | preferenceRestoreVerified=false | networkGone=true";
   }catch(Exception e){return "FAIL_SHARING_RECOVERY | error="+GatewayExternalPolicy.safeFailure(e);}
  }
  private boolean stopped(){try{String[] a=ifaces(tm);return a!=null&&a.length==0;}catch(Exception e){return false;}}
@@ -77,7 +77,7 @@ final class GatewayExternalUpstream {
    NetworkCapabilities nc=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
    if(nc==null||lp==null)throw new IllegalStateException("UNKNOWN_NETWORK");
    if(iface!=null&&iface.equals(lp.getInterfaceName())&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
-   if(ap&&(GatewayOfflineInventory.localAp(nc,lp,true,false)||(persistent&&GatewaySharingPolicy.localDownstream(downstream,nc,lp))))continue;
+   if(ap&&(persistent?GatewaySharingPolicy.localDownstream(downstream,nc,lp):GatewayOfflineInventory.localAp(nc,lp,true,false)))continue;
    throw new IllegalStateException("OTHER_NETWORK_PRESENT");
   }
  }

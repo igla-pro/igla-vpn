@@ -111,7 +111,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void runOnline(IBinder binder){
   new Thread(()->{
-   String open="",cleanup="",xray="",sing="",stopX="",stopS="",audit="",error="";
+   String open="",cleanup="",xray="",sing="",stopX="",stopS="",audit="",error="",stage="baseline";
    boolean isolated=false,defaultStable=false,gone=false;android.net.Network observed=null,baseline=null;
    android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
    try{
@@ -119,9 +119,9 @@ final class GatewayTunProbeClient implements AutoCloseable {
     baseline=cm.getActiveNetwork();if(baseline==null)throw new SecurityException("No physical network");
     android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(baseline);
     if(caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)))throw new SecurityException("Validated uplink required");
-    open=call(binder,GatewayTunProbeService.ONLINE_OPEN);
+    stage="shell_open";open=call(binder,GatewayTunProbeService.ONLINE_OPEN);
     if(!open.startsWith("PACKET_READY | "))throw new IllegalStateException("Online network not ready");
-    String id=GatewayTunPolicy.field(open,"network"),iface=GatewayTunPolicy.field(open,"interface");
+    stage="app_observe";String id=GatewayTunPolicy.field(open,"network"),iface=GatewayTunPolicy.field(open,"interface");
     long end=SystemClock.elapsedRealtime()+2500;do{
      for(android.net.Network n:cm.getAllNetworks()){android.net.LinkProperties lp=cm.getLinkProperties(n);if(n.toString().equals(id)&&lp!=null&&iface!=null&&iface.equals(lp.getInterfaceName())){observed=n;break;}}
      if(observed!=null)break;SystemClock.sleep(50);
@@ -132,10 +132,10 @@ final class GatewayTunProbeClient implements AutoCloseable {
      if(closed||!binder.isBinderAlive()||nc==null||!nc.hasTransport(7)||nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)||!uplink.equals(cm.getActiveNetwork())||vpnPresent(cm))throw new SecurityException("Online test isolation changed");
      return null;
     };
-    guard.call();isolated=true;
-    try(android.os.ParcelFileDescriptor master=coreFd(binder)){
-     for(int stage=0;stage<2;stage++){
-      guard.call();boolean sb=stage==1;String result;
+    stage="app_isolation";guard.call();isolated=true;
+    stage="loan_fd";try(android.os.ParcelFileDescriptor master=coreFd(binder)){
+     for(int stageIndex=0;stageIndex<2;stageIndex++){
+      guard.call();boolean sb=stageIndex==1;stage=sb?"sing_box_run":"xray_run";String result;
       try(android.os.ParcelFileDescriptor fd=android.os.ParcelFileDescriptor.dup(master.getFileDescriptor())){
        try{
         java.lang.reflect.Method run=Class.forName("pro.igla.vpn.GatewayOnlineCore").getDeclaredMethod("run",Context.class,android.os.ParcelFileDescriptor.class,Profile.class,boolean.class,android.net.Network.class,java.util.concurrent.Callable.class);
@@ -144,20 +144,20 @@ final class GatewayTunProbeClient implements AutoCloseable {
       }
       if(!sb)xray=result;else sing=result;
       if(!result.startsWith("ONLINE_EXCHANGE | "))throw new IllegalStateException("Exchange not complete");
-      guard.call();String stopped=call(binder,GatewayTunProbeService.ONLINE_STOP);
+      stage=sb?"sing_box_stop":"xray_stop";guard.call();String stopped=call(binder,GatewayTunProbeService.ONLINE_STOP);
       if(!sb)stopX=stopped;else stopS=stopped;
       if(!stopped.startsWith("ONLINE_STOP | ")||!GatewayTunPolicy.fieldTrue(stopped,"isolatedV4Blocked")||!GatewayTunPolicy.fieldTrue(stopped,"isolatedV6Blocked")||!GatewayTunPolicy.fieldTrue(stopped,"isolatedDnsBlocked"))throw new SecurityException("Stopped-path evidence failed");
      }
     }
-    guard.call();defaultStable=true;
-   }catch(Exception e){error=e.getClass().getSimpleName();}
+    stage="final_observation";guard.call();defaultStable=true;
+   }catch(Exception e){Throwable cause=e;for(int i=0;i<5&&cause.getCause()!=null;i++)cause=cause.getCause();error=stage+":"+cause.getClass().getSimpleName();if(stage.equals("shell_open")||stage.equals("loan_fd")||stage.equals("app_isolation")||stage.equals("app_observe")){String message=cause.getMessage();if(message!=null)error+=":"+message.replace("|","/").replace("\n"," ").replace("\r"," ").substring(0,Math.min(180,message.length()));}}
    finally{try{cleanup=call(binder,GatewayTunProbeService.PACKET_CLOSE);}catch(Exception e){cleanup="FAIL_CLEANUP | "+e.getClass().getSimpleName();}}
    if(observed!=null){long end=SystemClock.elapsedRealtime()+2500;do{gone=true;for(android.net.Network n:cm.getAllNetworks())if(observed.equals(n))gone=false;if(gone)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);}
-   boolean clean=gone&&GatewayTunPolicy.fieldTrue(cleanup,"teardown")&&GatewayTunPolicy.fieldTrue(cleanup,"closed")&&GatewayTunPolicy.fieldTrue(cleanup,"removed")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamIdle")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamCallbackClosed");
+   boolean clean=gone&&GatewayTunPolicy.fieldTrue(cleanup,"teardown")&&GatewayTunPolicy.fieldTrue(cleanup,"closed")&&GatewayTunPolicy.fieldTrue(cleanup,"removed")&&GatewayTunPolicy.fieldTrue(cleanup,"leaseReleased")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamIdle")&&GatewayTunPolicy.fieldTrue(cleanup,"upstreamCallbackClosed");
    defaultStable=defaultStable&&baseline!=null&&baseline.equals(cm.getActiveNetwork())&&!vpnPresent(cm);
    try{audit=call(binder,GatewayTunProbeService.LIVE_PREFLIGHT);}catch(Exception e){audit="LIVE_BLOCKED | blocker=AUDIT_UNAVAILABLE";}
    boolean pass=GatewayOnlinePolicy.pass(xray,sing,stopX,stopS,isolated,defaultStable,clean,error);
-   final String report=(pass?"PASS_ISOLATED_ONLINE":"FAIL_ISOLATED_ONLINE")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
+   final String report=(pass?"PASS_ISOLATED_ONLINE":"FAIL_ISOLATED_ONLINE")+" | isolated="+isolated+" | defaultStable="+defaultStable+" | cleanup="+clean+" | appNetworkGone="+gone+" | xray="+xray.replace('|','/')+" | singBox="+sing.replace('|','/')+" | xrayStopped="+stopX.replace('|','/')+" | singBoxStopped="+stopS.replace('|','/')+" | openReport="+open.replace('|','/')+" | cleanupReport="+cleanup.replace('|','/')+" | error="+error+" | externalClient=false | tetheringStarted=false | gatewayEnabled=false | productionKillSwitch=false\n"+audit;
    main.post(()->{if(!closed&&phase==GatewayTunPolicy.Phase.UPSTREAM_QA)finish(report);});
   },"igla-gateway-online").start();
  }

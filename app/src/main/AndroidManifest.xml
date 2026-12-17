@@ -21,6 +21,7 @@
         <activity android:name=".GatewayLabActivity" android:exported="false"/>
         <activity android:name=".GatewaySharingActivity" android:exported="false"/>
         <activity android:name=".UdpCallTestActivity" android:exported="false"/>
+        <activity android:name=".CallJournalActivity" android:exported="false"/>
         <service android:name=".GatewayPhoneVpnService" android:process=":gateway_phone" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated phone VPN alongside Gateway tethering"/>

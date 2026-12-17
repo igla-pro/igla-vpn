@@ -38,7 +38,7 @@ public final class GatewaySharingService extends Service {
   }
   if(busy)return START_NOT_STICKY;
   if(!START.equals(action)&&!RECOVER.equals(action)){stopSelf();return START_NOT_STICKY;}
-  busy=true;ready=false;recovering=RECOVER.equals(action);
+  busy=true;ready=false;recovering=RECOVER.equals(action);if(!recovering)GatewayDiagnostics.reset();
   try{
    startForeground(NOTIFICATION,notification());foreground=true;
    if(!allowed(this))throw new SecurityException("SHIZUKU_REQUIRED");
@@ -58,7 +58,7 @@ public final class GatewaySharingService extends Service {
    if(combinedActive){if(android.net.VpnService.prepare(this)!=null)throw new SecurityException("PHONE_VPN_CONSENT_REQUIRED");phoneStatus="PHONE_WAITING_GATEWAY";phone=new GatewayPhoneLink(this,this::phoneReport);phone.start();}else phoneStatus="PHONE_OFF";
    status="Подготовка Gateway · "+GatewayProtectionPolicy.name(mode);updateNotification();
    client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharing(controller);client.start();app.refresh();
-  }catch(Exception e){finish("FAIL_SHARING_START | error="+GatewayExternalPolicy.safeFailure(e));}
+  }catch(Exception e){GatewayDiagnostics.failure("sharing start",e);finish("FAIL_SHARING_START | error="+GatewayExternalPolicy.safeFailure(e));}
   return START_NOT_STICKY;
  }
  private Profile profile(Intent i){
@@ -69,7 +69,7 @@ public final class GatewaySharingService extends Service {
   if(controller!=null&&controller.stopped())return;
   boolean old=ready;String previous=status.split(" \\| ",2)[0];status=r;ready=r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED");if(phone!=null&&controller!=null&&ready)phone.update(controller.current,controller.generation);if(old!=ready||!previous.equals(r.split(" \\| ",2)[0])){updateNotification();((IglaApp)getApplication()).refresh();}
  }
- private void phoneReport(String report){phoneStatus=report;if(report.startsWith("PHONE_FAILED")&&controller!=null){controller.stop();ready=false;if(client!=null)client.cancelExternal();stopPhone();}updateNotification();}
+ private void phoneReport(String report){GatewayDiagnostics.note(report);phoneStatus=report;if(report.startsWith("PHONE_FAILED")&&controller!=null){controller.stop();ready=false;if(client!=null)client.cancelExternal();stopPhone();}updateNotification();}
  private void stopPhone(){if(phone!=null){phone.close();phone=null;}}
  private Notification notification(){
   NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Прозрачная VPN-раздача",NotificationManager.IMPORTANCE_LOW));
@@ -80,6 +80,7 @@ public final class GatewaySharingService extends Service {
  }
  private void updateNotification(){if(foreground)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());}
  private void finish(String report){
+  GatewayDiagnostics.note(report);
   stopPhone();combinedActive=false;
   boolean clean=GatewaySharingPolicy.cleanupConfirmed(report);
   int type=pendingType(this);

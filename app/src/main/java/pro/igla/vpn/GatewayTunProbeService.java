@@ -54,7 +54,7 @@ public final class GatewayTunProbeService extends Binder {
   long token=Binder.clearCallingIdentity();
   if(code==EXTERNAL_FD){
    try(ParcelFileDescriptor loan=external.awaitLoan()){reply.writeNoException();loan.writeToParcel(reply,0);return true;}
-   catch(Exception e){throw new IllegalStateException("External TUN loan: "+e.getClass().getSimpleName());}
+   catch(Exception e){throw new IllegalStateException("EXTERNAL_TUN_LOAN_"+GatewayExternalPolicy.safeFailure(e));}
    finally{Binder.restoreCallingIdentity(token);}
   }
   if(code==SHARING_TRIP){try{reply.writeNoException();reply.writeString(external.trip());return true;}finally{Binder.restoreCallingIdentity(token);}}

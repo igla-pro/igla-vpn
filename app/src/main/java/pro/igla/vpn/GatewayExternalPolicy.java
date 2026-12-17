@@ -24,6 +24,7 @@ final class GatewayExternalPolicy {
    case "No mobile uplink":return "NO_MOBILE_UPLINK";
   }
   if(m!=null&&m.matches("(connect|network_bind|source_bind|tcp_connect|tls_handshake|http_request|http_response|egress_parse):[A-Za-z0-9]+(?::[A-Z_]+)?"))return m;
+  if(m!=null&&m.matches("(?:EXTERNAL_TUN_LOAN_)?UPSTREAM_START_FAILED:[A-Za-z0-9_]+(?::[A-Za-z0-9_]+){0,2}")&&m.length()<=120)return m;
   if(m!=null&&m.matches("[A-Z][A-Z0-9_]{1,80}"))return m;
   return t.getClass().getSimpleName();
  }

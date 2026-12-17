@@ -6,6 +6,8 @@ final class GatewaySharingPolicy {
   if(iface==null||!iface.matches("[a-zA-Z0-9_.-]{1,32}")||regex==null)return false;
   for(String r:regex)if(r!=null&&iface.matches(r))return true;return false;
  }
+ // Only persistent sharing permits unknown operator IP. Proof remains unverified independently.
+ static boolean baselineAllowed(boolean persistent,String ip){return GatewayExternalPolicy.publicV4(ip)||(persistent&&"unknown".equals(ip));}
  static boolean heartbeatExpired(long previous,long now){return now<previous||now-previous>90000;}
  static long rate(long prior,long current,long millis){return prior<0||current<prior||millis<=0?-1:Math.round((current-prior)*8000.0/millis);}
  static boolean localDownstream(String expected,NetworkCapabilities caps,LinkProperties lp){

@@ -18,7 +18,7 @@ final class GatewayExternalUpstream {
  private final AtomicReference<Boolean> complete=new AtomicReference<>();
  private volatile ConnectivityManager cm;private volatile Network physical,net;
  private volatile Object tm,tnm;private volatile ParcelFileDescriptor fd;
- private volatile String iface,directEgress="unknown";private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
+ private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
  private WifiManager wifi;
  private static Object call(Object o,String m,Class<?>[] p,Object... a)throws Exception{return o.getClass().getMethod(m,p).invoke(o,a);}
  private static String[] ifaces(Object tm)throws Exception{return (String[])call(tm,"getTetheredIfaces",new Class<?>[0]);}
@@ -87,11 +87,24 @@ final class GatewayExternalUpstream {
   if(!window||!selected||fallback.get()||clientViolation.get()||lost.get()||net==null||!net.equals(leased.get())||!net.equals(find())||!net.equals(upstream.get())||!oneAp()||!clientCountOk())throw new IllegalStateException("UPSTREAM_OR_CLIENT_CHANGED");
  }
  ParcelFileDescriptor awaitLoan()throws Exception{
-  if(!ready.await(80000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
+  if(!ready.await(120000,TimeUnit.MILLISECONDS))throw new IllegalStateException("CORE_READY_TIMEOUT");
+  if(!"none".equals(startupFailure))throw new IllegalStateException("UPSTREAM_START_FAILED:"+startupFailure);
   synchronized(this){guard();if(loaned||fd==null)throw new IllegalStateException("NO_CORE_FD");ParcelFileDescriptor copy=ParcelFileDescriptor.dup(fd.getFileDescriptor());loaned=true;return copy;}
+ }
+ private String probeDirect()throws Exception{
+  for(int i=0;i<2;i++){
+   baseline(true);baselineAttempts++;
+   try{String ip=GatewayOnlineProbe.egressV4Bounded(physical,10000);if(!GatewayExternalPolicy.publicV4(ip))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baselineError="none";return ip;}
+   catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);}
+   baseline(true);if(i==0)SystemClock.sleep(400);
+  }
+  return "unknown";
  }
  String coreProbe()throws Exception{
   guard();String ip;
+  if(persistent&&!GatewayExternalPolicy.publicV4(directEgress)){
+   baselineAttempts++;try{String d=GatewayOnlineProbe.egressV4Bounded(physical,10000);if(GatewayExternalPolicy.publicV4(d)){directEgress=d;baselineError="none";}else baselineError="INVALID_DIRECT_EGRESS";}catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);}guard();
+  }
   try{ip=manual?GatewayOnlineProbe.egressV4Bounded(net,12000):GatewayOnlineProbe.egressV4(net);}
   catch(Exception e){if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
   guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;
@@ -139,7 +152,7 @@ final class GatewayExternalUpstream {
    callbackClosed=false;call(tm,"registerTetheringEventCallback",new Class<?>[]{Executor.class,evtType},(Executor)Runnable::run,evt);
    if(!waitFor(()->seen.get()&&(persistent&&tetherType==1||clients.get()>=0),4000)||!clientCountOk())throw new IllegalStateException(manual?"AT_MOST_ONE_CLIENT_REQUIRED":"ONE_ISOLATED_CLIENT_REQUIRED");
    if(upstream.get()!=null&&!physical.equals(upstream.get()))throw new IllegalStateException("UNEXPECTED_BASELINE_UPSTREAM");
-   stage="direct_baseline";direct=GatewayOnlineProbe.egressV4(physical);directEgress=direct;if(!GatewayExternalPolicy.publicV4(direct))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baseline(true);
+   stage="direct_baseline";direct=persistent?probeDirect():GatewayOnlineProbe.egressV4(physical);directEgress=direct;if(!GatewaySharingPolicy.baselineAllowed(persistent,direct))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baseline(true);
    stage="create_tun";LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("192.0.2.2/24");Object t;
    try{t=call(tnm,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)new LinkAddress[]{addr});}
    catch(NoSuchMethodException e){t=call(tnm,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Collections.singletonList(addr));}
@@ -168,7 +181,7 @@ final class GatewayExternalUpstream {
    long deadline=SystemClock.elapsedRealtime()+280000;
    while(persistent||SystemClock.elapsedRealtime()<deadline){guard();if(persistent&&GatewaySharingPolicy.heartbeatExpired(heartbeat,SystemClock.elapsedRealtime()))throw new IllegalStateException("APP_HEARTBEAT_LOST");Boolean ok=complete.get();if(ok!=null){stable=ok;break;}SystemClock.sleep(80);}
    guard();if(!stable)throw new IllegalStateException("EXTERNAL_CORE_OR_CLIENT_FAILED");
-  }catch(Exception e){Throwable x=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;String m=x.getMessage();error=stage+":"+x.getClass().getSimpleName()+(m!=null&&m.matches("[A-Z0-9_]{1,100}")?":"+m:"");}
+  }catch(Exception e){Throwable x=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;String m=x.getMessage();error=stage+":"+x.getClass().getSimpleName()+(m!=null&&m.matches("[A-Z0-9_]{1,100}")?":"+m:"");if(persistent){error=stage+":"+GatewayExternalPolicy.safeFailure(x);if(!window)startupFailure=GatewayExternalPolicy.safeFailure(x);}}
   finally{
    window=false;ready.countDown();
    // Never remove the TEST network first. Even this ordering is not atomic protection.
@@ -183,6 +196,6 @@ final class GatewayExternalUpstream {
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
   boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+direct+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

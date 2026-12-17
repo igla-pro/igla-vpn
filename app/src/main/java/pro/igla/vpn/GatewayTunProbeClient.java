@@ -77,7 +77,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
  }
  private void advance(GatewayTunPolicy.Phase next){
   phase=next;main.removeCallbacks(timeout);
-  main.postDelayed(timeout,sharing!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?110000:externalProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?365000:onlineProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?195000:offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?(offlineComplex?365000:150000):GatewayTunPolicy.timeoutMs(next));
+  main.postDelayed(timeout,sharing!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?165000:externalProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?365000:onlineProfile!=null&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?195000:offlineExperiment&&next==GatewayTunPolicy.Phase.UPSTREAM_QA?(offlineComplex?365000:150000):GatewayTunPolicy.timeoutMs(next));
   progress.accept("выполняется | "+phase.name()+" | "+elapsed()+" ms");
  }
  private long elapsed(){return SystemClock.elapsedRealtime()-started;}

@@ -35,12 +35,13 @@ public final class MainActivity extends Activity {
     private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile;
-    private Button power,navHome,navServers,navSettings;
+    private VpnPowerButton power;
+    private Button navHome,navServers,navSettings;
     private LinearLayout homeSection;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, autoChoice, share, transparentShare;
+    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, share, transparentShare;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -260,6 +261,7 @@ public final class MainActivity extends Activity {
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings};
         for(int i=0;i<buttons.length;i++){Button b=buttons[i];int color=i==screen?MINT:INK;b.setBackground(shape(i==screen?SELECTED:PANEL,14,0));b.setTextColor(color);b.setSelected(i==screen);for(android.graphics.drawable.Drawable d:b.getCompoundDrawables())if(d!=null)d.setTint(color);}
+        power.setMotionVisible(resumed&&screen==0);
         if(screen==1&&displayed!=null)render();
     }
     @Override public void onBackPressed(){if(screen!=0){showScreen(0);return;}super.onBackPressed();}
@@ -311,18 +313,15 @@ public final class MainActivity extends Activity {
         status = text("", compact ? 20 : 22, INK, true);
         status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
-        power=button("Подключить",0xffffffff,SELECTED);
-        android.graphics.drawable.Drawable powerIcon=getDrawable(R.drawable.ic_vpn_power).mutate();
-        powerIcon.setBounds(0,0,dp(42),dp(42));powerIcon.setTint(0xffffffff);
-        power.setCompoundDrawables(null,powerIcon,null,null);power.setCompoundDrawablePadding(dp(6));
-        power.setTag("vpn-power");power.setTextSize(15);power.setSingleLine(false);power.setElevation(dp(5));power.setContentDescription("Подключить VPN");
+        power=new VpnPowerButton(this);
+        power.setTag("vpn-power");power.setContentDescription("Подключить VPN");
         power.setOnClickListener(v->{
             if(app.systemAlwaysOn){openVpnSettings();return;}
             if(app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING){disconnect();return;}
             if(app.state==State.IDLE&&!app.profiles.isEmpty()&&canChoose()&&!app.checking){checkOnly=false;autoPending=false;scanPending=false;requestVpn();}
             else if(app.profiles.isEmpty())Toast.makeText(this,"Добавьте сервер из буфера",Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(dp(compact?112:136),dp(compact?112:136));pp.setMargins(0,dp(12),0,dp(12));labels.addView(power,pp);
+        LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(dp(compact?136:160),dp(compact?136:160));pp.setMargins(0,0,0,0);labels.addView(power,pp);
         heroName = text("",14,MUTED,false);heroName.setGravity(Gravity.CENTER);
         labels.addView(heroName,-1,-2);
         card.addView(labels, -1, -2);
@@ -367,10 +366,6 @@ public final class MainActivity extends Activity {
         protocolChoice.setSingleLine(true);
         engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
         header.addView(choices,-1,dp(42));
-        autoChoice=button("Автовыбор сервера",MINT,PANEL);
-        autoChoice.setTag("auto-connect");
-        autoChoice.setOnClickListener(v->autoConnect());
-        if(BuildConfig.SINGLE_APK_TUN)header.addView(autoChoice,-1,dp(44));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -1345,10 +1340,12 @@ public final class MainActivity extends Activity {
         GatewaySharingService.maybeRecover(this);
         app.listener = this::render;
         render();
+        power.setMotionVisible(screen==0);
     }
 
     @Override protected void onPause() {
         resumed = false;
+        power.setMotionVisible(false);
         app.listener = null;
         super.onPause();
     }
@@ -1425,9 +1422,9 @@ public final class MainActivity extends Activity {
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
         boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
-        power.setText(powerStop?"Отключить":"Подключить");
-        power.setContentDescription(powerStop?"Отключить VPN":"Подключить VPN");
-        power.setBackground(brandGradient(connected?0xff007fba:0xff315bd3,connected?0xff1634b6:0xff2828a4,100,true));
+        PowerMotionPolicy.Phase phase=PowerMotionPolicy.phase(app.state.name());
+        power.setPhase(phase);
+        power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
         badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
@@ -1461,7 +1458,6 @@ public final class MainActivity extends Activity {
         protocolChoice.setEnabled(canChoose());
         engineChoice.setText("Ядро: "+app.engines.mode());
         engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking && !app.speedChecking);
-        autoChoice.setEnabled(BuildConfig.SINGLE_APK_TUN&&idle&&!empty&&!app.importing&&!app.checking);
         summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
                 : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail

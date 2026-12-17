@@ -15,7 +15,7 @@ import rikka.shizuku.Shizuku;
 
 /** Explicit, read-only Shizuku preflight. Does not start tethering or change system routes. */
 public final class GatewayLabActivity extends Activity {
- private static final int REQUEST=9041, BG=0xff0c1530, PANEL=0xff162747, INK=0xfff1f6ff, MUTED=0xffb8cbea, BLUE=0xff91c7ff;
+ private static final int REQUEST=9041;private int BG,PANEL,INK,MUTED,BLUE;private IglaUi palette;
  private TextView result;
  private Button request,probeButton,userProbeButton,networkButton,upstreamButton,packetButton,coreXrayButton,coreSingButton,clientButton,systemButton,offlineButton,offlineResetButton,offlineXrayButton,offlineComplexButton,liveButton,onlineButton,externalButton,externalStopButton,manualButton,manualStopButton;
  private GatewayDirectTunProbe probe;
@@ -42,15 +42,15 @@ public final class GatewayLabActivity extends Activity {
   t.setPadding(dp(12),dp(10),dp(12),dp(10));return t;
  }
  private GradientDrawable shape(int c){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(14));return d;}
- private Button action(String s){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(BLUE);b.setBackground(shape(PANEL));b.setMinHeight(dp(48));return b;}
+ private Button action(String s){Button b=new Button(this);b.setText(s);palette.action(b,false);return b;}
  private void add(LinearLayout parent,View child){
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);parent.addView(child,lp);
  }
  @Override public void onCreate(Bundle state){
-  super.onCreate(state);
-  getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+  palette=IglaUi.load(this);setTheme(palette.theme());super.onCreate(state);BG=palette.bg;PANEL=palette.panel;INK=palette.ink;MUTED=palette.muted;BLUE=palette.blue;palette.bars(this);
   ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BG);
   LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(24));scroll.addView(root);
+  root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(16)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),dp(16)+insets.getSystemWindowInsetRight(),dp(24)+insets.getSystemWindowInsetBottom());return insets;});
   add(root,label("igLA  /  Gateway Lab",24,INK,true));
   add(root,label("Shizuku · предварительная диагностика",16,BLUE,true));
   add(root,label("Цель: обычная Wi-Fi / USB-раздача через VPN без настройки клиентов. Проверяются права и временный TUN двумя независимыми способами: UserService и Direct Binder. Новый тест регистрирует временную изолированную сеть без выбора upstream. Отключите VPN и точку доступа перед тестом.",15,MUTED,false));

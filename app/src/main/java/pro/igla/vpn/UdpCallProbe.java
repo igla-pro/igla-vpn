@@ -13,6 +13,7 @@ final class UdpCallProbe {
  static final int[] PORTS={3478,19302};
  private final ConnectivityManager cm;private final IglaApp app;private final Network vpn;private final Profile profile;private final String engine;
  private final AtomicBoolean cancelled=new AtomicBoolean();private final SecureRandom rng=new SecureRandom();private final Set<DatagramSocket> sockets=ConcurrentHashMap.newKeySet();
+ private final Set<Socket> tcpSockets=ConcurrentHashMap.newKeySet();
  private final ConnectionSettings settings;private final RoutingSettings routing;
  UdpCallProbe(Context c)throws Exception{
   app=(IglaApp)c.getApplicationContext();cm=c.getSystemService(ConnectivityManager.class);
@@ -34,7 +35,7 @@ final class UdpCallProbe {
   }catch(RuntimeException e){return false;}
  }
  private void require()throws java.io.IOException{if(!valid())throw new java.io.IOException("VPN changed or cancelled");}
- void cancel(){cancelled.set(true);for(DatagramSocket s:sockets)s.close();sockets.clear();}
+ void cancel(){cancelled.set(true);for(DatagramSocket s:sockets)s.close();sockets.clear();for(Socket s:tcpSockets)try{s.close();}catch(java.io.IOException ignored){}tcpSockets.clear();}
  private InetAddress[] resolve(String host)throws Exception{
   require();ExecutorService pool=Executors.newSingleThreadExecutor();Future<InetAddress[]> task=pool.submit(()->vpn.getAllByName(host));
   try{InetAddress[] result=task.get(4,TimeUnit.SECONDS);require();return result;}
@@ -151,6 +152,34 @@ final class UdpCallProbe {
   else out.append("QUIC UDP/443: нет DNS-адреса\n");
   out.append("TURN: проверка ответа без авторизации, не ретрансляция. QUIC: только Version Negotiation, не TLS-сессия. Потеря ответа не доказывает блокировку порта.\n");
  }
+ private String tcpHandshake(String host,InetAddress dest)throws Exception{
+  require();long start=SystemClock.elapsedRealtime();String stage="TCP";
+  try(Socket raw=new Socket()){
+   tcpSockets.add(raw);vpn.bindSocket(raw);require();raw.connect(new InetSocketAddress(dest,443),3500);require();
+   long tcp=SystemClock.elapsedRealtime()-start;stage="TLS";raw.setSoTimeout(3500);
+   javax.net.ssl.SSLSocketFactory factory=(javax.net.ssl.SSLSocketFactory)javax.net.ssl.SSLSocketFactory.getDefault();
+   try(javax.net.ssl.SSLSocket tls=(javax.net.ssl.SSLSocket)factory.createSocket(raw,host,443,true)){
+    javax.net.ssl.SSLParameters params=tls.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");params.setServerNames(Collections.singletonList(new javax.net.ssl.SNIHostName(host)));tls.setSSLParameters(params);
+    require();long t=SystemClock.elapsedRealtime();tls.startHandshake();require();
+    return "TCP "+tcp+" мс · TLS "+(SystemClock.elapsedRealtime()-t)+" мс · OK";
+   }
+  }catch(Exception e){require();return stage+" · "+e.getClass().getSimpleName()+" · "+(SystemClock.elapsedRealtime()-start)+" мс";}
+  finally{tcpSockets.removeIf(Socket::isClosed);}
+ }
+ private void tcpDiagnostics(StringBuilder out)throws Exception{
+  out.append("\nTCP / TLS через текущий TUN\n");
+  for(String host:new String[]{"www.cloudflare.com","www.google.com"}){
+   long start=SystemClock.elapsedRealtime();InetAddress[] ips;
+   try{ips=resolve(host);}catch(Exception e){require();out.append(host).append(": DNS ошибка\n");continue;}
+   out.append(host).append(" · DNS ").append(SystemClock.elapsedRealtime()-start).append(" мс\n");
+   for(boolean v6:new boolean[]{false,true}){
+    if(v6&&settings.ipMode==ConnectionSettings.IpMode.IPV4||!v6&&settings.ipMode==ConnectionSettings.IpMode.IPV6)continue;
+    InetAddress ip=choose(ips,v6);if(ip==null)continue;
+    for(int i=0;i<2;i++)out.append(v6?"IPv6":"IPv4").append(" #").append(i+1).append(": ").append(tcpHandshake(host,ip)).append("\n");
+   }
+  }
+  out.append("TLS: системная проверка сертификата и имени, новые сокеты. Это контрольные HTTPS-узлы, не сигнальные серверы Telegram.\n");
+ }
  String run()throws Exception{
   StringBuilder out=new StringBuilder("igLA VPN ").append(BuildConfig.VERSION_NAME).append(" · ").append(engine).append(" · ").append(profile.protocol.toUpperCase(Locale.ROOT)).append("\n");
   out.append("Маршрут: активный TUN, без прямого fallback\nMTU: ").append(settings.mtu).append(" · Sniffing: ").append(settings.sniff).append(" · Mux: ").append(settings.mux).append(" · IP: ").append(settings.ipMode).append("\nUDP 443 Vision: ").append(settings.visionUdp443?"включено":"выключено").append("\n");
@@ -180,6 +209,7 @@ final class UdpCallProbe {
   require();
   out.append("\nОтветы STUN: ").append(successes).append("/").append(attempted).append(attempted==0?" · нет доступных адресов":successes==attempted?" · получены все":" · часть не получена");
   extended(out,addresses);
+  tcpDiagnostics(out);
   out.append("\nНе тестирует Telegram напрямую или полную ICE/TURN-сессию. Изменение отображения не определяет тип NAT однозначно. IP и порты отображения в отчёте скрыты.");
   return out.toString();
  }

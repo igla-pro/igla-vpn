@@ -190,7 +190,7 @@ public final class TunnelService extends VpnService {
             } else if(app.state==State.ACTIVE) beginSpeed(true);
             else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
-            stopSharing();cancelHealth();
+            invalidateAttached();stopSharing();cancelHealth();
             cancelSpeed();
             int next = app.selected;
             int previous = app.active;
@@ -495,7 +495,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
-        stopSharing();shareUpstream=null;
+        invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
         activeSpeedProxy=null;
@@ -1261,6 +1261,9 @@ public final class TunnelService extends VpnService {
         } finally { restarting=false; }
     }
 
+    private void invalidateAttached(){
+        app.attachedSession=null;
+    }
     private void onVerified(int index,Profile profile,Verified verified) {
         if(stopping) return;
         VpnEngine engine=verified.candidate.engine;
@@ -1268,6 +1271,7 @@ public final class TunnelService extends VpnService {
         app.connectedSpeeds.remove(index);
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
+        app.attachedSession=GatewayAttachedSession.capture(this,profile,engine.name(),ordinaryNetwork,shareUpstream,connection,app.systemLockdown);
         app.engines.remember(profile,engine);
         if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
         updateSystemPolicy();
@@ -1324,6 +1328,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        invalidateAttached();
         setStickySystemSession(false);
         releaseApi35UnbindGuard();
         systemBootstrap=false;

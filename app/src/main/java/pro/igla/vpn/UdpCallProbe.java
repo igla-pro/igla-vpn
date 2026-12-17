@@ -12,7 +12,7 @@ final class UdpCallProbe {
  static final String[] HOSTS={"stun.cloudflare.com","stun.l.google.com"};
  static final int[] PORTS={3478,19302};
  private final ConnectivityManager cm;private final IglaApp app;private final Network vpn;private final Profile profile;private final String engine;
- private final AtomicBoolean cancelled=new AtomicBoolean();private final SecureRandom rng=new SecureRandom();private volatile DatagramSocket current;
+ private final AtomicBoolean cancelled=new AtomicBoolean();private final SecureRandom rng=new SecureRandom();private final Set<DatagramSocket> sockets=ConcurrentHashMap.newKeySet();
  private final ConnectionSettings settings;private final RoutingSettings routing;
  UdpCallProbe(Context c)throws Exception{
   app=(IglaApp)c.getApplicationContext();cm=c.getSystemService(ConnectivityManager.class);
@@ -34,7 +34,7 @@ final class UdpCallProbe {
   }catch(RuntimeException e){return false;}
  }
  private void require()throws java.io.IOException{if(!valid())throw new java.io.IOException("VPN changed or cancelled");}
- void cancel(){cancelled.set(true);DatagramSocket s=current;if(s!=null)s.close();}
+ void cancel(){cancelled.set(true);for(DatagramSocket s:sockets)s.close();sockets.clear();}
  private InetAddress[] resolve(String host)throws Exception{
   require();ExecutorService pool=Executors.newSingleThreadExecutor();Future<InetAddress[]> task=pool.submit(()->vpn.getAllByName(host));
   try{InetAddress[] result=task.get(4,TimeUnit.SECONDS);require();return result;}
@@ -45,7 +45,7 @@ final class UdpCallProbe {
  }
  private DatagramSocket socket()throws Exception{
   require();DatagramSocket s=new DatagramSocket(null);
-  try{vpn.bindSocket(s);s.bind(new InetSocketAddress(0));current=s;require();return s;}catch(Exception e){s.close();throw e;}
+  try{vpn.bindSocket(s);s.bind(new InetSocketAddress(0));sockets.add(s);require();return s;}catch(Exception e){sockets.remove(s);s.close();throw e;}
  }
  private static final class Sample{
   final StunBinding.Mapping mapping;final long ms;final String reason;
@@ -72,11 +72,85 @@ final class UdpCallProbe {
  private Sample fresh(InetAddress ip,int port)throws Exception{
   try(DatagramSocket s=socket()){return exchange(s,ip,port);}
   catch(java.io.IOException e){require();return new Sample(null,-1,"ошибка сокета "+e.getClass().getSimpleName());}
-  finally{current=null;}
+  finally{sockets.removeIf(DatagramSocket::isClosed);}
+ }
+ private String parallel(InetAddress dest,int port)throws Exception{
+  require();ExecutorService pool=Executors.newFixedThreadPool(4);List<Future<Sample>> tasks=new ArrayList<>();
+  try{
+   for(int i=0;i<4;i++)tasks.add(pool.submit(()->fresh(dest,port)));
+   List<Long> rtts=new ArrayList<>();for(Future<Sample> f:tasks){Sample s=f.get(5,TimeUnit.SECONDS);if(s.mapping!=null)rtts.add(s.ms);}
+   require();return UdpDiagnosticPolicy.stats(4,rtts);
+  }finally{for(Future<Sample> f:tasks)f.cancel(true);pool.shutdownNow();}
+ }
+ private String burst(InetAddress dest,int port)throws Exception{
+  final int count=8;byte[][] ids=new byte[count][12];long[] starts=new long[count],times=new long[count];Arrays.fill(times,-1);
+  try(DatagramSocket s=socket()){
+   for(int i=0;i<count;i++){
+    require();rng.nextBytes(ids[i]);byte[] q=StunBinding.request(ids[i]);starts[i]=SystemClock.elapsedRealtime();
+    s.send(new DatagramPacket(q,q.length,dest,port));if(i+1<count)Thread.sleep(50);
+   }
+   long end=SystemClock.elapsedRealtime()+2200;byte[] b=new byte[1024];
+   while(SystemClock.elapsedRealtime()<end){
+    require();s.setSoTimeout((int)Math.max(1,end-SystemClock.elapsedRealtime()));DatagramPacket packet=new DatagramPacket(b,b.length);
+    try{s.receive(packet);}catch(SocketTimeoutException e){break;}require();
+    if(!dest.equals(packet.getAddress())||port!=packet.getPort())continue;
+    for(int i=0;i<count;i++)if(times[i]<0&&StunBinding.response(b,packet.getLength(),ids[i])!=null){times[i]=SystemClock.elapsedRealtime()-starts[i];break;}
+    boolean done=true;for(long t:times)if(t<0){done=false;break;}if(done)break;
+   }
+   List<Long> valid=new ArrayList<>();for(long t:times)if(t>=0)valid.add(t);return UdpDiagnosticPolicy.stats(count,valid);
+  }finally{sockets.removeIf(DatagramSocket::isClosed);}
+ }
+ private String turn443(InetAddress target)throws Exception{
+  byte[] id=new byte[12];rng.nextBytes(id);byte[] q=UdpDiagnosticPolicy.turnRequest(id);
+  try(DatagramSocket s=socket()){
+   long start=SystemClock.elapsedRealtime();s.send(new DatagramPacket(q,q.length,target,443));
+   byte[] b=new byte[2048];
+   while(SystemClock.elapsedRealtime()-start<2200){
+    require();s.setSoTimeout((int)Math.max(1,2200-(SystemClock.elapsedRealtime()-start)));DatagramPacket p=new DatagramPacket(b,b.length);
+    try{s.receive(p);}catch(SocketTimeoutException e){break;}require();
+    if(!target.equals(p.getAddress())||p.getPort()!=443)continue;int code=UdpDiagnosticPolicy.turnReply(b,p.getLength(),id);
+    if(code!=0)return "ответ "+code+" · "+(SystemClock.elapsedRealtime()-start)+" мс"+(code==401?" (ожидаемая авторизация)":code==200?" (неожиданный успех)":" (сервер отклонил запрос)");
+   }
+   return "нет подтверждённого ответа";
+  }finally{sockets.removeIf(DatagramSocket::isClosed);}
+ }
+ private String quic443(InetAddress target,int size)throws Exception{
+  byte[] dcid=new byte[8],scid=new byte[8];rng.nextBytes(dcid);rng.nextBytes(scid);byte[] q=UdpDiagnosticPolicy.quicRequest(dcid,scid,size);
+  try(DatagramSocket s=socket()){
+   long start=SystemClock.elapsedRealtime();s.send(new DatagramPacket(q,q.length,target,443));byte[] b=new byte[2048];
+   while(SystemClock.elapsedRealtime()-start<2200){
+    require();s.setSoTimeout((int)Math.max(1,2200-(SystemClock.elapsedRealtime()-start)));DatagramPacket p=new DatagramPacket(b,b.length);
+    try{s.receive(p);}catch(SocketTimeoutException e){break;}require();
+    if(target.equals(p.getAddress())&&p.getPort()==443&&UdpDiagnosticPolicy.quicReply(b,p.getLength(),dcid,scid))return "VN OK "+(SystemClock.elapsedRealtime()-start)+" мс";
+   }
+   return "нет VN (сервер может не отвечать)";
+  }finally{sockets.removeIf(DatagramSocket::isClosed);}
+ }
+ private interface Diagnostic {String run()throws Exception;}
+ private String measured(Diagnostic test)throws Exception{
+  try{return test.run();}catch(Exception failure){require();return "ошибка "+failure.getClass().getSimpleName();}
+ }
+ private void extended(StringBuilder out,InetAddress[][] addresses)throws Exception{
+  boolean v6=settings.ipMode==ConnectionSettings.IpMode.IPV6;
+  InetAddress stun=choose(addresses[0],v6);if(stun==null)stun=choose(addresses[1],v6);
+  if(stun==null&&settings.ipMode==ConnectionSettings.IpMode.DUAL){v6=true;stun=choose(addresses[0],true);}
+  out.append("\nРасширенная диагностика · ").append(v6?"IPv6":"IPv4").append("\n");
+  if(stun!=null){final InetAddress endpoint=stun;final int port=endpoint.equals(choose(addresses[0],v6))?PORTS[0]:PORTS[1];
+   out.append("4 параллельных новых сокета: ").append(measured(()->parallel(endpoint,port))).append("\n");
+   out.append("8 пакетов, интервал 50 мс: ").append(measured(()->burst(endpoint,port))).append("\n");
+  }
+  InetAddress[] turn=null,quic=null;
+  try{turn=resolve("turn.cloudflare.com");}catch(Exception e){require();}
+  try{quic=resolve("www.cloudflare.com");}catch(Exception e){require();}
+  final InetAddress turnIp=choose(turn,v6),quicIp=choose(quic,v6);
+  out.append("TURN UDP/443: ").append(turnIp==null?"нет DNS-адреса":measured(()->turn443(turnIp))).append("\n");
+  if(quicIp!=null)for(int size:new int[]{1200,1350,1450}){if(size+(v6?48:28)>settings.mtu){out.append("QUIC UDP/443 ").append(size).append(" Б: пропущен, больше MTU\n");continue;}out.append("QUIC UDP/443 ").append(size).append(" Б: ").append(measured(()->quic443(quicIp,size))).append("\n");}
+  else out.append("QUIC UDP/443: нет DNS-адреса\n");
+  out.append("TURN: проверка ответа без авторизации, не ретрансляция. QUIC: только Version Negotiation, не TLS-сессия. Потеря ответа не доказывает блокировку порта.\n");
  }
  String run()throws Exception{
   StringBuilder out=new StringBuilder("igLA VPN ").append(BuildConfig.VERSION_NAME).append(" · ").append(engine).append(" · ").append(profile.protocol.toUpperCase(Locale.ROOT)).append("\n");
-  out.append("Маршрут: активный TUN, без прямого fallback\nUDP 443 Vision: ").append(settings.visionUdp443?"включено":"выключено").append("\n");
+  out.append("Маршрут: активный TUN, без прямого fallback\nMTU: ").append(settings.mtu).append(" · Sniffing: ").append(settings.sniff).append(" · Mux: ").append(settings.mux).append(" · IP: ").append(settings.ipMode).append("\nUDP 443 Vision: ").append(settings.visionUdp443?"включено":"выключено").append("\n");
   InetAddress[][] addresses=new InetAddress[HOSTS.length][];
   for(int j=0;j<HOSTS.length;j++){try{addresses[j]=resolve(HOSTS[j]);}catch(Exception e){require();out.append(HOSTS[j]).append(": DNS недоступен\n");}}
   int successes=0,attempted=0;
@@ -97,12 +171,13 @@ final class UdpCallProbe {
      out.append("Один сокет, разные назначения: ").append(a.label()).append(" / ").append(b.label()).append(" / ").append(again.label()).append("\n");
      if(a.mapping!=null&&b.mapping!=null)out.append("Отображение между назначениями: ").append(a.mapping.same(b.mapping)?"совпадает":a.mapping.sameAddress(b.mapping)?"изменён порт":"изменён адрес").append("\n");
      if(a.mapping!=null&&again.mapping!=null)out.append("Повтор первого назначения: ").append(a.mapping.same(again.mapping)?"совпадает":"изменилось").append("\n");
-    }catch(java.io.IOException e){require();out.append("Многоточечный тест: ошибка сокета ").append(e.getClass().getSimpleName()).append("\n");}finally{current=null;}
+    }catch(java.io.IOException e){require();out.append("Многоточечный тест: ошибка сокета ").append(e.getClass().getSimpleName()).append("\n");}finally{sockets.removeIf(DatagramSocket::isClosed);}
    }
   }
   require();
   out.append("\nОтветы STUN: ").append(successes).append("/").append(attempted).append(attempted==0?" · нет доступных адресов":successes==attempted?" · получены все":" · часть не получена");
-  out.append("\nНе тестирует Telegram напрямую, UDP/443 или полную ICE/TURN-сессию. Изменение отображения не определяет тип NAT однозначно. IP и порты отображения в отчёте скрыты.");
+  extended(out,addresses);
+  out.append("\nНе тестирует Telegram напрямую или полную ICE/TURN-сессию. Изменение отображения не определяет тип NAT однозначно. IP и порты отображения в отчёте скрыты.");
   return out.toString();
  }
 }

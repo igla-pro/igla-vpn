@@ -71,9 +71,9 @@ final class SingBoxConfig {
                     require("none".equals(q.getOrDefault("encryption","none")),"VLESS encryption не поддерживается");
                     out.put("uuid",uuid(auth));
                     if(q.containsKey("flow")) {
-                        require("xtls-rprx-vision".equals(q.get("flow")),"VLESS flow не поддерживается");
+                        require("xtls-rprx-vision".equals(q.get("flow"))||"xtls-rprx-vision-udp443".equals(q.get("flow")),"VLESS flow не поддерживается");
                         require(network.equals("tcp")||network.equals("raw"),"Vision требует TCP");
-                        out.put("flow",q.get("flow"));
+                        out.put("flow","xtls-rprx-vision");
                     }
                     transport(out,q,network); tls(out,q,false);
                     break;

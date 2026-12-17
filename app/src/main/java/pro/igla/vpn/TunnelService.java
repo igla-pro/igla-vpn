@@ -495,7 +495,6 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
-        CallLogDiagnostics.stopped();
         invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
@@ -505,6 +504,7 @@ public final class TunnelService extends VpnService {
             try { core.dispose(); core=null; }
             catch(Exception | LinkageError e) { cleanupFailed=true; throw new IOException("engine cleanup failed",e); }
         }
+        CallLogDiagnostics.stopped();
     }
     private void closeTun() throws IOException {
         if(tun!=null) { TunLease old=tun; tun=null; old.close(); }
@@ -843,7 +843,7 @@ public final class TunnelService extends VpnService {
                 liveConfig=experiment.compile(liveConfig);
             }
         }
-        liveConfig=CallLogDiagnostics.configure(liveConfig,c.engine.usesHostTun());
+        liveConfig=CallLogDiagnostics.configure(this,liveConfig,c.engine.usesHostTun());
         int fd=c.engine.usesHostTun()?hostTun():-1;
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");

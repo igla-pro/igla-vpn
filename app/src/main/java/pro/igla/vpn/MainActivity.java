@@ -24,8 +24,11 @@ import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
     private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3;
-    private static final int BG = 0xff09121f, PANEL = 0xff132135, INK = 0xfff2f6ff,
-            MUTED = 0xffa5b6d1, MINT = 0xff6ae9c3, BLUE = 0xffa0baff, PEACH = 0xffffb591;
+    private static final int BG = 0xff080e30, PANEL = 0xff19254b, INK = 0xfff5f7ff,
+            MUTED = 0xffb2c2e4, MINT = 0xff67dbfa, BLUE = 0xff91acff, PEACH = 0xffffb591;
+    private static final int EDGE=0xff32477a, SELECTED=0xff253c77;
+    private Button power,navHome,navServers,navSettings;
+    private LinearLayout homeSection;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private GatewayTrafficGraph gatewayGraph;
@@ -38,7 +41,7 @@ public final class MainActivity extends Activity {
     private String protocolFilter="";
     private ListView servers;
     private ServerList adapter;
-    private Landscape landscape;
+    private IglaBrandBackdrop landscape;
     private EditText filter;
     private boolean resumed, compact;
     private List<Profile> displayed;
@@ -53,6 +56,9 @@ public final class MainActivity extends Activity {
         return bg;
     }
 
+    private GradientDrawable brandGradient(int start,int end,int radius,boolean border){
+        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{start,end});d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),EDGE);return d;
+    }
     private LinearLayout box(boolean vertical) {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -101,7 +107,7 @@ public final class MainActivity extends Activity {
         edit.setTextColor(INK);
         edit.setHintTextColor(MUTED);
         edit.setPadding(dp(14), dp(10), dp(14), dp(10));
-        edit.setBackground(shape(PANEL, 14, 0xff273953));
+        edit.setBackground(shape(PANEL, 14, EDGE));
         return edit;
     }
 
@@ -129,7 +135,7 @@ public final class MainActivity extends Activity {
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
         LinearLayout root = box(true);
-        root.setBackgroundColor(BG);
+        root.setBackground(brandGradient(0xff101a48,BG,0,false));
         int pad = dp(16);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(pad + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -140,7 +146,7 @@ public final class MainActivity extends Activity {
         boolean narrow = getResources().getConfiguration().screenWidthDp < 360;
         TextView brand = text(narrow ? "igLA" : "igLA VPN", 20, INK, true);
         brand.setGravity(Gravity.CENTER_VERTICAL);
-        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla);
+        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla_brand);
         logo.setBounds(0, 0, dp(34), dp(34));
         brand.setCompoundDrawables(logo, null, null, null);
         brand.setCompoundDrawablePadding(dp(5));
@@ -150,7 +156,7 @@ public final class MainActivity extends Activity {
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
                 .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
         toolbar.addView(journal);
-        load = button("Из буфера", MINT, 0xff163733);
+        load = button("Из буфера", MINT, 0xff1a3266);
         load.setOnClickListener(v -> importClipboard());
         load.setOnLongClickListener(v -> { if(canChoose()) showImport(); return true; });
         toolbar.addView(load);
@@ -216,32 +222,55 @@ public final class MainActivity extends Activity {
         flex(actions,stop);
         dock.addView(actions,-1,dp(50));
         root.addView(dock);
+        LinearLayout nav=box(false);nav.setBackground(shape(0xff101b43,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
+        navHome=button("Главная",MINT,SELECTED);navServers=button("Серверы",INK,0xff101b43);navSettings=button("Настройки",INK,0xff101b43);
+        navHome.setTag("nav-home");navServers.setTag("nav-servers");navSettings.setTag("nav-settings");
+        navHome.setOnClickListener(v->{homeSection.setVisibility(View.VISIBLE);servers.setSelection(0);navSelected(true);});
+        navServers.setOnClickListener(v->{homeSection.setVisibility(View.GONE);servers.setSelection(0);navSelected(false);});
+        navSettings.setOnClickListener(v->{if(engineChoice.isEnabled())showSettings(0);else Toast.makeText(this,"Отключите VPN для изменения настроек",Toast.LENGTH_SHORT).show();});
+        flex(nav,navHome);flex(nav,navServers);flex(nav,navSettings);
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,dp(52));navParams.topMargin=dp(8);root.addView(nav,navParams);
         setContentView(root);
     }
 
+    private void navSelected(boolean home){
+        if(navHome==null||navServers==null)return;
+        navHome.setBackground(shape(home?SELECTED:0xff101b43,14,0));navHome.setTextColor(home?MINT:INK);
+        navServers.setBackground(shape(home?0xff101b43:SELECTED,14,0));navServers.setTextColor(home?INK:MINT);
+        servers.requestLayout();
+    }
     private View header() {
         LinearLayout header = box(true);
+        homeSection=box(true);header.addView(homeSection,-1,-2);
         FrameLayout card = new FrameLayout(this);
-        landscape = new Landscape(this);
+        landscape = new IglaBrandBackdrop(this);
         card.addView(landscape, -1, -1);
         LinearLayout labels = box(true);
-        labels.setPadding(dp(18), dp(compact ? 10 : 16), dp(20), dp(10));
+        labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(16),dp(14),dp(14));
         badge = text("", 12, BLUE, true);
         badge.setLetterSpacing(.08f);
         labels.addView(badge);
         status = text("", compact ? 20 : 22, INK, true);
         status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
-        labels.addView(status);
-        heroName = text("", 14, MUTED, false);
-        labels.addView(heroName);
+        status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
+        power=button("⏻\nПодключить",INK,SELECTED);
+        power.setTag("vpn-power");power.setTextSize(15);power.setSingleLine(false);power.setElevation(dp(5));power.setContentDescription("Подключить VPN");
+        power.setOnClickListener(v->{
+            if(app.systemAlwaysOn){openVpnSettings();return;}
+            if(app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING){disconnect();return;}
+            if(app.state==State.IDLE&&!app.profiles.isEmpty()&&canChoose()&&!app.checking){checkOnly=false;autoPending=false;scanPending=false;requestVpn();}
+            else if(app.profiles.isEmpty())Toast.makeText(this,"Добавьте сервер из буфера",Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(dp(compact?112:136),dp(compact?112:136));pp.setMargins(0,dp(12),0,dp(12));labels.addView(power,pp);
+        heroName = text("",14,MUTED,false);heroName.setGravity(Gravity.CENTER);
+        labels.addView(heroName,-1,-2);
         card.addView(labels, -1, -2);
-        card.setMinimumHeight(dp(compact ? 104 : 130));
-        header.addView(card, -1, -2);
+        homeSection.addView(card, -1, -2);
         LinearLayout sharingCard=box(true);
         sharingCard.setBackground(shape(PANEL,22,0));
         sharingCard.setPadding(dp(12),dp(10),dp(12),dp(10));
         LinearLayout shareRow=box(false);
-        transparentShare=button("Раздача VPN",MINT,0xff163733);transparentShare.setTag("gateway-sharing");
+        transparentShare=button("Раздача VPN",MINT,0xff1a3266);transparentShare.setTag("gateway-sharing");
         transparentShare.setOnClickListener(v->toggleGateway());
         transparentShare.setOnLongClickListener(v->{openGatewayOptions();return true;});
         flex(shareRow,transparentShare);
@@ -250,7 +279,7 @@ public final class MainActivity extends Activity {
         sharingCard.addView(shareRow,-1,dp(44));
         gatewayTraffic=text("Wi-Fi / USB · через активный VPN",12,MUTED,false);gatewayTraffic.setPadding(dp(4),dp(6),dp(4),0);sharingCard.addView(gatewayTraffic);
         gatewayGraph=new GatewayTrafficGraph(this);sharingCard.addView(gatewayGraph,-1,dp(48));gatewayGraph.setVisibility(View.GONE);
-        LinearLayout.LayoutParams shareParams=new LinearLayout.LayoutParams(-1,-2);shareParams.setMargins(0,dp(10),0,dp(4));header.addView(sharingCard,shareParams);
+        LinearLayout.LayoutParams shareParams=new LinearLayout.LayoutParams(-1,-2);shareParams.setMargins(0,dp(10),0,dp(4));homeSection.addView(sharingCard,shareParams);
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
         LinearLayout bar = box(false);
@@ -756,7 +785,7 @@ public final class MainActivity extends Activity {
             child.setLayoutParams(lp);
             if(child instanceof Spinner) {
                 child.setMinimumHeight(dp(48));
-                child.setBackground(shape(PANEL,14,0xff273953));
+                child.setBackground(shape(PANEL,14,EDGE));
                 child.setPadding(dp(12),dp(8),dp(12),dp(8));
             } else if(child instanceof CheckBox) {
                 child.setMinimumHeight(dp(48));
@@ -1219,7 +1248,7 @@ public final class MainActivity extends Activity {
         if(transparentShare!=null){
             boolean gb=GatewaySharingService.busy,gr=GatewaySharingService.ready;
             transparentShare.setText(gr?"Раздача VPN · выключить":gb?"Раздача · остановить":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Восстановить Gateway":"Раздача VPN · включить");
-            transparentShare.setTextColor(gr?BG:MINT);transparentShare.setBackground(shape(gr?MINT:0xff163733,14,0));
+            transparentShare.setTextColor(gr?BG:MINT);transparentShare.setBackground(shape(gr?MINT:0xff1a3266,14,0));
             String gs=GatewaySharingService.status;long up=GatewayTrafficGraph.number(gs,"uploadBps"),down=GatewayTrafficGraph.number(gs,"downloadBps");
             String clients=GatewayTunPolicy.field(gs,"clients");
             gatewayTraffic.setText(gr?"↓ "+GatewayTrafficGraph.rate(down)+"   ↑ "+GatewayTrafficGraph.rate(up)+"   ·   Клиенты: "+(clients==null||"-1".equals(clients)?"—":clients):gb?"Подготовка / остановка · "+GatewaySharingService.phoneStatus:app.state==State.ACTIVE?"Wi-Fi / USB · "+app.activeEngine:"Wi-Fi / USB · сначала подключите VPN");
@@ -1230,12 +1259,18 @@ public final class MainActivity extends Activity {
         share.setEnabled(BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
+        boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
+        power.setText(powerStop?"⏻\nОтключить":"⏻\nПодключить");
+        power.setContentDescription(powerStop?"Отключить VPN":"Подключить VPN");
+        power.setBackground(brandGradient(connected?0xff10d6ed:0xff4276ec,connected?0xff1744d3:0xff272ba9,100,true));
+        power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
+        power.setAlpha(power.isEnabled()?1f:.55f);
         badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
-                ? app.detail.replace("VPN включён · ", "") : app.detail);
+                ? "VPN подключён" : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
-        heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active) : empty ? "Добавьте подписку или профиль" : "Выберите сервер");
+        heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active)+" · "+app.activeEngine : empty ? "Добавьте подписку или профиль" : name(app.selected));
         scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
@@ -1439,8 +1474,8 @@ public final class MainActivity extends Activity {
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
             boolean chosen=pending ? index==app.selected : active;
-            card.setBackground(shape(chosen ? 0xff142f35 : PANEL, 17, chosen ? MINT : 0));
-            number.setBackground(shape(active ? 0xff20534e : 0xff203451, 12, 0));
+            card.setBackground(shape(chosen ? SELECTED : PANEL, 17, chosen ? MINT : 0));
+            number.setBackground(shape(active ? 0xff245c88 : 0xff263765, 12, 0));
             number.setTextColor(active ? MINT : BLUE);
             number.setText(getString(R.string.number, index + 1));
             title.setText(name(index));

@@ -13,7 +13,7 @@ final class GatewaySharingCore {
  static String run(Context context,ParcelFileDescriptor master,GatewaySharingController controller,Callable<String> observe,Callable<String> proof,Callable<String> trip,Consumer<String> progress)throws Exception{
   if(!GatewayOfflinePolicy.enabled()||master==null||!master.getFileDescriptor().valid())throw new SecurityException("DEVICE_DIAGNOSTIC_REQUIRED");
   Network uplink=context.getSystemService(ConnectivityManager.class).getActiveNetwork();if(uplink==null)throw new SecurityException("NO_MOBILE_UPLINK");
-  Callable<String> guard=()->{GatewayOnlineCore.require(context,uplink);String r=observe.call();if(!r.startsWith("EXTERNAL_GUARD_OK | "))throw new SecurityException("MANUAL_UPSTREAM_LOST");return r;};
+  Callable<String> guard=()->{GatewayOnlineCore.require(context,uplink);String r=observe.call();if(!r.startsWith("EXTERNAL_GUARD_OK | ")){GatewayDiagnostics.note("guard "+r);throw new SecurityException("MANUAL_UPSTREAM_LOST");}return r;};
   int mode=controller.protection;boolean protectedMode=GatewayProtectionPolicy.protectedMode(mode);
   String protection=" | protection="+GatewayProtectionPolicy.name(mode)+" | independentKillSwitch=false";
   GatewaySharingController.Choice choice=controller.first;int generation=0,retries=0;
@@ -31,13 +31,13 @@ final class GatewaySharingCore {
       boolean initial=nextProbe==0;String r;
       try{r=proof.call();}catch(Exception e){r="FAIL_EXTERNAL_CORE_PROBE | error="+GatewayExternalPolicy.safeFailure(e);}
       guard.call();verdict=GatewayExternalPolicy.manualProof(r);
-      String direct=GatewayTunPolicy.field(r,"direct"),ip=GatewayTunPolicy.field(r,"ip");
+      String direct=GatewayTunPolicy.field(r,"direct"),ip=GatewayTunPolicy.field(r,"ip");GatewayDiagnostics.note("probe verdict="+verdict+" error="+GatewayExternalPolicy.safeCode(GatewayTunPolicy.field(r,"error")));
       failures=GatewayProtectionPolicy.nextFailures(failures,verdict);
       if(GatewayProtectionPolicy.verified(verdict))healthy[0]=true;
       nextProbe=SystemClock.elapsedRealtime()+GatewayProtectionPolicy.PROBE_INTERVAL_MS;
       detail=" | generation="+gen+" | engine="+(c.sing?"sing-box":"Xray")+" | phoneProof="+verdict+" | phoneDirectIP="+(GatewayExternalPolicy.publicV4(direct)?direct:"unknown")+" | tunnelIP="+(GatewayExternalPolicy.publicV4(ip)?ip:"unknown")+" | probeError="+GatewayExternalPolicy.safeCode(GatewayTunPolicy.field(r,"error"))+" | healthFailures="+failures+" | retry="+attempt+protection;
       if(!controller.stopped()&&GatewayProtectionPolicy.failed(mode,failures,initial)){
-       progress.accept("SHARING_PROTECTION_FAILURE"+detail);
+       GatewayDiagnostics.note("SHARING_PROTECTION_FAILURE"+detail);progress.accept("SHARING_PROTECTION_FAILURE"+detail);
        // In stop mode shut down downstream while the native core is still alive.
        if(mode==GatewayProtectionPolicy.STOP){tripSafely(trip);throw new HealthFailure("PROTECTION_STOPPED");}
        throw new HealthFailure("PROTECTION_PROBE_FAILED");

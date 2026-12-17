@@ -20,7 +20,7 @@ final class GatewayExternalUpstream {
  private volatile Object tm,tnm;private volatile ParcelFileDescriptor fd;
  private volatile String directProvider="unknown";private volatile String iface,directEgress="unknown",baselineError="none",startupFailure="none";private volatile int baselineAttempts;private volatile boolean selected,window,started,loaned,manual,persistent;private volatile int tetherType=0;private boolean combined;private int ownerUid=-1;private volatile String downstream;private volatile long heartbeat;private String[] downstreamRegex;
  private final AtomicReference<String> rejectedNetwork=new AtomicReference<>("");
- private volatile IBinder ownerCheck;
+ private volatile IBinder ownerCheck;private Network attachedVpn,attachedPhysical;
  private final AtomicBoolean ownerVerifiedByApp=new AtomicBoolean();
  private boolean verifyAppOwner(Network n,String name){
   IBinder check=ownerCheck;if(check==null||!check.isBinderAlive())return false;
@@ -82,7 +82,8 @@ final class GatewayExternalUpstream {
  private static boolean waitFor(java.util.function.BooleanSupplier predicate,long ms){long end=SystemClock.elapsedRealtime()+ms;do{if(predicate.getAsBoolean())return true;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<end);return false;}
  private void baseline(boolean ap)throws Exception{
   if(cancelled.get())throw new IllegalStateException("CANCELLED");
-  if(physical==null||!physical.equals(cm.getActiveNetwork()))throw new IllegalStateException("MOBILE_CHANGED");
+  Network defaultNet=cm.getActiveNetwork();
+  if(physical==null||(!physical.equals(defaultNet)&&!(attachedVpn!=null&&attachedVpn.equals(defaultNet))))throw new IllegalStateException("MOBILE_CHANGED");
   NetworkCapabilities c=cm.getNetworkCapabilities(physical);
   if(c==null||!c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))throw new IllegalStateException("VALIDATED_CELLULAR_REQUIRED");
   if(wifi.getWifiState()!=WifiManager.WIFI_STATE_DISABLED||!"0".equals(GatewaySystemDiagnostics.bluetoothSetting())||!"0".equals(GatewaySystemDiagnostics.airplaneSetting()))throw new IllegalStateException("STA_BT_AIRPLANE_STATE");
@@ -92,9 +93,10 @@ final class GatewayExternalUpstream {
    if(nc==null||lp==null){rejectedNetwork.compareAndSet(""," | rejectedNet="+n+" | rejectedReason=UNKNOWN_NETWORK | capabilitiesPresent="+(nc!=null)+" | linkPropertiesPresent="+(lp!=null));throw new IllegalStateException("UNKNOWN_NETWORK");}
    if(iface!=null&&iface.equals(lp.getInterfaceName())&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
    if(ap&&(persistent?GatewaySharingPolicy.localDownstream(downstream,nc,lp):GatewayOfflineInventory.localAp(nc,lp,true,false)))continue;
-   if(persistent&&GatewayCombinedPolicy.ownVpn(combined,nc,lp,ownerUid))continue;
+   if(attachedVpn!=null&&n.equals(attachedVpn)&&nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)&&!nc.hasTransport(7)&&(nc.getOwnerUid()==-1||nc.getOwnerUid()==ownerUid)&&GatewayAttachedSession.normalAddress(lp)&&verifyAppOwner(n,lp.getInterfaceName()))continue;
+   if(attachedVpn==null&&persistent&&GatewayCombinedPolicy.ownVpn(combined,nc,lp,ownerUid))continue;
    boolean phoneAddress=lp.getLinkAddresses().stream().anyMatch(a->a.getPrefixLength()==30&&GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress()));
-   boolean candidate=GatewayCombinedPolicy.needsOwnerProof(persistent&&combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,phoneAddress);
+   boolean candidate=GatewayCombinedPolicy.needsOwnerProof(attachedVpn==null&&persistent&&combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,phoneAddress);
    if(candidate&&GatewayCombinedPolicy.ownerProofAccepted(candidate,verifyAppOwner(n,lp.getInterfaceName())))continue;
    String detail=GatewayCombinedPolicy.rejectedNetwork(n.toString(),lp.getInterfaceName(),combined,nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN),nc.hasTransport(7),nc.getOwnerUid(),ownerUid,lp.getLinkAddresses().stream().anyMatch(a->a.getPrefixLength()==30&&GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress())),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
    if(candidate)detail+=" | ownerProof=APP_REJECTED_OR_UNAVAILABLE";
@@ -151,8 +153,9 @@ final class GatewayExternalUpstream {
  String run(Context context,boolean manualMode){return run(context,manualMode,-1);}
  String run(Context context,boolean manualMode,int type){return run(context,manualMode,type,false);}
  String run(Context context,boolean manualMode,int type,boolean phone){return run(context,manualMode,type,phone,null);}
- String run(Context context,boolean manualMode,int type,boolean phone,IBinder check){
-  synchronized(this){if(started||cancelled.get())return "FAIL_EXTERNAL_SESSION";manual=manualMode;persistent=GatewaySharingPolicy.validType(type);combined=persistent&&phone;ownerCheck=combined?check:null;ownerUid=context==null?-1:context.getApplicationInfo().uid;tetherType=persistent?type:0;started=true;}
+ String run(Context context,boolean manualMode,int type,boolean phone,IBinder check){return run(context,manualMode,type,phone,check,null,null);}
+ String run(Context context,boolean manualMode,int type,boolean phone,IBinder check,Network existingVpn,Network existingPhysical){
+  synchronized(this){if(started||cancelled.get())return "FAIL_EXTERNAL_SESSION";manual=manualMode;persistent=GatewaySharingPolicy.validType(type);combined=persistent&&phone;attachedVpn=existingVpn;attachedPhysical=existingPhysical;ownerCheck=combined||attachedVpn!=null?check:null;ownerUid=context==null?-1:context.getApplicationInfo().uid;tetherType=persistent?type:0;started=true;}
   try{return execute(context);}finally{ownerCheck=null;window=false;ready.countDown();finished.countDown();}
  }
  private String execute(Context context){
@@ -165,7 +168,7 @@ final class GatewayExternalUpstream {
    cm=shell.getSystemService(ConnectivityManager.class);tm=shell.getSystemService("tethering");tnm=context.getSystemService("test_network");
    try{wifi=shell.getSystemService(WifiManager.class);}catch(RuntimeException ignored){}if(wifi==null)wifi=context.getSystemService(WifiManager.class);
    if(cm==null||tm==null||tnm==null||wifi==null)throw new IllegalStateException("REQUIRED_SERVICE");
-   stage="baseline";physical=cm.getActiveNetwork();
+   stage="baseline";physical=attachedPhysical!=null?attachedPhysical:cm.getActiveNetwork();
    if(persistent){
     downstreamRegex=(String[])call(tm,tetherType==0?"getTetherableWifiRegexs":"getTetherableUsbRegexs",new Class<?>[0]);
     String[] existing=ifaces(tm);if(existing==null||existing.length>1||(existing.length==1&&!oneAp()))throw new SecurityException("FOREIGN_DOWNSTREAM");
@@ -227,10 +230,10 @@ final class GatewayExternalUpstream {
    if(!networkGone&&tnm!=null)try{Network n=net==null?find():net;if(n!=null)call(tnm,"teardownTestNetwork",new Class<?>[]{Network.class},n);networkGone=waitFor(()->find()==null,2500);}catch(Exception e){error+=";teardown:"+e.getClass().getSimpleName();}
    if(fd!=null)try{fd.close();fdClosed=true;ifaceGone=waitFor(()->{try{return java.net.NetworkInterface.getByName(iface)==null;}catch(Exception e){return false;}},2500);}catch(Exception e){error+=";fd:"+e.getClass().getSimpleName();}
    java.lang.ref.Reference.reachabilityFence(lifetime);
-   try{if(cm!=null&&physical!=null&&physical.equals(cm.getActiveNetwork())){NetworkCapabilities c=cm.getNetworkCapabilities(physical);physicalStable=c!=null&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);if(physicalStable)physicalAfter=GatewayOnlineProbe.egressV4(physical);}}catch(Exception ignored){}
+   try{if(cm!=null&&physical!=null&&(physical.equals(cm.getActiveNetwork())||attachedVpn!=null&&attachedVpn.equals(cm.getActiveNetwork()))){NetworkCapabilities c=cm.getNetworkCapabilities(physical);physicalStable=c!=null&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);if(physicalStable)physicalAfter=GatewayOnlineProbe.egressV4(physical);}}catch(Exception ignored){}
   }
   boolean cleaned=(!armed||apStopped)&&(!mutated||reset)&&leaseReleased&&networkGone&&fdClosed&&ifaceGone&&callbackClosed;
   boolean pass=GatewayExternalPolicy.pass(selected,stable&&!fallback.get()&&!clientViolation.get(),Boolean.TRUE.equals(complete.get()),apStopped,cleaned,physicalStable)&&error.isEmpty();
-  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | ownerVerifiedByApp="+ownerVerifiedByApp.get()+rejectedNetwork.get()+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
+  return (pass?(persistent?"SHARING_SESSION_CLOSED":manual?"MANUAL_SESSION_CLOSED":"PASS_EXTERNAL_SESSION"):persistent?"FAIL_SHARING_SESSION":manual?"FAIL_MANUAL_SESSION":"FAIL_EXTERNAL_SESSION")+" | persistent="+persistent+" | combined="+combined+" | attached="+(attachedVpn!=null)+" | manual="+manual+" | selected="+selected+" | selectionStable="+(selected&&!fallback.get()&&!lost.get()&&!clientViolation.get()&&(stable||"external_client:IllegalStateException:EXTERNAL_CORE_OR_CLIENT_FAILED".equals(error)))+" | coreCompleted="+Boolean.TRUE.equals(complete.get())+" | fallbackObserved="+fallback.get()+" | clientViolationObserved="+clientViolation.get()+" | upstreamEvents="+events.get()+" | directEgress="+directEgress+" | initialDirectEgress="+direct+" | directBaselineAttempts="+baselineAttempts+" | directBaselineError="+baselineError+" | directEgressAfter="+physicalAfter+" | physicalStable="+physicalStable+" | tetherStopped="+apStopped+" | preferenceMutationAttempted="+mutated+" | preferenceResetAck="+reset+" | preferenceRestoreVerified=false | cleanupComplete="+cleaned+" | leaseReleased="+leaseReleased+" | networkGone="+networkGone+" | fdClosed="+fdClosed+" | ifaceGone="+ifaceGone+" | callbackClosed="+callbackClosed+" | error="+error+" | ownerVerifiedByApp="+ownerVerifiedByApp.get()+rejectedNetwork.get()+" | independentFilterInstalled=false | gatewayEnabled=false | productionKillSwitch=false";
  }
 }

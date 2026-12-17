@@ -941,7 +941,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Раздача VPN").setItems(modes,(d,i)->{
             if(i==0||i==1){if(GatewaySharingService.busy){startActivity(new Intent(this,GatewaySharingActivity.class));return;}gatewayStart(i);}
             else if(i==2)startActivity(new Intent(this,GatewaySharingActivity.class));
-            else if(i==3)showSharing();else startActivity(new Intent(this,GatewayLabActivity.class));
+            else if(i==3){if(app.state==State.ACTIVE)showSharing();else Toast.makeText(this,"Сначала подключите VPN",Toast.LENGTH_SHORT).show();}else startActivity(new Intent(this,GatewayLabActivity.class));
         }).setNegativeButton("Закрыть",null).show();
     }
     private void gatewayStart(int type){
@@ -950,7 +950,7 @@ public final class MainActivity extends Activity {
         int initial=GatewaySharingService.options(this).getInt("protection",GatewayProtectionPolicy.STOP);
         if(!GatewayProtectionPolicy.valid(initial))initial=GatewayProtectionPolicy.STOP;
         final int[] mode={initial};
-        new AlertDialog.Builder(this).setTitle(type==0?"Раздача по Wi-Fi":"Раздача по USB")
+        new AlertDialog.Builder(this).setTitle((type==0?"Wi-Fi":"USB")+" · активный VPN\nВозможен прямой выход при сбое")
             .setSingleChoiceItems(new String[]{"Защита выключена","Остановить при сбое","До двух попыток восстановления"},initial,(d,w)->mode[0]=w)
              .setNegativeButton("Отмена",null).setPositiveButton("Включить · возможны утечки",(d,w)->{
                 if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy)return;
@@ -1533,8 +1533,9 @@ public final class MainActivity extends Activity {
     private void disconnect() {
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}
         if(GatewaySharingService.attachedActive&&GatewaySharingService.busy){
-            startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP).putExtra("disconnectVpn",true));return;
+            try{startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP).putExtra("disconnectVpn",true));}catch(RuntimeException e){app.error("Не удалось остановить раздачу");app.refresh();}return;
         }
+        if(GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))){startActivity(new Intent(this,GatewaySharingActivity.class));return;}
         app.cancelChecks();
         State previous = app.state;
         app.update(State.STOPPING, "Отключение…");

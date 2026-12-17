@@ -121,7 +121,7 @@ final class GatewayCoreFixture {
  }
  static String singConfigured(Context context,ParcelFileDescriptor fd,String fixtureConfig,Callable<String> exchange,boolean offline,android.net.Network uplink)throws Exception{
   Seq.setContext(context);
-  java.io.File dir=new java.io.File(context.getNoBackupFilesDir(),"gateway-core-qa");if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Fixture directory");
+  java.io.File dir=new java.io.File(context.getNoBackupFilesDir(),context instanceof GatewayPhoneVpnService?"gateway-phone-core":"gateway-core-qa");if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Fixture directory");
   SetupOptions options=new SetupOptions();options.setBasePath(dir.getAbsolutePath());options.setWorkingPath(dir.getAbsolutePath());options.setTempPath(context.getCacheDir().getAbsolutePath());options.setFixAndroidStack(true);options.setCommandServerListenPort(0);Libbox.setup(options);
   // The native NetworkManager pauses when no default interface is published.
   // Observe the real ordinary network, never the isolated test TUN. This does

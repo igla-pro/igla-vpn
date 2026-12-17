@@ -19,7 +19,7 @@ final class GatewaySharingCore {
   GatewaySharingController.Choice choice=controller.first;int generation=0,retries=0;
   final long[] last={-1,-1,0};String lastProof="NOT_RUN";
   while(!controller.stopped()){
-   guard.call();final GatewaySharingController.Choice c=choice;final int gen=++generation;
+   guard.call();final GatewaySharingController.Choice c=choice;final int gen=++generation;controller.current=c;controller.generation=gen;
    final int attempt=retries;final boolean[] healthy={false};
    String config=GatewayOnlineConfig.createManual(c.profile,c.sing);
    progress.accept("SHARING_STARTING | generation="+gen+" | engine="+(c.sing?"sing-box":"Xray")+protection);

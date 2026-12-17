@@ -62,6 +62,11 @@ final class GatewayOnlineConfig {
   }
   return root.toString();
  }
+ static String createPhone(Profile p,boolean sing)throws Exception{
+  JSONObject root=new JSONObject(createManual(p,sing));
+  if(sing)root.getJSONArray("inbounds").getJSONObject(0).put("address",new JSONArray().put(GatewayCombinedPolicy.PHONE_CIDR).put(GatewayCombinedPolicy.PHONE6_CIDR));
+  return root.toString();
+ }
  private static JSONArray destinations(boolean ipv4Only){JSONArray a=new JSONArray().put(V4+"/32");if(!ipv4Only)a.put(V6+"/128");return a;}
  private GatewayOnlineConfig(){}
 }

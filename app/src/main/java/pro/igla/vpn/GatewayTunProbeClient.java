@@ -121,7 +121,7 @@ final class GatewayTunProbeClient implements AutoCloseable {
   externalBinder=binder;
   new Thread(()->{
    if(sharing.stopped()){main.post(()->finish("FAIL_SHARING_STOPPED_BEFORE_START"));return;}
-   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB));
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.combined?(sharing.type==0?GatewayTunProbeService.COMBINED_WIFI:GatewayTunProbeService.COMBINED_USB):(sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB)));
    new Thread(shell,"igla-sharing-shell").start();
    String core="FAIL_SHARING_CORE_NOT_STARTED",report="FAIL_SHARING_NO_REPORT";boolean ok=false;
    try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.EXTERNAL_FD)){

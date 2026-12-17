@@ -7,11 +7,12 @@ import org.json.*;
 /** Private authenticated inlet, routed to the selected core outbound before
  * every TUN/direct/DNS rule. No ordinary-network destination socket. */
 final class ShareUpstream {
- static final String TAG="lan-share-private",UDP_TAG="lan-share-udp-private";
- final int port,udpPort;final String user=UUID.randomUUID().toString(),password=UUID.randomUUID().toString();
+ static final String TAG="lan-share-private",UDP_TAG="lan-share-udp-private",GATEWAY_TAG="gateway-transparent-private";
+ final int port,udpPort,gatewayPort;final String user=UUID.randomUUID().toString(),password=UUID.randomUUID().toString();
  ShareUpstream()throws IOException{
   try(ServerSocket s=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));
-      ServerSocket u=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){port=s.getLocalPort();udpPort=u.getLocalPort();}
+      ServerSocket u=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));
+      ServerSocket g=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){port=s.getLocalPort();udpPort=u.getLocalPort();gatewayPort=g.getLocalPort();}
  }
  String configure(String config,boolean xray)throws JSONException{
   JSONObject root=new JSONObject(config);JSONArray out=root.getJSONArray("outbounds");
@@ -39,7 +40,19 @@ final class ShareUpstream {
    new JSONObject().put("inbound",TAG).put("action","route").put("outbound","proxy"));
   rules.put(xray?new JSONObject().put("type","field").put("inboundTag",new JSONArray().put(UDP_TAG)).put("outboundTag","proxy"):
    new JSONObject().put("inbound",UDP_TAG).put("action","route").put("outbound","proxy"));
-  if(old!=null)for(int i=0;i<old.length();i++)rules.put(old.get(i));
+  // A separate authenticated loopback inlet follows the live TUN rules, not the legacy proxy-only rules.
+  JSONObject gateway=new JSONObject(in.getJSONObject(in.length()-1).toString()).put("tag",GATEWAY_TAG).put(xray?"port":"listen_port",gatewayPort);
+  if(xray){JSONObject sniff=in.getJSONObject(0).optJSONObject("sniffing");if(sniff!=null)gateway.put("sniffing",new JSONObject(sniff.toString()));}
+  in.put(gateway);
+  if(old!=null)for(int i=0;i<old.length();i++){
+   JSONObject rule=old.getJSONObject(i);
+   String field=xray?"inboundTag":"inbound";Object match=rule.opt(field);
+   if(match instanceof String&&"tun".equals(match))rule.put(field,new JSONArray().put("tun").put(GATEWAY_TAG));
+   else if(match instanceof JSONArray){JSONArray tags=(JSONArray)match;boolean tun=false;for(int j=0;j<tags.length();j++)if("tun".equals(tags.optString(j)))tun=true;if(tun)tags.put(GATEWAY_TAG);}
+   rules.put(rule);
+  }
+  // Explicit default for the private inlet; existing user TUN fallback rules precede it.
+  rules.put(xray?new JSONObject().put("type","field").put("inboundTag",new JSONArray().put(GATEWAY_TAG)).put("outboundTag","proxy"):new JSONObject().put("inbound",GATEWAY_TAG).put("action","route").put("outbound","proxy"));
   route.put("rules",rules);return root.toString();
  }
  InetSocketAddress associate(Socket s)throws IOException{

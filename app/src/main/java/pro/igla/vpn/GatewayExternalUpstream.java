@@ -79,6 +79,7 @@ final class GatewayExternalUpstream {
    if(iface!=null&&iface.equals(lp.getInterfaceName())&&nc.hasTransport(7)&&!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))continue;
    if(ap&&(persistent?GatewaySharingPolicy.localDownstream(downstream,nc,lp):GatewayOfflineInventory.localAp(nc,lp,true,false)))continue;
    if(persistent&&GatewayCombinedPolicy.ownVpn(combined,nc,lp,ownerUid))continue;
+   GatewayDiagnostics.note("foreign network id="+n+" vpn="+nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)+" test="+nc.hasTransport(7)+" owner="+nc.getOwnerUid()+" expectedOwner="+ownerUid+" iface="+lp.getInterfaceName()+" ownPhoneAddress="+lp.getLinkAddresses().stream().anyMatch(a->GatewayCombinedPolicy.PHONE4.equals(a.getAddress().getHostAddress())));
    throw new IllegalStateException("OTHER_NETWORK_PRESENT");
   }
  }
@@ -95,8 +96,8 @@ final class GatewayExternalUpstream {
  private String probeDirect()throws Exception{
   for(int i=0;i<2;i++){
    baseline(true);baselineAttempts++;
-   try{String ip=GatewayOnlineProbe.egressV4Bounded(physical,10000);if(!GatewayExternalPolicy.publicV4(ip))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baselineError="none";return ip;}
-   catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);}
+   try{String ip=GatewayOnlineProbe.sharingEgress(physical,10000,"physical");if(!GatewayExternalPolicy.publicV4(ip))throw new IllegalStateException("INVALID_DIRECT_EGRESS");baselineError="none";return ip;}
+   catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("physical baseline",e);}
    baseline(true);if(i==0)SystemClock.sleep(400);
   }
   return "unknown";
@@ -104,13 +105,13 @@ final class GatewayExternalUpstream {
  String coreProbe()throws Exception{
   guard();String ip;
   if(persistent&&!GatewayExternalPolicy.publicV4(directEgress)){
-   baselineAttempts++;try{String d=GatewayOnlineProbe.egressV4Bounded(physical,10000);if(GatewayExternalPolicy.publicV4(d)){directEgress=d;baselineError="none";}else baselineError="INVALID_DIRECT_EGRESS";}catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);}guard();
+   baselineAttempts++;try{String d=GatewayOnlineProbe.sharingEgress(physical,10000,"physical");if(GatewayExternalPolicy.publicV4(d)){directEgress=d;baselineError="none";}else baselineError="INVALID_DIRECT_EGRESS";}catch(Exception e){baselineError=GatewayExternalPolicy.safeFailure(e);GatewayDiagnostics.failure("physical baseline retry",e);}guard();
   }
-  try{ip=manual?GatewayOnlineProbe.egressV4Bounded(net,12000):GatewayOnlineProbe.egressV4(net);}
-  catch(Exception e){if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
+  try{ip=manual?GatewayOnlineProbe.sharingEgress(net,12000,"gateway"):GatewayOnlineProbe.egressV4(net);}
+  catch(Exception e){GatewayDiagnostics.failure("gateway core probe",e);if(!manual)throw e;guard();return "FAIL_EXTERNAL_CORE_PROBE | direct="+directEgress+" | error="+GatewayExternalPolicy.safeFailure(e);}
   guard();return "EXTERNAL_CORE_EGRESS | ip="+ip+" | direct="+directEgress;
  }
- String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
+ String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){GatewayDiagnostics.failure("external guard",e);return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}
  String trip(){if(!persistent||!started)return "TRIP_UNAVAILABLE";cancelled.set(true);boolean off=waitFor(this::stopped,10000);return "PROTECTION_TRIP | downstreamStopped="+off+" | independentFilterInstalled=false";}
  void requestCancel(){cancelled.set(true);}

@@ -98,6 +98,7 @@ final class GatewayExternalUpstream {
  }
  String observe(){try{guard();if(persistent){heartbeat=SystemClock.elapsedRealtime();return "EXTERNAL_GUARD_OK"+stats();}return "EXTERNAL_GUARD_OK";}catch(Exception e){return "EXTERNAL_GUARD_FAIL | reason="+GatewayExternalPolicy.safeFailure(e);}}
  void complete(boolean ok){if(ok&&(!window||!loaned))throw new IllegalStateException("NO_ACTIVE_CORE");if(!complete.compareAndSet(null,ok))throw new IllegalStateException("DUPLICATE_COMPLETION");}
+ String trip(){if(!persistent||!started)return "TRIP_UNAVAILABLE";cancelled.set(true);boolean off=waitFor(this::stopped,10000);return "PROTECTION_TRIP | downstreamStopped="+off+" | independentFilterInstalled=false";}
  void requestCancel(){cancelled.set(true);}
  void cancelAndWait(){requestCancel();if(started)try{finished.await(18000,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}}
  String run(Context context){return run(context,false);}

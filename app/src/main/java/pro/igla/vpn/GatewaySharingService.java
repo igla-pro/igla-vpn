@@ -9,7 +9,7 @@ public final class GatewaySharingService extends Service {
  static final String START="pro.igla.vpn.gateway.START",STOP="pro.igla.vpn.gateway.STOP",SWITCH="pro.igla.vpn.gateway.SWITCH",RECOVER="pro.igla.vpn.gateway.RECOVER";
  static final String CHANNEL="gateway_sharing";static final int NOTIFICATION=9917;
  static volatile boolean busy,ready,recovering;
- static volatile String status="Раздача выключена";
+ static volatile String status="Раздача выключена";static volatile int protectionMode=GatewayProtectionPolicy.OFF;
  private GatewayTunProbeClient client;private GatewaySharingController controller;
  private android.os.PowerManager.WakeLock wake;private boolean foreground;private String failureBeforeRecovery="";
  static SharedPreferences prefs(Context c){return c.getSharedPreferences("gateway_offline_recovery",MODE_PRIVATE);}
@@ -33,7 +33,7 @@ public final class GatewaySharingService extends Service {
    else if(!busy)stopSelf();return START_NOT_STICKY;
   }
   if(SWITCH.equals(action)){
-   if(controller!=null&&ready){Profile p=profile(i);if(p!=null&&controller.change(p,i.getBooleanExtra("sing",false))){ready=false;status="SHARING_SWITCHING | no Kill Switch";updateNotification();}}
+   if(controller!=null&&ready){Profile p=profile(i);if(p!=null&&controller.change(p,i.getBooleanExtra("sing",false))){ready=false;status="SHARING_SWITCHING | protection="+GatewayProtectionPolicy.name(protectionMode);updateNotification();}}
    return START_NOT_STICKY;
   }
   if(busy)return START_NOT_STICKY;
@@ -49,13 +49,13 @@ public final class GatewaySharingService extends Service {
     status="Восстановление сетевых настроек";updateNotification();
     client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharingRecovery(t);client.start();return START_NOT_STICKY;
    }
-   int type=i.getIntExtra("type",-1);Profile p=profile(i);
-   if(!i.getBooleanExtra("consent",false)||!GatewaySharingPolicy.validType(type)||p==null)throw new SecurityException("CONSENT_OR_PROFILE_REQUIRED");
+   int type=i.getIntExtra("type",-1),mode=i.getIntExtra("protection",GatewayProtectionPolicy.OFF);Profile p=profile(i);
+   if(!i.getBooleanExtra("consent",false)||!GatewaySharingPolicy.validType(type)||!GatewayProtectionPolicy.valid(mode)||p==null)throw new SecurityException("CONSENT_OR_PROFILE_REQUIRED");
    if(prefs(this).getBoolean("pending",false)||GatewayDirectTunProbe.busy())throw new IllegalStateException("RECOVERY_OR_LAB_BUSY");
    if(!prefs(this).edit().putBoolean("pending",true).putInt("sharingType",type).commit())throw new IllegalStateException("RECOVERY_MARKER_FAILED");
    android.os.PowerManager pm=getSystemService(android.os.PowerManager.class);wake=pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,"igla:gateway-sharing");wake.setReferenceCounted(false);wake.acquire();
-   controller=new GatewaySharingController(p,i.getBooleanExtra("sing",false),type);
-   status="Подготовка Gateway · без Kill Switch";updateNotification();
+   protectionMode=mode;controller=new GatewaySharingController(p,i.getBooleanExtra("sing",false),type,mode);
+   status="Подготовка Gateway · "+GatewayProtectionPolicy.name(mode);updateNotification();
    client=new GatewayTunProbeClient(this,false,true,this::progress,this::finish);client.setSharing(controller);client.start();app.refresh();
   }catch(Exception e){finish("FAIL_SHARING_START | error="+GatewayExternalPolicy.safeFailure(e));}
   return START_NOT_STICKY;
@@ -66,14 +66,14 @@ public final class GatewaySharingService extends Service {
  }
  private void progress(String r){
   if(controller!=null&&controller.stopped())return;
-  boolean old=ready;status=r;ready=r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED");if(old!=ready){updateNotification();((IglaApp)getApplication()).refresh();}
+  boolean old=ready;String previous=status.split(" \\| ",2)[0];status=r;ready=r.startsWith("SHARING_READY")||r.startsWith("SHARING_UNVERIFIED");if(old!=ready||!previous.equals(r.split(" \\| ",2)[0])){updateNotification();((IglaApp)getApplication()).refresh();}
  }
  private Notification notification(){
   NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Прозрачная VPN-раздача",NotificationManager.IMPORTANCE_LOW));
   PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,GatewaySharingActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,GatewaySharingService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("igLA Gateway · без Kill Switch")
-   .setContentText(recovering?"Восстановление сети":ready?"Раздача активна · возможен обход VPN":"Подготовка или остановка").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"Остановить",stop).build()).build();
+  return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("igLA Gateway · "+(GatewayProtectionPolicy.protectedMode(protectionMode)?"эксп. защита":"без защиты"))
+   .setContentText(recovering?"Восстановление сети":ready?"Раздача активна · возможен обход VPN":status.startsWith("SHARING_RECOVERING")?"Восстановление VPN":status.startsWith("SHARING_HEALTH_WARNING")?"Ошибка проверки VPN":"Подготовка или остановка").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"Остановить",stop).build()).build();
  }
  private void updateNotification(){if(foreground)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());}
  private void finish(String report){

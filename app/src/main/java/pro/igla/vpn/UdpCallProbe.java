@@ -85,19 +85,22 @@ final class UdpCallProbe {
  private String burst(InetAddress dest,int port)throws Exception{
   final int count=8;byte[][] ids=new byte[count][12];long[] starts=new long[count],times=new long[count];Arrays.fill(times,-1);
   try(DatagramSocket s=socket()){
-   for(int i=0;i<count;i++){
-    require();rng.nextBytes(ids[i]);byte[] q=StunBinding.request(ids[i]);starts[i]=SystemClock.elapsedRealtime();
-    s.send(new DatagramPacket(q,q.length,dest,port));if(i+1<count)Thread.sleep(50);
-   }
-   long end=SystemClock.elapsedRealtime()+2200;byte[] b=new byte[1024];
+   for(int i=0;i<count;i++)rng.nextBytes(ids[i]);
+   long next=SystemClock.elapsedRealtime(),end=next+350+2200;int sent=0,received=0;byte[] b=new byte[1024];
    while(SystemClock.elapsedRealtime()<end){
-    require();s.setSoTimeout((int)Math.max(1,end-SystemClock.elapsedRealtime()));DatagramPacket packet=new DatagramPacket(b,b.length);
-    try{s.receive(packet);}catch(SocketTimeoutException e){break;}require();
+    require();long now=SystemClock.elapsedRealtime();
+    if(sent<count&&now>=next){
+     byte[] q=StunBinding.request(ids[sent]);starts[sent]=now;s.send(new DatagramPacket(q,q.length,dest,port));sent++;next=now+50;
+    }
+    if(received==count)break;
+    long wake=sent<count?Math.min(end,next):end;
+    s.setSoTimeout((int)Math.max(1,wake-SystemClock.elapsedRealtime()));DatagramPacket packet=new DatagramPacket(b,b.length);
+    try{s.receive(packet);}catch(SocketTimeoutException e){continue;}require();
+    long arrived=SystemClock.elapsedRealtime();
     if(!dest.equals(packet.getAddress())||port!=packet.getPort())continue;
-    for(int i=0;i<count;i++)if(times[i]<0&&StunBinding.response(b,packet.getLength(),ids[i])!=null){times[i]=SystemClock.elapsedRealtime()-starts[i];break;}
-    boolean done=true;for(long t:times)if(t<0){done=false;break;}if(done)break;
+    for(int i=0;i<sent;i++)if(times[i]<0&&StunBinding.response(b,packet.getLength(),ids[i])!=null){times[i]=arrived-starts[i];received++;break;}
    }
-   List<Long> valid=new ArrayList<>();for(long t:times)if(t>=0)valid.add(t);return UdpDiagnosticPolicy.stats(count,valid);
+   List<Long> valid=new ArrayList<>();for(long t:times)if(t>=0)valid.add(t);return UdpDiagnosticPolicy.stats(sent,valid);
   }finally{sockets.removeIf(DatagramSocket::isClosed);}
  }
  private String turn443(InetAddress target)throws Exception{

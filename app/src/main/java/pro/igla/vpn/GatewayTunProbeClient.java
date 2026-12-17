@@ -102,9 +102,11 @@ final class GatewayTunProbeClient implements AutoCloseable {
   },"igla-gateway-"+requested.name());
   worker.start();
  }
- private static String call(IBinder binder,int code)throws Exception{
+ private static String call(IBinder binder,int code)throws Exception{return call(binder,code,null);}
+ private static String call(IBinder binder,int code,IBinder check)throws Exception{
   Parcel in=Parcel.obtain(),out=Parcel.obtain();
   try{in.writeInterfaceToken(GatewayTunProbeService.DESCRIPTOR);
+   if(check!=null)in.writeStrongBinder(check);
    if(!binder.transact(code,in,out,0))throw new IllegalStateException("Unknown transaction");
    out.readException();String report=out.readString();
    if(report==null)throw new IllegalStateException("Empty response");return report;
@@ -117,11 +119,33 @@ final class GatewayTunProbeClient implements AutoCloseable {
   }
   return false;
  }
+ private IBinder ownerCheck(){
+  return new android.os.Binder(){
+   @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws android.os.RemoteException{
+    if(code!=GatewayCombinedPolicy.OWNER_CHECK)return super.onTransact(code,data,reply,flags);
+    data.enforceInterface(GatewayCombinedPolicy.OWNER_CHECK_DESCRIPTOR);
+    if(android.os.Binder.getCallingUid()!=2000)throw new SecurityException("Shell caller required");
+    android.net.Network network=android.net.Network.CREATOR.createFromParcel(data);String iface=data.readString();
+    if(data.dataAvail()!=0)throw new SecurityException("Unexpected owner check parameters");
+    boolean verified=false;long identity=android.os.Binder.clearCallingIdentity();
+    try{
+     if(!closed&&sharing!=null&&sharing.combined&&!sharing.stopped()&&GatewaySharingService.combinedActive&&iface!=null){
+      android.net.ConnectivityManager cm=appContext.getSystemService(android.net.ConnectivityManager.class);
+      android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+      android.net.LinkProperties lp=cm.getLinkProperties(network);
+      verified=lp!=null&&iface.equals(lp.getInterfaceName())&&GatewayCombinedPolicy.ownVpn(true,caps,lp,android.os.Process.myUid());
+     }
+    }catch(RuntimeException e){GatewayDiagnostics.failure("owner check app",e);}
+    finally{android.os.Binder.restoreCallingIdentity(identity);}
+    reply.writeNoException();reply.writeInt(verified?1:0);return true;
+   }
+  };
+ }
  private void runSharing(IBinder binder){
   externalBinder=binder;
   new Thread(()->{
    if(sharing.stopped()){main.post(()->finish("FAIL_SHARING_STOPPED_BEFORE_START"));return;}
-   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.combined?(sharing.type==0?GatewayTunProbeService.COMBINED_WIFI:GatewayTunProbeService.COMBINED_USB):(sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB)));
+   java.util.concurrent.FutureTask<String> shell=new java.util.concurrent.FutureTask<>(()->call(binder,sharing.combined?(sharing.type==0?GatewayTunProbeService.COMBINED_WIFI:GatewayTunProbeService.COMBINED_USB):(sharing.type==0?GatewayTunProbeService.SHARING_WIFI:GatewayTunProbeService.SHARING_USB),sharing.combined?ownerCheck():null));
    new Thread(shell,"igla-sharing-shell").start();
    String core="FAIL_SHARING_CORE_NOT_STARTED",report="FAIL_SHARING_NO_REPORT";boolean ok=false;
    try(android.os.ParcelFileDescriptor fd=coreFd(binder,GatewayTunProbeService.EXTERNAL_FD)){

@@ -43,7 +43,7 @@ final class GatewayPacketProbe {
    if(cm==null||tm==null||manager==null)throw new IllegalStateException("Required service unavailable");
    stage="baseline_tethering";requireNoTethering();online=live;if(online){ordinary=cm.getActiveNetwork();requireOnline();}
    stage="create";
-   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("203.0.113.1/30");LinkAddress addr6=online?new LinkAddress(GatewayOnlineConfig.LOCAL6):null;LinkAddress[] addresses=online?new LinkAddress[]{addr,addr6}:new LinkAddress[]{addr};Object t;
+   LinkAddress addr=LinkAddress.class.getConstructor(String.class).newInstance("203.0.113.1/30");LinkAddress addr6=online?LinkAddress.class.getConstructor(String.class).newInstance(GatewayOnlineConfig.LOCAL6):null;LinkAddress[] addresses=online?new LinkAddress[]{addr,addr6}:new LinkAddress[]{addr};Object t;
    try{t=call(manager,"createTunInterface",new Class<?>[]{LinkAddress[].class},(Object)addresses);}
    catch(NoSuchMethodException old){t=call(manager,"createTunInterface",new Class<?>[]{java.util.Collection.class},java.util.Arrays.asList(addresses));}
    fd=(ParcelFileDescriptor)call(t,"getFileDescriptor",new Class<?>[0]);iface=(String)call(t,"getInterfaceName",new Class<?>[0]);
@@ -63,7 +63,7 @@ final class GatewayPacketProbe {
    stage="register";attempted=true;call(manager,"setupTestNetwork",new Class<?>[]{LinkProperties.class,boolean.class,IBinder.class},lp,true,lifetime);
    long until=SystemClock.elapsedRealtime()+4000;do{net=find();if(net!=null)break;SystemClock.sleep(50);}while(SystemClock.elapsedRealtime()<until);
    registered=net!=null;if(!registered)throw new IllegalStateException("Network not visible");
-   Thread watchdog=new Thread(()->{SystemClock.sleep(online?115000:30000);close();},"igla-packet-watchdog");watchdog.setDaemon(true);watchdog.start();
+   Thread watchdog=new Thread(()->{SystemClock.sleep(online?180000:30000);close();},"igla-packet-watchdog");watchdog.setDaemon(true);watchdog.start();
    return "PACKET_READY | UID=2000 | interface="+iface+" | network="+net+" | registered=true";
   }catch(Exception e){return "FAIL_PACKET_OPEN | stage="+stage+" | error="+GatewayNetworkProbe.describe(e)+" | "+close();}
  }
@@ -142,7 +142,13 @@ final class GatewayPacketProbe {
  synchronized String onlineExchange(boolean stop){
   if(!online||!coreLoaned||finished||!registered||net==null||onlineStages>=4||stop!=(onlineStages%2==1))return "FAIL_ONLINE_SEQUENCE";
   try{requireOnline();onlineStages++;
-   if(stop)return "ONLINE_STOP | isolatedTcpBlocked="+GatewayOnlineProbe.stopped(net,()->{requireOnline();return null;});
+   if(stop){
+    String result=GatewayOnlineProbe.stopped(net,()->{requireOnline();return null;});
+    // Discard only our owned synthetic TUN queue after native stop, never write to it.
+    int discarded=0;byte[] buf=new byte[4096];StructPollfd poll=new StructPollfd();poll.fd=fd.getFileDescriptor();poll.events=(short)OsConstants.POLLIN;
+    for(int i=0;i<256;i++){requireOnline();if(Os.poll(new StructPollfd[]{poll},0)<=0||(poll.revents&OsConstants.POLLIN)==0)break;if(Os.read(fd.getFileDescriptor(),buf,0,buf.length)<=0)break;discarded++;}
+    return result+" | discardedAfterStop="+discarded;
+   }
    GatewayOnlineProbe.Result r=GatewayOnlineProbe.run(net,()->{requireOnline();return null;});
    return "ONLINE_EXCHANGE | "+r.summary();
   }catch(Exception e){return "FAIL_ONLINE_EXCHANGE | error="+GatewayNetworkProbe.describe(e);}

@@ -11,7 +11,7 @@ final class GatewayOnlineProbe {
  static final int TIMEOUT=4500;
  static final class Result {
   boolean v4,v6,dnsUdp,dnsTcp;int httpsBytes;long httpsMs;String ip4="",ip6="";
-  String summary(){return "httpsV4="+v4+",httpsV6="+v6+",dnsUdp="+dnsUdp+",dnsTcp="+dnsTcp+",httpsBytes="+httpsBytes+",httpsMs="+httpsMs;}
+  String summary(){return "httpsV4="+v4+",httpsV6="+v6+",dnsUdp="+dnsUdp+",dnsTcp="+dnsTcp+",httpsBytes="+httpsBytes+",httpsMs="+httpsMs+",egressV4="+(v4?ip4:"unknown")+",egressV6="+(v6?ip6:"unknown");}
  }
  private static Socket connect(Network n,String ip,int port,int timeout)throws Exception{
   Socket s=new Socket();try{n.bindSocket(s);s.connect(new InetSocketAddress(InetAddress.getByName(ip),port),timeout);s.setSoTimeout(timeout);return s;}catch(Exception e){s.close();throw e;}
@@ -48,10 +48,16 @@ final class GatewayOnlineProbe {
   guard.call();try{r.dnsUdp=dns(n,false);}catch(Exception ignored){}
   guard.call();try{r.dnsTcp=dns(n,true);}catch(Exception ignored){}guard.call();return r;
  }
- static boolean stopped(Network n,java.util.concurrent.Callable<Void> guard)throws Exception{
-  guard.call();boolean closed=false;
-  try(Socket s=connect(n,GatewayOnlineConfig.V4,443,1400)){}catch(SocketTimeoutException|ConnectException|NoRouteToHostException expected){closed=true;}
-  guard.call();return closed;
+ private static boolean tcpBlocked(Network n,String ip)throws Exception{
+  try(Socket s=connect(n,ip,443,1400)){return false;}catch(SocketTimeoutException|ConnectException|NoRouteToHostException expected){return true;}
+ }
+ private static boolean dnsBlocked(Network n)throws Exception{
+  byte[] q=question();
+  try(DatagramSocket s=new DatagramSocket(null)){n.bindSocket(s);s.connect(InetAddress.getByName(GatewayOnlineConfig.V4),53);s.setSoTimeout(1400);s.send(new DatagramPacket(q,q.length));s.receive(new DatagramPacket(new byte[4096],4096));return false;}catch(SocketTimeoutException|PortUnreachableException expected){return true;}
+ }
+ static String stopped(Network n,java.util.concurrent.Callable<Void> guard)throws Exception{
+  guard.call();boolean v4=tcpBlocked(n,GatewayOnlineConfig.V4);guard.call();boolean v6=tcpBlocked(n,GatewayOnlineConfig.V6);guard.call();boolean dns=dnsBlocked(n);guard.call();
+  return "ONLINE_STOP | isolatedV4Blocked="+v4+" | isolatedV6Blocked="+v6+" | isolatedDnsBlocked="+dns;
  }
  private GatewayOnlineProbe(){}
 }

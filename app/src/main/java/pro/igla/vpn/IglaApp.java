@@ -29,7 +29,7 @@ public final class IglaApp extends Application {
     private final ArrayDeque<String> errors = new ArrayDeque<>();
     private SharedPreferences prefs;
     List<Profile> profiles = Collections.emptyList();
-    State state = State.IDLE;
+    volatile State state = State.IDLE;
     String detail = "VPN отключён";
     Runnable listener;
     int selected;

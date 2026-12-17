@@ -192,7 +192,7 @@ public final class MainActivity extends Activity {
         servers.setOnItemLongClickListener((parent,view,position,id)->{
             if(position>0 && position-1<adapter.getCount()) {
                 Profile item=adapter.getItem(position-1);
-                if(item!=null) confirmDelete(item,false);
+                if(item!=null) showProfileActions(item);
             }
             return true;
         });
@@ -625,6 +625,70 @@ public final class MainActivity extends Activity {
         if(app.state==State.ACTIVE && app.active==index) return;
         app.select(index);
         startSelected();
+    }
+
+    private void showProfileActions(Profile profile) {
+        if(!canChoose() || !app.profiles.contains(profile))return;
+        new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
+                .setItems(new String[]{"Подключить / переключить","Копировать ссылку",
+                        "Экспортировать сервер (TXT)","Конфигурация Xray (JSON)",
+                        "Конфигурация sing-box (JSON)","Сравнить конфигурации","Удалить"},(d,w)->{
+                    if(!canChoose() || !app.profiles.contains(profile))return;
+                    switch(w){
+                        case 0:chooseServer(app.profiles.indexOf(profile));break;
+                        case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")
+                                .setMessage("Ссылка содержит действующие данные доступа. Не публикуйте её.")
+                                .setNegativeButton("Отмена",null)
+                                .setPositiveButton("Копировать",(a,b)->copySensitiveProfileText(profile.raw)).show();break;
+                        case 2:exportSnapshot(ScanPolicy.serialize(java.util.Collections.singletonList(profile)),"igla-vpn-profile.txt");break;
+                        case 3:showProfileConfigs(profile,true,false);break;
+                        case 4:showProfileConfigs(profile,false,true);break;
+                        case 5:showProfileConfigs(profile,true,true);break;
+                        case 6:confirmDelete(profile,false);break;
+                    }
+                }).setNegativeButton("Отмена",null).show();
+    }
+
+    private String profileConfigPreview(Profile profile,boolean xray) {
+        try {
+            String config=xray?XrayConfig.create(profile):SingBoxConfig.create(profile);
+            return new org.json.JSONObject(config).toString(2);
+        } catch(Exception failure) {
+            // Do not display parser exceptions: they may contain credentials.
+            return "Профиль не поддерживается или не удалось создать конфигурацию.";
+        }
+    }
+
+    private void showProfileConfigs(Profile profile,boolean xray,boolean sing) {
+        StringBuilder preview=new StringBuilder("Базовый JSON из исходной ссылки. Это не итоговая конфигурация активного туннеля: настройки маршрутизации, DNS, Mux и служебные inbounds не применены.\n\n");
+        if(xray)preview.append("Xray\n").append(profileConfigPreview(profile,true)).append("\n\n");
+        if(sing)preview.append("sing-box\n").append(profileConfigPreview(profile,false));
+        new AlertDialog.Builder(this).setTitle("Конфигурация · содержит ключи")
+                .setMessage("Просмотр покажет данные доступа. Не публикуйте конфигурацию.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Показать",(d,w)->{
+                    ScrollView scroll=new ScrollView(this);
+                    TextView body=text(preview.toString(),13,INK,false);
+                    body.setTypeface(Typeface.MONOSPACE);body.setTextIsSelectable(true);
+                    body.setPadding(dp(16),dp(12),dp(16),dp(12));
+                    scroll.addView(body);
+                    AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
+                            .setView(scroll).setPositiveButton("Закрыть",null).create();
+                    if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    dialog.show();
+                    if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }).show();
+    }
+
+    private void copySensitiveProfileText(String snapshot) {
+        android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipData data=android.content.ClipData.newPlainText("igLA VPN",snapshot);
+        if(Build.VERSION.SDK_INT>=33) {
+            android.os.PersistableBundle extras=new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+            data.getDescription().setExtras(extras);
+        }
+        cm.setPrimaryClip(data);
+        Toast.makeText(this,"Конфигурация скопирована",Toast.LENGTH_SHORT).show();
     }
 
     private void confirmDelete(Profile profile,boolean all) {
@@ -1284,27 +1348,19 @@ public final class MainActivity extends Activity {
                             .setPositiveButton("OK",null).show();
                         return;
                     }
-                    exportSnapshot(snapshot,which==0);
+                    exportSnapshot(snapshot,which==0?"igla-vpn-verified.txt":"igla-vpn-all.txt");
                 }).setNegativeButton("Отмена",null).show();
     }
 
-    private void exportSnapshot(String snapshot,boolean verifiedOnly) {
+    private void exportSnapshot(String snapshot,String filename) {
         new AlertDialog.Builder(this).setTitle("Экспорт · содержит пароли и ключи")
                 .setItems(new String[]{"Сохранить TXT","Копировать в буфер"},(dialog,which)->{
                     if(which==1) {
-                        android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-                        android.content.ClipData data=android.content.ClipData.newPlainText("igLA VPN",snapshot);
-                        if(Build.VERSION.SDK_INT>=33) {
-                            android.os.PersistableBundle extras=new android.os.PersistableBundle();
-                            extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
-                            data.getDescription().setExtras(extras);
-                        }
-                        cm.setPrimaryClip(data);
-                        Toast.makeText(this,"Конфигурации скопированы",Toast.LENGTH_SHORT).show();
+                        copySensitiveProfileText(snapshot);
                     } else {
                         app.pendingExport=snapshot;
                         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,verifiedOnly?"igla-vpn-verified.txt":"igla-vpn-all.txt");
+                                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,filename);
                         try { startActivityForResult(intent,EXPORT); }
                         catch(RuntimeException e) { app.pendingExport=null; Toast.makeText(this,"Не удалось открыть сохранение",Toast.LENGTH_SHORT).show(); }
                     }
@@ -1468,8 +1524,8 @@ public final class MainActivity extends Activity {
         protocolChoice.setEnabled(canChoose());
         engineChoice.setText("Ядро: "+app.engines.mode());
         engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking && !app.speedChecking);
-        summary.setText(empty?"Список серверов пуст":connected?"Активен #"+(app.active+1)+"  ·  "+name(app.active)
-                : pending?"Подключение #"+(app.selected+1)+"  ·  "+name(app.selected):"Нет активного сервера");
+        summary.setText(empty?"Список серверов пуст":connected?"Активен · "+name(app.active)
+                : pending?"Подключение · "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
                 : connected && !same && canChoose() ? "Активен · " + name(app.active) : app.detail);
         // Fixed report space: status changes must not resize the scrolling viewport.
@@ -1654,7 +1710,7 @@ public final class MainActivity extends Activity {
 
     private final class Row {
         final LinearLayout outer = box(true), card = box(false);
-        final TextView number = text("", 13, BLUE, true), title = text("", 16, INK, true),
+        final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
         int boundIndex=-1;
@@ -1664,10 +1720,8 @@ public final class MainActivity extends Activity {
             outer.setPadding(0, dp(4), 0, dp(4));
             outer.addView(card, -1, -2);
             card.setPadding(dp(12), dp(12), dp(14), dp(12));
-            number.setGravity(Gravity.CENTER);
-            card.addView(number, dp(40), dp(40));
             LinearLayout info = box(true);
-            info.setPadding(dp(12), 0, dp(6), 0);
+            info.setPadding(0, 0, dp(8), 0);
             info.addView(title);
             info.addView(subtitle);
             flex(card, info);
@@ -1682,19 +1736,16 @@ public final class MainActivity extends Activity {
             Profile item=displayed.get(index);
             // Explicit card hit target; nested delete button consumes only its own tap.
             card.setOnClickListener(v->chooseServer(app.profiles.indexOf(item)));
-            card.setOnLongClickListener(v->{confirmDelete(item,false);return true;});
+            card.setOnLongClickListener(v->{showProfileActions(item);return true;});
             card.setFocusable(false);
             remove.setContentDescription("Действия: "+name(index));
-            remove.setOnClickListener(v->new AlertDialog.Builder(MainActivity.this).setTitle(name(index)).setItems(new String[]{"Подключить / переключить","Удалить"},(d,w)->{if(w==0)chooseServer(app.profiles.indexOf(item));else confirmDelete(item,false);}).setNegativeButton("Отмена",null).show());
+            remove.setOnClickListener(v->showProfileActions(item));
             remove.setEnabled(canChoose());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
             boolean chosen=pending ? index==app.selected : active;
             card.setBackground(shape(chosen ? SELECTED : PANEL, 17, chosen ? MINT : 0));
-            number.setBackground(shape(active?SELECTED:PANEL,12,EDGE));
-            number.setTextColor(active ? MINT : BLUE);
-            number.setText(getString(R.string.number, index + 1));
             title.setText(name(index));
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);

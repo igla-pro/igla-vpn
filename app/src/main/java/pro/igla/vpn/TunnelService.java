@@ -1263,6 +1263,9 @@ public final class TunnelService extends VpnService {
 
     private void invalidateAttached(){
         app.attachedSession=null;
+        if(GatewaySharingService.attachedActive&&GatewaySharingService.busy)app.main.post(()->{
+            if(GatewaySharingService.attachedActive&&GatewaySharingService.busy)try{startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP));}catch(RuntimeException e){app.error("Gateway: требуется восстановление сети");}
+        });
     }
     private void onVerified(int index,Profile profile,Verified verified) {
         if(stopping) return;
@@ -1271,7 +1274,7 @@ public final class TunnelService extends VpnService {
         app.connectedSpeeds.remove(index);
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
-        app.attachedSession=GatewayAttachedSession.capture(this,profile,engine.name(),ordinaryNetwork,shareUpstream,connection,app.systemLockdown);
+        app.attachedSession=GatewayAttachedSession.capture(this,profile,engine.name(),ordinaryNetwork,shareUpstream,connection,systemLockdown());
         app.engines.remember(profile,engine);
         if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
         updateSystemPolicy();
@@ -1292,7 +1295,7 @@ public final class TunnelService extends VpnService {
     }
 
     private synchronized void startSharing(String label,int port,boolean udp){
-        if(!BuildConfig.SINGLE_APK_TUN||!started||stopping||app.state!=State.ACTIVE||shareUpstream==null||tun==null){
+        if(!BuildConfig.SINGLE_APK_TUN||!started||stopping||app.state!=State.ACTIVE||shareUpstream==null||tun==null||GatewaySharingService.attachedActive){
             android.util.Log.w("IglaShare","SHARE_START_REJECT state="+app.state+" started="+started+" stopping="+stopping+" inlet="+(shareUpstream!=null)+" tun="+(tun!=null));
             app.error("Раздача доступна только при активном VPN");app.refresh();return;
         }

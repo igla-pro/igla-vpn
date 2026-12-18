@@ -185,11 +185,11 @@ public final class MainActivity extends Activity {
         boolean narrow = getResources().getConfiguration().screenWidthDp < 420;
         LinearLayout brand = box(false);
         ImageView brandLogo = new ImageView(this);
-        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla_brand).mutate();
+        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_rat_brand).mutate();
         logo.setTint(INK);
         brandLogo.setImageDrawable(logo);
-        brandLogo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        brand.addView(brandLogo,dp(narrow?30:34),dp(36));
+        brandLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        brand.addView(brandLogo,dp(narrow?42:49),dp(36));
         LinearLayout brandLabels = box(true);
         brandLabels.setPadding(dp(4),0,dp(2),0);
         TextView brandTitle = text(getString(R.string.app_name),narrow?13:16,INK,true);
@@ -609,8 +609,8 @@ public final class MainActivity extends Activity {
         hours.setText(String.valueOf(entry.schedule.choiceHours));wrap.addView(hours,-1,-2);
         wrap.addView(text("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан; обновите вручную"),13,MUTED,false));
         CheckBox wifi=new CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(entry.schedule.wifiOnly);wrap.addView(wifi);
-        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA Rat VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
-        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA Rat VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
+        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA ratVPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
+        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA ratVPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(wrap)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
@@ -788,7 +788,7 @@ public final class MainActivity extends Activity {
 
     private void copySensitiveProfileText(String snapshot) {
         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-        android.content.ClipData data=android.content.ClipData.newPlainText("igLA Rat VPN",snapshot);
+        android.content.ClipData data=android.content.ClipData.newPlainText("igLA ratVPN",snapshot);
         if(Build.VERSION.SDK_INT>=33) {
             android.os.PersistableBundle extras=new android.os.PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
@@ -1633,7 +1633,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA Rat VPN  /  " + BuildConfig.VERSION_NAME);
+        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA ratVPN  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
                 ? "VPN подключён" : app.detail);
@@ -1985,7 +1985,7 @@ public final class MainActivity extends Activity {
 
     private void openVpnSettings(){
         try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
-        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA Rat VPN.").setPositiveButton("Закрыть",null).show();}
+        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA ratVPN.").setPositiveButton("Закрыть",null).show();}
     }
     private void disconnect() {
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}

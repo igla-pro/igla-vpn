@@ -40,7 +40,7 @@ public final class GatewaySharingService extends Service {
   }
   if(busy)return START_NOT_STICKY;
   if(!START.equals(action)&&!RECOVER.equals(action)){stopSelf();return START_NOT_STICKY;}
-  busy=true;ready=false;recovering=RECOVER.equals(action);if(!recovering)GatewayDiagnostics.reset();
+  busy=true;ready=false;recovering=RECOVER.equals(action);if(!recovering){GatewayDiagnostics.reset();GatewayDiagnostics.note("attach status="+GatewayAttachedSession.lastCaptureStatus);}
   try{
    startForeground(NOTIFICATION,notification());foreground=true;
    if(!allowed(this))throw new SecurityException("SHIZUKU_REQUIRED");

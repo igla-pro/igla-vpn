@@ -18,6 +18,9 @@ import static pro.igla.vpn.IglaApp.State;
 public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
+    static final String REFRESH_GATEWAY="pro.igla.vpn.REFRESH_GATEWAY";
+    private volatile Profile gatewayVerifiedProfile;
+    private volatile String gatewayVerifiedEngine;
     static final String SPEED = "pro.igla.vpn.SPEED";
     static final String CANCEL_SPEED = "pro.igla.vpn.CANCEL_SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
@@ -169,6 +172,10 @@ public final class TunnelService extends VpnService {
             if(!started){app.fail("Отключите Always-on в настройках Android перед автономной проверкой");stopSelf();}
             else app.refresh();
             return started?START_STICKY:START_NOT_STICKY;
+        }
+        if(intent!=null&&REFRESH_GATEWAY.equals(intent.getAction())){
+            refreshGatewayAttachment();if(!started)stopSelf();
+            return started&&app.systemAlwaysOn?START_STICKY:START_NOT_STICKY;
         }
         if(intent!=null&&SHARE_START.equals(intent.getAction())){
             startSharing(intent.getStringExtra("lan"),intent.getIntExtra("port",ShareGateway.DEFAULT_PORT),intent.getBooleanExtra("udp",false));
@@ -1278,10 +1285,24 @@ public final class TunnelService extends VpnService {
     }
 
     private void invalidateAttached(){
-        app.attachedSession=null;
+        app.attachedSession=null;gatewayVerifiedProfile=null;gatewayVerifiedEngine=null;
+        GatewayAttachedSession.lastCaptureStatus="NO_VERIFIED_SESSION";
         if(GatewaySharingService.attachedActive&&GatewaySharingService.busy)app.main.post(()->{
             if(GatewaySharingService.attachedActive&&GatewaySharingService.busy)try{startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP));}catch(RuntimeException e){app.error("Gateway: требуется восстановление сети");}
         });
+    }
+    private void refreshGatewayAttachment(){
+        if(!started||stopping||restarting||app.state!=State.ACTIVE||GatewaySharingService.busy)return;
+        GatewayAttachedSession old=app.attachedSession;
+        if(old!=null&&old.valid(this))return;
+        Profile profile=gatewayVerifiedProfile;String engine=gatewayVerifiedEngine;
+        if(profile==null||engine==null)return;
+        long token=sessionGeneration;
+        GatewayAttachedSession next=GatewayAttachedSession.capture(this,profile,engine,ordinaryNetwork,shareUpstream,connection,systemLockdown());
+        if(token==sessionGeneration&&!stopping&&!restarting&&app.state==State.ACTIVE&&profile==gatewayVerifiedProfile){
+            app.attachedSession=next;
+            app.refresh();
+        }
     }
     private void onVerified(int index,Profile profile,Verified verified) {
         if(stopping) return;
@@ -1290,7 +1311,9 @@ public final class TunnelService extends VpnService {
         app.connectedSpeeds.remove(index);
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
+        gatewayVerifiedProfile=profile;gatewayVerifiedEngine=engine.name();
         app.attachedSession=GatewayAttachedSession.capture(this,profile,engine.name(),ordinaryNetwork,shareUpstream,connection,systemLockdown());
+        if(app.attachedSession==null){final long token=sessionGeneration;for(long delay:new long[]{300,1000,2500,5000})app.main.postDelayed(()->{if(token==sessionGeneration)refreshGatewayAttachment();},delay);}
         app.engines.remember(profile,engine);
         if(!app.rememberAlwaysOnProfile(profile))app.error("Не удалось сохранить профиль Always-on");
         updateSystemPolicy();

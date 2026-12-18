@@ -273,7 +273,7 @@ public final class TunnelService extends VpnService {
                 ?PendingIntent.getActivity(this,1,new Intent(android.provider.Settings.ACTION_VPN_SETTINGS),PendingIntent.FLAG_IMMUTABLE)
                 :PendingIntent.getService(this,1,new Intent(this,TunnelService.class).setAction(DISCONNECT),PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_lock_lock).setContentTitle("igLA VPN")
+                .setSmallIcon(android.R.drawable.ic_lock_lock).setContentTitle("igLA Rat VPN")
                 .setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(null, app.systemAlwaysOn?"Настройки VPN":getString(R.string.disconnect), stop).build()).build();
     }
@@ -492,7 +492,7 @@ public final class TunnelService extends VpnService {
         return tun.fd();
     }
     private int hostTun() throws Exception {
-        Builder builder=new Builder().setSession("igLA VPN").setMtu(connection.mtu)
+        Builder builder=new Builder().setSession("igLA Rat VPN").setMtu(connection.mtu)
                 .addAddress("10.83.0.2", 30).addRoute("0.0.0.0", 0)
                 .addAddress("fd83:1::2", 126).addRoute("::", 0);
         // Custom DNS is served by Xray's DNS outbound, not by an external

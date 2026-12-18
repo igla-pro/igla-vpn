@@ -183,13 +183,28 @@ public final class MainActivity extends Activity {
         });
         LinearLayout toolbar = box(false);
         boolean narrow = getResources().getConfiguration().screenWidthDp < 420;
-        TextView brand = text(narrow ? "igLA" : "igLA VPN", 20, INK, true);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla_brand);
-        logo.setTint(INK);logo.setBounds(0, 0, dp(34), dp(34));
-        brand.setCompoundDrawables(logo, null, null, null);
-        brand.setCompoundDrawablePadding(dp(5));
-        flex(toolbar, brand);
+        LinearLayout brand = box(false);
+        ImageView brandLogo = new ImageView(this);
+        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla_brand).mutate();
+        logo.setTint(INK);
+        brandLogo.setImageDrawable(logo);
+        brandLogo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        brand.addView(brandLogo,dp(narrow?30:34),dp(36));
+        LinearLayout brandLabels = box(true);
+        brandLabels.setPadding(dp(4),0,dp(2),0);
+        TextView brandTitle = text(getString(R.string.app_name),narrow?13:16,INK,true);
+        brandTitle.setSingleLine(false);
+        brandTitle.setMaxLines(2);
+        brandLabels.addView(brandTitle,-1,-2);
+        TextView brandLink = text(getString(R.string.brand_website),12,MINT,false);
+        brandLink.setPaintFlags(brandLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        brandLabels.addView(brandLink,-1,-2);
+        brand.addView(brandLabels,new LinearLayout.LayoutParams(0,-2,1));
+        brand.setMinimumHeight(dp(48));
+        brand.setContentDescription(getString(R.string.app_name)+" · Открыть сайт "+getString(R.string.brand_website));
+        brand.setFocusable(true);
+        brand.setOnClickListener(v->openBrandWebsite());
+        flex(toolbar,brand);
         Button journal = button("Журнал", MUTED, BG);
         journal.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
@@ -298,6 +313,14 @@ public final class MainActivity extends Activity {
     private void settingsEntry(LinearLayout parent,String title,String detail,Runnable action){
         LinearLayout card=infoCard(detail);TextView row=detailLine(card,title+"  ›",16);card.setContentDescription(title);card.setClickable(true);card.setFocusable(true);card.setOnClickListener(v->action.run());addCard(parent,card);
     }
+    private void openBrandWebsite(){
+        try{
+            startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://igla.pro/")));
+        }catch(android.content.ActivityNotFoundException | SecurityException unavailable){
+            new AlertDialog.Builder(this).setMessage("Не удалось открыть сайт https://igla.pro/ в браузере.")
+                .setPositiveButton("Закрыть",null).show();
+        }
+    }
     private View buildSettingsHome(){
         ScrollView sc=new ScrollView(this);LinearLayout root=box(true);sc.addView(root);
         root.setPadding(0,dp(8),0,dp(10));root.addView(text("Настройки",26,INK,true));
@@ -319,7 +342,8 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Оформление",IglaUi.modeLabel(this),this::showThemeMenu);
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
-        detailLine(root,"igLA VPN · "+BuildConfig.VERSION_NAME,12);return sc;
+        settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
+        detailLine(root,getString(R.string.app_name)+" · "+BuildConfig.VERSION_NAME,12);return sc;
     }
     private View header() {
         LinearLayout header = box(true);
@@ -585,8 +609,8 @@ public final class MainActivity extends Activity {
         hours.setText(String.valueOf(entry.schedule.choiceHours));wrap.addView(hours,-1,-2);
         wrap.addView(text("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан; обновите вручную"),13,MUTED,false));
         CheckBox wifi=new CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(entry.schedule.wifiOnly);wrap.addView(wifi);
-        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
-        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
+        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA Rat VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
+        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA Rat VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(wrap)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
@@ -764,7 +788,7 @@ public final class MainActivity extends Activity {
 
     private void copySensitiveProfileText(String snapshot) {
         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-        android.content.ClipData data=android.content.ClipData.newPlainText("igLA VPN",snapshot);
+        android.content.ClipData data=android.content.ClipData.newPlainText("igLA Rat VPN",snapshot);
         if(Build.VERSION.SDK_INT>=33) {
             android.os.PersistableBundle extras=new android.os.PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
@@ -1609,7 +1633,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
+        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA Rat VPN  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
                 ? "VPN подключён" : app.detail);
@@ -1961,7 +1985,7 @@ public final class MainActivity extends Activity {
 
     private void openVpnSettings(){
         try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
-        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA VPN.").setPositiveButton("Закрыть",null).show();}
+        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA Rat VPN.").setPositiveButton("Закрыть",null).show();}
     }
     private void disconnect() {
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}

@@ -192,10 +192,7 @@ public final class TunnelService extends VpnService {
                 app.refresh();
             }
         } else if (intent != null && SPEED.equals(intent.getAction())) {
-            if (app.state == State.ACTIVE && app.selected != app.active) {
-                app.report="Сначала переключитесь на выбранный сервер";
-                app.refresh();
-            } else if(app.state==State.ACTIVE) beginSpeed(true);
+            if(app.state==State.ACTIVE) beginSpeed(true);
             else if(!started) stopSelf();
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             invalidateAttached();stopSharing();cancelHealth();
@@ -367,7 +364,7 @@ public final class TunnelService extends VpnService {
     // Automatic measurement is independent of the serialized connection lifecycle.
     private void beginSpeed(boolean manual) {
         if(!started || stopping || app.state!=State.ACTIVE || measuringSpeed
-                || app.active<0 || app.selected!=app.active) return;
+                || app.active<0) return;
         final int measuredIndex=app.active;
         measuringSpeed=true;
         app.speedChecking=true;

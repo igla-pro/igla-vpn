@@ -3,8 +3,10 @@ import android.content.Context;
 final class SettingsRepository {
     private final android.content.SharedPreferences prefs;
     SettingsRepository(Context context) { prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE); }
-    boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed",false);}
-    void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed",enabled).apply();}
+    // 0.9.9.45 enables one automatic measurement after verified connection.
+    // The new key resets the former default-off choice once; users can opt out.
+    boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
+    void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     RoutingSettings routing() {
         String saved=prefs.getString("routing_v1",null);
         if(saved==null) return RoutingSettings.defaults();

@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile;
     private VpnPowerButton power;
+    private RatRunView brandLogo;
     private Button navHome,navServers,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
@@ -70,6 +71,7 @@ public final class MainActivity extends Activity {
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
     private boolean scanThroughTun=false;
     private boolean scanDeleteBad=true;
+    private String pendingScanEngine;
     private String protocolFilter="";
     private ListView servers;
     private ServerList adapter;
@@ -169,6 +171,7 @@ public final class MainActivity extends Activity {
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
+        pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
@@ -182,14 +185,15 @@ public final class MainActivity extends Activity {
             return insets;
         });
         LinearLayout toolbar = box(false);
-        boolean narrow = getResources().getConfiguration().screenWidthDp < 420;
+        int widthDp=getResources().getConfiguration().screenWidthDp;
+        boolean narrow=widthDp<440;
+        boolean stacked=widthDp<350||(widthDp<500&&getResources().getConfiguration().fontScale>1.2f);
+        LinearLayout toolbarActions=stacked?box(false):toolbar;
+        if(stacked)toolbarActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         LinearLayout brand = box(false);
-        ImageView brandLogo = new ImageView(this);
-        android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_rat_brand).mutate();
-        logo.setTint(INK);
-        brandLogo.setImageDrawable(logo);
-        brandLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        brand.addView(brandLogo,dp(narrow?42:49),dp(36));
+        brandLogo=new RatRunView(this,INK);
+        brandLogo.setTag("brand-rat");
+        brand.addView(brandLogo,dp(narrow?84:98),dp(narrow?52:60));
         LinearLayout brandLabels = box(true);
         brandLabels.setPadding(dp(4),0,dp(2),0);
         TextView brandTitle = text(getString(R.string.app_name),narrow?13:16,INK,true);
@@ -210,13 +214,13 @@ public final class MainActivity extends Activity {
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
                 .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
         if(narrow){journal.setTextSize(12);journal.setPadding(dp(6),dp(9),dp(6),dp(9));}
-        toolbar.addView(journal);
+        toolbarActions.addView(journal);
         load = button("Подписки ▾", MINT, SELECTED);
         load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
         load.setOnClickListener(v -> showSubscriptionsMenu());
         load.setOnLongClickListener(v -> { if(canChoose()) showImport(); return true; });
         if(narrow){load.setTextSize(12);load.setPadding(dp(6),dp(9),dp(6),dp(9));}
-        toolbar.addView(load);
+        toolbarActions.addView(load);
         Button themeToggle=button("",MINT,0x00000000);themeToggle.setTag("home-theme-toggle");
         android.graphics.drawable.Drawable themeIcon=getDrawable(palette.light?R.drawable.ic_theme_moon:R.drawable.ic_theme_sun).mutate();
         themeIcon.setTint(INK);themeIcon.setBounds(0,0,dp(22),dp(22));
@@ -225,8 +229,9 @@ public final class MainActivity extends Activity {
         themeToggle.setOnClickListener(v->showThemeMenu());
         themeToggle.setTag("toolbar-theme-toggle");
         themeToggle.setGravity(Gravity.CENTER);
-        toolbar.addView(themeToggle,dp(42),dp(42));
-        root.addView(toolbar, -1, dp(compact ? 54 : 62));
+        toolbarActions.addView(themeToggle,dp(42),dp(42));
+        root.addView(toolbar,-1,dp(narrow?62:66));
+        if(stacked)root.addView(toolbarActions,-1,dp(44));
 
         servers = new ListView(this);
         servers.setDivider(null);
@@ -389,7 +394,7 @@ public final class MainActivity extends Activity {
         homeMeasured=detailLine(measured,"Нет измерений",15);
         homeSpeed=button("Проверить скорость",MINT,SELECTED);homeSpeed.setTag("home-speed");
         homeSpeed.setOnClickListener(v->{
-            if(app.state!=State.ACTIVE||app.active<0||app.selected!=app.active)return;
+            if(app.state!=State.ACTIVE||app.active<0)return;
             try{startService(new Intent(this,TunnelService.class).setAction(app.speedChecking?TunnelService.CANCEL_SPEED:TunnelService.SPEED));}
             catch(RuntimeException failure){Toast.makeText(this,"Не удалось запустить замер",Toast.LENGTH_SHORT).show();}
         });
@@ -875,16 +880,19 @@ public final class MainActivity extends Activity {
         wrap.addView(versions);
         CheckBox autoSpeed=new CheckBox(this);autoSpeed.setText("Автоматический замер скорости при подключении");
         autoSpeed.setChecked(new SettingsRepository(this).autoMeasureSpeed());wrap.addView(autoSpeed);
-        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. В режиме Оба приложение выбирает совместимый движок. Автоматический замер скорости выключен по умолчанию для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
+        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. В режиме Оба приложение выбирает совместимый движок. При подключении по умолчанию выполняется один короткий замер скорости (256 КиБ). Автозамер можно выключить для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно повторно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
     }
     private SettingsPage<ScanOptions> scanPage() {
+        return scanPage(new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad));
+    }
+    private SettingsPage<ScanOptions> scanPage(ScanOptions initial) {
         LinearLayout wrap=box(true);
         wrap.addView(text("Максимальная задержка, мс",14,INK,false));
-        EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(scanMaxPing));ping.setTag("settings-scan-ping");wrap.addView(ping,-1,-2);
+        EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(initial.ping));ping.setTag("settings-scan-ping");wrap.addView(ping,-1,-2);
         wrap.addView(text("Минимальная скорость, Мбит/с",14,INK,false));
-        EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(scanMinimum));wrap.addView(speed,-1,-2);
-        CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(scanThroughTun);wrap.addView(tun);
-        CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(scanDeleteBad);wrap.addView(delete);
+        EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(initial.minimum));speed.setTag("settings-scan-speed");wrap.addView(speed,-1,-2);
+        CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(initial.tun);wrap.addView(tun);
+        CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(initial.delete);wrap.addView(delete);
         return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Замер скорости: до 20 с на ядро, 8 с на ресурс. При неудачном измерении скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
             ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked()));
     }
@@ -1428,37 +1436,98 @@ public final class MainActivity extends Activity {
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         ScanCheckpoint saved=app.resumableScan();
+        ScanOptions initial=saved==null
+            ?new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad)
+            :new ScanOptions(saved.minimum,saved.maxPing,saved.throughTun,saved.deleteBad);
+        SettingsPage<ScanOptions> page=scanPage(initial);
+        LinearLayout form=page.form;
+        form.setFocusableInTouchMode(true);
+        java.util.List<String> modes=new java.util.ArrayList<>();
+        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})
+            if(app.engines.available(mode))modes.add(mode);
+        Spinner engine=new Spinner(this);
+        engine.setTag("scan-dialog-engine");
+        engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes));
+        engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
+        form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
+        form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
+        TextView estimate=text("",13,MUTED,false);
+        form.addView(estimate,-1,-2);
         if(saved!=null){
-            new AlertDialog.Builder(this).setTitle("Продолжить проверку?")
-                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов. · "+app.scanPayloadLabel()+(app.checkpointNetworkChanged()?"\nСеть изменилась: все оставшиеся серверы будут проверены заново.":"")+"\nПроверяются незавершённые и устаревшие серверы. Ядро: "+saved.engine+
-                    "\nСкорость: от "+saved.minimum+" Мбит/с · задержка: до "+saved.maxPing+" мс\nРежим: "+(saved.throughTun?"TUN":"локальный прокси")+(saved.deleteBad?" · с удалением; резервная копия сохраняется.":" · без удаления."))
-                .setNegativeButton("Отмена",null).setNeutralButton("Новая проверка",(d,w)->showNewScan())
-                .setPositiveButton("Продолжить",(d,w)->{
-                    if(!canChoose()||app.checking||app.resumableScan()!=saved)return;
-                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanDeleteBad=saved.deleteBad;
-                    scanResume=true;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
-                    if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}else requestVpn();
-                }).show();
-            return;
+            TextView note=text("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()
+                +(app.checkpointNetworkChanged()?"\nСеть изменилась: устаревшие результаты будут проверены заново.":"")
+                +"\nИзменение параметров требует новой проверки.",13,MUTED,false);
+            form.addView(note,0,new LinearLayout.LayoutParams(-1,-2));
         }
-        showNewScan();
+        Runnable budget=()->{
+            String mode=modes.get(Math.max(0,engine.getSelectedItemPosition()));
+            long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(mode)?2:1);
+            estimate.setText("До "+mib+" МиБ тестовых данных плюс служебный трафик. Резервная копия удалённых серверов сохраняется."
+                +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""));
+        };
+        engine.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,View view,int position,long id){budget.run();}
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
+        budget.run();
+        styleSettingsForm(form);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(form,new ScrollView.LayoutParams(-1,-2));
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(saved==null?"Проверить все серверы":"Проверка серверов")
+            .setView(scroll).setNegativeButton("Отмена",null)
+            .setPositiveButton(saved==null?"Проверить все":"Продолжить",null);
+        if(saved!=null)builder.setNeutralButton("Новая проверка",null);
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(ignored->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,false));
+            if(saved!=null)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,true));
+        });
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        form.requestFocus();
     }
-    private void showNewScan(){
-        if(!canChoose()||app.checking||app.profiles.isEmpty())return;
-        long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(app.engines.mode())?2:1); // 8 attempts × 256 KiB per core
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Проверить все серверы")
-            .setMessage("Ядро: "+app.engines.mode()+"\nЗадержка: до "+scanMaxPing+" мс\nСкорость: от "+scanMinimum+" Мбит/с\nРежим: "+(scanThroughTun?"TUN":"локальный прокси")+
-                "\nУдаление: "+(scanDeleteBad?"сразу после неуспешной проверки · прогресс и резервная копия сохраняются":"выключено · прогресс сохраняется")+"\nДо "+mib+" МиБ тестовых данных плюс служебный трафик."
-                +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
-            .setNegativeButton("Отмена",null).setPositiveButton("Проверить все",(d,w)->{
-                if(!canChoose()||app.checking||app.profiles.isEmpty())return;
-                scanPending=true;checkOnly=false;scanResume=false;autoPending=false;
-                app.cancelChecks();
-                if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}
-                else requestVpn();
-            });
-        if(app.state==State.IDLE)builder.setNeutralButton("Настройки",(d,w)->showSettings(BuildConfig.SINGLE_APK_TUN?4:1));
-        builder.show();
+
+    private void applyScanDialog(AlertDialog dialog,SettingsPage<ScanOptions> page,Spinner engine,
+                                 java.util.List<String> modes,ScanCheckpoint saved,boolean forceNew){
+        if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn)return;
+        if(saved!=null&&app.resumableScan()!=saved){
+            Toast.makeText(this,"Прогресс изменился. Откройте проверку заново.",Toast.LENGTH_LONG).show();return;
+        }
+        try{
+            ScanOptions draft=page.read.get();
+            String mode=modes.get(engine.getSelectedItemPosition());
+            if(!app.engines.available(mode))throw new IllegalArgumentException("Ядро недоступно");
+            // Keep existing shared core, checkpoint and candidate selection semantics.
+            if(BuildConfig.SINGLE_APK_TUN&&!mode.equals(app.engines.mode())){
+                SettingsRepository repo=new SettingsRepository(this);
+                ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
+                if(EngineManager.SING.equals(mode)&&(c.noise||!route.supports(false)))
+                    throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
+                if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))
+                    throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
+            }
+            boolean resume=saved!=null&&!forceNew&&saved.matches(BuildConfig.VERSION_NAME,mode,draft.minimum,draft.ping,draft.tun,draft.delete);
+            if(saved!=null&&!forceNew&&!resume){
+                new AlertDialog.Builder(this).setTitle("Начать новую проверку?")
+                    .setMessage("Параметры изменились. Результаты сохранённой проверки не будут использованы; резервная копия сохранится.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Начать",(d,w)->startScanDraft(dialog,draft,mode,false,saved)).show();
+            }else startScanDraft(dialog,draft,mode,resume,saved);
+        }catch(RuntimeException invalid){
+            Toast.makeText(this,invalid instanceof NumberFormatException?"Введите корректную скорость и задержку":invalid.getMessage(),Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
+        if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
+        scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;
+        getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
+            .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)
+            .putBoolean("scanPruneV2",scanDeleteBad).apply();
+        pendingScanEngine=mode;
+        scanResume=resume;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
+        dialog.dismiss();
+        if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}else requestVpn();
     }
 
     private void confirmRestore() {
@@ -1531,6 +1600,7 @@ public final class MainActivity extends Activity {
         out.putLong("scanMaxPing",scanMaxPing);
         out.putBoolean("scanThroughTun",scanThroughTun);
         out.putBoolean("scanDeleteBad",scanDeleteBad);
+        out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
         out.putString("protocolFilter",protocolFilter);
         out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
@@ -1549,6 +1619,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if(brandLogo!=null)brandLogo.setRunning(false);
         themeHandler.removeCallbacks(themeTick);
         themeHandler.removeCallbacks(gatewayWaitTick);gatewayPreparing=false;
         app.listener = null;
@@ -1605,6 +1676,7 @@ public final class MainActivity extends Activity {
             adapter.rebuild();
         }
         if(screen==1){renderSources();renderCategories();}
+        brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -1647,7 +1719,7 @@ public final class MainActivity extends Activity {
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
         homeSpeed.setVisibility(app.state==State.ACTIVE?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
-        homeSpeed.setEnabled(app.active>=0&&app.selected==app.active);
+        homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
         scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
@@ -1972,6 +2044,8 @@ public final class MainActivity extends Activity {
         boolean auto=autoPending&&!batch&&!checkOnly;
         autoPending=false;
         scanPending=false;
+        if(batch&&pendingScanEngine!=null)app.engines.mode(pendingScanEngine);
+        pendingScanEngine=null;
         app.update(batch ? State.SCANNING : State.STARTING, batch ? "Подготовка проверки списка…" : "Проверка сервера…");
         try {
             startForegroundService(new Intent(this, TunnelService.class)

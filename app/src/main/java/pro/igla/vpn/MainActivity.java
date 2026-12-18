@@ -54,7 +54,11 @@ public final class MainActivity extends Activity {
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile;
     private VpnPowerButton power;
-    private Button navHome,navServers,navSettings;
+    private Button navHome,navServers,navSettings,homeStop;
+    private boolean gatewayPreparing;
+    private long gatewayWaitUntil;
+    private int gatewayWaitType;
+    private final Runnable gatewayWaitTick=()->awaitGatewaySession();
     private LinearLayout homeSection;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
@@ -260,7 +264,7 @@ public final class MainActivity extends Activity {
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
-        navHome=button("Главная",MINT,SELECTED);navServers=button("Серверы",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
+        navHome=button("Главная",MINT,SELECTED);navServers=button("Сервера",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
         navHome.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_home,0,0);navServers.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_servers,0,0);navSettings.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_settings,0,0);
         for(Button b:new Button[]{navHome,navServers,navSettings}){b.setTextSize(11);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setGravity(Gravity.CENTER);}
         navHome.setTag("nav-home");navServers.setTag("nav-servers");navSettings.setTag("nav-settings");
@@ -343,6 +347,8 @@ public final class MainActivity extends Activity {
         labels.addView(heroName,-1,-2);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
+        homeStop=button("Отключить VPN",palette.onAccent,MINT);homeStop.setTag("home-vpn-stop");
+        homeStop.setOnClickListener(v->disconnect());homeStop.setVisibility(View.GONE);addCard(homeSection,homeStop);
         LinearLayout chosen=infoCard("Сервер");homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
         LinearLayout protocol=infoCard("Протокол / ядро");
         homeProtocol=detailLine(protocol,"—",16);
@@ -373,7 +379,7 @@ public final class MainActivity extends Activity {
         homeStatus=detailLine(homeSection,"",13);homeStatus.setTextColor(MUTED);homeStatus.setTextIsSelectable(true);
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
-        header.addView(text("Серверы",26,INK,true));
+        header.addView(text("Сервера",26,INK,true));
         providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
         providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);header.addView(providerStatus,-1,-2);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(false);categoryChips=box(false);chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));addCard(header,chipScroll);
@@ -1231,8 +1237,6 @@ public final class MainActivity extends Activity {
             startActivity(new Intent(this,GatewaySharingActivity.class));return;
         }
         if(GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))){startActivity(new Intent(this,GatewaySharingActivity.class));return;}
-        if(app.state!=State.ACTIVE||app.attachedSession==null||!app.attachedSession.valid(this)){Toast.makeText(this,"Сначала подключите совместимый VPN через мобильную сеть",Toast.LENGTH_LONG).show();return;}
-        if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
         gatewayStart(GatewaySharingService.options(this).getInt("type",0));
     }
     private void openGatewayOptions(){
@@ -1244,15 +1248,39 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Закрыть",null).show();
     }
     private void gatewayStart(int type){
-        if(app.attachedSession==null||!app.attachedSession.valid(this)){Toast.makeText(this,"Сначала подключите совместимый VPN через мобильную сеть",Toast.LENGTH_LONG).show();return;}
+        if(app.state!=State.ACTIVE){Toast.makeText(this,"Сначала подключите VPN телефона",Toast.LENGTH_LONG).show();return;}
         if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
+        if(gatewayPreparing||GatewaySharingService.busy)return;
+        if(app.shareGateway!=null&&app.shareGateway.running()){Toast.makeText(this,"Сначала остановите прокси-раздачу",Toast.LENGTH_LONG).show();return;}
+        GatewayAttachedSession session=app.attachedSession;
+        if(session!=null&&session.valid(this)){showGatewayConsent(type);return;}
+        gatewayPreparing=true;gatewayWaitType=type;gatewayWaitUntil=android.os.SystemClock.elapsedRealtime()+7000;
+        GatewayAttachedSession.lastCaptureStatus="RECHECK_ACTIVE_VPN";
+        render();awaitGatewaySession();
+    }
+    private void awaitGatewaySession(){
+        if(!gatewayPreparing)return;
+        if(!resumed||app.state!=State.ACTIVE||GatewaySharingService.busy){gatewayPreparing=false;return;}
+        GatewayAttachedSession session=app.attachedSession;
+        if(session!=null&&session.valid(this)){gatewayPreparing=false;render();showGatewayConsent(gatewayWaitType);return;}
+        if(android.os.SystemClock.elapsedRealtime()>=gatewayWaitUntil){
+            gatewayPreparing=false;render();
+            new AlertDialog.Builder(this).setTitle("Не удалось подключить раздачу к VPN")
+                .setMessage("Активная VPN-сессия не подтверждена для Gateway.\n"+GatewayAttachedSession.lastCaptureStatus+"\n\nТребуются мобильный интернет, выключенные Wi-Fi-клиент и Bluetooth, доступ Shizuku. Отдельный VPN не запускается.")
+                .setPositiveButton("Диагностика",(d,w)->startActivity(new Intent(this,GatewaySharingActivity.class))).setNegativeButton("Закрыть",null).show();return;
+        }
+        try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.REFRESH_GATEWAY));}
+        catch(RuntimeException e){gatewayPreparing=false;render();Toast.makeText(this,"Не удалось проверить активный VPN",Toast.LENGTH_LONG).show();return;}
+        themeHandler.postDelayed(gatewayWaitTick,500);
+    }
+    private void showGatewayConsent(int type){
         int initial=GatewaySharingService.options(this).getInt("protection",GatewayProtectionPolicy.STOP);
         if(!GatewayProtectionPolicy.valid(initial))initial=GatewayProtectionPolicy.STOP;
         final int[] mode={initial};
         new AlertDialog.Builder(this).setTitle((type==0?"Wi-Fi":"USB")+" · активный VPN\nВозможен прямой выход при сбое")
             .setSingleChoiceItems(new String[]{"Защита выключена","Остановить при сбое","До двух попыток восстановления"},initial,(d,w)->mode[0]=w)
              .setNegativeButton("Отмена",null).setPositiveButton("Включить · возможны утечки",(d,w)->{
-                if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy)return;
+                if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy){Toast.makeText(this,"VPN-сессия изменилась. Повторите включение раздачи.",Toast.LENGTH_LONG).show();return;}
                 GatewaySharingService.options(this).edit().putInt("type",type).putInt("protection",mode[0]).apply();
                 try{startForegroundService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.START).putExtra("attached",true).putExtra("consent",true).putExtra("type",type).putExtra("protection",mode[0]));}
                 catch(RuntimeException e){app.error("Не удалось включить раздачу");app.refresh();}
@@ -1453,6 +1481,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         themeHandler.removeCallbacks(themeTick);
+        themeHandler.removeCallbacks(gatewayWaitTick);gatewayPreparing=false;
         app.listener = null;
         super.onPause();
     }
@@ -1515,11 +1544,12 @@ public final class MainActivity extends Activity {
         boolean canStop = app.state==State.ACTIVE || app.state==State.STARTING || app.state==State.SWITCHING;
         if(transparentShare!=null){
             boolean gb=GatewaySharingService.busy,gr=GatewaySharingService.ready;
-            transparentShare.setText(gr?"Раздача VPN · выключить":gb?"Раздача · остановить":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Восстановить Gateway":"Раздача VPN · включить");
+            transparentShare.setText(gatewayPreparing?"Проверка активного VPN…":gr?"Раздача VPN · выключить":gb?"Раздача · остановить":GatewaySharingPolicy.validType(GatewaySharingService.pendingType(this))?"Восстановить Gateway":"Раздача VPN · включить");
             transparentShare.setTextColor(gr?palette.onAccent:MINT);transparentShare.setBackground(shape(gr?MINT:SELECTED,14,0));
             String gs=GatewaySharingService.status;long up=GatewayTrafficGraph.number(gs,"uploadBps"),down=GatewayTrafficGraph.number(gs,"downloadBps");
             String clients=GatewayTunPolicy.field(gs,"clients");
-            gatewayTraffic.setText(gr?"↓ "+GatewayTrafficGraph.rate(down)+"   ↑ "+GatewayTrafficGraph.rate(up)+"   ·   Клиенты: "+(clients==null||"-1".equals(clients)?"—":clients):gb?"Подготовка / остановка · "+GatewaySharingService.phoneStatus:app.state==State.ACTIVE?"Wi-Fi / USB · "+app.activeEngine:"Wi-Fi / USB · сначала подключите VPN");
+            transparentShare.setEnabled(!gatewayPreparing);
+            gatewayTraffic.setText(gatewayPreparing?GatewayAttachedSession.lastCaptureStatus:gr?"↓ "+GatewayTrafficGraph.rate(down)+"   ↑ "+GatewayTrafficGraph.rate(up)+"   ·   Клиенты: "+(clients==null||"-1".equals(clients)?"—":clients):gb?"Подготовка / остановка · "+GatewaySharingService.phoneStatus:app.state==State.ACTIVE?((gs.startsWith("FAIL")||gs.contains("FAIL_SHARING"))?gs:app.attachedSession!=null?"Wi-Fi / USB · "+app.activeEngine:"Gateway · "+GatewayAttachedSession.lastCaptureStatus):"Wi-Fi / USB · сначала подключите VPN");
             gatewayGraph.setVisibility(gr?View.VISIBLE:View.GONE);if(gr)gatewayGraph.sample(down,up);else gatewayGraph.reset();
             homeGatewayTotal.setText("Трафик раздачи за сеанс: ↓ "+IglaUiPolicy.bytes(GatewayTrafficGraph.number(gs,"downloadBytes"))+"  ↑ "+IglaUiPolicy.bytes(GatewayTrafficGraph.number(gs,"uploadBytes")));
         }
@@ -1534,6 +1564,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
+        homeStop.setVisibility(canStop||stopping||app.systemAlwaysOn?View.VISIBLE:View.GONE);homeStop.setEnabled(!stopping&&(canStop||app.systemAlwaysOn));homeStop.setText(app.systemAlwaysOn?"Настройки VPN":stopping?"Отключение…":"Отключить VPN");
         badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE

@@ -2,7 +2,7 @@ package pro.igla.vpn;
 import android.content.Context;
 import android.graphics.*;
 import android.view.View;
-/** Layered brand ribbons inspired by the VPN launcher icon. */
+/** Soft layered ribbons clipped to the hero, with a quiet area for labels. */
 final class IglaBrandBackdrop extends View {
  private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
  private final Path path=new Path(),clip=new Path();
@@ -11,15 +11,16 @@ final class IglaBrandBackdrop extends View {
  void setActive(boolean b){if(active!=b){active=b;invalidate();}}
  @Override protected void onDraw(Canvas c){
   super.onDraw(c);float w=getWidth(),h=getHeight();if(w<=0||h<=0)return;
-  int saved=c.save();float radius=24*getResources().getDisplayMetrics().density;
-  clip.reset();clip.addRoundRect(0,0,w,h,radius,radius,Path.Direction.CW);c.clipPath(clip);
+  int saved=c.save();float d=getResources().getDisplayMetrics().density,r=24*d;
+  clip.reset();clip.addRoundRect(0,0,w,h,r,r,Path.Direction.CW);c.clipPath(clip);
   p.setStyle(Paint.Style.FILL);
-  p.setShader(new LinearGradient(0,h,w,0,light?0xffe4efff:0xff080f30,light?0xffd3f3ff:0xff103969,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,p);
-  p.setShader(new RadialGradient(w*.50f,h*.42f,Math.max(w,h)*.58f,new int[]{light?0xfff4faff:active?0xff184b91:0xff1c316c,0x00000000},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,p);
-  path.reset();path.moveTo(0,h*.76f);path.cubicTo(w*.27f,h*.49f,w*.70f,h*.85f,w,h*.18f);path.lineTo(w,h*.43f);path.cubicTo(w*.70f,h*.98f,w*.26f,h*.63f,0,h*.91f);path.close();
-  p.setShader(new LinearGradient(0,h,w,h*.2f,new int[]{light?0x7743b9ed:0xaa008cde,light?0x553a7dd6:0x88335ab8,light?0x7743d6e5:active?0xbb00d6e9:0x77468ac9},null,Shader.TileMode.CLAMP));c.drawPath(path,p);
-  path.reset();path.moveTo(0,h*.93f);path.cubicTo(w*.30f,h*.68f,w*.73f,h*.98f,w,h*.49f);path.lineTo(w,h*.59f);path.cubicTo(w*.75f,h*1.04f,w*.30f,h*.77f,0,h);path.close();
-  p.setShader(new LinearGradient(0,h,w,h*.45f,new int[]{light?0x6645cbe3:0x9900d8ef,light?0x333a7dd6:0x44375bd0,light?0x6637b9e4:0x9900c7e6},null,Shader.TileMode.CLAMP));c.drawPath(path,p);
-  p.setShader(null);c.restoreToCount(saved);
+  p.setShader(new LinearGradient(0,0,w,h,new int[]{light?0xfff8fbff:0xff102e53,light?0xffe4f2ff:0xff0b2040,light?0xfff3f8ff:0xff081a35},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,p);
+  p.setShader(new RadialGradient(w*.50f,h*.52f,Math.max(w,h)*.53f,new int[]{light?0x99a9d8fa:active?0x663080c5:0x333a6fa5,0x00000000},null,Shader.TileMode.CLAMP));c.drawRect(0,0,w,h,p);
+  path.reset();path.moveTo(0,h*.72f);path.cubicTo(w*.28f,h*.43f,w*.69f,h*.83f,w,h*.23f);path.lineTo(w,h*.42f);path.cubicTo(w*.70f,h*.91f,w*.29f,h*.60f,0,h*.86f);path.close();
+  p.setShader(new LinearGradient(0,h,w,h*.25f,new int[]{light?0x997bbdf4:0x880a72c2,light?0x664f9fe0:0x77145ca7,light?0xaa00cbe5:active?0xdd00c9e8:0x775da4cf},null,Shader.TileMode.CLAMP));c.drawPath(path,p);
+  path.reset();path.moveTo(0,h*.83f);path.cubicTo(w*.29f,h*.59f,w*.70f,h*.91f,w,h*.42f);path.lineTo(w,h*.49f);path.cubicTo(w*.72f,h*.97f,w*.27f,h*.70f,0,h*.91f);path.close();
+  p.setShader(new LinearGradient(0,h,w,h*.42f,new int[]{light?0xbb20c8e7:0xbb00cbe5,light?0x99539ce7:0x993b78da,light?0x8841b6ea:0xaa009fdc},null,Shader.TileMode.CLAMP));c.drawPath(path,p);
+  p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(d);p.setColor(light?0xccffffff:0xff305f87);c.drawRoundRect(.5f*d,.5f*d,w-.5f*d,h-.5f*d,r,r,p);
+  p.setStyle(Paint.Style.FILL);c.restoreToCount(saved);
  }
 }

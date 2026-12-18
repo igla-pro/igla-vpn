@@ -22,6 +22,7 @@ public class PowerButtonRenderTest {
             for(String mode:new String[]{"light","dark"}){
                 IglaUi.saveMode(context,mode);
                 try(ActivityScenario<MainActivity> s=ActivityScenario.launch(MainActivity.class)){
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync();
                     s.onActivity(a->{
                         View root=a.getWindow().getDecorView();
                         VpnPowerButton b=(VpnPowerButton)root.findViewWithTag("vpn-power");

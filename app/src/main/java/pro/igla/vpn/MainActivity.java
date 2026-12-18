@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile;
     private VpnPowerButton power;
-    private Button navHome,navServers,navSettings,homeStop;
+    private Button navHome,navServers,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
     private int gatewayWaitType;
@@ -243,10 +243,10 @@ public final class MainActivity extends Activity {
         LinearLayout listActions = box(false);
         scan = button("Проверить все", BLUE, PANEL);
         scan.setOnClickListener(v -> { if (app.state == State.SCANNING) disconnect(); else showScan(); });
-        flex(listActions, scan);
-        dock.addView(listActions, -1, dp(46));
-        LinearLayout actions = box(false);
-        actions.setPadding(0, dp(6), 0, 0);
+        listActions.setTag("server-action-row");
+        scan.setTag("server-scan");scan.setSingleLine(true);scan.setPadding(dp(6),dp(6),dp(6),dp(6));
+        scan.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        listActions.addView(scan,new LinearLayout.LayoutParams(0,dp(44),1));
         stop = button("Отключить VPN", palette.onAccent, MINT);
         stop.setOnClickListener(v -> {
             if(app.systemAlwaysOn){openVpnSettings();return;}
@@ -255,8 +255,10 @@ public final class MainActivity extends Activity {
                 disconnect();
             }
         });
-        flex(actions,stop);
-        dock.addView(actions,-1,dp(50));
+        stop.setTag("server-vpn-stop");stop.setSingleLine(true);stop.setPadding(dp(6),dp(6),dp(6),dp(6));
+        stop.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams stopParams=new LinearLayout.LayoutParams(0,dp(44),1);stopParams.setMarginStart(dp(8));
+        listActions.addView(stop,stopParams);dock.addView(listActions,-1,dp(46));
         serverPane.addView(dock);serverScreen=serverPane;
         ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.setVerticalScrollBarEnabled(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
         homeScreen.setTag("screen-home");serverScreen.setTag("screen-servers");
@@ -347,8 +349,6 @@ public final class MainActivity extends Activity {
         labels.addView(heroName,-1,-2);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
-        homeStop=button("Отключить VPN",palette.onAccent,MINT);homeStop.setTag("home-vpn-stop");
-        homeStop.setOnClickListener(v->disconnect());homeStop.setVisibility(View.GONE);addCard(homeSection,homeStop);
         LinearLayout chosen=infoCard("Сервер");homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
         LinearLayout protocol=infoCard("Протокол / ядро");
         homeProtocol=detailLine(protocol,"—",16);
@@ -1564,7 +1564,6 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        homeStop.setVisibility(canStop||stopping||app.systemAlwaysOn?View.VISIBLE:View.GONE);homeStop.setEnabled(!stopping&&(canStop||app.systemAlwaysOn));homeStop.setText(app.systemAlwaysOn?"Настройки VPN":stopping?"Отключение…":"Отключить VPN");
         badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE

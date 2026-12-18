@@ -74,6 +74,10 @@ public final class MainActivity extends Activity {
     private String pendingScanEngine;
     private String protocolFilter="";
     private ListView servers;
+    private final ServerSelection exportSelection=new ServerSelection();
+    private LinearLayout selectionBar;
+    private TextView selectionCount;
+    private Button selectionExport;
     private ServerList adapter;
     private IglaBrandBackdrop landscape;
     private EditText filter;
@@ -173,6 +177,7 @@ public final class MainActivity extends Activity {
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
+        if(saved!=null&&screen==1)exportSelection.restore(saved.getStringArrayList("exportSelection"));
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
         LinearLayout root = box(true);
@@ -187,7 +192,7 @@ public final class MainActivity extends Activity {
         LinearLayout toolbar = box(false);
         int widthDp=getResources().getConfiguration().screenWidthDp;
         boolean narrow=widthDp<440;
-        boolean stacked=widthDp<350||(widthDp<500&&getResources().getConfiguration().fontScale>1.2f);
+        boolean stacked=widthDp<335||(widthDp<500&&getResources().getConfiguration().fontScale>1.2f);
         LinearLayout toolbarActions=stacked?box(false):toolbar;
         if(stacked)toolbarActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         LinearLayout brand = box(false);
@@ -195,8 +200,8 @@ public final class MainActivity extends Activity {
         brandLogo.setTag("brand-rat");
         brand.addView(brandLogo,dp(narrow?84:98),dp(narrow?52:60));
         LinearLayout brandLabels = box(true);
-        brandLabels.setPadding(dp(4),0,dp(2),0);
-        TextView brandTitle = text(getString(R.string.app_name),narrow?13:16,INK,true);
+        brandLabels.setPadding(dp(10),0,dp(4),0);
+        TextView brandTitle = text(getString(R.string.app_name),narrow?17:20,INK,true);
         brandTitle.setSingleLine(false);
         brandTitle.setMaxLines(2);
         brandLabels.addView(brandTitle,-1,-2);
@@ -209,12 +214,6 @@ public final class MainActivity extends Activity {
         brand.setFocusable(true);
         brand.setOnClickListener(v->openBrandWebsite());
         flex(toolbar,brand);
-        Button journal = button("Журнал", MUTED, BG);
-        journal.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
-                .setMessage(app.journal()).setPositiveButton("Закрыть", null)
-                .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
-        if(narrow){journal.setTextSize(12);journal.setPadding(dp(6),dp(9),dp(6),dp(9));}
-        toolbarActions.addView(journal);
         load = button("Подписки ▾", MINT, SELECTED);
         load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
         load.setOnClickListener(v -> showSubscriptionsMenu());
@@ -247,11 +246,31 @@ public final class MainActivity extends Activity {
         servers.setOnItemLongClickListener((parent,view,position,id)->{
             if(position>0 && position-1<adapter.getCount()) {
                 Profile item=adapter.getItem(position-1);
-                if(item!=null) showProfileActions(item);
+                if(item!=null) toggleExportSelection(item);
             }
             return true;
         });
-        LinearLayout serverPane=box(true);serverPane.addView(servers,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout serverPane=box(true);
+        selectionBar=box(false);
+        selectionBar.setTag("server-selection-bar");
+        selectionBar.setBackground(shape(SELECTED,16,EDGE));
+        selectionBar.setPadding(dp(10),dp(3),dp(4),dp(3));
+        selectionCount=text("",15,INK,true);
+        selectionCount.setTag("server-selection-count");flex(selectionBar,selectionCount);
+        selectionExport=button("Экспорт",MINT,PANEL);
+        selectionExport.setTag("export-selected");
+        selectionExport.setContentDescription("Экспортировать выбранные серверы");
+        selectionExport.setOnClickListener(v->exportSelected());
+        selectionBar.addView(selectionExport,-2,dp(44));
+        Button cancelSelection=button("×",INK,SELECTED);
+        cancelSelection.setTextSize(23);cancelSelection.setPadding(0,0,0,0);
+        cancelSelection.setTag("cancel-server-selection");
+        cancelSelection.setContentDescription("Отменить выбор серверов");
+        cancelSelection.setOnClickListener(v->clearExportSelection());
+        selectionBar.addView(cancelSelection,dp(44),dp(44));
+        selectionBar.setVisibility(View.GONE);
+        serverPane.addView(selectionBar,-1,-2);
+        serverPane.addView(servers,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout dock = box(true);
         dock.setPadding(0, dp(10), 0, 0);
@@ -300,13 +319,19 @@ public final class MainActivity extends Activity {
     }
 
     private void showScreen(int page){
-        screen=IglaUiPolicy.screen(page);
+        int next=IglaUiPolicy.screen(page);
+        if(screen==1&&next!=1)clearExportSelection();
+        screen=next;
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings};
         for(int i=0;i<buttons.length;i++){Button b=buttons[i];int color=i==screen?MINT:INK;b.setBackground(shape(i==screen?SELECTED:PANEL,14,0));b.setTextColor(color);b.setSelected(i==screen);for(android.graphics.drawable.Drawable d:b.getCompoundDrawables())if(d!=null)d.setTint(color);}
         if(screen==1&&displayed!=null)render();
     }
-    @Override public void onBackPressed(){if(screen!=0){showScreen(0);return;}super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(screen==1&&exportSelection.active()){clearExportSelection();return;}
+        if(screen!=0){showScreen(0);return;}
+        super.onBackPressed();
+    }
     private void addCard(LinearLayout parent,View card){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);parent.addView(card,lp);}
     private LinearLayout infoCard(String caption){
         LinearLayout card=box(true);card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(shape(PANEL,18,EDGE));card.setElevation(dp(palette.light?1:0));
@@ -325,6 +350,11 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setMessage("Не удалось открыть сайт https://igla.pro/ в браузере.")
                 .setPositiveButton("Закрыть",null).show();
         }
+    }
+    private void showJournal(){
+        new AlertDialog.Builder(this).setTitle(R.string.journal)
+            .setMessage(app.journal()).setPositiveButton("Закрыть",null)
+            .setNeutralButton("Очистить",(dialog,which)->app.clearJournal()).show();
     }
     private View buildSettingsHome(){
         ScrollView sc=new ScrollView(this);LinearLayout root=box(true);sc.addView(root);
@@ -346,6 +376,7 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Оформление",IglaUi.modeLabel(this),this::showThemeMenu);
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
+        settingsEntry(root,"Журнал","Ошибки и диагностика",this::showJournal);
         settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
         detailLine(root,getString(R.string.app_name)+" · "+BuildConfig.VERSION_NAME,12);return sc;
     }
@@ -1530,13 +1561,49 @@ public final class MainActivity extends Activity {
     private boolean canExport() { return !app.importing && !app.profiles.isEmpty()
             && (canChoose() || app.state==State.SCANNING); }
 
+    private void updateSelectionBar(){
+        if(selectionBar==null)return;
+        selectionBar.setVisibility(exportSelection.active()?View.VISIBLE:View.GONE);
+        selectionCount.setText("Выбрано: "+exportSelection.count());
+        selectionExport.setEnabled(exportSelection.active()&&canExport());
+    }
+    private void clearExportSelection(){
+        if(!exportSelection.active())return;
+        exportSelection.clear();
+        updateSelectionBar();
+        if(adapter!=null)adapter.notifyDataSetChanged();
+    }
+    private void toggleExportSelection(Profile item){
+        if(!canExport()||!app.profiles.contains(item))return;
+        exportSelection.toggle(item);
+        updateSelectionBar();
+        adapter.notifyDataSetChanged();
+    }
+    private void tapServer(Profile item){
+        if(exportSelection.active())toggleExportSelection(item);
+        else chooseServer(app.profiles.indexOf(item));
+    }
+    private void exportSelected(){
+        if(!canExport())return;
+        // Resolve the current list again; never substitute an unselected profile.
+        List<Profile> selected=exportSelection.snapshot(app.profiles);
+        if(selected.isEmpty()){
+            exportSelection.retain(app.profiles);updateSelectionBar();adapter.notifyDataSetChanged();
+            Toast.makeText(this,"Нажмите и удерживайте сервер, чтобы выбрать его",Toast.LENGTH_LONG).show();
+            return;
+        }
+        exportSnapshot(ScanPolicy.serialize(selected),"igla-vpn-selected.txt");
+    }
+
     private void showExport() {
         if(!canExport()) return;
         int verified=app.verifiedCount();
-        String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+app.profiles.size()+")"};
+        String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+app.profiles.size()+")",
+                "Экспортировать выбранные ("+exportSelection.count()+")"};
         new AlertDialog.Builder(this).setTitle("Экспорт серверов")
                 .setItems(labels,(dialog,which)->{
                     if(!canExport()) return;
+                    if(which==2){exportSelected();return;}
                     String snapshot=app.exportProfiles(which==0);
                     if(snapshot.isEmpty()) {
                         new AlertDialog.Builder(this).setTitle("Нет проверенных серверов")
@@ -1593,6 +1660,7 @@ public final class MainActivity extends Activity {
         out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
         out.putString("protocolFilter",protocolFilter);
+        if(screen==1&&exportSelection.active())out.putStringArrayList("exportSelection",exportSelection.save());
         out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
         super.onSaveInstanceState(out);
     }
@@ -1660,12 +1728,14 @@ public final class MainActivity extends Activity {
         }
         if (displayed != app.profiles) {
             displayed = app.profiles;
+            exportSelection.retain(displayed);
             adapter.names.clear();
             adapter.names.addAll(ProfileList.names(displayed));
             if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             adapter.rebuild();
         }
         if(screen==1){renderSources();renderCategories();}
+        updateSelectionBar();
         brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
@@ -1848,7 +1918,7 @@ public final class MainActivity extends Activity {
             if(position<0 || position>=indices.size()) return;
             ProfileList.NameGroup group=headers.get(position);
             if(group!=null) toggle(group);
-            else chooseServer(indices.get(position));
+            else tapServer(displayed.get(indices.get(position)));
         }
 
         void refreshVisibleRows() {
@@ -1921,6 +1991,7 @@ public final class MainActivity extends Activity {
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
+        final CheckBox check=new CheckBox(MainActivity.this);
         int boundIndex=-1;
 
         Row() {
@@ -1928,6 +1999,10 @@ public final class MainActivity extends Activity {
             outer.setPadding(0, dp(4), 0, dp(4));
             outer.addView(card, -1, -2);
             card.setPadding(dp(12), dp(12), dp(14), dp(12));
+            check.setTag("server-selection-check");check.setFocusable(false);
+            check.setButtonTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
+            check.setPadding(0,0,0,0);check.setVisibility(View.GONE);
+            card.addView(check,dp(42),dp(44));
             LinearLayout info = box(true);
             info.setPadding(0, 0, dp(8), 0);
             info.addView(title);
@@ -1942,9 +2017,10 @@ public final class MainActivity extends Activity {
         void bind(int index) {
             boundIndex=index;
             Profile item=displayed.get(index);
-            // Explicit card hit target; nested delete button consumes only its own tap.
-            card.setOnClickListener(v->chooseServer(app.profiles.indexOf(item)));
-            card.setOnLongClickListener(v->{showProfileActions(item);return true;});
+            // In selection mode tapping the row changes only its checkmark.
+            // The overflow still exposes all the original actions outside that mode.
+            card.setOnClickListener(v->tapServer(item));
+            card.setOnLongClickListener(v->{toggleExportSelection(item);return true;});
             card.setFocusable(false);
             remove.setContentDescription("Действия: "+name(index));
             remove.setOnClickListener(v->showProfileActions(item));
@@ -1953,7 +2029,14 @@ public final class MainActivity extends Activity {
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
             boolean chosen=pending ? index==app.selected : active;
-            card.setBackground(shape(chosen ? SELECTED : PANEL, 17, chosen ? MINT : 0));
+            boolean selecting=exportSelection.active(), marked=selecting&&exportSelection.contains(item);
+            card.setBackground(shape((selecting?marked:chosen)?SELECTED:PANEL,17,(selecting?marked:chosen)?MINT:0));
+            check.setVisibility(selecting?View.VISIBLE:View.GONE);
+            check.setChecked(marked);check.setEnabled(canExport());
+            check.setContentDescription("Выбрать сервер: "+name(index));
+            check.setOnClickListener(v->toggleExportSelection(item));
+            selection.setVisibility(selecting?View.GONE:View.VISIBLE);
+            remove.setVisibility(selecting?View.GONE:View.VISIBLE);
             title.setText(name(index));
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);

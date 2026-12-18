@@ -31,10 +31,128 @@ final class ProfileParameters {
             // A plain sing-box TCP transport is represented by absence of a transport object.
             if(!proxy.has("transport"))rows.add(new Row("Транспорт",
                     "wireguard".equals(kind)?"UDP":("hysteria2".equals(kind)||"tuic".equals(kind))?"QUIC":"TCP"));
-            if(!proxy.has("tls")&&!"wireguard".equals(kind))rows.add(new Row("TLS","Не задан"));
+            if(!proxy.has("tls")&&!"wireguard".equals(kind))rows.add(new Row("TLS","Нет (поле отсутствует в конфигурации)"));
             flatten(proxy,"","",reveal,rows);
         }
         return rows;
+    }
+    /** Read actual subscribed fields independently of core compatibility. No defaults invented. */
+    static List<Row> source(Profile profile) {
+        List<Row> out=new ArrayList<>();
+        out.add(new Row("Протокол",profile.protocol.toUpperCase(Locale.ROOT)));
+        try{
+            java.net.URI uri=java.net.URI.create(profile.raw);
+            String kind=profile.protocol;
+            if("vmess".equals(kind)){
+                try{
+                    JSONObject vm=new JSONObject(decodeBase64(payload(uri)));
+                    // The VMess share format has distinct network and TCP header fields.
+                    for(String key:new String[]{"add","port","id","net","type","tls","scy","aid","sni","host","path","alpn","fp","ps","v"})
+                        if(vm.has(key)&&!vm.isNull(key))sourceValue(out,key,vm.get(key),true);
+                    for(Iterator<String> it=vm.keys();it.hasNext();){
+                        String key=it.next();
+                        if(!java.util.Arrays.asList("add","port","id","net","type","tls","scy","aid","sni","host","path","alpn","fp","ps","v").contains(key))
+                            sourceValue(out,key,vm.get(key),true);
+                    }
+                }catch(Exception invalid){
+                    out.add(new Row("Исходные данные VMess (Base64)",payload(uri)));
+                }
+            }else if("ss".equals(kind)){
+                String host=uri.getHost(),auth=uri.getUserInfo();int port=uri.getPort();
+                try{
+                    if(auth==null){
+                        String decoded=decodeBase64(payload(uri));int at=decoded.lastIndexOf('@');
+                        if(at<=0)throw new IllegalArgumentException("endpoint");
+                        auth=decoded.substring(0,at);
+                        java.net.URI endpoint=java.net.URI.create("ss://"+decoded.substring(at+1));
+                        host=endpoint.getHost();port=endpoint.getPort();
+                    }else if(!auth.contains(":"))auth=decodeBase64(auth);
+                }catch(RuntimeException invalid){
+                    // Preserve the supplied data even when the encoding is invalid.
+                    if(auth==null)auth=payload(uri);
+                }
+                endpoint(out,host,port);
+                if(auth!=null){
+                    String[] pair=auth.split(":",2);
+                    if(pair.length==2){out.add(new Row("Шифрование",pair[0]));out.add(new Row("Пароль",pair[1]));}
+                    else out.add(new Row("Исходные данные авторизации",auth));
+                }
+            }else{
+                endpoint(out,uri.getHost(),uri.getPort());
+                String auth=uri.getUserInfo();
+                if(auth!=null&&!auth.isEmpty()){
+                    switch(kind){
+                        case "vless":out.add(new Row("UUID / ID",auth));break;
+                        case "wireguard":out.add(new Row("Приватный ключ",auth));break;
+                        case "tuic":case "socks":case "ssh":
+                            String[] pair=auth.split(":",2);
+                            out.add(new Row("tuic".equals(kind)?"UUID / ID":"Имя пользователя",pair[0]));
+                            if(pair.length==2)out.add(new Row("Пароль",pair[1]));
+                            break;
+                        default:out.add(new Row("Пароль",auth));
+                    }
+                }
+            }
+            String query=uri.getRawQuery();
+            // java.net.URI may keep a query in the scheme-specific part for encoded links.
+            if(query==null){String raw=uri.getRawSchemeSpecificPart();int question=raw.indexOf('?');if(question>=0)query=raw.substring(question+1);}
+            if(query!=null)for(String item:query.split("&")){
+                if(item.isEmpty())continue;
+                String[] pair=item.split("=",2);
+                String key=decodePercent(pair[0]),value=pair.length==2?decodePercent(pair[1]):"";
+                if(("extra".equals(key)||"headers".equals(key))&&value.trim().startsWith("{")){
+                    try{sourceValue(out,key,new JSONObject(value),false);continue;}catch(org.json.JSONException ignored){}
+                }
+                sourceValue(out,key,value,false);
+            }
+            if(uri.getFragment()!=null&&!uri.getFragment().isEmpty())out.add(new Row("Название",uri.getFragment()));
+        }catch(Exception invalid){
+            // Profile.parse already accepted this data. Do not lose it if a legacy encoding is unusual.
+            out.add(new Row("Исходные данные профиля",profile.raw));
+        }
+        return out;
+    }
+    private static void endpoint(List<Row> out,String host,int port){
+        if(host!=null&&!host.isEmpty())out.add(new Row("Адрес",host.replace("[","").replace("]","")));
+        if(port>0)out.add(new Row("Порт",Integer.toString(port)));
+    }
+    private static String payload(java.net.URI uri){
+        String value=uri.getSchemeSpecificPart();
+        if(value.startsWith("//"))value=value.substring(2);
+        return value.split("\\?",2)[0];
+    }
+    private static String decodeBase64(String value){
+        return new String(java.util.Base64.getDecoder().decode(value.replace('-','+').replace('_','/')),java.nio.charset.StandardCharsets.UTF_8);
+    }
+    private static String decodePercent(String value){
+        try{return java.net.URLDecoder.decode(value.replace("+","%2B"),"UTF-8");}
+        catch(Exception malformed){return value;}
+    }
+    private static void sourceValue(List<Row> out,String key,Object value,boolean vmess){
+        if(value==null||JSONObject.NULL.equals(value))return;
+        String title;
+        switch(key){
+            case "add":title="Адрес";break;
+            case "port":title="Порт";break;
+            case "address":title="Адрес интерфейса";break;
+            case "presharedkey":title="Предварительный ключ";break;
+            case "net":case "network":title="Транспорт";break;
+            case "type":title=vmess?"Тип заголовка":"Транспорт";break;
+            case "headerType":title="Тип заголовка";break;
+            case "tls":case "security":title="Защита";break;
+            case "scy":title="Шифрование";break;
+            case "aid":title="Alter ID";break;
+            case "fp":title="Fingerprint";break;
+            case "sni":title="SNI";break;
+            case "pbk":case "publickey":title="Публичный ключ";break;
+            case "sid":title="Short ID";break;
+            case "ps":title="Название";break;
+            case "v":title="Версия формата";break;
+            default:title=label(key,"source."+key);
+        }
+        if(value instanceof JSONObject)flatten((JSONObject)value,title,"source."+key,true,out);
+        else if(value instanceof JSONArray)array((JSONArray)value,title,"source."+key,key,true,out);
+        else out.add(new Row(title,String.valueOf(value)));
     }
     private static JSONObject proxy(JSONArray entries){
         if(entries==null)return null;
@@ -62,7 +180,7 @@ final class ProfileParameters {
         }
     }
     private static void array(JSONArray array,String label,String path,String key,boolean reveal,List<Row> out){
-        if(array.length()==0){out.add(new Row(label,"—"));return;}
+        if(array.length()==0){out.add(new Row(label,"Пустой список"));return;}
         StringJoiner joined=new StringJoiner(", ");
         for(int i=0;i<array.length();i++){
             Object value=array.opt(i);
@@ -86,7 +204,7 @@ final class ProfileParameters {
         String s=String.valueOf(value);
         if(!reveal&&secret(key,path)&&!s.isEmpty())return "••••••••";
         if(value instanceof Boolean)return (Boolean)value?"Да":"Нет";
-        return s.isEmpty()?"—":s;
+        return s.isEmpty()?"(пусто)":s;
     }
     private static boolean secret(String key,String path){
         if("password".equals(key)&&path.contains("realitySettings."))return false;

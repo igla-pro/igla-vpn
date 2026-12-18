@@ -69,6 +69,16 @@ final class EngineManager {
         valid.sort(Comparator.comparingInt(c->first.equals(c.engine.name())?0:1));
         return valid;
     }
+    /** Display-only compilation: expose the reason instead of silently dropping a failed candidate. */
+    String compileForDisplay(Profile p,String selectedEngine) throws XrayConfig.InvalidProfile {
+        for(VpnEngine e:engines){
+            if(!e.name().equals(selectedEngine))continue;
+            if(!e.protocols().contains(p.protocol))
+                throw new XrayConfig.InvalidProfile("Протокол "+p.protocol.toUpperCase(Locale.ROOT)+" не поддерживается ядром "+selectedEngine);
+            return ProtocolQaTrust.configure(context,p,e,e.compile(p,true));
+        }
+        throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
+    }
     boolean supportsProbe() { for(VpnEngine e:engines) if(e.supportsProbe()) return true; return false; }
     // Legacy fast auto-pick is only a preliminary Xray outbound probe. Real
     // connect always uses the complete ordered list and verifies its session.

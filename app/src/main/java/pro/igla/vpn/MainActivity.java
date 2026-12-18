@@ -705,43 +705,55 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Отмена",null).show();
     }
 
-    private void appendProfileParameters(LinearLayout parent,Profile profile,String engine,boolean reveal){
-        LinearLayout card=infoCard(engine);
-        try{
-            if(!app.engines.available(engine)){
-                detailLine(card,"Ядро не установлено",14);
-            }else{
-                java.util.List<EngineManager.Candidate> candidates=app.engines.candidates(profile,engine);
-                if(candidates.isEmpty())detailLine(card,"Этот профиль не поддерживается ядром или содержит несовместимые параметры.",14);
-                else{
-                    EngineManager.Candidate candidate=candidates.get(0);
-                    for(ProfileParameters.Row row:ProfileParameters.rows(candidate.config,EngineManager.XRAY.equals(engine),reveal)){
-                        TextView label=text(row.label,12,MUTED,false);
-                        label.setSingleLine(false);label.setEllipsize(null);label.setPadding(0,dp(9),0,0);card.addView(label,-1,-2);
-                        TextView value=text(row.value,15,INK,false);
-                        value.setSingleLine(false);value.setEllipsize(null);value.setTextIsSelectable(reveal);
-                        card.addView(value,-1,-2);
-                    }
-                }
-            }
-        }catch(Exception|LinkageError failure){
-            detailLine(card,"Не удалось сформировать параметры этого профиля.",14);
-        }
+    private TextView parameterCell(String value,boolean heading,int color){
+        TextView cell=text(value,heading?13:14,color,heading);
+        cell.setSingleLine(false);cell.setEllipsize(null);
+        cell.setPadding(dp(9),dp(10),dp(9),dp(10));
+        cell.setGravity(Gravity.TOP|Gravity.START);
+        cell.setTextIsSelectable(!heading);
+        return cell;
+    }
+
+    private void parameterRow(LinearLayout table,String label,String value,boolean heading,int index){
+        LinearLayout row=box(false);row.setGravity(Gravity.TOP);row.setBaselineAligned(false);
+        row.setBackgroundColor(heading?SELECTED:index%2==0?PANEL:BG);
+        TextView left=parameterCell(label,heading,heading?MINT:MUTED);
+        TextView right=parameterCell(value,heading,heading?MINT:INK);
+        row.addView(left,new LinearLayout.LayoutParams(0,-2,0.42f));
+        row.addView(right,new LinearLayout.LayoutParams(0,-2,0.58f));
+        table.addView(row,-1,-2);
+        View divider=new View(this);divider.setBackgroundColor(EDGE);table.addView(divider,-1,dp(1));
+    }
+
+    private void parameterTable(LinearLayout parent,String title,java.util.List<ProfileParameters.Row> rows){
+        LinearLayout card=box(true);card.setBackground(shape(PANEL,16,EDGE));card.setClipToOutline(true);
+        TextView heading=text(title,16,INK,true);heading.setSingleLine(false);heading.setEllipsize(null);
+        heading.setPadding(dp(12),dp(12),dp(12),dp(10));card.addView(heading,-1,-2);
+        parameterRow(card,"Параметр","Значение",true,0);
+        int index=0;
+        for(ProfileParameters.Row row:rows)parameterRow(card,row.label,row.value,false,index++);
         addCard(parent,card);
     }
 
+    private void appendProfileParameters(LinearLayout parent,Profile profile,String engine){
+        try{
+            String compiled=app.engines.compileForDisplay(profile,engine);
+            parameterTable(parent,engine+" · параметры конфигурации",
+                    ProfileParameters.rows(compiled,EngineManager.XRAY.equals(engine),true));
+        }catch(XrayConfig.InvalidProfile unsupported){
+            TextView reason=text(engine+" · "+unsupported.getMessage()+". Исходные параметры приведены выше.",14,MUTED,false);
+            reason.setSingleLine(false);reason.setEllipsize(null);reason.setPadding(dp(8),dp(6),dp(8),dp(10));parent.addView(reason,-1,-2);
+        }catch(Exception|LinkageError failure){
+            TextView reason=text(engine+" · конфигурацию сформировать не удалось. Исходные параметры приведены выше.",14,MUTED,false);
+            reason.setSingleLine(false);reason.setEllipsize(null);parent.addView(reason,-1,-2);
+        }
+    }
+
     private void showProfileConfigs(Profile profile,boolean xray,boolean sing) {
-        LinearLayout form=box(true);form.setPadding(dp(16),dp(10),dp(16),dp(10));
-        TextView note=text("Параметры, сформированные из ссылки для выбранного ядра. Не проверка доступности; глобальные настройки VPN применяются при подключении.",13,MUTED,false);
-        note.setSingleLine(false);form.addView(note,-1,-2);
-        CheckBox reveal=new CheckBox(this);reveal.setText("Показать данные доступа");reveal.setChecked(false);form.addView(reveal,-1,-2);
-        LinearLayout values=box(true);form.addView(values,-1,-2);
-        Runnable refresh=()->{
-            values.removeAllViews();
-            if(xray)appendProfileParameters(values,profile,EngineManager.XRAY,reveal.isChecked());
-            if(sing)appendProfileParameters(values,profile,EngineManager.SING,reveal.isChecked());
-        };
-        reveal.setOnCheckedChangeListener((v,on)->refresh.run());refresh.run();
+        LinearLayout form=box(true);form.setPadding(dp(12),dp(8),dp(12),dp(8));
+        parameterTable(form,"Исходные параметры сервера",ProfileParameters.source(profile));
+        if(xray)appendProfileParameters(form,profile,EngineManager.XRAY);
+        if(sing)appendProfileParameters(form,profile,EngineManager.SING);
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setView(scroll).setPositiveButton("Закрыть",null).create();

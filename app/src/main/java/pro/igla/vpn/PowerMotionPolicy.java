@@ -12,8 +12,8 @@ final class PowerMotionPolicy {
  }
  static boolean pending(Phase p){return p==Phase.CONNECTING||p==Phase.DISCONNECTING;}
  static String label(Phase p){switch(p){case CONNECTING:return "Подключение…";case ON:return "Отключить";case DISCONNECTING:return "Отключение…";default:return "Подключить";}}
- static float iconTop(float center,float radius,float icon,float gap,float textHeight){
-  return center+radius*.04f-(icon+gap+textHeight)/2f;
+ static float iconTop(float center,float icon){
+  return center-icon/2f;
  }
  private PowerMotionPolicy(){}
 }

@@ -17,9 +17,10 @@ public class PowerMotionPolicyTest {
   assertFalse(PowerMotionPolicy.pending(Phase.ON));
   assertFalse(PowerMotionPolicy.pending(Phase.OFF));
  }
- @Test public void iconAndTextCentered(){
-  float top=PowerMotionPolicy.iconTop(80,68,34,10,18);
-  assertEquals(80+68*.04f,top+31,.01f);
-  assertTrue(top>24);assertTrue(top+62<136);
+ @Test public void iconOnlyCentered(){
+  float top=PowerMotionPolicy.iconTop(80,64);
+  assertEquals(48,top,.01f);
+  assertEquals(80,top+32,.01f);
+  assertEquals(66,PowerMotionPolicy.iconTop(98,64),.01f);
  }
 }

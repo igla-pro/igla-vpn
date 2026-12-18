@@ -336,11 +336,10 @@ public final class MainActivity extends Activity {
             settingsEntry(root,"Маршрутизация","Правила сайтов, приложений, GeoIP и GeoSite",()->showSettings(2));
             settingsEntry(root,"DNS","Remote DNS, split DNS, FakeDNS и hosts",()->showSettings(3));
         }
-        settingsEntry(root,"Проверка серверов","Скорость, задержка и массовый тест",()->showSettings(BuildConfig.SINGLE_APK_TUN?4:1));
         if(BuildConfig.SINGLE_APK_TUN){
-            settingsEntry(root,"Стабильность","Восстановление и резервный сервер",()->showSettings(5));
-            settingsEntry(root,"Балансировка","Автоматический выбор сервера",()->showSettings(6));
-            settingsEntry(root,"Цепочки","Последовательное подключение двух прокси",()->showSettings(7));
+            settingsEntry(root,"Стабильность","Восстановление и резервный сервер",()->showSettings(4));
+            settingsEntry(root,"Балансировка","Автоматический выбор сервера",()->showSettings(5));
+            settingsEntry(root,"Цепочки","Последовательное подключение двух прокси",()->showSettings(6));
         }
         settingsEntry(root,"UDP / звонки","STUN, новые UDP-сессии, сравнение ядер",()->startActivity(new Intent(this,UdpCallTestActivity.class)));
         settingsEntry(root,"Раздача VPN","Wi-Fi / USB · диагностика и защита",()->openGatewayOptions());
@@ -882,15 +881,12 @@ public final class MainActivity extends Activity {
         autoSpeed.setChecked(new SettingsRepository(this).autoMeasureSpeed());wrap.addView(autoSpeed);
         return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. В режиме Оба приложение выбирает совместимый движок. При подключении по умолчанию выполняется один короткий замер скорости (256 КиБ). Автозамер можно выключить для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно повторно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
     }
-    private SettingsPage<ScanOptions> scanPage() {
-        return scanPage(new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad));
-    }
     private SettingsPage<ScanOptions> scanPage(ScanOptions initial) {
         LinearLayout wrap=box(true);
         wrap.addView(text("Максимальная задержка, мс",14,INK,false));
-        EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(initial.ping));ping.setTag("settings-scan-ping");wrap.addView(ping,-1,-2);
+        EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(initial.ping));ping.setTag("scan-dialog-ping");wrap.addView(ping,-1,-2);
         wrap.addView(text("Минимальная скорость, Мбит/с",14,INK,false));
-        EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(initial.minimum));speed.setTag("settings-scan-speed");wrap.addView(speed,-1,-2);
+        EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(initial.minimum));speed.setTag("scan-dialog-speed");wrap.addView(speed,-1,-2);
         CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(initial.tun);wrap.addView(tun);
         CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(initial.delete);wrap.addView(delete);
         return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Замер скорости: до 20 с на ядро, 8 с на ресурс. При неудачном измерении скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
@@ -965,14 +961,12 @@ public final class MainActivity extends Activity {
         }
         SettingsRepository repo=new SettingsRepository(this);
         SettingsPage<GeneralOptions> general=enginePage();
-        SettingsPage<ScanOptions> scan=scanPage();
         java.util.List<SettingsPage<?>> pages=new java.util.ArrayList<>();
         pages.add(general);
         final SettingsPage<ConnectionSettings> connection=BuildConfig.SINGLE_APK_TUN?connectionPage(repo):null;
         final SettingsPage<RoutingSettings> routing=BuildConfig.SINGLE_APK_TUN?routingPage(repo):null;
         final SettingsPage<DnsSettings> dns=BuildConfig.SINGLE_APK_TUN?dnsPage(repo):null;
         if(connection!=null){pages.add(connection);pages.add(routing);pages.add(dns);}
-        pages.add(scan);
         final SettingsPage<RecoverySettings> recovery=BuildConfig.SINGLE_APK_TUN?recoveryPage(repo):null;
         if(recovery!=null)pages.add(recovery);
         final SettingsPage<BalanceSettings> balance=BuildConfig.SINGLE_APK_TUN?balancePage(repo):null;
@@ -983,7 +977,6 @@ public final class MainActivity extends Activity {
             // Parse and cross-validate every draft before persisting anything.
             GeneralOptions generalValue=general.read.get();
             String engine=generalValue.engine;
-            ScanOptions scanValue=scan.read.get();
             if(connection!=null) {
                 ConnectionSettings c=connection.read.get();
                 RoutingSettings r=routing.read.get();
@@ -997,9 +990,6 @@ public final class MainActivity extends Activity {
             }
             app.engines.mode(engine);
             repo.saveAutoMeasureSpeed(generalValue.autoSpeed);
-            scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;
-            getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
-                .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanPruneV2",scanDeleteBad).apply();
         });
     }
     android.app.Dialog showConnection(){return showSettings(1);}

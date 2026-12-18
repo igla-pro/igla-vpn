@@ -11,7 +11,6 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
-import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -20,22 +19,18 @@ import android.view.Gravity;
 import android.widget.Button;
 import static pro.igla.vpn.PowerMotionPolicy.Phase;
 
-/** Keep native button semantics, text, icon and ripple. Only the background is custom. */
+/** Native button semantics and ripple, with a centered icon-only luminous control. */
 final class VpnPowerButton extends Button {
     private static final int HALO_INSET_DP = 10;
     private final boolean light;
+    private final Drawable glyph;
     private Phase phase;
 
     VpnPowerButton(Context context) {
         super(context);
         light = IglaUi.load(context).light;
         setAllCaps(false);
-        setSingleLine(true);
-        setTextSize(18);
-        setAutoSizeTextTypeUniformWithConfiguration(11, 18, 1,
-                android.util.TypedValue.COMPLEX_UNIT_SP);
-        setTextColor(Color.WHITE);
-        setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        setText("");
         setGravity(Gravity.CENTER);
         setStateListAnimator(null);
         setMinWidth(0);
@@ -44,11 +39,10 @@ final class VpnPowerButton extends Button {
         setMinimumHeight(0);
         setIncludeFontPadding(false);
         setBackgroundTintList(null);
-        Drawable icon = context.getDrawable(R.drawable.ic_vpn_power).mutate();
-        icon.setTint(Color.WHITE);
-        icon.setBounds(0, 0, dp(48), dp(48));
-        setCompoundDrawables(null, icon, null, null);
-        setCompoundDrawablePadding(dp(12));
+        glyph = context.getDrawable(R.drawable.ic_vpn_power).mutate();
+        glyph.setTint(Color.WHITE);
+        setCompoundDrawables(null,null,null,null);
+        setPadding(0,0,0,0);
         setElevation(0); // The soft shadow and halo are inside the drawable, not clipped by the parent.
         setPhase(Phase.OFF);
     }
@@ -57,20 +51,21 @@ final class VpnPowerButton extends Button {
         return Math.round(n * getResources().getDisplayMetrics().density);
     }
 
-    private void centerContent(int h) {
-        int vertical = h > 0 ? Math.max(dp(12), (h - dp(90)) / 2) : dp(22);
-        setPadding(dp(18), vertical, dp(18), vertical);
-    }
-
-    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        super.onSizeChanged(w, h, oldw, oldh);
-        centerContent(h);
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if(glyph==null)return;
+        int side=Math.min(dp(64),Math.max(1,Math.min(getWidth(),getHeight())/2));
+        int x=Math.round(PowerMotionPolicy.iconTop(getWidth()/2f,side));
+        int y=Math.round(PowerMotionPolicy.iconTop(getHeight()/2f,side));
+        glyph.setBounds(x,y,x+side,y+side);
+        glyph.draw(canvas);
     }
 
     void setPhase(Phase next) {
         if (phase == next) return;
         phase = next;
-        setText(PowerMotionPolicy.label(next));
+        setText("");
+        setContentDescription(PowerMotionPolicy.label(next));
         GradientDrawable mask = new GradientDrawable();
         mask.setShape(GradientDrawable.OVAL);
         mask.setColor(Color.WHITE);
@@ -78,7 +73,8 @@ final class VpnPowerButton extends Button {
                 new PowerSkin(getResources().getDisplayMetrics().density, dp(HALO_INSET_DP), light, next),
                 new InsetDrawable(mask, dp(HALO_INSET_DP))));
         setBackgroundTintList(null);
-        centerContent(getHeight());
+        setPadding(0,0,0,0);
+        invalidate();
     }
 
     /** Layered, density-independent recreation of the approved luminous blue power control. */
@@ -109,10 +105,10 @@ final class VpnPowerButton extends Button {
             shadowY = cy + 3 * density;
             shadowRadius = extent - 3 * density;
             int[] faceColors = on
-                    ? new int[]{0xff379ec0, 0xff256ba7, 0xff2856ad, 0xff25418d}
+                    ? new int[]{0xff50aeca, 0xff397fb8, 0xff3b6ab9, 0xff38539c}
                     : pending
-                    ? new int[]{0xff4793b4, 0xff306ca8, 0xff3457a0, 0xff2e4285}
-                    : new int[]{0xff668fc4, 0xff436da8, 0xff355898, 0xff30487e};
+                    ? new int[]{0xff599fbe, 0xff427cb5, 0xff4567ad, 0xff40558f}
+                    : new int[]{0xff789fce, 0xff537db6, 0xff4568a6, 0xff40578e};
             face = new LinearGradient(cx-radius*.82f, cy-radius*.9f,
                     cx+radius*.86f, cy+radius*.94f, faceColors,
                     new float[]{0f,.38f,.76f,1f}, Shader.TileMode.CLAMP);

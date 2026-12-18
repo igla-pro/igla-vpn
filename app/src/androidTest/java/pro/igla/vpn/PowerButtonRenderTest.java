@@ -45,7 +45,10 @@ public class PowerButtonRenderTest {
                                 assertTrue("Power control has no visible blue fill in "+mode+" "+phase,painted>total/2);
                             } finally {bm.recycle();}
                         }
-                        assertNotNull(root.findViewWithTag("home-vpn-stop"));
+                        assertNull(root.findViewWithTag("home-vpn-stop"));
+                        View scan=root.findViewWithTag("server-scan"),stop=root.findViewWithTag("server-vpn-stop");
+                        assertNotNull(scan);assertNotNull(stop);assertSame(scan.getParent(),stop.getParent());
+                        assertEquals("server-action-row",((View)scan.getParent()).getTag());
                         assertEquals("Сервера",((android.widget.Button)root.findViewWithTag("nav-servers")).getText().toString());
                     });
                 }

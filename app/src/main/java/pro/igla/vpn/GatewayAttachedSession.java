@@ -3,20 +3,28 @@ import android.content.Context;
 import android.net.*;
 /** Immutable identity of the actual verified phone session. Never persist private inlet credentials. */
 final class GatewayAttachedSession {
+ static volatile String lastCaptureStatus="NO_VERIFIED_SESSION";
  final Profile profile;final String engine;final Network physical,vpn;final String iface;final ShareUpstream inlet;final ConnectionSettings connection;
  private GatewayAttachedSession(Profile p,String e,Network n,Network v,String i,ShareUpstream s,ConnectionSettings c){profile=p;engine=e;physical=n;vpn=v;iface=i;inlet=s;connection=c;}
  static GatewayAttachedSession capture(Context context,Profile p,String engine,Network physical,ShareUpstream inlet,ConnectionSettings c,boolean lockdown){
-  if(p==null||physical==null||inlet==null||lockdown||c.ipMode==ConnectionSettings.IpMode.IPV6)return null;
+  if(p==null||physical==null||inlet==null||c==null){lastCaptureStatus="SESSION_OR_INLET_MISSING";return null;}
+  if(lockdown){lastCaptureStatus="LOCKDOWN_ACTIVE";return null;}
+  if(c.ipMode==ConnectionSettings.IpMode.IPV6){lastCaptureStatus="IPV6_ONLY_UNSUPPORTED";return null;}
   try{
    ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
-   Network found=null;String name=null;
+   NetworkCapabilities phy=cm.getNetworkCapabilities(physical);
+   if(phy==null||!phy.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||!phy.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!phy.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)){lastCaptureStatus="VALIDATED_CELLULAR_REQUIRED";return null;}
+   Network found=null;String name=null;boolean vpnSeen=false,normalSeen=false,ownerMismatch=false;
    for(Network n:cm.getAllNetworks()){
     NetworkCapabilities caps=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
+    if(caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){vpnSeen=true;if(normalAddress(lp)){normalSeen=true;if(caps.getOwnerUid()!=android.os.Process.myUid())ownerMismatch=true;}}
     if(!normalOwner(caps,lp,android.os.Process.myUid()))continue;
-    if(found!=null)return null;found=n;name=lp.getInterfaceName();
+    if(found!=null){lastCaptureStatus="AMBIGUOUS_VPN_NETWORK";return null;}found=n;name=lp.getInterfaceName();
    }
-   return found==null||name==null?null:new GatewayAttachedSession(p,engine,physical,found,name,inlet,c);
-  }catch(RuntimeException e){return null;}
+   if(found==null||name==null){lastCaptureStatus=ownerMismatch?"VPN_OWNER_UNVERIFIED":normalSeen?"VPN_INTERFACE_UNAVAILABLE":vpnSeen?"VPN_TUN_ADDRESS_UNVERIFIED":"VPN_NETWORK_NOT_VISIBLE";return null;}
+   lastCaptureStatus="ACTIVE_VPN_OWNER_VERIFIED";
+   return new GatewayAttachedSession(p,engine,physical,found,name,inlet,c);
+  }catch(RuntimeException e){lastCaptureStatus="VPN_NETWORK_QUERY_"+e.getClass().getSimpleName();return null;}
  }
  static boolean normalAddress(LinkProperties lp){
   if(lp==null)return false;

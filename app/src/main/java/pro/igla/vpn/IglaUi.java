@@ -11,13 +11,16 @@ final class IglaUi {
  final boolean light;final int bg,panel,ink,muted,accent,blue,warning,edge,selected,top,onAccent;
  private IglaUi(boolean l){
   light=l;
-  bg=l?0xffeff4fc:0xff080e30;panel=l?0xffffffff:0xff19254b;ink=l?0xff17284b:0xfff5f7ff;
-  muted=l?0xff4c6184:0xffb2c2e4;accent=l?0xff155cc9:0xff67dbfa;blue=l?0xff2456a8:0xff91acff;
-  warning=l?0xff9b410d:0xffffb591;edge=l?0xffc8d5eb:0xff32477a;selected=l?0xffdceaff:0xff253c77;
-  top=l?0xffe1ecff:0xff101a48;onAccent=l?0xffffffff:0xff080e30;
+  bg=l?0xffeef3fb:0xff07142e;panel=l?0xfff9fbff:0xff102443;ink=l?0xff142647:0xfff5f8ff;
+  muted=l?0xff4d6381:0xffb4c6df;accent=l?0xff075fc7:0xff46ddf4;blue=l?0xff2456a8:0xff89b9ef;
+  warning=l?0xff9b410d:0xffffb591;edge=l?0xffd6e5f7:0xff2a4d75;selected=l?0xffdbeafe:0xff153861;
+  top=l?0xffe4effc:0xff0a1c3a;onAccent=l?0xffffffff:0xff07142e;
  }
- static IglaUi load(Context c){return new IglaUi(c.getSharedPreferences("igla_appearance",Context.MODE_PRIVATE).getBoolean("light",false));}
- static void save(Context c,boolean light){c.getSharedPreferences("igla_appearance",Context.MODE_PRIVATE).edit().putBoolean("light",light).apply();}
+ static String mode(Context c){return IglaUiPolicy.mode(c.getSharedPreferences("igla_appearance",Context.MODE_PRIVATE).getString("mode",IglaUiPolicy.AUTO));}
+ static IglaUi load(Context c){return new IglaUi(IglaUiPolicy.isLight(mode(c),java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)));}
+ static void saveMode(Context c,String mode){c.getSharedPreferences("igla_appearance",Context.MODE_PRIVATE).edit().putString("mode",IglaUiPolicy.mode(mode)).apply();}
+ static void save(Context c,boolean light){saveMode(c,light?IglaUiPolicy.LIGHT:IglaUiPolicy.DARK);}
+ static String modeLabel(Context c){String mode=mode(c);return IglaUiPolicy.LIGHT.equals(mode)?"Светлая":IglaUiPolicy.DARK.equals(mode)?"Тёмная":"Авто (07:00–19:00 светлая)";}
  int theme(){return light?R.style.IglaLight:R.style.IglaDark;}
  int dp(Context c,int n){return Math.round(n*c.getResources().getDisplayMetrics().density);}
  void bars(Activity a){

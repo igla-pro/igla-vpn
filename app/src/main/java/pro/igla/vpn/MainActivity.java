@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, export, engineChoice, clear, protocolChoice, share, transparentShare;
+    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -209,24 +209,10 @@ public final class MainActivity extends Activity {
         LinearLayout listActions = box(false);
         scan = button("Проверить все", BLUE, PANEL);
         scan.setOnClickListener(v -> { if (app.state == State.SCANNING) disconnect(); else showScan(); });
-        export = button("Экспорт", MINT, PANEL);
-        export.setOnClickListener(v -> showExport());
         flex(listActions, scan);
-        Space space = new Space(this);
-        listActions.addView(space, dp(8), 1);
-        flex(listActions, export);
         dock.addView(listActions, -1, dp(46));
         LinearLayout actions = box(false);
         actions.setPadding(0, dp(6), 0, 0);
-        clear=button("Очистить список",PEACH,PANEL);
-        clear.setOnClickListener(v->{
-            if(app.profiles.isEmpty()) confirmRestore();
-            else confirmDelete(null,true);
-        });
-        clear.setOnLongClickListener(v->{confirmRestore(); return true;});
-        flex(actions,clear);
-        Space gap=new Space(this);
-        actions.addView(gap,dp(8),1);
         stop = button("Отключить VPN", palette.onAccent, MINT);
         stop.setOnClickListener(v -> {
             if(app.systemAlwaysOn){openVpnSettings();return;}
@@ -261,7 +247,6 @@ public final class MainActivity extends Activity {
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings};
         for(int i=0;i<buttons.length;i++){Button b=buttons[i];int color=i==screen?MINT:INK;b.setBackground(shape(i==screen?SELECTED:PANEL,14,0));b.setTextColor(color);b.setSelected(i==screen);for(android.graphics.drawable.Drawable d:b.getCompoundDrawables())if(d!=null)d.setTint(color);}
-        power.setMotionVisible(resumed&&screen==0);
         if(screen==1&&displayed!=null)render();
     }
     @Override public void onBackPressed(){if(screen!=0){showScreen(0);return;}super.onBackPressed();}
@@ -337,7 +322,16 @@ public final class MainActivity extends Activity {
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
         LinearLayout chosen=infoCard("Сервер");homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
-        LinearLayout protocol=infoCard("Протокол / ядро");homeProtocol=detailLine(protocol,"—",16);addCard(homeSection,protocol);
+        LinearLayout protocol=infoCard("Протокол / ядро");
+        homeProtocol=detailLine(protocol,"—",16);
+        engineChoice=button("Ядро ▾",MINT,SELECTED);
+        engineChoice.setTag("home-engine-choice");
+        engineChoice.setContentDescription("Выбрать ядро VPN");
+        engineChoice.setOnClickListener(v->showEngineChoice());
+        LinearLayout.LayoutParams engineParams=new LinearLayout.LayoutParams(-1,-2);
+        engineParams.topMargin=dp(8);
+        protocol.addView(engineChoice,engineParams);
+        addCard(homeSection,protocol);
         LinearLayout measured=infoCard("Последняя проверка скорости и задержки");homeMeasured=detailLine(measured,"Нет измерений",15);addCard(homeSection,measured);
         Button calls=button("Проверить UDP / звонки",BLUE,PANEL);calls.setTag("udp-call-test");calls.setOnClickListener(v->startActivity(new Intent(this,UdpCallTestActivity.class)));addCard(homeSection,calls);
         LinearLayout sharingCard=box(true);
@@ -363,19 +357,11 @@ public final class MainActivity extends Activity {
         providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);header.addView(providerStatus,-1,-2);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(false);categoryChips=box(false);chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));addCard(header,chipScroll);
         LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
-        engineChoice=button("Ядро",BLUE,PANEL);engineChoice.setTag("server-engine-choice");
-        engineChoice.setContentDescription("Выбрать ядро VPN");
-        engineChoice.setOnClickListener(v->showEngineChoice());
         protocolChoice=button("Протокол: все",BLUE,PANEL);
         protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
-        LinearLayout choices=box(false);
-        flex(choices,engineChoice);
-        Space choiceGap=new Space(this); choices.addView(choiceGap,dp(6),1);
-        flex(choices,protocolChoice);
-        engineChoice.setSingleLine(true);
         protocolChoice.setSingleLine(true);
-        engineChoice.setTextSize(12); protocolChoice.setTextSize(12);
-        header.addView(choices,-1,dp(42));
+        protocolChoice.setTextSize(12);
+        header.addView(protocolChoice,-1,dp(42));
         filter = field("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
@@ -397,6 +383,9 @@ public final class MainActivity extends Activity {
         PopupMenu p=new PopupMenu(this,load);
         String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками","История подписок","Правила маршрутизации"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i,items[i]);
+        p.getMenu().add(0,10,9,"Экспорт").setEnabled(canExport());
+        p.getMenu().add(0,11,10,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
+        p.getMenu().add(0,12,11,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
@@ -407,6 +396,9 @@ public final class MainActivity extends Activity {
             case 7:showSubscriptionSources();break;
             case 8:showSubscriptionHistory();break;
             case 9:showRoutingImport();break;
+            case 10:showExport();break;
+            case 11:confirmDelete(null,true);break;
+            case 12:confirmRestore();break;
             default:return false;
         }return true;});p.show();
     }
@@ -473,19 +465,30 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{readingImportFile=false;if(isFinishing()||isDestroyed())return;if(payload==null)Toast.makeText(this,"Не удалось прочитать текстовый файл (UTF-8, до 2 МиБ)",Toast.LENGTH_LONG).show();else importPayload(payload);});
         },"igla-import-file").start();
     }
+    private boolean canChooseEngine(){
+        return canChoose()&&!app.checking&&(app.state==State.ACTIVE||!app.speedChecking);
+    }
+
     private void showEngineChoice(){
-        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
+        if(!canChooseEngine())return;
         java.util.List<String> modes=new java.util.ArrayList<>();
         for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})if(app.engines.available(mode))modes.add(mode);
         new AlertDialog.Builder(this).setTitle("Ядро VPN").setSingleChoiceItems(modes.toArray(new String[0]),Math.max(0,modes.indexOf(app.engines.mode())),(d,i)->{
-            if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){d.dismiss();return;}
+            if(!canChooseEngine()){d.dismiss();return;}
             String mode=modes.get(i);
+            if(mode.equals(app.engines.mode())){d.dismiss();return;}
             try{
                 if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
                     if(EngineManager.SING.equals(mode)&&(c.noise||!route.supports(false)))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
                     if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
                 }
-                app.engines.mode(mode);app.refresh();d.dismiss();
+                d.dismiss();
+                if(app.state==State.ACTIVE){
+                    int active=app.active;
+                    if(active<0||active>=app.profiles.size())return;
+                    app.select(active);
+                    startSelected(mode);
+                }else{app.engines.mode(mode);app.refresh();}
             }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
         }).setNegativeButton("Отмена",null).show();
     }
@@ -621,10 +624,18 @@ public final class MainActivity extends Activity {
         autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
     }
     private void chooseServer(int index) {
-        if(!canChoose() || index<0 || index>=app.profiles.size()) return;
-        if(app.state==State.ACTIVE && app.active==index) return;
+        if(index<0 || index>=app.profiles.size() || app.importing) return;
+        // The same server toggles its live connection; disconnect() also
+        // handles attached Gateway sharing and system Always-on restrictions.
+        if(app.state==State.ACTIVE && app.active==index){
+            showScreen(0);
+            scanAfterStop=false;scanPending=false;
+            disconnect();return;
+        }
+        if(!canChoose())return;
+        showScreen(0);
         app.select(index);
-        startSelected();
+        startSelected(null);
     }
 
     private void showProfileActions(Profile profile) {
@@ -695,7 +706,7 @@ public final class MainActivity extends Activity {
         if(!canChoose() || app.profiles.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle(all?"Очистить весь список?":"Удалить сервер?")
                 .setMessage((all?"Будут удалены все конфигурации.":"Будет удалена выбранная конфигурация.")
-                        +" Резервную копию можно вернуть долгим нажатием «Очистить список»."
+                        +" Резервную копию можно вернуть через «Подписки → Восстановить список»."
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setNegativeButton("Отмена",null).setPositiveButton(all?"Очистить":"Удалить",(d,w)->{
                     if(!canChoose()) return;
@@ -1406,12 +1417,10 @@ public final class MainActivity extends Activity {
         GatewaySharingService.maybeRecover(this);
         app.listener = this::render;
         render();
-        power.setMotionVisible(screen==0);
     }
 
     @Override protected void onPause() {
         resumed = false;
-        power.setMotionVisible(false);
         app.listener = null;
         super.onPause();
     }
@@ -1499,7 +1508,7 @@ public final class MainActivity extends Activity {
                 ? "VPN подключён" : app.detail);
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active)+" · "+app.activeEngine : empty ? "Добавьте подписку или профиль" : name(app.selected));
-        int current=connected?app.active:app.selected;
+        int current=pending?app.selected:connected?app.active:app.selected;
         boolean validIndex=current>=0&&current<displayed.size();
         homeServer.setText(validIndex?name(current)+"  ›":"Добавьте сервер  ›");
         homeProtocol.setText(validIndex?displayed.get(current).protocol.toUpperCase(Locale.ROOT)+(connected?" · "+app.activeEngine:""):"—");
@@ -1509,12 +1518,7 @@ public final class MainActivity extends Activity {
         scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
-        export.setEnabled(canExport());
-        export.setAlpha(export.isEnabled() ? 1 : .5f);
         load.setEnabled(true);load.setAlpha(1f);
-        clear.setText(empty && idle && app.hasBackup()?"Восстановить список":"Очистить список");
-        clear.setEnabled(canChoose() && (!empty || (idle && app.hasBackup())));
-        clear.setAlpha(clear.isEnabled()?1:.45f);
         // Do not disable the ListView: that also disables touch scrolling.
         // Guard actions independently while the service is busy.
         if(!servers.isEnabled()) servers.setEnabled(true);
@@ -1522,8 +1526,9 @@ public final class MainActivity extends Activity {
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         protocolChoice.setText("Протокол: "+protocolName);
         protocolChoice.setEnabled(canChoose());
-        engineChoice.setText("Ядро: "+app.engines.mode());
-        engineChoice.setEnabled(app.state==State.IDLE && !app.importing && !app.checking && !app.speedChecking);
+        engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
+        engineChoice.setEnabled(canChooseEngine());
+        engineChoice.setAlpha(engineChoice.isEnabled()?1f:.55f);
         summary.setText(empty?"Список серверов пуст":connected?"Активен · "+name(app.active)
                 : pending?"Подключение · "+name(app.selected):"Нет активного сервера");
         report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
@@ -1537,7 +1542,7 @@ public final class MainActivity extends Activity {
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
         adapter.refreshVisibleRows();
-        // The large home button connects the selected profile; row taps select a server.
+        // The home button and server rows share the VPN lifecycle.
     }
 
     private void renderSources(){
@@ -1580,18 +1585,21 @@ public final class MainActivity extends Activity {
         b.setTextSize(12);b.setOnClickListener(v->selectCategory(key));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(44));lp.rightMargin=dp(8);categoryChips.addView(b,lp);
     }
-    private void startSelected() {
+    private void startSelected(String requestedMode) {
         autoPending=false;
         scanPending = false;
         checkOnly = false;
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
-            app.update(State.SWITCHING, "Проверка нового сервера…");
+            app.update(State.SWITCHING, requestedMode==null?"Проверка нового сервера…":"Переключение ядра на "+requestedMode+"…");
             try {
-                startService(new Intent(this, TunnelService.class).setAction(TunnelService.SWITCH));
+                Intent intent=new Intent(this, TunnelService.class).setAction(TunnelService.SWITCH);
+                if(requestedMode!=null)intent.putExtra(TunnelService.EXTRA_ENGINE_MODE,requestedMode);
+                startService(intent);
             } catch (RuntimeException e) {
-                app.error("Не удалось сменить сервер");
-                app.update(State.ACTIVE, "Прежний сервер активен");
+                app.error(requestedMode==null?"Не удалось сменить сервер":"Не удалось сменить ядро");
+                if(app.active>=0)app.select(app.active);
+                app.update(State.ACTIVE, "Прежнее подключение активно");
             }
         } else requestVpn();
     }

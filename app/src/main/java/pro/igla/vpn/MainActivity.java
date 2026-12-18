@@ -378,12 +378,17 @@ public final class MainActivity extends Activity {
         providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);header.addView(providerStatus,-1,-2);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(false);categoryChips=box(false);chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));addCard(header,chipScroll);
         LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
-        protocolChoice=button("Протокол: все",BLUE,PANEL);
+        LinearLayout searchRow=box(false);
+        protocolChoice=button("Тип: все ▾",BLUE,PANEL);
         protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
         protocolChoice.setSingleLine(true);
         protocolChoice.setTextSize(12);
-        header.addView(protocolChoice,-1,dp(42));
-        filter = field("Поиск по названию или протоколу");
+        protocolChoice.setPadding(dp(8),0,dp(8),0);
+        protocolChoice.setEllipsize(TextUtils.TruncateAt.END);
+        protocolChoice.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        protocolChoice.setContentDescription("Тип протокола");
+        filter = field("Поиск");
+        filter.setTag("server-search");filter.setContentDescription("Поиск по названию или протоколу");
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class)
@@ -395,7 +400,10 @@ public final class MainActivity extends Activity {
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable s) { adapter.rebuild(); }
         });
-        header.addView(filter, -1, dp(44));
+        searchRow.addView(filter,new LinearLayout.LayoutParams(0,dp(48),1));
+        LinearLayout.LayoutParams typeParams=new LinearLayout.LayoutParams(dp(132),dp(48));
+        typeParams.setMarginStart(dp(8));searchRow.addView(protocolChoice,typeParams);
+        header.addView(searchRow,-1,-2);
         header.setPadding(0, 0, 0, dp(6));
         return header;
     }
@@ -1548,7 +1556,8 @@ public final class MainActivity extends Activity {
         if(!servers.isEnabled()) servers.setEnabled(true);
         filter.setVisibility(View.VISIBLE);
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
-        protocolChoice.setText("Протокол: "+protocolName);
+        protocolChoice.setText("Тип: "+protocolName+" ▾");
+        protocolChoice.setContentDescription("Тип протокола: "+protocolName);
         protocolChoice.setEnabled(canChoose());
         engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
         engineChoice.setEnabled(canChooseEngine());

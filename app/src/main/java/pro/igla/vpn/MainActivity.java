@@ -26,6 +26,24 @@ public final class MainActivity extends Activity {
     private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5;
     private int BG,PANEL,INK,MUTED,MINT,BLUE,PEACH,EDGE,SELECTED;
     private IglaUi palette;
+    private final android.os.Handler themeHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable themeTick=new Runnable(){
+        @Override public void run(){
+            if(!resumed)return;
+            if(IglaUi.load(MainActivity.this).light!=palette.light){recreate();return;}
+            themeHandler.postDelayed(this,15000L);
+        }
+    };
+    private void showThemeMenu(){
+        String mode=IglaUi.mode(this);
+        String[] values={IglaUiPolicy.LIGHT,IglaUiPolicy.DARK,IglaUiPolicy.AUTO};
+        int selected=mode.equals(values[0])?0:mode.equals(values[1])?1:2;
+        new AlertDialog.Builder(this).setTitle("Оформление")
+            .setSingleChoiceItems(new String[]{"Светлая","Тёмная","Авто · 07:00–19:00"},selected,(dialog,i)->{
+                dialog.dismiss();
+                if(!values[i].equals(mode)){IglaUi.saveMode(this,values[i]);recreate();}
+            }).setNegativeButton("Отмена",null).show();
+    }
     private FrameLayout screens;
     private View homeScreen,serverScreen,settingsScreen;
     private int screen;
@@ -152,6 +170,7 @@ public final class MainActivity extends Activity {
         LinearLayout root = box(true);
         root.setBackground(brandGradient(palette.top,BG,0,false));
         int pad = dp(16);
+        root.setPadding(pad,0,pad,dp(8));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(pad + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     pad + insets.getSystemWindowInsetRight(), dp(8) + insets.getSystemWindowInsetBottom());
@@ -182,8 +201,8 @@ public final class MainActivity extends Activity {
         android.graphics.drawable.Drawable themeIcon=getDrawable(palette.light?R.drawable.ic_theme_moon:R.drawable.ic_theme_sun).mutate();
         themeIcon.setTint(INK);themeIcon.setBounds(0,0,dp(22),dp(22));
         themeToggle.setCompoundDrawables(themeIcon,null,null,null);themeToggle.setPadding(dp(9),dp(9),dp(9),dp(9));
-        themeToggle.setContentDescription(palette.light?"Включить тёмную тему":"Включить светлую тему");
-        themeToggle.setOnClickListener(v->{IglaUi.save(this,!palette.light);recreate();});
+        themeToggle.setContentDescription("Оформление: "+IglaUi.modeLabel(this));
+        themeToggle.setOnClickListener(v->showThemeMenu());
         themeToggle.setTag("toolbar-theme-toggle");
         themeToggle.setGravity(Gravity.CENTER);
         toolbar.addView(themeToggle,dp(42),dp(42));
@@ -235,7 +254,7 @@ public final class MainActivity extends Activity {
         flex(actions,stop);
         dock.addView(actions,-1,dp(50));
         serverPane.addView(dock);serverScreen=serverPane;
-        ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
+        ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.setVerticalScrollBarEnabled(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
         homeScreen.setTag("screen-home");serverScreen.setTag("screen-servers");
         settingsScreen=buildSettingsHome();settingsScreen.setTag("screen-settings");
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
@@ -263,7 +282,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed(){if(screen!=0){showScreen(0);return;}super.onBackPressed();}
     private void addCard(LinearLayout parent,View card){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);parent.addView(card,lp);}
     private LinearLayout infoCard(String caption){
-        LinearLayout card=box(true);card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(shape(PANEL,17,EDGE));
+        LinearLayout card=box(true);card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(shape(PANEL,18,EDGE));card.setElevation(dp(palette.light?1:0));
         card.addView(text(caption,12,MUTED,false));return card;
     }
     private TextView detailLine(LinearLayout parent,String label,int size){
@@ -290,7 +309,7 @@ public final class MainActivity extends Activity {
         }
         settingsEntry(root,"UDP / звонки","STUN, новые UDP-сессии, сравнение ядер",()->startActivity(new Intent(this,UdpCallTestActivity.class)));
         settingsEntry(root,"Раздача VPN","Wi-Fi / USB · диагностика и защита",()->openGatewayOptions());
-        settingsEntry(root,"Оформление",palette.light?"Светлая тема":"Тёмная тема igLA",()->new AlertDialog.Builder(this).setTitle("Оформление").setSingleChoiceItems(new String[]{"Тёмная","Светлая"},palette.light?1:0,(d,i)->{d.dismiss();if((i==1)!=palette.light){IglaUi.save(this,i==1);recreate();}}).setNegativeButton("Отмена",null).show());
+        settingsEntry(root,"Оформление",IglaUi.modeLabel(this),this::showThemeMenu);
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
         detailLine(root,"igLA VPN · "+BuildConfig.VERSION_NAME,12);return sc;
@@ -300,14 +319,15 @@ public final class MainActivity extends Activity {
         homeSection=box(true);homeSection.setPadding(0,dp(6),0,dp(10));
         FrameLayout card = new FrameLayout(this);
         landscape = new IglaBrandBackdrop(this,palette.light);
-        card.addView(landscape, -1, -1);
+        card.setBackground(shape(PANEL,24,EDGE));card.setClipToOutline(true);
+        card.setElevation(dp(palette.light?2:0));card.addView(landscape, -1, -1);
         LinearLayout labels = box(true);
-        labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(16),dp(14),dp(14));
+        labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(12),dp(14),dp(16));
         badge = text("", 12, BLUE, true);
         badge.setLetterSpacing(.08f);
-        badge.setGravity(Gravity.CENTER);labels.addView(badge,-1,dp(40));
-        status = text("", compact ? 20 : 22, INK, true);
-        status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
+        badge.setGravity(Gravity.CENTER);labels.addView(badge,-1,dp(32));
+        status = text("", compact ? 22 : 24, INK, true);
+        status.setPadding(0,dp(4),0,dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
         power=new VpnPowerButton(this);
         power.setTag("vpn-power");power.setContentDescription("Подключить VPN");
@@ -317,9 +337,9 @@ public final class MainActivity extends Activity {
             if(app.state==State.IDLE&&!app.profiles.isEmpty()&&canChoose()&&!app.checking){checkOnly=false;autoPending=false;scanPending=false;requestVpn();}
             else if(app.profiles.isEmpty())Toast.makeText(this,"Добавьте сервер из буфера",Toast.LENGTH_SHORT).show();
         });
-        int powerSize=dp(Math.min(compact?188:212,Math.max(120,getResources().getConfiguration().screenWidthDp-76)));
+        int powerSize=dp(Math.min(compact?176:196,Math.max(128,getResources().getConfiguration().screenWidthDp-86)));
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(powerSize,powerSize);pp.gravity=Gravity.CENTER_HORIZONTAL;pp.setMargins(0,dp(4),0,dp(4));labels.addView(power,pp);
-        heroName = text("",14,MUTED,false);heroName.setGravity(Gravity.CENTER);
+        heroName = text("",13,MUTED,false);heroName.setGravity(Gravity.CENTER);
         labels.addView(heroName,-1,-2);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
@@ -1415,6 +1435,8 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        themeHandler.removeCallbacks(themeTick);
+        themeHandler.post(themeTick);
         GatewaySharingService.maybeRecover(this);
         app.listener = this::render;
         render();
@@ -1422,6 +1444,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        themeHandler.removeCallbacks(themeTick);
         app.listener = null;
         super.onPause();
     }

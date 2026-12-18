@@ -54,9 +54,10 @@ final class EngineManager {
         } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
     void remember(Profile p,VpnEngine engine) { if(dual()) prefs.edit().putString(key(p),engine.name()).apply(); }
-    List<Candidate> candidates(Profile p) {
+    List<Candidate> candidates(Profile p) { return candidates(p,mode()); }
+    List<Candidate> candidates(Profile p,String selectedMode) {
         List<Candidate> valid=new ArrayList<>();
-        String selectedMode=mode();
+        if(!available(selectedMode))return valid;
         for(VpnEngine e:engines) {
             if(!permits(selectedMode,e.name()) || !e.protocols().contains(p.protocol)) continue;
             try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,e.compile(p,true)))); }

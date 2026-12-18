@@ -22,6 +22,7 @@ public final class TunnelService extends VpnService {
     static final String CANCEL_SPEED = "pro.igla.vpn.CANCEL_SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
     static final String SWITCH = "pro.igla.vpn.SWITCH";
+    static final String EXTRA_ENGINE_MODE = "engine_mode";
     static final String CONNECT = "pro.igla.vpn.CONNECT";
     static final String AUTO_CONNECT = "pro.igla.vpn.AUTO_CONNECT";
     static final String DISCONNECT = "pro.igla.vpn.DISCONNECT";
@@ -198,7 +199,8 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Некорректное переключение"); return START_NOT_STICKY;
             }
             Profile target = app.profiles.get(next);
-            worker.execute(() -> switchTunnel(next, previous, target));
+            String requestedMode=intent.getStringExtra(EXTRA_ENGINE_MODE);
+            worker.execute(() -> switchTunnel(next, previous, target, requestedMode));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
             stopTunnel(null, scanning ? (app.checkpointScan()?"Проверка приостановлена · прогресс сохранён":"Проверка отменена · непроверенные сохранены · удалённые в резервной копии") : null);
         } else if (!started && !stopping) {
@@ -955,9 +957,12 @@ public final class TunnelService extends VpnService {
     }
 
     private Verified connectCandidates(Profile p,State state,boolean checkOnly) throws Exception {
+        return connectCandidates(p,state,checkOnly,app.engines.mode());
+    }
+    private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true;
-        for(EngineManager.Candidate c:app.engines.candidates(p)) {
+        for(EngineManager.Candidate c:app.engines.candidates(p,mode)) {
             if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
                 failures.append(c.engine.name()+" · Стратегия DomainStrategy не поддерживается");
@@ -1215,7 +1220,7 @@ public final class TunnelService extends VpnService {
         } finally { restarting=false; }
     }
 
-    private void switchTunnel(int next,int previous,Profile target) {
+    private void switchTunnel(int next,int previous,Profile target,String requestedMode) {
         if(stopping) return;
         restarting=true;
         EngineManager.Candidate prior=current;
@@ -1229,9 +1234,17 @@ public final class TunnelService extends VpnService {
                 });
                 closeScanSession();
             } else disposeCore();
-            Verified verified=connectCandidates(target,State.SWITCHING,false);
+            // Only persist a new engine preference after the requested engine and TUN
+            // have passed the same verification as a normal connection. An error
+            // therefore leaves the previous preference intact for rollback/recovery.
+            Verified verified=connectCandidates(target,State.SWITCHING,false,
+                    requestedMode==null?app.engines.mode():requestedMode);
             current=verified.candidate;
-            app.main.post(()->onVerified(next,target,verified));
+            app.main.post(()->{
+                if(stopping)return;
+                if(requestedMode!=null)app.engines.mode(requestedMode);
+                onVerified(next,target,verified);
+            });
         } catch(Exception | LinkageError e) {
             if(stopping) return;
             String reason=safeReason(e);
@@ -1247,7 +1260,8 @@ public final class TunnelService extends VpnService {
                     if(stopping) return;
                     app.select(previous);
                     onVerified(previous,original,restored);
-                    app.detail=unavailable?"Нет подключения к выбранному серверу · прежний активен":"Смена не удалась · прежний сервер активен";
+                    app.detail=requestedMode!=null?"Смена ядра не удалась · прежнее подключение активно":
+                        unavailable?"Нет подключения к выбранному серверу · прежний активен":"Смена не удалась · прежний сервер активен";
                     app.refresh();
                 });
             } catch(Exception | LinkageError rollback) {
@@ -1385,3 +1399,4 @@ public final class TunnelService extends VpnService {
         super.onDestroy();
     }
 }
+

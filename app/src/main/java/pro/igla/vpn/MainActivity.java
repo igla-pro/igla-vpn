@@ -158,7 +158,7 @@ public final class MainActivity extends Activity {
             return insets;
         });
         LinearLayout toolbar = box(false);
-        boolean narrow = getResources().getConfiguration().screenWidthDp < 360;
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 420;
         TextView brand = text(narrow ? "igLA" : "igLA VPN", 20, INK, true);
         brand.setGravity(Gravity.CENTER_VERTICAL);
         android.graphics.drawable.Drawable logo = getDrawable(R.drawable.ic_igla_brand);
@@ -170,12 +170,23 @@ public final class MainActivity extends Activity {
         journal.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(R.string.journal)
                 .setMessage(app.journal()).setPositiveButton("Закрыть", null)
                 .setNeutralButton("Очистить", (dialog, which) -> app.clearJournal()).show());
+        if(narrow){journal.setTextSize(12);journal.setPadding(dp(6),dp(9),dp(6),dp(9));}
         toolbar.addView(journal);
         load = button("Подписки ▾", MINT, SELECTED);
         load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
         load.setOnClickListener(v -> showSubscriptionsMenu());
         load.setOnLongClickListener(v -> { if(canChoose()) showImport(); return true; });
+        if(narrow){load.setTextSize(12);load.setPadding(dp(6),dp(9),dp(6),dp(9));}
         toolbar.addView(load);
+        Button themeToggle=button("",MINT,0x00000000);themeToggle.setTag("home-theme-toggle");
+        android.graphics.drawable.Drawable themeIcon=getDrawable(palette.light?R.drawable.ic_theme_moon:R.drawable.ic_theme_sun).mutate();
+        themeIcon.setTint(INK);themeIcon.setBounds(0,0,dp(22),dp(22));
+        themeToggle.setCompoundDrawables(themeIcon,null,null,null);themeToggle.setPadding(dp(9),dp(9),dp(9),dp(9));
+        themeToggle.setContentDescription(palette.light?"Включить тёмную тему":"Включить светлую тему");
+        themeToggle.setOnClickListener(v->{IglaUi.save(this,!palette.light);recreate();});
+        themeToggle.setTag("toolbar-theme-toggle");
+        themeToggle.setGravity(Gravity.CENTER);
+        toolbar.addView(themeToggle,dp(42),dp(42));
         root.addView(toolbar, -1, dp(compact ? 54 : 62));
 
         servers = new ListView(this);
@@ -294,16 +305,7 @@ public final class MainActivity extends Activity {
         labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(16),dp(14),dp(14));
         badge = text("", 12, BLUE, true);
         badge.setLetterSpacing(.08f);
-        LinearLayout heroTop=box(false);
-        Space leftBalance=new Space(this);heroTop.addView(leftBalance,dp(40),dp(40));
-        badge.setGravity(Gravity.CENTER);flex(heroTop,badge);
-        Button themeToggle=button("",MINT,0x00000000);themeToggle.setTag("home-theme-toggle");
-        android.graphics.drawable.Drawable themeIcon=getDrawable(palette.light?R.drawable.ic_theme_moon:R.drawable.ic_theme_sun).mutate();
-        themeIcon.setTint(INK);themeIcon.setBounds(0,0,dp(22),dp(22));
-        themeToggle.setCompoundDrawables(themeIcon,null,null,null);themeToggle.setPadding(dp(9),dp(9),dp(9),dp(9));
-        themeToggle.setContentDescription(palette.light?"Включить тёмную тему":"Включить светлую тему");
-        themeToggle.setOnClickListener(v->{IglaUi.save(this,!palette.light);recreate();});
-        heroTop.addView(themeToggle,dp(40),dp(40));labels.addView(heroTop,-1,dp(40));
+        badge.setGravity(Gravity.CENTER);labels.addView(badge,-1,dp(40));
         status = text("", compact ? 20 : 22, INK, true);
         status.setPadding(0, dp(compact ? 6 : 12), 0, dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
@@ -333,7 +335,6 @@ public final class MainActivity extends Activity {
         protocol.addView(engineChoice,engineParams);
         addCard(homeSection,protocol);
         LinearLayout measured=infoCard("Последняя проверка скорости и задержки");homeMeasured=detailLine(measured,"Нет измерений",15);addCard(homeSection,measured);
-        Button calls=button("Проверить UDP / звонки",BLUE,PANEL);calls.setTag("udp-call-test");calls.setOnClickListener(v->startActivity(new Intent(this,UdpCallTestActivity.class)));addCard(homeSection,calls);
         LinearLayout sharingCard=box(true);
         sharingCard.setBackground(shape(PANEL,18,EDGE));
         sharingCard.setPadding(dp(12),dp(10),dp(12),dp(10));

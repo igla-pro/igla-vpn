@@ -5,8 +5,8 @@ public class RecoveryPolicyTest {
  @Test public void boundedBackoffAndPowerSave(){
   assertEquals(1000,RecoveryPolicy.backoffMs(1));assertEquals(2000,RecoveryPolicy.backoffMs(2));assertEquals(4000,RecoveryPolicy.backoffMs(3));assertEquals(4000,RecoveryPolicy.backoffMs(100));
   assertEquals(15000,RecoveryPolicy.healthDelayMs(15,false,true));
-  assertEquals(60000,RecoveryPolicy.healthDelayMs(15,true,true));assertEquals(60000,RecoveryPolicy.healthDelayMs(30,false,false));
-  assertEquals(120000,RecoveryPolicy.healthDelayMs(120,true,false));
+  assertEquals(180000,RecoveryPolicy.healthDelayMs(15,true,true));assertEquals(180000,RecoveryPolicy.healthDelayMs(30,false,false));
+  assertEquals(180000,RecoveryPolicy.healthDelayMs(120,true,false));
  }
  @Test public void onlyCurrentUnderlyingLoss(){
   assertTrue(RecoveryPolicy.lostCurrent(true,true,false,4,4,"wifi","wifi"));

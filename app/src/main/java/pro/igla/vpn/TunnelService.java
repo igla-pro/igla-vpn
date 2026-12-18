@@ -1327,7 +1327,7 @@ public final class TunnelService extends VpnService {
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":""));
         if(chain.enabled)android.util.Log.i("IglaConnect","CHAIN_VERIFIED engine="+engine.name());
-        beginSpeed(false);
+        if(new SettingsRepository(this).autoMeasureSpeed())beginSpeed(false);
         cancelHealth();
         watchUnderlyingLoss();
         scheduleHealth();

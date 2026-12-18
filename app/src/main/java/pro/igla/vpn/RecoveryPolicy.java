@@ -6,7 +6,7 @@ final class RecoveryPolicy {
   return 1000L << Math.min(2,failures-1);
  }
  static long healthDelayMs(int seconds,boolean saver,boolean interactive){
-  return Math.max(seconds,saver||!interactive?60:15)*1000L;
+  return Math.max(seconds,saver||!interactive?180:15)*1000L;
  }
  static boolean lostCurrent(boolean enabled,boolean active,boolean stopping,long observed,long session,Object expected,Object lost){
   return enabled&&active&&!stopping&&observed==session&&expected!=null&&expected.equals(lost);

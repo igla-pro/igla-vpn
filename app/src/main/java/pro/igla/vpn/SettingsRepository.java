@@ -3,6 +3,8 @@ import android.content.Context;
 final class SettingsRepository {
     private final android.content.SharedPreferences prefs;
     SettingsRepository(Context context) { prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE); }
+    boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed",false);}
+    void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed",enabled).apply();}
     RoutingSettings routing() {
         String saved=prefs.getString("routing_v1",null);
         if(saved==null) return RoutingSettings.defaults();

@@ -15,7 +15,7 @@ final class RecoverySettings {
         if(retries<1||retries>3)throw new IllegalArgumentException("Повторные попытки: от 1 до 3");
         this.enabled=enabled;this.backupId=Objects.requireNonNull(backupId);this.retries=retries;this.healthSeconds=healthSeconds;this.monitorHandover=monitorHandover;
     }
-    static RecoverySettings defaults(){return new RecoverySettings(false,"",2);}
+    static RecoverySettings defaults(){return new RecoverySettings(false,"",2,60,true);}
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("enabled",enabled).put("backupId",backupId).put("retries",retries).put("healthSeconds",healthSeconds).put("monitorHandover",monitorHandover).toString();
     }

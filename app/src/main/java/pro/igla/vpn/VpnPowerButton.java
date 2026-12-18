@@ -109,25 +109,25 @@ final class VpnPowerButton extends Button {
             shadowY = cy + 3 * density;
             shadowRadius = extent - 3 * density;
             int[] faceColors = on
-                    ? new int[]{0xff00d8e9, 0xff0079c8, 0xff0752c7, 0xff0437a8}
+                    ? new int[]{0xff379ec0, 0xff256ba7, 0xff2856ad, 0xff25418d}
                     : pending
-                    ? new int[]{0xff23b9dd, 0xff1169c4, 0xff1b4fab, 0xff243a8f}
-                    : new int[]{0xff5899e4, 0xff326ec8, 0xff2854ad, 0xff203d89};
+                    ? new int[]{0xff4793b4, 0xff306ca8, 0xff3457a0, 0xff2e4285}
+                    : new int[]{0xff668fc4, 0xff436da8, 0xff355898, 0xff30487e};
             face = new LinearGradient(cx-radius*.82f, cy-radius*.9f,
                     cx+radius*.86f, cy+radius*.94f, faceColors,
                     new float[]{0f,.38f,.76f,1f}, Shader.TileMode.CLAMP);
             reflection = new RadialGradient(cx-radius*.55f, cy-radius*.70f, radius*1.28f,
-                    new int[]{on ? 0x60b8ffff : 0x48e1f0ff, on ? 0x2000faff : 0x14b6deff, 0x00ffffff},
+                    new int[]{on ? 0x40b8e4ed : 0x35dce9f5, on ? 0x1856bcd4 : 0x14b6deff, 0x00ffffff},
                     new float[]{0f,.40f,1f}, Shader.TileMode.CLAMP);
             innerRim = new RadialGradient(cx, cy, radius,
-                    new int[]{0x00ffffff, 0x00ffffff, on ? 0x5543eaff : 0x285cafff, on ? 0xb500ecff : 0x667bb6ff},
+                    new int[]{0x00ffffff, 0x00ffffff, on ? 0x405cc9e1 : 0x285cafff, on ? 0x8061bdd7 : 0x5088afd8},
                     new float[]{0f,.83f,.96f,1f}, Shader.TileMode.CLAMP);
             rim = new LinearGradient(cx-radius, cy-radius, cx+radius, cy+radius,
-                    on ? new int[]{0xfff8ffff,0xffb8faff,0xff4acaff,0xffe1fcff}
+                    on ? new int[]{0xffe9f4f8,0xffa9d8e5,0xff79b9d1,0xffcfebf3}
                        : new int[]{light ? 0xffe0efff : 0xff9dd3ff,0xff86b7ed,0xff4a80cd,0xffa8d6ff},
                     new float[]{0f,.32f,.70f,1f}, Shader.TileMode.CLAMP);
             float edge = radius / haloRadius;
-            int haloColor = on ? 0x8800dfff : pending ? 0x553bbcff : light ? 0x303c8bdc : 0x40378ef5;
+            int haloColor = on ? 0x554998bd : pending ? 0x354e9aba : light ? 0x303c8bdc : 0x40378ef5;
             halo = new RadialGradient(cx,cy,haloRadius,
                     new int[]{haloColor, haloColor, haloColor & 0x00ffffff},
                     new float[]{0f,edge,1f},Shader.TileMode.CLAMP);

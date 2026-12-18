@@ -396,6 +396,7 @@ public final class IglaApp extends Application {
             reconcileSubscriptionWork();refresh();return true;
         }catch(Exception invalid){return false;}
     }
+    String subscriptionRevision(){return prefs.getString(SubscriptionSources.KEY,"[]");}
     java.util.List<SubscriptionSources.Entry> subscriptionSources(){
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}

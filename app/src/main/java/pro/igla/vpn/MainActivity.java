@@ -31,7 +31,7 @@ public final class MainActivity extends Activity {
         @Override public void run(){
             if(!resumed)return;
             if(IglaUi.load(MainActivity.this).light!=palette.light){recreate();return;}
-            themeHandler.postDelayed(this,15000L);
+            if(IglaUiPolicy.AUTO.equals(IglaUi.mode(MainActivity.this)))themeHandler.postDelayed(this,60000L);
         }
     };
     private void showThemeMenu(){
@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private String sourceFilter="",categorySignature="",categoryFilter="";
+    private String renderedSourceRevision,renderedSourceFilter;
     private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile;
@@ -63,7 +64,7 @@ public final class MainActivity extends Activity {
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare;
+    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
@@ -360,7 +361,16 @@ public final class MainActivity extends Activity {
         engineParams.topMargin=dp(8);
         protocol.addView(engineChoice,engineParams);
         addCard(homeSection,protocol);
-        LinearLayout measured=infoCard("Последняя проверка скорости и задержки");homeMeasured=detailLine(measured,"Нет измерений",15);addCard(homeSection,measured);
+        LinearLayout measured=infoCard("Последняя проверка скорости и задержки");
+        homeMeasured=detailLine(measured,"Нет измерений",15);
+        homeSpeed=button("Проверить скорость",MINT,SELECTED);homeSpeed.setTag("home-speed");
+        homeSpeed.setOnClickListener(v->{
+            if(app.state!=State.ACTIVE||app.active<0||app.selected!=app.active)return;
+            try{startService(new Intent(this,TunnelService.class).setAction(app.speedChecking?TunnelService.CANCEL_SPEED:TunnelService.SPEED));}
+            catch(RuntimeException failure){Toast.makeText(this,"Не удалось запустить замер",Toast.LENGTH_SHORT).show();}
+        });
+        measured.addView(homeSpeed,-1,-2);homeSpeed.setVisibility(View.GONE);
+        addCard(homeSection,measured);
         LinearLayout sharingCard=box(true);
         sharingCard.setBackground(shape(PANEL,18,EDGE));
         sharingCard.setPadding(dp(12),dp(10),dp(12),dp(10));
@@ -677,8 +687,8 @@ public final class MainActivity extends Activity {
         if(!canChoose() || !app.profiles.contains(profile))return;
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(new String[]{"Подключить / переключить","Копировать ссылку",
-                        "Экспортировать сервер (TXT)","Конфигурация Xray (JSON)",
-                        "Конфигурация sing-box (JSON)","Сравнить конфигурации","Удалить"},(d,w)->{
+                        "Экспортировать сервер (TXT)","Параметры Xray",
+                        "Параметры sing-box","Сравнить параметры","Удалить"},(d,w)->{
                     if(!canChoose() || !app.profiles.contains(profile))return;
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
@@ -695,34 +705,49 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Отмена",null).show();
     }
 
-    private String profileConfigPreview(Profile profile,boolean xray) {
-        try {
-            String config=xray?XrayConfig.create(profile):SingBoxConfig.create(profile);
-            return new org.json.JSONObject(config).toString(2);
-        } catch(Exception failure) {
-            // Do not display parser exceptions: they may contain credentials.
-            return "Профиль не поддерживается или не удалось создать конфигурацию.";
+    private void appendProfileParameters(LinearLayout parent,Profile profile,String engine,boolean reveal){
+        LinearLayout card=infoCard(engine);
+        try{
+            if(!app.engines.available(engine)){
+                detailLine(card,"Ядро не установлено",14);
+            }else{
+                java.util.List<EngineManager.Candidate> candidates=app.engines.candidates(profile,engine);
+                if(candidates.isEmpty())detailLine(card,"Этот профиль не поддерживается ядром или содержит несовместимые параметры.",14);
+                else{
+                    EngineManager.Candidate candidate=candidates.get(0);
+                    for(ProfileParameters.Row row:ProfileParameters.rows(candidate.config,EngineManager.XRAY.equals(engine),reveal)){
+                        TextView label=text(row.label,12,MUTED,false);
+                        label.setSingleLine(false);label.setEllipsize(null);label.setPadding(0,dp(9),0,0);card.addView(label,-1,-2);
+                        TextView value=text(row.value,15,INK,false);
+                        value.setSingleLine(false);value.setEllipsize(null);value.setTextIsSelectable(reveal);
+                        card.addView(value,-1,-2);
+                    }
+                }
+            }
+        }catch(Exception|LinkageError failure){
+            detailLine(card,"Не удалось сформировать параметры этого профиля.",14);
         }
+        addCard(parent,card);
     }
 
     private void showProfileConfigs(Profile profile,boolean xray,boolean sing) {
-        StringBuilder preview=new StringBuilder("Базовый JSON из исходной ссылки. Это не итоговая конфигурация активного туннеля: настройки маршрутизации, DNS, Mux и служебные inbounds не применены.\n\n");
-        if(xray)preview.append("Xray\n").append(profileConfigPreview(profile,true)).append("\n\n");
-        if(sing)preview.append("sing-box\n").append(profileConfigPreview(profile,false));
-        new AlertDialog.Builder(this).setTitle("Конфигурация · содержит ключи")
-                .setMessage("Просмотр покажет данные доступа. Не публикуйте конфигурацию.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Показать",(d,w)->{
-                    ScrollView scroll=new ScrollView(this);
-                    TextView body=text(preview.toString(),13,INK,false);
-                    body.setTypeface(Typeface.MONOSPACE);body.setTextIsSelectable(true);
-                    body.setPadding(dp(16),dp(12),dp(16),dp(12));
-                    scroll.addView(body);
-                    AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
-                            .setView(scroll).setPositiveButton("Закрыть",null).create();
-                    if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                    dialog.show();
-                    if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                }).show();
+        LinearLayout form=box(true);form.setPadding(dp(16),dp(10),dp(16),dp(10));
+        TextView note=text("Параметры, сформированные из ссылки для выбранного ядра. Не проверка доступности; глобальные настройки VPN применяются при подключении.",13,MUTED,false);
+        note.setSingleLine(false);form.addView(note,-1,-2);
+        CheckBox reveal=new CheckBox(this);reveal.setText("Показать данные доступа");reveal.setChecked(false);form.addView(reveal,-1,-2);
+        LinearLayout values=box(true);form.addView(values,-1,-2);
+        Runnable refresh=()->{
+            values.removeAllViews();
+            if(xray)appendProfileParameters(values,profile,EngineManager.XRAY,reveal.isChecked());
+            if(sing)appendProfileParameters(values,profile,EngineManager.SING,reveal.isChecked());
+        };
+        reveal.setOnCheckedChangeListener((v,on)->refresh.run());refresh.run();
+        ScrollView scroll=new ScrollView(this);scroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
+                .setView(scroll).setPositiveButton("Закрыть",null).create();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
 
     private void copySensitiveProfileText(String snapshot) {
@@ -794,7 +819,11 @@ public final class MainActivity extends Activity {
             this.minimum=minimum;this.ping=ping;this.tun=tun;this.delete=delete;
         }
     }
-    private SettingsPage<String> enginePage() {
+    private static final class GeneralOptions {
+        final String engine;final boolean autoSpeed;
+        GeneralOptions(String engine,boolean autoSpeed){this.engine=engine;this.autoSpeed=autoSpeed;}
+    }
+    private SettingsPage<GeneralOptions> enginePage() {
         LinearLayout wrap=box(true);
         java.util.List<String> modes=new java.util.ArrayList<>();
         for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})
@@ -808,7 +837,9 @@ public final class MainActivity extends Activity {
         versions.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Движки")
             .setMessage(app.engines.versions()).setPositiveButton("Закрыть",null).show());
         wrap.addView(versions);
-        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. Доступны только ядра, включённые в APK. В режиме Оба приложение выбирает совместимый движок для каждого профиля. Изменения применяются после сохранения.",wrap,()->modes.get(choice.getSelectedItemPosition()));
+        CheckBox autoSpeed=new CheckBox(this);autoSpeed.setText("Автоматический замер скорости при подключении");
+        autoSpeed.setChecked(new SettingsRepository(this).autoMeasureSpeed());wrap.addView(autoSpeed);
+        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. В режиме Оба приложение выбирает совместимый движок. Автоматический замер скорости выключен по умолчанию для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
     }
     private SettingsPage<ScanOptions> scanPage() {
         LinearLayout wrap=box(true);
@@ -846,7 +877,7 @@ public final class MainActivity extends Activity {
         enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);handover.setEnabled(on);interval.setEnabled(on);});
         Button systemVpn=button("Android Always-on / Kill Switch",BLUE,PANEL);
         systemVpn.setOnClickListener(v->openVpnSettings());wrap.addView(systemVpn,-1,-2);
-        TextView note=text("Сначала успешно подключите сервер. В настройках Android включите постоянный VPN и «Блокировать подключения без VPN». Android блокирует выход вне TUN при остановке. Исключённые приложения теряют сеть; явные правила DIRECT внутри ядра по-прежнему работают напрямую. Это не защита системных исключений Android или раздачи LAN. Без системной блокировки при восстановлении возможен прямой трафик. При выключенном экране интервал проверки не менее 60 секунд.",14,MUTED,false);
+        TextView note=text("Сначала успешно подключите сервер. В настройках Android включите постоянный VPN и «Блокировать подключения без VPN». Android блокирует выход вне TUN при остановке. Исключённые приложения теряют сеть; явные правила DIRECT внутри ядра по-прежнему работают напрямую. Это не защита системных исключений Android или раздачи LAN. Без системной блокировки при восстановлении возможен прямой трафик. При выключенном экране или системной экономии заряда интервал проверки не менее 3 минут; потеря сети и остановка ядра обрабатываются сразу.",14,MUTED,false);
         note.setSingleLine(false);wrap.addView(note);
         return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS, остановка ядра или потеря исходной сети запускают восстановление. Ожидание сети ограничено 30 секундами; задержки повторных попыток 1/2/4 секунды. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются. Защита от прямого выхода обеспечивается только системным режимом блокировки Android. Always-on восстанавливает последний подтверждённый профиль, а не выделенную строку. Управляйте отключением Always-on в настройках Android.",wrap,
             ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim()),intervals[interval.getSelectedItemPosition()],handover.isChecked()));
@@ -889,7 +920,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
         }
         SettingsRepository repo=new SettingsRepository(this);
-        SettingsPage<String> general=enginePage();
+        SettingsPage<GeneralOptions> general=enginePage();
         SettingsPage<ScanOptions> scan=scanPage();
         java.util.List<SettingsPage<?>> pages=new java.util.ArrayList<>();
         pages.add(general);
@@ -906,7 +937,8 @@ public final class MainActivity extends Activity {
         if(chain!=null)pages.add(chain);
         return settingsDialog(pages,selected,()->{
             // Parse and cross-validate every draft before persisting anything.
-            String engine=general.read.get();
+            GeneralOptions generalValue=general.read.get();
+            String engine=generalValue.engine;
             ScanOptions scanValue=scan.read.get();
             if(connection!=null) {
                 ConnectionSettings c=connection.read.get();
@@ -920,6 +952,7 @@ public final class MainActivity extends Activity {
                 repo.saveAll(c,r,n,recovery.read.get(),balance.read.get(),chain.read.get());
             }
             app.engines.mode(engine);
+            repo.saveAutoMeasureSpeed(generalValue.autoSpeed);
             scanMinimum=scanValue.minimum;scanMaxPing=scanValue.ping;scanThroughTun=scanValue.tun;scanDeleteBad=scanValue.delete;
             getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
                 .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun).putBoolean("scanPruneV2",scanDeleteBad).apply();
@@ -1535,7 +1568,7 @@ public final class MainActivity extends Activity {
             if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             adapter.rebuild();
         }
-        renderSources();if(screen==1)renderCategories();
+        if(screen==1){renderSources();renderCategories();}
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -1576,6 +1609,9 @@ public final class MainActivity extends Activity {
         homeProtocol.setText(validIndex?displayed.get(current).protocol.toUpperCase(Locale.ROOT)+(connected?" · "+app.activeEngine:""):"—");
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
+        homeSpeed.setVisibility(app.state==State.ACTIVE?View.VISIBLE:View.GONE);
+        homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
+        homeSpeed.setEnabled(app.active>=0&&app.selected==app.active);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
         scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
@@ -1604,15 +1640,18 @@ public final class MainActivity extends Activity {
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
-        adapter.refreshVisibleRows();
+        if(screen==1)adapter.refreshVisibleRows();
         // The home button and server rows share the VPN lifecycle.
     }
 
     private void renderSources(){
+        String revision=app.subscriptionRevision();
+        if(java.util.Objects.equals(renderedSourceRevision,revision)&&java.util.Objects.equals(renderedSourceFilter,sourceFilter))return;
         java.util.List<SubscriptionSources.Entry> entries;
         try{entries=app.subscriptionSources();}catch(RuntimeException e){entries=java.util.Collections.emptyList();}
         SubscriptionSources.Entry selected=sourceFilter.isEmpty()?null:SubscriptionSources.find(entries,sourceFilter);
         if(selected==null&&!sourceFilter.isEmpty()){sourceFilter="";getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();}
+        renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
         if(!java.util.Objects.equals(next,sourceMembers)){

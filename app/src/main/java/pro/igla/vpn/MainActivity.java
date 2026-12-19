@@ -2092,7 +2092,7 @@ public final class MainActivity extends Activity {
             boundIndex=index;
             Profile item=displayed.get(index);
             // In selection mode tapping the row changes only its checkmark.
-            // The overflow still exposes all the original actions outside that mode.
+            // The per-server overflow remains available even while selecting rows.
             card.setOnClickListener(v->tapServer(item));
             card.setOnLongClickListener(v->{toggleExportSelection(item);return true;});
             card.setFocusable(false);
@@ -2110,7 +2110,7 @@ public final class MainActivity extends Activity {
             check.setContentDescription("Выбрать сервер: "+name(index));
             check.setOnClickListener(v->toggleExportSelection(item));
             selection.setVisibility(selecting?View.GONE:View.VISIBLE);
-            remove.setVisibility(selecting?View.GONE:View.VISIBLE);
+            remove.setVisibility(View.VISIBLE);
             title.setText(name(index));
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);

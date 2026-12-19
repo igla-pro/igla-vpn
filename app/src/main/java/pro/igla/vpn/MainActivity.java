@@ -1600,14 +1600,34 @@ public final class MainActivity extends Activity {
         LinearLayout wrap=box(true); wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
         android.widget.Spinner mode=new android.widget.Spinner(this);
         mode.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила"}));
+            new String[]{"Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила","Пресет: Россия","Пресет: Китай","Пресет: авто по IP"}));
         mode.setSelection(initial.mode.ordinal()); wrap.addView(mode);
+        TextView countryHint=text("",13,MUTED,false);wrap.addView(countryHint);
+        Button countryDetails=button("Домены пресета",BLUE,PANEL);wrap.addView(countryDetails);
+        countryDetails.setOnClickListener(v->{
+            RoutingSettings.Mode selected=RoutingSettings.Mode.values()[mode.getSelectedItemPosition()];
+            if(CountryRouting.isPreset(selected))new AlertDialog.Builder(this)
+                .setTitle("Домены маршрутизации").setMessage(CountryRouting.preview(selected))
+                .setPositiveButton("Закрыть",null).show();
+        });
+        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int index,long id){
+                RoutingSettings.Mode selected=RoutingSettings.Mode.values()[index];
+                boolean preset=CountryRouting.isPreset(selected);
+                countryHint.setVisibility(preset?View.VISIBLE:View.GONE);
+                countryDetails.setVisibility(preset?View.VISIBLE:View.GONE);
+                countryHint.setText(selected==RoutingSettings.Mode.COUNTRY_AUTO?
+                    "Авто: перед VPN определяется страна публичного IP через api.country.is (сервис видит ваш IP). При ошибке или другой стране весь трафик через VPN.":
+                    "Местные сервисы из списка — напрямую; остальные через VPN.");
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
         wrap.addView(text("DomainStrategy / разрешение имён",14,INK,false));
         android.widget.Spinner domainStrategy=new android.widget.Spinner(this);
         domainStrategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"AsIs / без дополнительного разрешения","IPIfNonMatch (Xray)","IPOnDemand (Xray)","Resolve (sing-box)"}));
         domainStrategy.setSelection(initial.domainStrategy.ordinal());domainStrategy.setTag("settings-domain-strategy");wrap.addView(domainStrategy);
-        wrap.addView(text("Домены и поддомены (по одному на строку)",14,INK,false));
+        wrap.addView(text("Домены и поддомены (в пресете — дополнительные через VPN)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
         wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
@@ -1653,7 +1673,7 @@ public final class MainActivity extends Activity {
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
         return new SettingsPage<>("Маршрутизация",
-            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия для назначения с доменным именем, не точный аналог Xray. Распознанный домен сам по себе не гарантирует замену исходного IP. При IPIfNonMatch совпадение в первом проходе имеет приоритет над IP после DNS; IPOnDemand может дать другой результат. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
+            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN. Страновой пресет: только перечисленные местные сервисы идут напрямую, остальные через VPN. Авто определяет страну исходного публичного IP через HTTPS перед подключением; при ошибке остаётся полный VPN. Сохранённые пользовательские правила в пресете не применяются.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия для назначения с доменным именем, не точный аналог Xray. Распознанный домен сам по себе не гарантирует замену исходного IP. При IPIfNonMatch совпадение в первом проходе имеет приоритет над IP после DNS; IPOnDemand может дать другой результат. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
             wrap,()->new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),

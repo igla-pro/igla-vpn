@@ -7,7 +7,7 @@ import org.json.*;
 
 /** Immutable, versioned, engine-independent routing settings. No arbitrary JSON. */
 final class RoutingSettings {
-    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM }
+    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, DIRECT }
@@ -51,6 +51,11 @@ final class RoutingSettings {
         this.blockAds=blockAds;
     }
     static RoutingSettings defaults() { return new RoutingSettings(Mode.GLOBAL,Apps.ALL,Collections.emptyList(),Collections.emptyList(),Collections.emptyList(),false,Collections.emptyList()); }
+    boolean countryPreset() { return CountryRouting.isPreset(mode); }
+    RoutingSettings withCountryMode(Mode next) {
+        if(!countryPreset() || !CountryRouting.isPreset(next)) throw new IllegalArgumentException("Не страновой пресет");
+        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy);
+    }
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
     boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
@@ -59,6 +64,10 @@ final class RoutingSettings {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
         if(mode==Mode.CUSTOM) all.addAll(rules);
+        if(countryPreset()) {
+            all.addAll(CountryRouting.rules(mode));
+            for(String domain:sites) all.add(new Rule(Action.PROXY,Kind.DOMAIN,domain));
+        }
         if(mode==Mode.SELECTED || mode==Mode.EXCLUDED)
             for(String domain:sites) all.add(new Rule(mode==Mode.SELECTED?Action.PROXY:Action.DIRECT,Kind.DOMAIN,domain));
         all.sort(Comparator.comparingInt(r->r.action.ordinal())); // stable Block > Proxy > Direct

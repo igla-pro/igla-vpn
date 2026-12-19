@@ -63,7 +63,7 @@ final class DnsSettings {
         if(routing.domainStrategy!=RoutingSettings.DomainStrategy.AS_IS && (!enabled||fake))
             throw new IllegalArgumentException("Стратегия разрешения требует пользовательский DNS без FakeDNS");
         if(!enabled)return;
-        if(split && routing.mode!=RoutingSettings.Mode.SELECTED && routing.mode!=RoutingSettings.Mode.EXCLUDED && routing.mode!=RoutingSettings.Mode.CUSTOM)
+        if(split && routing.mode!=RoutingSettings.Mode.SELECTED && routing.mode!=RoutingSettings.Mode.EXCLUDED && routing.mode!=RoutingSettings.Mode.CUSTOM && !routing.countryPreset())
             throw new IllegalArgumentException("Раздельный DNS: выберите сайты, исключения или пользовательские правила");
         // DNS cannot determine destination IP/port before resolving a name.
         // Do not leak a query via direct DNS when a higher-priority IP/port

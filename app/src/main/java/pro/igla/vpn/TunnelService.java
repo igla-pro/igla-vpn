@@ -54,6 +54,11 @@ public final class TunnelService extends VpnService {
             &&Hy2TlsPolicy.DEFAULT.equals(app.engines.hy2Trust(p).mode);
     }
     private RoutingSettings routing=RoutingSettings.defaults();
+    private RoutingSettings requestedRouting=RoutingSettings.defaults();
+    private android.net.Network countryNetwork;
+    private String countryCode="";
+    private long countryCheckedAt;
+    private String countryNotice="";
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
     private String effectiveTransportSummary="";
@@ -254,6 +259,7 @@ public final class TunnelService extends VpnService {
                 if (SCAN.equals(intent.getAction())) {
                     scanning = true;
                     routing=RoutingSettings.defaults();
+                    requestedRouting=routing;countryNotice="";
                     dns=DnsSettings.defaults();
                     connection=ConnectionSettings.defaults();
                     double minimum = intent.getDoubleExtra("minimum", 2.0);
@@ -287,6 +293,7 @@ public final class TunnelService extends VpnService {
                     boolean checkOnly = CHECK.equals(intent.getAction());
                     SettingsRepository settings=new SettingsRepository(this);
                     routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
+                    requestedRouting=routing;countryNetwork=null;countryCode="";countryCheckedAt=0;countryNotice="";
                     dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
                     connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
                     recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
@@ -920,6 +927,33 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    private void applyCountryRouting(State state) throws IOException {
+        routing=requestedRouting;
+        countryNotice="";
+        if(!routing.countryPreset())return;
+        RoutingSettings.Mode selected=routing.mode;
+        if(systemLockdown()){
+            selected=RoutingSettings.Mode.COUNTRY_AUTO;
+            countryNotice="Маршрутизация: весь трафик через VPN (Lockdown)";
+        }else if(selected==RoutingSettings.Mode.COUNTRY_AUTO){
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(countryNetwork==null||!countryNetwork.equals(ordinaryNetwork)||now-countryCheckedAt>300000){
+                android.net.Network checked=ordinaryNetwork;
+                stage(state,"Определение страны сети…");
+                String code=CountryRouting.lookup(checked);
+                if(stopping)throw new IOException("cancelled");
+                ensureOrdinaryNetwork();
+                countryNetwork=checked;countryCheckedAt=android.os.SystemClock.elapsedRealtime();
+                countryCode=checked.equals(ordinaryNetwork)?code:"";
+            }
+            selected=CountryRouting.forCountry(countryCode);
+            countryNotice="Маршрутизация: "+CountryRouting.label(selected)+(countryCode.isEmpty()?" (IP не определён)":" (IP: "+countryCode+")");
+        }else countryNotice="Маршрутизация: "+CountryRouting.label(selected);
+        routing=requestedRouting.withCountryMode(selected);
+        dns.validate(routing);
+        android.util.Log.i("IglaConnect",countryNotice);
+    }
+
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
@@ -960,6 +994,8 @@ public final class TunnelService extends VpnService {
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         ensureOrdinaryNetwork();
+        applyCountryRouting(state);
+        if(stopping)throw new IOException("cancelled");
         activeAdapter=c.engine;
         String engine=c.engine.name();
         stage(state,"Сервер доступен · включение VPN · "+engine);
@@ -1479,7 +1515,7 @@ public final class TunnelService extends VpnService {
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
-        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":"")+(verified.transportNotice.isEmpty()?"":" · "+verified.transportNotice));
+        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":"")+(verified.transportNotice.isEmpty()?"":" · "+verified.transportNotice)+(countryNotice.isEmpty()?"":" · "+countryNotice));
         if(chain.enabled)android.util.Log.i("IglaConnect","CHAIN_VERIFIED engine="+engine.name());
         if(new SettingsRepository(this).autoMeasureSpeed())beginSpeed(false);
         cancelHealth();

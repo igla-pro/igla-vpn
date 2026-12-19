@@ -257,7 +257,7 @@ public final class TunnelService extends VpnService {
                     java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                     boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                     boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
-                    ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",3),intent.getIntExtra("scan_speed_seconds",3));
+                    ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",10),intent.getIntExtra("scan_speed_seconds",10));
                     java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits);
                     scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
                     java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
@@ -726,7 +726,9 @@ public final class TunnelService extends VpnService {
                 ScanPolicy.Result result=null;
                 boolean uncertain=false, allUnsuitable=true, timedOut=false;
                 ScanPolicy.Result speedUnknown=null;
-                for (EngineManager.Candidate candidate: app.engines.candidates(original.get(index))) {
+                EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
+                if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
+                for (EngineManager.Candidate candidate: selection.candidates) {
                     if(stopping) break;
                     scanStage("задержка · "+candidate.engine.name());
                     awaitOrdinary();
@@ -747,7 +749,7 @@ public final class TunnelService extends VpnService {
                 if(timedOut&&(result==null||result.verdict!=ScanPolicy.Verdict.GOOD)) {
                     long measuredPing=speedUnknown!=null?speedUnknown.ms:result!=null?result.ms:-1;
                     result=ScanPolicy.timeout(measuredPing,"HTTPS или скорость");
-                } else if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра");
+                } else if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра"+(selection.diagnostic.isEmpty()?"":" · "+selection.diagnostic));
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && speedUnknown!=null)
                     result=speedUnknown; // confirmed connectivity, speed not measured; preserve it
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && uncertain)

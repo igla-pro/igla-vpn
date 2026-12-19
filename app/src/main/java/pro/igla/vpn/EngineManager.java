@@ -56,18 +56,45 @@ final class EngineManager {
     void remember(Profile p,VpnEngine engine) { if(dual()) prefs.edit().putString(key(p),engine.name()).apply(); }
     List<Candidate> candidates(Profile p) { return candidates(p,mode()); }
     List<Candidate> candidates(Profile p,String selectedMode) {
+        return collectCandidates(p,selectedMode,null);
+    }
+    private List<Candidate> collectCandidates(Profile p,String selectedMode,List<String> rejected) {
         List<Candidate> valid=new ArrayList<>();
         if(!available(selectedMode))return valid;
         for(VpnEngine e:engines) {
-            if(!permits(selectedMode,e.name()) || !e.protocols().contains(p.protocol)) continue;
+            if(!permits(selectedMode,e.name()))continue;
+            if(!e.protocols().contains(p.protocol)){
+                if(rejected!=null)rejected.add(e.name()+" · протокол не поддерживается");
+                continue;
+            }
             try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,e.compile(p,true)))); }
-            catch (XrayConfig.InvalidProfile invalid) { /* Not a compatible candidate. */ }
+            catch (XrayConfig.InvalidProfile invalid) {
+                if(rejected!=null)rejected.add(e.name()+" · "+invalid.getMessage());
+            }
         }
         String priority=selectedMode;
         if(AUTO.equals(priority)) priority=prefs.getString(key(p),"ss".equals(p.protocol)?SING:XRAY);
         final String first=priority;
         valid.sort(Comparator.comparingInt(c->first.equals(c.engine.name())?0:1));
         return valid;
+    }
+    static final class ScanSelection {
+        final List<Candidate> candidates;
+        final String diagnostic;
+        final boolean fallback;
+        ScanSelection(List<Candidate> candidates,List<String> rejected,boolean fallback){
+            this.candidates=candidates;this.diagnostic=String.join(" · ",rejected);this.fallback=fallback;
+        }
+    }
+    /** Batch scan only: avoid dropping a valid profile solely because the selected engine cannot compile it. */
+    ScanSelection scanCandidates(Profile p){
+        String selected=mode();
+        List<String> rejected=new ArrayList<>();
+        List<Candidate> valid=collectCandidates(p,selected,rejected);
+        if(!valid.isEmpty()||AUTO.equals(selected)||!dual())return new ScanSelection(valid,rejected,false);
+        rejected.clear();
+        valid=collectCandidates(p,AUTO,rejected);
+        return new ScanSelection(valid,rejected,!valid.isEmpty());
     }
     /** Display-only compilation: expose the reason instead of silently dropping a failed candidate. */
     String compileForDisplay(Profile p,String selectedEngine) throws XrayConfig.InvalidProfile {

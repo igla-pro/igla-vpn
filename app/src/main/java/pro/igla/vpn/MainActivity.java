@@ -174,7 +174,7 @@ public final class MainActivity extends Activity {
         }
         scanMaxPing=saved==null?storedMaxPing:saved.getLong("scanMaxPing",storedMaxPing);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
-        scanTimeouts=new ScanTimeouts(saved==null?getPreferences(MODE_PRIVATE).getInt("scanHttpsSeconds",3):saved.getInt("scanHttpsSeconds",3),saved==null?getPreferences(MODE_PRIVATE).getInt("scanSpeedSeconds",3):saved.getInt("scanSpeedSeconds",3));
+        scanTimeouts=saved==null?ScanTimeouts.DEFAULT:new ScanTimeouts(saved.getInt("scanHttpsSeconds",10),saved.getInt("scanSpeedSeconds",10));
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
@@ -1057,15 +1057,32 @@ public final class MainActivity extends Activity {
         EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(initial.ping));ping.setTag("scan-dialog-ping");wrap.addView(ping,-1,-2);
         wrap.addView(text("Минимальная скорость, Мбит/с",14,INK,false));
         EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(initial.minimum));speed.setTag("scan-dialog-speed");wrap.addView(speed,-1,-2);
+        // Store valid threshold edits immediately, even if the dialog is closed.
+        ping.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence x,int st,int count,int after){}
+            public void onTextChanged(CharSequence x,int st,int before,int count){}
+            public void afterTextChanged(Editable x){try{
+                long value=Long.parseLong(x.toString().trim());if(value>=1&&value<=60000)
+                    getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",value).apply();
+            }catch(NumberFormatException ignored){}}
+        });
+        speed.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence x,int st,int count,int after){}
+            public void onTextChanged(CharSequence x,int st,int before,int count){}
+            public void afterTextChanged(Editable x){try{
+                double value=Double.parseDouble(x.toString().trim().replace(',','.'));if(Double.isFinite(value)&&value>=0.1&&value<=1000)
+                    getPreferences(MODE_PRIVATE).edit().putString("scanMinimum",Double.toString(value)).apply();
+            }catch(NumberFormatException ignored){}}
+        });
         LinearLayout timing=box(false),httpsColumn=box(true),speedColumn=box(true);
-        EditText https=dpiField(httpsColumn,"HTTPS, с","3",String.valueOf(initial.timeouts.https));https.setInputType(InputType.TYPE_CLASS_NUMBER);https.setTag("scan-dialog-https");
-        EditText speedTime=dpiField(speedColumn,"Скорость, с","3",String.valueOf(initial.timeouts.speed));speedTime.setInputType(InputType.TYPE_CLASS_NUMBER);speedTime.setTag("scan-dialog-speed-time");
+        EditText https=dpiField(httpsColumn,"HTTPS, с","10",String.valueOf(initial.timeouts.https));https.setInputType(InputType.TYPE_CLASS_NUMBER);https.setTag("scan-dialog-https");
+        EditText speedTime=dpiField(speedColumn,"Скорость, с","10",String.valueOf(initial.timeouts.speed));speedTime.setInputType(InputType.TYPE_CLASS_NUMBER);speedTime.setTag("scan-dialog-speed-time");
         timing.addView(httpsColumn,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout.LayoutParams speedColumnParams=new LinearLayout.LayoutParams(0,-2,1);speedColumnParams.setMarginStart(dp(8));timing.addView(speedColumn,speedColumnParams);
         wrap.addView(timing,-1,-2);
         CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(initial.tun);wrap.addView(tun);
         CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(initial.delete);wrap.addView(delete);
-        return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Лимиты HTTPS и скорости действуют отдельно для каждого ядра; общего лимита на сервер нет. При включённом удалении серверы с тайм-аутом также удаляются в резервную копию. При иной неудаче измерения скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
+        return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Лимиты HTTPS и скорости действуют отдельно для каждого ядра; общего лимита на сервер нет. Если выбранное ядро не поддерживает профиль, проверяется другое доступное ядро. При включённом удалении серверы с тайм-аутом также удаляются в резервную копию. При иной неудаче измерения скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
             ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked(),new ScanTimeouts(Integer.parseInt(https.getText().toString().trim()),Integer.parseInt(speedTime.getText().toString().trim()))));
     }
     private SettingsPage<RecoverySettings> recoveryPage(SettingsRepository repo) {
@@ -1639,7 +1656,11 @@ public final class MainActivity extends Activity {
 
     private void showNewScan(ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
-        ScanOptions initial=new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad,scanTimeouts);
+        // A resumed checkpoint must never overwrite defaults for a new check.
+        android.content.SharedPreferences scanPrefs=getPreferences(MODE_PRIVATE);
+        double minimum=2.0;try{minimum=Double.parseDouble(scanPrefs.getString("scanMinimum","2.0"));}catch(NumberFormatException ignored){}
+        long maximum=scanPrefs.getLong("scanMaxPing",ScanPolicy.DEFAULT_MAX_PING_MS);
+        ScanOptions initial=new ScanOptions(minimum,maximum,scanThroughTun,scanDeleteBad,ScanTimeouts.DEFAULT);
         SettingsPage<ScanOptions> page=scanPage(initial);
         LinearLayout form=page.form;
         form.setFocusableInTouchMode(true);
@@ -1657,7 +1678,7 @@ public final class MainActivity extends Activity {
         Runnable budget=()->{
             String mode=modes.get(Math.max(0,engine.getSelectedItemPosition()));
             long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(mode)?2:1);
-            estimate.setText("До "+mib+" МиБ тестовых данных плюс служебный трафик. Резервная копия удалённых серверов сохраняется."
+            estimate.setText("До "+mib+" МиБ тестовых данных плюс служебный трафик. При несовместимости выбранного ядра проверяется второе. Резервная копия удалённых серверов сохраняется."
                 +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""));
         };
         engine.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
@@ -1714,9 +1735,9 @@ public final class MainActivity extends Activity {
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
-        getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
+        if(!resume)getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
             .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)
-            .putBoolean("scanPruneV2",scanDeleteBad).putInt("scanHttpsSeconds",scanTimeouts.https).putInt("scanSpeedSeconds",scanTimeouts.speed).apply();
+            .putBoolean("scanPruneV2",scanDeleteBad).apply();
         pendingScanEngine=mode;
         scanResume=resume;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
         if(dialog!=null)dialog.dismiss();
@@ -1954,7 +1975,7 @@ public final class MainActivity extends Activity {
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
-        scan.setText(app.state == State.SCANNING ? (app.checkpointScan()?"Пауза":"Отменить проверку") : app.resumableScan()!=null?"Продолжить":"Проверить все");
+        scan.setText(app.state == State.SCANNING ? "Стоп" : app.resumableScan()!=null?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         load.setEnabled(true);load.setAlpha(1f);
@@ -2213,6 +2234,9 @@ public final class MainActivity extends Activity {
             title.setText(name(index));
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);
+            boolean scanning=app.state==State.SCANNING;
+            if(scanning&&measured==null)measured=app.scanResults.get(index);
+            card.setAlpha(scanning&&measured==null?.55f:1f);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay = ms == null || ms<0 ? "" : "  ·  " + ms + " мс";
             if (measured != null) {
@@ -2222,7 +2246,7 @@ public final class MainActivity extends Activity {
                 else if(measured.mbps>0) delay+=" · "+TunTraffic.speedLabel(measured.mbps)
                         +(measured.verdict==ScanPolicy.Verdict.SLOW?" · медленно":"");
                 else if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
-                    delay+=measured.ms>=0?" · скорость не измерена":" · не проверен";
+                    delay+=measured.note.startsWith("Нет совместимого ядра")?" · несовместимая конфигурация":measured.ms>=0?" · скорость не измерена":" · не подтверждён";
             } else if(ms!=null && ms<0) delay+=" · Нет подключения";
             Double connectedSpeed=app.connectedSpeeds.get(index);
             if(connectedSpeed!=null) delay+=" · TUN "+TunTraffic.speedLabel(connectedSpeed);

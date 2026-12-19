@@ -21,6 +21,9 @@ final class TransportCompatibility {
             String t=q.get("type").toLowerCase(Locale.ROOT);
             q.put("type",t.equals("splithttp")?"xhttp":t.equals("websocket")?"ws":t);
         }
+        // Empty optional flow/header markers are commonly emitted by exporters.
+        // Their absence has the same protocol meaning; never relax TLS validation.
+        for(String key:new String[]{"flow","headerType"})if("".equals(q.get(key)))q.remove(key);
         for(String key:new String[]{"insecure","allowInsecure"}){
             String value=q.get(key);
             if(value!=null&&!value.equals("0")&&!value.equalsIgnoreCase("false"))

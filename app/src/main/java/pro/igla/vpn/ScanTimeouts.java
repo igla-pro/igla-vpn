@@ -2,7 +2,7 @@ package pro.igla.vpn;
 
 /** Independent limits for HTTPS and speed, in seconds; no whole-server deadline. */
 final class ScanTimeouts {
-    static final ScanTimeouts DEFAULT=new ScanTimeouts(3,3);
+    static final ScanTimeouts DEFAULT=new ScanTimeouts(10,10);
     final int https,speed;
     ScanTimeouts(int https,int speed){
         if(https<1||https>60||speed<1||speed>60)

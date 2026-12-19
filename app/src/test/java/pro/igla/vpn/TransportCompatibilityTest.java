@@ -28,8 +28,43 @@ public class TransportCompatibilityTest {
     @Test public void xhttpDoesNotSilentlyDropOptions() throws Exception {
         reject(V+"type=xhttp&mode=invalid",true);
         reject(V+"type=xhttp&extra=%7B%22downloadSettings%22%3A%7B%7D%7D",true);
-        reject(V+"type=xhttp&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A1%7D%7D",true);
+        reject(V+"type=xhttp&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A1%2C%22maxConnections%22%3A2%7D%7D",true);
         reject(V+"type=xhttp&xPaddingBytes=10&extra=%7B%22xPaddingBytes%22%3A20%7D",true);
+    }
+    @Test public void xhttpNullExtraAndDoubleEncodedPath() throws Exception {
+        JSONObject config=x(V+"type=xhttp&security=tls&extra=null&mode=auto&path=%252Fapi%252Fv1%252Fupload")
+            .getJSONObject("streamSettings").getJSONObject("xhttpSettings");
+        assertEquals("/api/v1/upload",config.getString("path"));
+        assertEquals("auto",config.getString("mode"));
+        JSONObject escaped=x(V+"type=xhttp&path=%2Fapi%2Fa%252Fb")
+            .getJSONObject("streamSettings").getJSONObject("xhttpSettings");
+        assertEquals("/api/a%2Fb",escaped.getString("path"));
+    }
+    @Test public void xhttpFullExporterDefaultsAndConcurrency() throws Exception {
+        JSONObject extra=new JSONObject()
+            .put("host","").put("path","").put("mode","")
+            .put("headers",JSONObject.NULL).put("downloadSettings",JSONObject.NULL).put("extra",JSONObject.NULL)
+            .put("xPaddingBytes","100-1000").put("xPaddingObfsMode",false)
+            .put("xPaddingKey","").put("xPaddingHeader","").put("xPaddingPlacement","").put("xPaddingMethod","")
+            .put("uplinkHTTPMethod","").put("sessionIDPlacement","").put("sessionIDKey","")
+            .put("sessionIDTable","").put("sessionIDLength","0").put("seqPlacement","").put("seqKey","")
+            .put("uplinkDataPlacement","").put("uplinkDataKey","").put("uplinkChunkSize","0")
+            .put("noGRPCHeader",false).put("noSSEHeader",false).put("scMaxEachPostBytes","1000000")
+            .put("scMinPostsIntervalMs","30").put("scMaxBufferedPosts",0).put("scStreamUpServerSecs","0")
+            .put("serverMaxHeaderBytes",0)
+            .put("xmux",new JSONObject().put("maxConcurrency","16-32").put("maxConnections","0")
+                .put("cMaxReuseTimes","64-128").put("hMaxRequestTimes","0").put("hMaxReusableSecs","0").put("hKeepAlivePeriod",0));
+        JSONObject config=x(V+"type=xhttp&security=tls&host=example.org&mode=auto&path=%2Fapi%2Fv1%2Fupload&extra="
+                +java.net.URLEncoder.encode(extra.toString(),"UTF-8"))
+            .getJSONObject("streamSettings").getJSONObject("xhttpSettings");
+        assertEquals("/api/v1/upload",config.getString("path"));
+        assertEquals("example.org",config.getString("host"));
+        assertEquals("100-1000",config.getString("xPaddingBytes"));
+        assertFalse(config.has("headers"));
+        assertFalse(config.has("downloadSettings"));
+        assertEquals("16-32",config.getJSONObject("xmux").getString("maxConcurrency"));
+        assertEquals("64-128",config.getJSONObject("xmux").getString("cMaxReuseTimes"));
+        assertEquals("0",config.getJSONObject("xmux").getString("maxConnections"));
     }
     @Test public void quicAliasesAndPortRanges() throws Exception {
         JSONObject h=s("hy2://test-secret@example.org:443?upMbps=20&downMbps=80&mport=443,5000-5002&hop_interval=30s");

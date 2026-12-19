@@ -146,6 +146,11 @@ public final class IglaApp extends Application {
         groupOrderSource=null;
     }
     private int scanRemoved;
+    // Main-thread progress for the current pass. The denominator does not shrink when profiles are pruned.
+    private int scanProgressDone,scanProgressTotal;
+    int scanProgressDone(){return scanProgressDone;}
+    int scanProgressTotal(){return scanProgressTotal;}
+    int scanProgressGood(){return verifiedIds.size();}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.DEFAULT);}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
@@ -166,6 +171,9 @@ public final class IglaApp extends Application {
             if(!prefs.edit().putString(ScanCheckpoint.KEY,next.serialize()).putStringSet("verified_ids",good).commit())
                 throw new IllegalStateException("Не удалось сохранить прогресс");
             checkpoint=next;scanRemoved=next.removed();groupOrder();connectedSpeeds.clear();hydrateCheckpoint();
+            scanProgressTotal=profiles.size()+scanRemoved;
+            scanProgressDone=completed.size()+scanRemoved;
+            refresh();
             return completed;
         }catch(org.json.JSONException invalid){throw new IllegalStateException("Повреждённый прогресс",invalid);}
     }
@@ -234,6 +242,7 @@ public final class IglaApp extends Application {
         }else{
             scanResults.put(index,result);latency.put(index,result.ms);
         }
+        scanProgressDone=Math.min(scanProgressTotal,scanProgressDone+1);
         report="Проверено "+progress+" · удалено "+scanRemoved
             +" · для экспорта "+verifiedIds.size()+" · "+scanPayloadLabel();
         refresh();
@@ -249,6 +258,7 @@ public final class IglaApp extends Application {
         }
         // Results include removals from this run but not earlier resumed runs.
         // The persisted removal counter is cumulative; avoid counting it twice.
+        scanProgressDone=scanProgressTotal;
         update(State.IDLE,"Готово: рабочих "+good+" · удалено "+scanRemoved
             +" · не прошли в этом проходе "+bad+" · не подтверждено "+unknown+" · для экспорта "+verifiedCount()+" · "+scanPayloadLabel());
     }
@@ -631,6 +641,7 @@ public final class IglaApp extends Application {
     }
 
     void update(State next, String text) {
+        if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
             if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; }

@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private LinearLayout homeSection;
     private IglaApp app;
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
+    private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
     private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed;
     private boolean checkOnly, scanPending, scanAfterStop, autoPending, scanResume;
@@ -286,9 +287,18 @@ public final class MainActivity extends Activity {
         summary = text("", 14, INK, true);
         report = text("", 13, MUTED, false);
         report.setSingleLine(false);
-        report.setMaxLines(2);
+        report.setMaxLines(4);report.setMinLines(3);
+        report.setLineSpacing(dp(2),1f);
         dock.addView(summary);
         dock.addView(report);
+        scanProgressBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        scanProgressBar.setTag("server-scan-progress");
+        android.graphics.drawable.ClipDrawable progressFill=new android.graphics.drawable.ClipDrawable(shape(MINT,3,0),Gravity.START,android.graphics.drawable.ClipDrawable.HORIZONTAL);
+        android.graphics.drawable.LayerDrawable progressTrack=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{shape(EDGE,3,0),progressFill});
+        progressTrack.setId(0,android.R.id.background);progressTrack.setId(1,android.R.id.progress);
+        scanProgressBar.setProgressDrawable(progressTrack);scanProgressBar.setIndeterminate(false);scanProgressBar.setMax(1000);
+        scanProgressBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progressParams=new LinearLayout.LayoutParams(-1,dp(3));progressParams.topMargin=dp(5);progressParams.bottomMargin=dp(5);dock.addView(scanProgressBar,progressParams);
         LinearLayout listActions = box(false);
         scan = button("Проверить все", BLUE, PANEL);
         scan.setOnClickListener(v -> { if (app.state == State.SCANNING) disconnect(); else showScan(); });
@@ -1990,20 +2000,65 @@ public final class MainActivity extends Activity {
         engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
         engineChoice.setEnabled(canChooseEngine());
         engineChoice.setAlpha(engineChoice.isEnabled()?1f:.55f);
-        summary.setText(empty?"Список серверов пуст":connected?"Активен · "+name(app.active)
-                : pending?"Подключение · "+name(app.selected):"Нет активного сервера");
-        report.setText(!app.report.isEmpty() ? app.report : idle ? app.detail
-                : connected && !same && canChoose() ? "Активен · " + name(app.active) : app.detail);
-        // Fixed report space: status changes must not resize the scrolling viewport.
+        boolean scanning=app.state==State.SCANNING;
+        int done=app.scanProgressDone(),total=app.scanProgressTotal();
+        boolean scanStatus=scanning||(total>0&&app.checkpointScan()&&((stopping&&scanProgressBar.getVisibility()==View.VISIBLE)
+            ||(idle&&(app.detail.startsWith("Готово:")||app.detail.startsWith("Проверка приостановлена")))));
         report.setVisibility(View.VISIBLE);
-        report.setMinLines(2);
-        if(app.report.isEmpty() && idle && app.detail.equals("VPN отключён")) report.setText("");
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
+        report.setMinLines(scanStatus?4:3);report.setMaxLines(4);
+        if(scanStatus){
+            int percent=total>0?(int)Math.min(100,(long)done*100/total):0;
+            SpannableStringBuilder heading=new SpannableStringBuilder(scanning?"Проверка серверов · ":stopping?"Остановка проверки · ":"Результат проверки · ");
+            appendStatusValue(heading,done+"/"+total+" · "+percent+"%",BLUE);
+            summary.setText(heading);
+            SpannableStringBuilder details=coloredScanMetrics(app.detail);
+            if(scanning||stopping){
+                if(details.length()>0)details.append("\n");
+                details.append("Рабочих: ");appendStatusValue(details,String.valueOf(app.scanProgressGood()),palette.light?0xff216e43:0xff71dfaa);
+                details.append(" · Удалено: ");appendStatusValue(details,String.valueOf(app.checkpointRemoved()),PEACH);
+                details.append("\nТрафик: ");appendStatusValue(details,app.scanPayloadLabel(),BLUE);
+            }
+            report.setText(details);
+            scanProgressBar.setProgress(total>0?(int)Math.min(1000,(long)done*1000/total):0);
+            scanProgressBar.setContentDescription("Проверено "+done+" из "+total+", "+percent+"%");
+            scanProgressBar.setVisibility(View.VISIBLE);
+        }else{
+            summary.setText(empty?"Список серверов пуст":connected?"Активен · "+name(app.active)
+                    : pending?"Подключение · "+name(app.selected):"Нет активного сервера");
+            String message=!app.report.isEmpty()?app.report:idle?app.detail:connected&&!same&&canChoose()?"Активен · "+name(app.active):app.detail;
+            report.setText(app.report.isEmpty()&&idle&&app.detail.equals("VPN отключён")?"":coloredScanMetrics(message));
+            scanProgressBar.setVisibility(View.GONE);
+        }
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
         if(screen==1)adapter.refreshVisibleRows();
         // The home button and server rows share the VPN lifecycle.
+    }
+
+    private void appendStatusValue(SpannableStringBuilder out,String value,int color){
+        int start=out.length();out.append(value);
+        if(out.length()>start){
+            out.setSpan(new android.text.style.ForegroundColorSpan(color),start,out.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),start,out.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+    private SpannableStringBuilder coloredScanMetrics(String value){
+        SpannableStringBuilder out=new SpannableStringBuilder(value==null?"":value);
+        java.util.regex.Matcher metrics=java.util.regex.Pattern.compile("\\d+/\\d+|\\d+(?:[.,]\\d+)?\\s*(?:Мбит/с|мс|МиБ|КиБ|%)").matcher(out);
+        while(metrics.find()){
+            out.setSpan(new android.text.style.ForegroundColorSpan(BLUE),metrics.start(),metrics.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),metrics.start(),metrics.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        java.util.regex.Matcher counts=java.util.regex.Pattern.compile("(?i)(рабочих|удалено|не прошли в этом проходе|не подтверждено|для экспорта)\\s+(\\d+)").matcher(out);
+        while(counts.find()){
+            String label=counts.group(1).toLowerCase(Locale.ROOT);
+            int color=label.equals("рабочих")||label.equals("для экспорта")?(palette.light?0xff216e43:0xff71dfaa):PEACH;
+            out.setSpan(new android.text.style.ForegroundColorSpan(color),counts.start(2),counts.end(2),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),counts.start(2),counts.end(2),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return out;
     }
 
     private void renderSources(){

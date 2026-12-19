@@ -778,10 +778,17 @@ public final class TunnelService extends VpnService {
         stage(state,"Проверка сервера без VPN · "+c.engine.name());
         XrayScanProxy proxy=new XrayScanProxy(this);
         activeScanProxy=proxy;
+        PreflightDiagnostics diagnostics=new PreflightDiagnostics();
+        boolean passed=false;
+        String checkpoint="создание ядра";
         try {
             if(stopping) throw new IOException("cancelled");
             core=c.engine.open(this,()->{},code->{});
-            core.startProxyScan(proxy.configureStandalone(c.config,c.engine.usesHostTun()));
+            checkpoint="формирование конфигурации локального прокси";
+            String standalone=proxy.configureStandalone(c.config,c.engine.usesHostTun());
+            checkpoint="запуск ядра";
+            core.startProxyScan(diagnostics.configure(this,standalone,c.engine.usesHostTun()));
+            checkpoint="HTTPS через локальный прокси";
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaConnect","PREFLIGHT_START engine="+c.engine.name()+" system_vpn=false");
@@ -794,11 +801,18 @@ public final class TunnelService extends VpnService {
             ensureOrdinaryNetwork();
             if(result.ms<0 && !core.connectionDiagnostic().isEmpty())
                 result=new Checks.Result(-1,result.errors+"\n"+core.connectionDiagnostic(),result.valid);
+            passed=result.ms>=0;
             return result;
         } finally {
             proxy.close();
             if(activeScanProxy==proxy) activeScanProxy=null;
-            closeScanSession();
+            try {closeScanSession();}
+            finally {
+                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\n"+proxy.preflightTrace()+diagnostics.summary();
+                diagnostics.close();
+                android.util.Log.i("IglaConnect",evidence);
+                if(!passed&&!stopping)app.main.post(()->app.error(evidence));
+            }
         }
     }
 

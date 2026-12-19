@@ -17,7 +17,10 @@ final class CoreFileLog {
   return log;
  }
  static CoreFileLog create(File cache,boolean xray)throws IOException{
-  File parent=new File(cache,"call-core-logs");
+  return create(cache,xray,"call-core-logs");
+ }
+ static CoreFileLog create(File cache,boolean xray,String subdirectory)throws IOException{
+  File parent=new File(cache,subdirectory);
   if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("private log directory unavailable");
   // Only a new core session calls this after disposing the previous one.
   File[] previous=parent.listFiles();

@@ -134,12 +134,26 @@ final class DpiOptions {
         String[] bools={"noGRPCHeader","noSSEHeader","xPaddingObfsMode"};
         String[] strings={"xPaddingKey","xPaddingHeader","xPaddingPlacement","xPaddingMethod","uplinkHTTPMethod","sessionIDPlacement","sessionIDKey","sessionIDTable","seqPlacement","seqKey","uplinkDataPlacement","uplinkDataKey"};
         Set<String> known=new HashSet<>();for(String[] group:new String[][]{ranges,ints,bools,strings})known.addAll(Arrays.asList(group));
-        known.addAll(Arrays.asList("xmux","routing"));
+        known.addAll(Arrays.asList("xmux","routing","host","path","mode"));
         JSONObject extra=q.containsKey("extra")?object(q.get("extra")):new JSONObject();
         for(Iterator<String> it=extra.keys();it.hasNext();)if(!known.contains(it.next()))
             throw new XrayConfig.InvalidProfile("XHTTP: неподдерживаемый параметр extra");
+        // Locked Xray's SplitHTTPConfig gives outer host/path/mode priority over
+        // extra. Some exporters duplicate them (including auto vs packet-up).
+        // Accept the duplication and flatten only these known scalar fields.
+        for(String key:new String[]{"host","path","mode"}){
+            Object nested=extra.opt(key);
+            if(nested==null||JSONObject.NULL.equals(nested))continue;
+            if(!(nested instanceof String)||nested.toString().length()>("path".equals(key)?4096:255)
+                    ||nested.toString().matches("(?s).*\\p{Cc}.*"))
+                throw new XrayConfig.InvalidProfile("XHTTP: неверный параметр "+key);
+            if(!q.containsKey(key))options.put(key,nested);
+        }
+        String mode=options.optString("mode","auto");
+        if(!Arrays.asList("auto","packet-up","stream-up","stream-one").contains(mode))
+            throw new XrayConfig.InvalidProfile("Режим XHTTP не поддерживается");
         for(String key:known){
-            if("routing".equals(key))continue; // legacy provider metadata; never import arbitrary routes
+            if(Arrays.asList("routing","host","path","mode").contains(key))continue; // routing is metadata only
             Object v=extra.opt(key);
             if(q.containsKey(key)){
                 if(v!=null&&!v.toString().equals(q.get(key)))throw new XrayConfig.InvalidProfile("XHTTP: конфликт параметров");
@@ -159,9 +173,15 @@ final class DpiOptions {
             }else if("xmux".equals(key)){
                 if(!(v instanceof JSONObject))throw new XrayConfig.InvalidProfile("XHTTP: неверный XMUX");
                 JSONObject src=(JSONObject)v, mux=new JSONObject();
-                keys(src,"maxConnections","cMaxReuseTimes","hMaxRequestTimes","hMaxReusableSecs","hKeepAlivePeriod");
+                keys(src,"maxConnections","maxConcurrency","cMaxReuseTimes","hMaxRequestTimes","hMaxReusableSecs","hKeepAlivePeriod");
                 for(Iterator<String> it=src.keys();it.hasNext();){
                     String k=it.next(), n=range(src.get(k).toString(),0,86400,"XMUX: диапазон");
+                    // Explicit zero is equivalent to absent in the locked core.
+                    // Nonzero concurrency remains outside the verified allowlist.
+                    if("maxConcurrency".equals(k)){
+                        if(!"0".equals(n))throw new XrayConfig.InvalidProfile("XHTTP XMUX: ненулевая maxConcurrency не поддерживается");
+                        continue;
+                    }
                     if("hKeepAlivePeriod".equals(k)){
                         if(n.contains("-"))throw new XrayConfig.InvalidProfile("XMUX: ожидается число");
                         mux.put(k,Integer.parseInt(n));

@@ -18,6 +18,36 @@ final class XraySocketBridge {
     }
     private static volatile Stats stats=new Stats();
     static String diagnostic() { return stats.summary(); }
+    private static final class FreshAnswer {
+        final java.util.List<InetAddress> addresses; final String reason;
+        FreshAnswer(java.util.List<InetAddress> addresses,String reason){this.addresses=addresses;this.reason=reason;}
+    }
+    /** Retry a failed cached lookup using Android's resolver on the SAME
+     * non-VPN network. No public DNS override or unbound/direct socket. */
+    @android.annotation.TargetApi(29)
+    private static final class FreshDns {
+        static FreshAnswer resolve(Network network,String host) throws InterruptedException {
+            android.os.CancellationSignal cancel=new android.os.CancellationSignal();
+            java.util.concurrent.CompletableFuture<FreshAnswer> answer=new java.util.concurrent.CompletableFuture<>();
+            try {
+                android.net.DnsResolver.getInstance().query(network,host,
+                    android.net.DnsResolver.FLAG_NO_CACHE_LOOKUP|android.net.DnsResolver.FLAG_NO_RETRY,
+                    Runnable::run,cancel,new android.net.DnsResolver.Callback<java.util.List<InetAddress>>() {
+                        @Override public void onAnswer(java.util.List<InetAddress> list,int rcode){
+                            answer.complete(new FreshAnswer(rcode==0?list:java.util.Collections.emptyList(),"endpoint DNS fresh rcode="+rcode));
+                        }
+                        @Override public void onError(android.net.DnsResolver.DnsException error){
+                            answer.complete(new FreshAnswer(java.util.Collections.emptyList(),"endpoint DNS fresh resolver error"));
+                        }
+                    });
+                return answer.get(1800,java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch(java.util.concurrent.TimeoutException timeout){
+                return new FreshAnswer(java.util.Collections.emptyList(),"endpoint DNS fresh timeout");
+            } catch(java.util.concurrent.ExecutionException|RuntimeException failure){
+                return new FreshAnswer(java.util.Collections.emptyList(),"endpoint DNS fresh failed");
+            } finally {cancel.cancel();}
+        }
+    }
     static void install(VpnService service) {
         final Stats current=new Stats();
         stats=current;
@@ -47,13 +77,30 @@ final class XraySocketBridge {
                         }
                     case "resolveHost":
                         try {
-                            InetAddress[] addresses=owner.coreUnderlyingNetwork().getAllByName((String)args[0]);
+                            Network n=owner.coreUnderlyingNetwork();
+                            String host=(String)args[0];
+                            java.util.List<InetAddress> addresses;
+                            try {
+                                addresses=java.util.Arrays.asList(n.getAllByName(host));
+                            } catch(java.net.UnknownHostException first){
+                                if(android.os.Build.VERSION.SDK_INT<29)throw first;
+                                FreshAnswer fresh=FreshDns.resolve(n,host);
+                                if(!n.equals(owner.coreUnderlyingNetwork()))throw new java.io.IOException("underlying network changed");
+                                addresses=fresh.addresses;
+                                current.last=fresh.reason;
+                                if(addresses.isEmpty()){
+                                    current.dnsFail.incrementAndGet();
+                                    return "";
+                                }
+                                current.last="endpoint DNS fresh resolved";
+                            }
                             ArrayList<String> result=new ArrayList<>();
                             for(InetAddress address:addresses) result.add(address.getHostAddress());
                             if(result.isEmpty()) { current.dnsFail.incrementAndGet(); current.last="endpoint DNS empty"; }
                             else current.dnsOk.incrementAndGet();
                             return String.join(",",result);
                         } catch(Exception e) {
+                            if(e instanceof InterruptedException)Thread.currentThread().interrupt();
                             current.dnsFail.incrementAndGet(); current.last="endpoint DNS: "+e.getClass().getSimpleName();
                             return "";
                         }

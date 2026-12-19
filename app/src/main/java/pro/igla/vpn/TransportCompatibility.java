@@ -30,6 +30,27 @@ final class TransportCompatibility {
                 throw new XrayConfig.InvalidProfile("Проверка TLS обязательна");
         }
     }
+    static boolean requestsInsecureHysteria2(Profile p){
+        if(!"hy2".equals(p.protocol)&&!"hysteria2".equals(p.protocol))return false;
+        Map<String,String> q=DpiOptions.serverValues(p);
+        for(String key:new String[]{"insecure","allowInsecure"}){
+            String value=q.get(key);
+            if("1".equals(value)||"true".equalsIgnoreCase(value))return true;
+        }
+        return false;
+    }
+    /** Try a stricter TLS connection at runtime without altering the saved
+     * subscription, or allowing certificate verification to be disabled. */
+    static Profile verifiedHysteria2(Profile p){
+        if(!requestsInsecureHysteria2(p))return p;
+        Map<String,String> q=DpiOptions.serverValues(p), changes=new java.util.LinkedHashMap<>();
+        for(String key:new String[]{"insecure","allowInsecure"}){
+            String value=q.get(key);
+            if("1".equals(value)||"true".equalsIgnoreCase(value))changes.put(key,"0");
+        }
+        return DpiOptions.edit(p,changes);
+    }
+    static final String VERIFIED_HY2_NOTICE="HY2: профиль запрашивает отключение проверки TLS; проверка сертификата сохранена";
     static void quic(Map<String,String> q,String protocol) throws XrayConfig.InvalidProfile {
         if(protocol.equals("tuic")){
             alias(q,"congestion_control","congestionControl");

@@ -67,7 +67,7 @@ final class EngineManager {
                 if(rejected!=null)rejected.add(e.name()+" · протокол не поддерживается");
                 continue;
             }
-            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,e.compile(p,true)))); }
+            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true)))); }
             catch (XrayConfig.InvalidProfile invalid) {
                 if(rejected!=null)rejected.add(e.name()+" · "+invalid.getMessage());
             }
@@ -102,9 +102,12 @@ final class EngineManager {
             if(!e.name().equals(selectedEngine))continue;
             if(!e.protocols().contains(p.protocol))
                 throw new XrayConfig.InvalidProfile("Протокол "+p.protocol.toUpperCase(Locale.ROOT)+" не поддерживается ядром "+selectedEngine);
-            return ProtocolQaTrust.configure(context,p,e,e.compile(p,true));
+            return ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true));
         }
         throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
+    }
+    static String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {
+        return engine.compile(TransportCompatibility.verifiedHysteria2(p),tunnel);
     }
     boolean supportsProbe() { for(VpnEngine e:engines) if(e.supportsProbe()) return true; return false; }
     // Legacy fast auto-pick is only a preliminary Xray outbound probe. Real
@@ -114,7 +117,7 @@ final class EngineManager {
         return new Checks.Result(-1,"Нет совместимого автономного теста",false);
     }
     static Checks.Result probe(VpnEngine engine,Profile p,BooleanSupplier cancelled) throws Exception {
-        String config=engine.compile(p,false);
+        String config=compileVerified(engine,p,false);
         return Checks.run(url->engine.probe(config,url),cancelled);
     }
 }

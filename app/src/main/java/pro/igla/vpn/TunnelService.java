@@ -726,6 +726,8 @@ public final class TunnelService extends VpnService {
                 ScanPolicy.Result result=null;
                 boolean uncertain=false, allUnsuitable=true, timedOut=false;
                 ScanPolicy.Result speedUnknown=null;
+                final boolean verifiedHy2=TransportCompatibility.requestsInsecureHysteria2(original.get(index));
+                if(verifiedHy2)android.util.Log.i("IglaScan",TransportCompatibility.VERIFIED_HY2_NOTICE);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
                 for (EngineManager.Candidate candidate: selection.candidates) {
@@ -765,7 +767,8 @@ public final class TunnelService extends VpnService {
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED || measured.verdict==ScanPolicy.Verdict.TIMEOUT) {
                         android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
-                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note));
+                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note)
+                            +(verifiedHy2?"\n"+TransportCompatibility.VERIFIED_HY2_NOTICE:""));
                     }
                     long bytes=payload.seal();
                     app.scanMeasured(original,index,measured.withBytes(bytes),deleteBad,item.progress());
@@ -875,7 +878,9 @@ public final class TunnelService extends VpnService {
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
-            String base=chain.enabled?c.engine.compile(p,true):c.config;
+            String base=chain.enabled?EngineManager.compileVerified(c.engine,p,true):c.config;
+            if(TransportCompatibility.requestsInsecureHysteria2(p))
+                android.util.Log.i("IglaConnect",TransportCompatibility.VERIFIED_HY2_NOTICE);
             String requestedOptions=connection.outboundOptionsSummary();
             android.util.Log.i("IglaConnect","TRANSPORT_OPTIONS engine="+c.engine.name()+" requested="+requestedOptions);
             String configured;
@@ -889,7 +894,7 @@ public final class TunnelService extends VpnService {
             }
             if(chain.enabled){
                 if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
-                configured=ChainSettings.compile(configured,c.engine.compile(chainEntry,true),c.engine.usesHostTun());
+                configured=ChainSettings.compile(configured,EngineManager.compileVerified(c.engine,chainEntry,true),c.engine.usesHostTun());
             }
             c=new EngineManager.Candidate(c.engine,configured);
         }
@@ -1060,6 +1065,8 @@ public final class TunnelService extends VpnService {
             catch(Exception | LinkageError e) {
                 if(stopping) throw new IOException("cancelled");
                 String reason=c.engine.name()+" · "+safeReason(e);
+                if(TransportCompatibility.requestsInsecureHysteria2(p))
+                    reason+="\n"+TransportCompatibility.VERIFIED_HY2_NOTICE;
                 if(failures.length()>0) failures.append("\n");
                 failures.append(reason);
                 networkOnly &= noConnection(e);

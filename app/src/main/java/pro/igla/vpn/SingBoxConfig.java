@@ -187,7 +187,10 @@ final class SingBoxConfig {
         Map<String,String> result=new HashMap<>();
         if(uri.getRawQuery()!=null) for(String field:uri.getRawQuery().split("&")) {
             String[] p=field.split("=",2);
-            if(p.length==2 && !p[1].isEmpty()) result.put(decode(p[0]),decode(p[1]));
+            if(p.length==2 && !p[1].isEmpty()){
+                String key=decode(p[0]);
+                result.put(key,"alpn".equals(key)?DpiOptions.decodeQueryValue(key,p[1]):decode(p[1]));
+            }
         }
         return result;
     }

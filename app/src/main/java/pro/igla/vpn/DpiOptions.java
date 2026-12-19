@@ -241,11 +241,42 @@ final class DpiOptions {
     // while other URI fields may contain a literal plus (e.g. credentials).
     static String decodeQueryValue(String key,String raw){
         String value=decode(raw);
-        if(raw.indexOf('+')<0||!Arrays.asList("extra","xmux","fm").contains(key))return value;
-        try{new JSONObject(value);return value;}catch(JSONException malformed){
-            try{return URLDecoder.decode(raw,"UTF-8");}
-            catch(java.io.UnsupportedEncodingException impossible){throw new AssertionError(impossible);}
+        if("alpn".equals(key)){
+            // ALPN is a list of protocol names, not an arbitrary URL or a secret.
+            // Accept a second escaping layer only if it produces a well-formed list.
+            if(value.matches("(?is).*%(2f|2c).*"))try{
+                String decoded=decode(value);
+                if(decoded.matches("[A-Za-z0-9._/-]+(?: *, *[A-Za-z0-9._/-]+)*"))return decoded;
+            }catch(IllegalArgumentException ignored){}
+            return value;
         }
+        if(!Arrays.asList("extra","xmux","fm").contains(key)||jsonObject(value))return value;
+        if(raw.indexOf('+')>=0){
+            String form=formDecode(raw);
+            if(jsonObject(form))return form;
+        }
+        // Some exporters percent-encode the complete JSON object twice.
+        // Decode one additional layer only for structured options, never for
+        // already-valid JSON (including literal percent/plus inside its strings).
+        if(value.trim().matches("(?is)(?:%20|%09|%0a|%0d|\\+)*%7b.*")){
+            try{
+                String nested=decode(value);
+                if(jsonObject(nested))return nested;
+                if(value.indexOf('+')>=0){
+                    String form=formDecode(value);
+                    if(jsonObject(form))return form;
+                }
+            }catch(IllegalArgumentException ignored){}
+        }
+        return value;
+    }
+    private static boolean jsonObject(String value){
+        if(value.length()>16384||!value.trim().startsWith("{"))return false;
+        try{new JSONObject(value);return true;}catch(JSONException malformed){return false;}
+    }
+    private static String formDecode(String value){
+        try{return URLDecoder.decode(value,"UTF-8");}
+        catch(java.io.UnsupportedEncodingException impossible){throw new AssertionError(impossible);}
     }
     private static String encode(String s){try{return URLEncoder.encode(s,"UTF-8").replace("+","%20");}catch(Exception e){throw new IllegalArgumentException("Неверное значение");}}
     static Profile edit(Profile p,Map<String,String> values){

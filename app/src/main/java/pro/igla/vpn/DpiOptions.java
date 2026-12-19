@@ -45,7 +45,8 @@ final class DpiOptions {
     }
     private static JSONObject object(String raw) throws JSONException,XrayConfig.InvalidProfile {
         if(raw.length()>16384)throw new XrayConfig.InvalidProfile("Слишком большой параметр транспорта");
-        return new JSONObject(raw);
+        try{return new JSONObject(raw);}
+        catch(JSONException invalid){throw new XrayConfig.InvalidProfile("Некорректный JSON дополнительных параметров транспорта");}
     }
     static boolean tcp(String network){return Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp").contains(network);}
     static boolean udp(String network){return Arrays.asList("kcp","mkcp","hysteria").contains(network);}
@@ -206,11 +207,21 @@ final class DpiOptions {
             }catch(Exception ignored){}
         }
         if(i>=0)for(String entry:raw.substring(i+1).split("&")){
-            String[] parts=entry.split("=",2);if(parts.length==2) values.put(decode(parts[0]),decode(parts[1]));
+            String[] parts=entry.split("=",2);if(parts.length==2) values.put(decode(parts[0]),decodeQueryValue(decode(parts[0]),parts[1]));
         }
         return values;
     }
     private static String decode(String s){try{return URLDecoder.decode(s.replace("+","%2B"),"UTF-8");}catch(Exception e){throw new IllegalArgumentException("Неверная ссылка");}}
+    // Exporters use form encoding (+ for whitespace) for JSON options,
+    // while other URI fields may contain a literal plus (e.g. credentials).
+    static String decodeQueryValue(String key,String raw){
+        String value=decode(raw);
+        if(raw.indexOf('+')<0||!Arrays.asList("extra","xmux","fm").contains(key))return value;
+        try{new JSONObject(value);return value;}catch(JSONException malformed){
+            try{return URLDecoder.decode(raw,"UTF-8");}
+            catch(java.io.UnsupportedEncodingException impossible){throw new AssertionError(impossible);}
+        }
+    }
     private static String encode(String s){try{return URLEncoder.encode(s,"UTF-8").replace("+","%20");}catch(Exception e){throw new IllegalArgumentException("Неверное значение");}}
     static Profile edit(Profile p,Map<String,String> values){
         String[] split=p.raw.split("#",2);String raw=split[0];int q=raw.indexOf('?');String head=q<0?raw:raw.substring(0,q);

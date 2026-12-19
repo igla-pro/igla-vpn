@@ -103,7 +103,10 @@ final class XrayConfig {
         if (uri.getRawQuery() != null) {
             for (String part : uri.getRawQuery().split("&")) {
                 String[] pair = part.split("=", 2);
-                if (pair.length == 2 && !pair[1].isEmpty()) fields.put(decode(pair[0]), decode(pair[1]));
+                if (pair.length == 2 && !pair[1].isEmpty()) {
+                    String key=decode(pair[0]);
+                    fields.put(key,DpiOptions.decodeQueryValue(key,pair[1]));
+                }
             }
         }
         return fields;

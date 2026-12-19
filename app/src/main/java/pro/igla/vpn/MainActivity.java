@@ -1381,15 +1381,20 @@ public final class MainActivity extends Activity {
         noise.setOnCheckedChangeListener((v,on)->{for(EditText input:new EditText[]{noiseLength,noiseDelay})input.setEnabled(on);});
         presets.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресеты маскировки")
             .setItems(new String[]{"Исходный профиль · без дополнительных параметров","TLS Fragmentation · обычный TLS","UDP Noise · Xray Hysteria2 / mKCP"},(d,which)->{
+                // Presets are complete selections of additional outbound options, not additive toggles.
+                keepAlive.setChecked(false);tfo.setChecked(false);mux.setChecked(false);
                 fragment.setChecked(which==1);noise.setChecked(which==2);
                 fragmentPackets.setText(DpiOptions.PACKETS);fragmentLength.setText(DpiOptions.LENGTH);fragmentInterval.setText(DpiOptions.INTERVAL);
                 noiseLength.setText(DpiOptions.NOISE_LENGTH);noiseDelay.setText(DpiOptions.NOISE_DELAY);
                 if(which==2){
-                    keepAlive.setChecked(false);tfo.setChecked(false);mux.setChecked(false);
-                    Toast.makeText(this,"UDP Noise: несовместимые TCP и Mux выключены; требуется Xray",Toast.LENGTH_LONG).show();
-                }else if(which==1){Toast.makeText(this,"Фрагментация: обычный TLS; REALITY настраивается в профиле",Toast.LENGTH_LONG).show();}
+                    Toast.makeText(this,"UDP Noise: требуется Xray и совместимый UDP-транспорт",Toast.LENGTH_LONG).show();
+                }else if(which==1){
+                    Toast.makeText(this,"Фрагментация: обычный TLS; REALITY настраивается в профиле",Toast.LENGTH_LONG).show();
+                }else{
+                    Toast.makeText(this,"Дополнительные TCP, Mux и маскировка выключены",Toast.LENGTH_SHORT).show();
+                }
             }).setNegativeButton("Отмена",null).show());
-        wrap.addView(text("Пресет заполняет параметры ниже; примените через «Сохранить». REALITY, ECH, XHTTP и Salamander зависят от профиля сервера и не подменяются пресетом.",12,MUTED,false));
+        wrap.addView(text("Пресет заменяет дополнительные параметры TCP, Mux и маскировки; примените через «Сохранить». Keep Alive и Fast Open не являются маскировкой. REALITY, ECH, XHTTP и Salamander из профиля сервера сохраняются.",12,MUTED,false));
         wrap.addView(text("IP-протокол трафика в VPN",14,INK,false));
         Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);

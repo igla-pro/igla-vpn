@@ -861,7 +861,7 @@ public final class TunnelService extends VpnService {
             if(activeScanProxy==proxy) activeScanProxy=null;
             try {closeScanSession();}
             finally {
-                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\n"+proxy.preflightTrace()+diagnostics.summary();
+                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+connection.outboundOptionsSummary()+"\n"+proxy.preflightTrace()+diagnostics.summary();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);
                 if(!passed&&!stopping)app.main.post(()->app.error(evidence));
@@ -876,7 +876,17 @@ public final class TunnelService extends VpnService {
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
             String base=chain.enabled?c.engine.compile(p,true):c.config;
-            String configured=ConnectionSettings.compileOutbound(base,c.engine.usesHostTun(),connection);
+            String requestedOptions=connection.outboundOptionsSummary();
+            android.util.Log.i("IglaConnect","TRANSPORT_OPTIONS engine="+c.engine.name()+" requested="+requestedOptions);
+            String configured;
+            try {
+                configured=ConnectionSettings.compileOutbound(base,c.engine.usesHostTun(),connection);
+            } catch (XrayConfig.InvalidProfile failure) {
+                String evidence=c.engine.name()+" · Настройки транспорта: "+requestedOptions+" · "+safeReason(failure);
+                android.util.Log.w("IglaConnect",evidence);
+                if(!stopping)app.main.post(()->app.error(evidence));
+                throw failure;
+            }
             if(chain.enabled){
                 if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
                 configured=ChainSettings.compile(configured,c.engine.compile(chainEntry,true),c.engine.usesHostTun());

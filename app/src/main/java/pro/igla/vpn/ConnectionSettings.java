@@ -55,6 +55,15 @@ final class ConnectionSettings {
             j.optString("fragmentPackets",DpiOptions.PACKETS),j.optString("fragmentLength",DpiOptions.LENGTH),j.optString("fragmentInterval",DpiOptions.INTERVAL),
             j.optString("noiseLength",DpiOptions.NOISE_LENGTH),j.optString("noiseDelay",DpiOptions.NOISE_DELAY));
     }
+    String outboundOptionsSummary() {
+        java.util.List<String> enabled=new java.util.ArrayList<>();
+        if(keepAlive)enabled.add("TCP Keep Alive ("+keepIdle+"/"+keepInterval+" с)");
+        if(tfo)enabled.add("TCP Fast Open");
+        if(mux)enabled.add("Mux");
+        if(fragment)enabled.add("TLS Fragmentation");
+        if(noise)enabled.add("UDP Noise");
+        return enabled.isEmpty()?"нет дополнительных опций":String.join(", ",enabled);
+    }
     /** Apply outbound options before BOTH preflight and real tunnel. Reject unsupported
      * combinations rather than silently connecting without the requested options. */
     static String compileOutbound(String base,boolean xray,ConnectionSettings o) throws JSONException,XrayConfig.InvalidProfile {
@@ -84,7 +93,7 @@ final class ConnectionSettings {
         }
         if(!java.util.Arrays.asList("vless","vmess","trojan","shadowsocks","socks","ssh").contains(protocol)
             ||!java.util.Arrays.asList("tcp","raw","ws","websocket","grpc","httpupgrade","http","h2").contains(network))
-            throw new XrayConfig.InvalidProfile("TCP/Mux: выбранный транспорт не поддерживается");
+            throw new XrayConfig.InvalidProfile("Дополнительные опции ("+o.outboundOptionsSummary()+"): выбранный транспорт не поддерживается");
         if(o.fragment) {
             if(xray) {
                 if(stream==null||(!"tls".equals(stream.optString("security"))&&!("reality".equals(stream.optString("security"))&&DpiOptions.hasMask(stream,"tcp","fragment")))

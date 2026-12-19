@@ -87,6 +87,11 @@ final class EngineManager {
             this.candidates=candidates;this.diagnostic=String.join(" · ",rejected);this.fallback=fallback;
         }
     }
+    ScanSelection connectSelection(Profile p,String selected){
+        List<String> rejected=new ArrayList<>();
+        List<Candidate> valid=collectCandidates(p,selected,rejected);
+        return new ScanSelection(valid,rejected,false);
+    }
     /** Batch scan only: avoid dropping a valid profile solely because the selected engine cannot compile it. */
     ScanSelection scanCandidates(Profile p){
         String selected=mode();

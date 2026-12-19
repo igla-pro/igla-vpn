@@ -1106,7 +1106,8 @@ public final class TunnelService extends VpnService {
     private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
-        for(EngineManager.Candidate c:app.engines.candidates(p,mode)) {
+        EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode);
+        for(EngineManager.Candidate c:selection.candidates) {
             if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
                 failures.append(c.engine.name()+" · Стратегия DomainStrategy не поддерживается");
@@ -1134,7 +1135,8 @@ public final class TunnelService extends VpnService {
                 if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
             }
         }
-        if(failures.length()==0) throw new ConnectionFailure("Нет совместимого ядра",false);
+        if(failures.length()==0) throw new ConnectionFailure("Нет совместимого ядра · выбран режим "+mode
+            +(selection.diagnostic.isEmpty()?"":" · "+selection.diagnostic),false);
         throw new ConnectionFailure(failures.toString(),networkOnly,certRejected?p:null);
     }
 

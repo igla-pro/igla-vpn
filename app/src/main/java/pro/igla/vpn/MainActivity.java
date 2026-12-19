@@ -662,7 +662,7 @@ public final class MainActivity extends Activity {
             if(mode.equals(app.engines.mode())){d.dismiss();return;}
             try{
                 if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
-                    if(EngineManager.SING.equals(mode)&&(c.noise||!route.supports(false)))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
+                    if(EngineManager.SING.equals(mode)&&!route.supports(false))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
                     if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
                 }
                 d.dismiss();
@@ -895,6 +895,30 @@ public final class MainActivity extends Activity {
         try{
             SettingsRepository repo=new SettingsRepository(this);
             ConnectionSettings options=repo.connection();
+            // Do not silently move an explicitly chosen core. For a regular
+            // connection offer the compatible "Оба" mode only after consent.
+            if(!manage&&mode.equals(app.engines.mode())&&!EngineManager.AUTO.equals(mode)
+                    &&app.engines.available(EngineManager.AUTO)&&app.engines.candidates(profile,mode).isEmpty()
+                    &&(app.state==State.IDLE||app.state==State.PERMISSION||app.state==State.ACTIVE)){
+                EngineManager.TransportPreview alternative=app.engines.transportPreview(profile,EngineManager.AUTO,options,repo.routing(),repo.dns());
+                if(alternative.hasUsable||!alternative.omissions.isEmpty()){
+                    String reason=app.engines.connectSelection(profile,mode).diagnostic;
+                    AlertDialog choose=new AlertDialog.Builder(this).setTitle("Ядро несовместимо с сервером")
+                        .setMessage(ProfileList.displayName(profile)+"\n"+reason+"\n\nВыбрать «Оба», чтобы проверить совместимое ядро? Если маскировка несовместима, потребуется отдельное разрешение.")
+                        .setNegativeButton("Отмена",(d,w)->cancelTransportOffer(profile))
+                        .setPositiveButton("Выбрать Оба",(d,w)->{
+                            if(!resumed||!app.profiles.contains(profile)||!mode.equals(app.engines.mode()))return;
+                            if(app.state==State.ACTIVE){
+                                int index=app.profiles.indexOf(profile);
+                                if(index>=0){app.select(index);startSelected(EngineManager.AUTO);}
+                            }else if(app.state==State.IDLE||app.state==State.PERMISSION){
+                                app.engines.mode(EngineManager.AUTO);
+                                if(continuation!=null)continuation.run();else app.refresh();
+                            }
+                        }).create();
+                    choose.setOnCancelListener(d->cancelTransportOffer(profile));choose.show();return true;
+                }
+            }
             if(options.optionalMask()==0)return false;
             EngineManager.TransportPreview preview=app.engines.transportPreview(profile,mode,options,repo.routing(),repo.dns());
             if(preview.omissions.isEmpty()||(!manage&&preview.hasUsable))return false;
@@ -1317,8 +1341,6 @@ public final class MainActivity extends Activity {
                 RoutingSettings r=routing.read.get();
                 DnsSettings n=dns.read.get();
                 n.validate(r);c.validateDns(n);
-                if(EngineManager.SING.equals(engine)&&c.noise)
-                    throw new IllegalArgumentException("Noise: требуется Xray или Оба");
                 if(EngineManager.XRAY.equals(engine)&&!n.supports(true))
                     throw new IllegalArgumentException("DNS: выберите sing-box или Оба для DoT/FakeDNS");
                 repo.saveAll(c,r,n,recovery.read.get(),balance.read.get(),chain.read.get());
@@ -1533,7 +1555,7 @@ public final class MainActivity extends Activity {
         Switch udp=new Switch(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
         Switch visionUdp443=new Switch(this);visionUdp443.setText("Xray Vision: разрешить UDP 443");visionUdp443.setChecked(initial.visionUdp443);visionUdp443.setEnabled(initial.allowUdp);visionUdp443.setTag("settings-vision-udp443");wrap.addView(visionUdp443);udp.setOnCheckedChangeListener((v,on)->visionUdp443.setEnabled(on));
         return new SettingsPage<>("Транспорт",
-            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). В Xray доступны настраиваемые диапазоны; для REALITY задайте параметры у конкретного сервера; в sing-box только обычный TLS с базовыми параметрами. UDP Noise — дополнительные UDP-датаграммы для Hysteria2 и mKCP в Xray. Настройки из ссылки сервера имеют приоритет над глобальными. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. Неподдерживаемый профиль отклоняется. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",
+            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимости дополнительных опций приложение предлагает индивидуальное исключение. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). В Xray доступны настраиваемые диапазоны; для REALITY задайте параметры у конкретного сервера; в sing-box только обычный TLS с базовыми параметрами. UDP Noise — дополнительные UDP-датаграммы для Hysteria2 и mKCP в Xray. Настройки из ссылки сервера имеют приоритет над глобальными. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. При несовместимости предлагается подтвердить исключение; проверка TLS и настройки исходного профиля остаются прежними. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",
             wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
                 keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked(),fragment.isChecked(),noise.isChecked(),ConnectionSettings.IpMode.values()[ip.getSelectedItemPosition()],udp.isChecked(),visionUdp443.isChecked(),
                 fragmentPackets.getText().toString(),fragmentLength.getText().toString(),fragmentInterval.getText().toString(),noiseLength.getText().toString(),noiseDelay.getText().toString()));
@@ -1869,7 +1891,7 @@ public final class MainActivity extends Activity {
             if(BuildConfig.SINGLE_APK_TUN&&!mode.equals(app.engines.mode())){
                 SettingsRepository repo=new SettingsRepository(this);
                 ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
-                if(EngineManager.SING.equals(mode)&&(c.noise||!route.supports(false)))
+                if(EngineManager.SING.equals(mode)&&!route.supports(false))
                     throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
                 if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))
                     throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");

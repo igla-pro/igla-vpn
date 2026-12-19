@@ -14,10 +14,50 @@ final class XraySocketBridge {
     private static final class Stats {
         final java.util.concurrent.atomic.AtomicInteger dnsOk=new java.util.concurrent.atomic.AtomicInteger(), dnsFail=new java.util.concurrent.atomic.AtomicInteger(), protectOk=new java.util.concurrent.atomic.AtomicInteger(), protectFail=new java.util.concurrent.atomic.AtomicInteger(), bindFail=new java.util.concurrent.atomic.AtomicInteger();
         volatile String last="—";
+        java.util.Set<String> endpoints=java.util.Collections.emptySet();
+        final java.util.Map<String,CachedAnswer> endpointCache=new java.util.HashMap<>();
         String summary() { return "Xray socket: DNS ok="+dnsOk.get()+" fail="+dnsFail.get()+", protect+bind ok="+protectOk.get()+" protect fail="+protectFail.get()+" bind/network fail="+bindFail.get()+" · "+last; }
     }
     private static volatile Stats stats=new Stats();
     static String diagnostic() { return stats.summary(); }
+    private static final class CachedAnswer {
+        final EndpointDoh.Answer answer; final long expires;
+        CachedAnswer(EndpointDoh.Answer answer,long expires){this.answer=answer;this.expires=expires;}
+    }
+    /** Restrict the encrypted DNS fallback to server addresses in the generated
+     * outbound. The native dialer may also resolve direct app destinations. */
+    static void configureEndpointFallback(String config) throws org.json.JSONException {
+        if(android.os.Build.VERSION.SDK_INT<29)return;
+        java.util.Set<String> allowed=new java.util.HashSet<>();
+        org.json.JSONArray out=new org.json.JSONObject(config).getJSONArray("outbounds");
+        for(int i=0;i<out.length();i++){
+            org.json.JSONObject item=out.getJSONObject(i);
+            String tag=item.optString("tag");
+            if(!"proxy".equals(tag)&&!ChainSettings.ENTRY.equals(tag))continue;
+            org.json.JSONObject settings=item.optJSONObject("settings");
+            if(settings==null)continue;
+            String host=EndpointDoh.normalize(settings.optString("address"));
+            if(!host.isEmpty())allowed.add(host);
+        }
+        Stats current=stats;
+        synchronized(current){current.endpoints=allowed;current.endpointCache.clear();}
+    }
+    private static EndpointDoh.Answer fallbackDoh(Stats current,TunnelService owner,Network n,String host) throws java.io.IOException {
+        String normalized=EndpointDoh.normalize(host);
+        synchronized(current){
+            if(!current.endpoints.contains(normalized))return null;
+            if(!n.equals(owner.coreUnderlyingNetwork()))throw new java.io.IOException("underlying network changed");
+            String key=n.toString()+"/"+normalized;
+            long now=android.os.SystemClock.elapsedRealtime();
+            CachedAnswer cached=current.endpointCache.get(key);
+            if(cached!=null&&cached.expires>now)return cached.answer;
+            EndpointDoh.Answer answer=EndpointDoh.resolve(n,normalized);
+            if(!n.equals(owner.coreUnderlyingNetwork()))throw new java.io.IOException("underlying network changed");
+            if(current.endpointCache.size()>=8)current.endpointCache.clear();
+            if(answer.ttlMs>0)current.endpointCache.put(key,new CachedAnswer(answer,android.os.SystemClock.elapsedRealtime()+answer.ttlMs));
+            return answer;
+        }
+    }
     private static final class FreshAnswer {
         final java.util.List<InetAddress> addresses; final String reason;
         FreshAnswer(java.util.List<InetAddress> addresses,String reason){this.addresses=addresses;this.reason=reason;}
@@ -89,10 +129,16 @@ final class XraySocketBridge {
                                 addresses=fresh.addresses;
                                 current.last=fresh.reason;
                                 if(addresses.isEmpty()){
-                                    current.dnsFail.incrementAndGet();
-                                    return "";
-                                }
-                                current.last="endpoint DNS fresh resolved";
+                                    EndpointDoh.Answer backup=fallbackDoh(current,owner,n,host);
+                                    if(backup!=null){
+                                        addresses=backup.addresses;
+                                        current.last=fresh.reason+" · "+backup.reason;
+                                    }
+                                    if(addresses.isEmpty()){
+                                        current.dnsFail.incrementAndGet();
+                                        return "";
+                                    }
+                                }else current.last="endpoint DNS fresh resolved";
                             }
                             ArrayList<String> result=new ArrayList<>();
                             for(InetAddress address:addresses) result.add(address.getHostAddress());

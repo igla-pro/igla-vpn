@@ -55,6 +55,7 @@ final class XrayAdapter implements VpnEngine {
         });
         return new Session() {
             @Override public void start(String config, int tunFd) throws Exception {
+                if(BuildConfig.SINGLE_APK_TUN)XraySocketBridge.configureEndpointFallback(config);
                 controller.startLoop(config, tunFd);
             }
             @Override public void stop() throws Exception {

@@ -136,9 +136,20 @@ final class DpiOptions {
         String[] strings={"xPaddingKey","xPaddingHeader","xPaddingPlacement","xPaddingMethod","uplinkHTTPMethod","sessionIDPlacement","sessionIDKey","sessionIDTable","seqPlacement","seqKey","uplinkDataPlacement","uplinkDataKey"};
         Set<String> known=new HashSet<>();for(String[] group:new String[][]{ranges,ints,bools,strings})known.addAll(Arrays.asList(group));
         known.addAll(Arrays.asList("xmux","routing","host","path","mode"));
-        JSONObject extra=q.containsKey("extra")?object(q.get("extra")):new JSONObject();
-        for(Iterator<String> it=extra.keys();it.hasNext();)if(!known.contains(it.next()))
-            throw new XrayConfig.InvalidProfile("XHTTP: неподдерживаемый параметр extra");
+        String rawExtra=q.get("extra");
+        JSONObject extra=rawExtra==null||rawExtra.trim().isEmpty()||"null".equals(rawExtra.trim())?new JSONObject():object(rawExtra);
+        // Complete Xray exports contain optional settings serialized as JSON null.
+        // Do not enable a secondary transport or arbitrary headers implicitly.
+        for(String key:new String[]{"headers","downloadSettings","h2Params","extra"}){
+            if(extra.has(key)&&extra.isNull(key))extra.remove(key);
+        }
+        for(Iterator<String> it=extra.keys();it.hasNext();){
+            String key=it.next();
+            if(!known.contains(key)){
+                String field=key.matches("[A-Za-z][A-Za-z0-9_]{0,31}")?key:"неизвестное поле";
+                throw new XrayConfig.InvalidProfile("XHTTP: неподдерживаемый параметр extra · "+field);
+            }
+        }
         // Locked Xray's SplitHTTPConfig gives outer host/path/mode priority over
         // extra. Some exporters duplicate them (including auto vs packet-up).
         // Accept the duplication and flatten only these known scalar fields.
@@ -148,7 +159,21 @@ final class DpiOptions {
             if(!(nested instanceof String)||nested.toString().length()>("path".equals(key)?4096:255)
                     ||nested.toString().matches("(?s).*\\p{Cc}.*"))
                 throw new XrayConfig.InvalidProfile("XHTTP: неверный параметр "+key);
-            if(!q.containsKey(key))options.put(key,nested);
+            if(!q.containsKey(key)&&!nested.toString().isEmpty())options.put(key,nested);
+        }
+        // Some exporters encode the whole path twice. Recover a leading slash
+        // only when the first decoding still leaves a leading %2F; ordinary
+        // paths (including intentionally escaped components) are left untouched.
+        String path=options.optString("path","");
+        if(path.regionMatches(true,0,"%2F",0,3)){
+            try{
+                String decoded=decode(path);
+                if(decoded.startsWith("/")&&decoded.length()<=4096&&!decoded.matches("(?s).*\\p{Cc}.*"))
+                    options.put("path",decoded);
+                else throw new IllegalArgumentException();
+            }catch(IllegalArgumentException invalid){
+                throw new XrayConfig.InvalidProfile("XHTTP: неверное кодирование path");
+            }
         }
         String mode=options.optString("mode","auto");
         if(!Arrays.asList("auto","packet-up","stream-up","stream-one").contains(mode))
@@ -177,17 +202,17 @@ final class DpiOptions {
                 keys(src,"maxConnections","maxConcurrency","cMaxReuseTimes","hMaxRequestTimes","hMaxReusableSecs","hKeepAlivePeriod");
                 for(Iterator<String> it=src.keys();it.hasNext();){
                     String k=it.next(), n=range(src.get(k).toString(),0,86400,"XMUX: диапазон");
-                    // Explicit zero is equivalent to absent in the locked core.
-                    // Nonzero concurrency remains outside the verified allowlist.
-                    if("maxConcurrency".equals(k)){
-                        if(!"0".equals(n))throw new XrayConfig.InvalidProfile("XHTTP XMUX: ненулевая maxConcurrency не поддерживается");
-                        continue;
-                    }
+                    // The core accepts concurrency or connections (but not both).
+                    // Explicit zero is the same as absence.
+                    if("maxConcurrency".equals(k)&&"0".equals(n))continue;
                     if("hKeepAlivePeriod".equals(k)){
                         if(n.contains("-"))throw new XrayConfig.InvalidProfile("XMUX: ожидается число");
                         mux.put(k,Integer.parseInt(n));
                     }else mux.put(k,n);
                 }
+                if(!"0".equals(mux.optString("maxConcurrency","0"))
+                        &&!"0".equals(mux.optString("maxConnections","0")))
+                    throw new XrayConfig.InvalidProfile("XHTTP XMUX: maxConcurrency и maxConnections нельзя задавать одновременно");
                 options.put(key,mux);
             }else {
                 if(!(v instanceof String)||v.toString().length()>256||v.toString().matches("(?s).*\\p{Cc}.*"))

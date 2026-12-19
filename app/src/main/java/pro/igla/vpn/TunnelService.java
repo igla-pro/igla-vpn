@@ -751,7 +751,7 @@ public final class TunnelService extends VpnService {
                 android.util.Log.i("IglaScan","GROUP_SCAN_START source_index="+index+" position="+item.totalPosition+"/"+item.totalSize+" group_position="+item.groupPosition+"/"+item.groupSize);
                 final ScanPayload payload=new ScanPayload();interrupted=payload;
                 ScanPolicy.Result result=null;
-                boolean uncertain=false, allUnsuitable=true, timedOut=false;
+                boolean uncertain=false, allUnsuitable=true, timedOut=false,httpsTimedOut=false,speedTimedOut=false;
                 ScanPolicy.Result speedUnknown=null;
                 boolean certRejected=false, anyHttps=false;
                 final String hy2Notice=app.engines.hy2Notice(original.get(index));
@@ -768,7 +768,10 @@ public final class TunnelService extends VpnService {
                     try{attempt=scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);}
                     finally{scanCaptureHy2=false;}
                     certRejected|=scanCertRejected;anyHttps|=attempt.ms>=0;
-                    if(attempt.verdict==ScanPolicy.Verdict.TIMEOUT)timedOut=true;
+                    if(attempt.verdict==ScanPolicy.Verdict.TIMEOUT){
+                        timedOut=true;
+                        if(attempt.ms>=0)speedTimedOut=true;else httpsTimedOut=true;
+                    }
                     // One bounded speed measurement per eligible core; a negative TUN connectivity result has one independent confirmation.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
                     if(attempt.speedUnmeasured() && (speedUnknown==null || attempt.ms<speedUnknown.ms))
@@ -783,7 +786,7 @@ public final class TunnelService extends VpnService {
                 }
                 if(timedOut&&(result==null||result.verdict!=ScanPolicy.Verdict.GOOD)) {
                     long measuredPing=speedUnknown!=null?speedUnknown.ms:result!=null?result.ms:-1;
-                    result=ScanPolicy.timeout(measuredPing,"HTTPS или скорость");
+                    result=ScanPolicy.timeout(measuredPing,httpsTimedOut&&speedTimedOut?"HTTPS и скорость":speedTimedOut?"скорость":"HTTPS");
                 } else if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра"+(selection.diagnostic.isEmpty()?"":" · "+selection.diagnostic));
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && speedUnknown!=null)
                     result=speedUnknown; // confirmed connectivity, speed not measured; preserve it

@@ -23,13 +23,17 @@ final class RoutingSettings {
     final DomainStrategy domainStrategy;
     final List<String> sites, packages;
     final List<Rule> rules;
-    final boolean blockAds;
+    final boolean blockAds, countryRulesLoaded;
     final List<String> ads;
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads) {
         this(mode,apps,sites,packages,rules,blockAds,ads,DomainStrategy.AS_IS);
     }
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy) {
-        this.mode=Objects.requireNonNull(mode); this.apps=Objects.requireNonNull(apps);
+        this(mode,apps,sites,packages,rules,blockAds,ads,strategy,false);
+    }
+    RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded) {
+        this.mode=Objects.requireNonNull(mode);
+        this.countryRulesLoaded=countryRulesLoaded && CountryRouting.isPreset(mode) && !CountryRouting.isAuto(mode); this.apps=Objects.requireNonNull(apps);
         this.domainStrategy=Objects.requireNonNull(strategy);
         // IPIfNonMatch requires an implicit proxy fallback. A direct default
         // would also change unrelated diagnostic traffic, so reject this pair.
@@ -54,7 +58,14 @@ final class RoutingSettings {
     boolean countryPreset() { return CountryRouting.isPreset(mode); }
     RoutingSettings withCountryMode(Mode next) {
         if(!countryPreset() || !CountryRouting.isPreset(next)) throw new IllegalArgumentException("Не страновой пресет");
-        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy);
+        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy,next==mode&&countryRulesLoaded);
+    }
+    RoutingSettings loadCountry(Mode next) {
+        if(!CountryRouting.isPreset(next)||CountryRouting.isAuto(next))throw new IllegalArgumentException("Не страновые правила");
+        return new RoutingSettings(next,apps,sites,packages,CountryRouting.rules(next),blockAds,ads,domainStrategy,true);
+    }
+    List<Rule> editableRules() {
+        return countryPreset()&&!CountryRouting.isAuto(mode)&&!countryRulesLoaded?CountryRouting.rules(mode):rules;
     }
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
     boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
@@ -65,7 +76,7 @@ final class RoutingSettings {
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
         if(mode==Mode.CUSTOM) all.addAll(rules);
         if(countryPreset()) {
-            all.addAll(CountryRouting.rules(mode));
+            all.addAll(countryRulesLoaded?rules:CountryRouting.rules(mode));
             for(String domain:sites) all.add(new Rule(Action.PROXY,Kind.DOMAIN,domain));
         }
         if(mode==Mode.SELECTED || mode==Mode.EXCLUDED)
@@ -91,7 +102,8 @@ final class RoutingSettings {
         }
         return out;
     }
-    String ruleText() {
+    String ruleText() { return ruleText(rules); }
+    static String ruleText(List<Rule> rules) {
         List<String> out=new ArrayList<>();
         for(Rule r:rules) out.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value);
         return String.join("\n",out);
@@ -139,13 +151,13 @@ final class RoutingSettings {
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mode",mode.name()).put("apps",apps.name())
             .put("sites",array(sites)).put("packages",array(packages)).put("rules",ruleText())
-            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).toString();
+            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).put("countryRulesLoaded",countryRulesLoaded).toString();
     }
     static RoutingSettings deserialize(String value) throws JSONException {
         JSONObject j=new JSONObject(value);
         if(j.getInt("version")!=1) throw new JSONException("routing version");
         return new RoutingSettings(Mode.valueOf(j.getString("mode")),Apps.valueOf(j.getString("apps")),
             strings(j.getJSONArray("sites")),strings(j.getJSONArray("packages")),parseRules(j.getString("rules")),
-            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")));
+            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")),j.optBoolean("countryRulesLoaded",false));
     }
 }

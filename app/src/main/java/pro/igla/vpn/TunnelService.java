@@ -936,18 +936,8 @@ public final class TunnelService extends VpnService {
             selected=RoutingSettings.Mode.COUNTRY_AUTO;
             countryNotice="Маршрутизация: весь трафик через VPN (Lockdown)";
         }else if(CountryRouting.isAuto(selected)){
-            long now=android.os.SystemClock.elapsedRealtime();
-            if(countryNetwork==null||!countryNetwork.equals(ordinaryNetwork)||now-countryCheckedAt>300000){
-                android.net.Network checked=ordinaryNetwork;
-                stage(state,"Определение страны сети…");
-                String code=CountryRouting.lookup(checked);
-                if(stopping)throw new IOException("cancelled");
-                ensureOrdinaryNetwork();
-                countryNetwork=checked;countryCheckedAt=android.os.SystemClock.elapsedRealtime();
-                countryCode=checked.equals(ordinaryNetwork)?code:"";
-            }
-            selected=CountryRouting.forCountry(countryCode,selected==RoutingSettings.Mode.COUNTRY_AUTO_BLOCKED);
-            countryNotice="Маршрутизация: "+CountryRouting.label(selected)+(countryCode.isEmpty()?" (IP не определён)":" (IP: "+countryCode+")");
+            selected=RoutingSettings.Mode.COUNTRY_AUTO;
+            countryNotice="Маршрутизация: весь трафик через VPN (требуется подтверждение страны)";
         }else countryNotice="Маршрутизация: "+CountryRouting.label(selected);
         routing=requestedRouting.withCountryMode(selected);
         dns.validate(routing);

@@ -250,29 +250,60 @@ final class CountryRouting {
             if(!exists)out.add(new RoutingSettings.Rule(action,RoutingSettings.Kind.DOMAIN,domain));
         }
     }
-    static String label(RoutingSettings.Mode mode){
-        if(mode==RoutingSettings.Mode.COUNTRY_RU)return "Россия — кроме местных";
+    static RoutingSettings.Mode[] manualModes(){
+        return new RoutingSettings.Mode[]{RoutingSettings.Mode.COUNTRY_BY_BLOCKED,RoutingSettings.Mode.COUNTRY_BY,
+            RoutingSettings.Mode.COUNTRY_IR_BLOCKED,RoutingSettings.Mode.COUNTRY_IR,
+            RoutingSettings.Mode.COUNTRY_CN_BLOCKED,RoutingSettings.Mode.COUNTRY_CN,
+            RoutingSettings.Mode.COUNTRY_MM_BLOCKED,RoutingSettings.Mode.COUNTRY_MM,
+            RoutingSettings.Mode.COUNTRY_PK_BLOCKED,RoutingSettings.Mode.COUNTRY_PK,
+            RoutingSettings.Mode.COUNTRY_RU_BLOCKED,RoutingSettings.Mode.COUNTRY_RU,
+            RoutingSettings.Mode.COUNTRY_TM_BLOCKED,RoutingSettings.Mode.COUNTRY_TM,
+            RoutingSettings.Mode.COUNTRY_TR_BLOCKED,RoutingSettings.Mode.COUNTRY_TR};
+    }
+    static RoutingSettings.Mode manualForCountry(String country,boolean blockedOnly){
+        RoutingSettings.Mode mode=forCountry(country,false);
+        return isExceptions(mode)&&blockedOnly?blockedVariant(mode):mode;
+    }
+    static RoutingSettings.Mode variant(RoutingSettings.Mode mode,boolean blockedOnly){
         switch(mode){
-            case COUNTRY_RU_BLOCKED: return "Россия — только заблокированные";
-            case COUNTRY_IR_BLOCKED: return "Иран — только заблокированные";
-            case COUNTRY_TM_BLOCKED: return "Туркменистан — только заблокированные";
-            case COUNTRY_MM_BLOCKED: return "Мьянма — только заблокированные";
-            case COUNTRY_BY_BLOCKED: return "Беларусь — только заблокированные";
-            case COUNTRY_TR_BLOCKED: return "Турция — только заблокированные";
-            case COUNTRY_PK_BLOCKED: return "Пакистан — только заблокированные";
-            case COUNTRY_CN_BLOCKED: return "Китай — только заблокированные";
-            default: break;
+            case COUNTRY_BY: case COUNTRY_BY_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_BY_BLOCKED:RoutingSettings.Mode.COUNTRY_BY;
+            case COUNTRY_IR: case COUNTRY_IR_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_IR_BLOCKED:RoutingSettings.Mode.COUNTRY_IR;
+            case COUNTRY_CN: case COUNTRY_CN_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_CN_BLOCKED:RoutingSettings.Mode.COUNTRY_CN;
+            case COUNTRY_MM: case COUNTRY_MM_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_MM_BLOCKED:RoutingSettings.Mode.COUNTRY_MM;
+            case COUNTRY_PK: case COUNTRY_PK_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_PK_BLOCKED:RoutingSettings.Mode.COUNTRY_PK;
+            case COUNTRY_RU: case COUNTRY_RU_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_RU_BLOCKED:RoutingSettings.Mode.COUNTRY_RU;
+            case COUNTRY_TM: case COUNTRY_TM_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_TM_BLOCKED:RoutingSettings.Mode.COUNTRY_TM;
+            case COUNTRY_TR: case COUNTRY_TR_BLOCKED: return blockedOnly?RoutingSettings.Mode.COUNTRY_TR_BLOCKED:RoutingSettings.Mode.COUNTRY_TR;
+            default: return mode;
         }
+    }
+    static String question(String country){
+        switch(country){
+            case "BY": return "🇧🇾 Вы находитесь в Беларуси?";
+            case "IR": return "🇮🇷 Вы находитесь в Иране?";
+            case "CN": return "🇨🇳 Вы находитесь в Китае?";
+            case "MM": return "🇲🇲 Вы находитесь в Мьянме?";
+            case "PK": return "🇵🇰 Вы находитесь в Пакистане?";
+            case "RU": return "🇷🇺 Вы находитесь в России?";
+            case "TM": return "🇹🇲 Вы находитесь в Туркменистане?";
+            case "TR": return "🇹🇷 Вы находитесь в Турции?";
+            default: return "";
+        }
+    }
+    static String label(RoutingSettings.Mode mode){
+        String name;
         switch(mode){
-            case COUNTRY_CN: return "Китай — кроме местных";
-            case COUNTRY_IR: return "Иран — кроме местных";
-            case COUNTRY_TM: return "Туркменистан — кроме местных";
-            case COUNTRY_MM: return "Мьянма — кроме местных";
-            case COUNTRY_BY: return "Беларусь — кроме местных";
-            case COUNTRY_TR: return "Турция — кроме местных";
-            case COUNTRY_PK: return "Пакистан — кроме местных";
+            case COUNTRY_BY: case COUNTRY_BY_BLOCKED: name="🇧🇾 Беларусь";break;
+            case COUNTRY_IR: case COUNTRY_IR_BLOCKED: name="🇮🇷 Иран";break;
+            case COUNTRY_CN: case COUNTRY_CN_BLOCKED: name="🇨🇳 Китай";break;
+            case COUNTRY_MM: case COUNTRY_MM_BLOCKED: name="🇲🇲 Мьянма";break;
+            case COUNTRY_PK: case COUNTRY_PK_BLOCKED: name="🇵🇰 Пакистан";break;
+            case COUNTRY_RU: case COUNTRY_RU_BLOCKED: name="🇷🇺 Россия";break;
+            case COUNTRY_TM: case COUNTRY_TM_BLOCKED: name="🇹🇲 Туркменистан";break;
+            case COUNTRY_TR: case COUNTRY_TR_BLOCKED: name="🇹🇷 Турция";break;
             default: return "Весь трафик через VPN";
         }
+        return name+(isBlockedOnly(mode)?" — только заблокированные":" — всё, кроме местных");
     }
     private static String details(RoutingSettings.Mode mode,RoutingSettings.Action action){
         List<String> domains=new ArrayList<>();

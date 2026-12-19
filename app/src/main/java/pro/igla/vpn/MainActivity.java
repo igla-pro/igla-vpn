@@ -1599,44 +1599,51 @@ public final class MainActivity extends Activity {
         final RoutingSettings initial=old;
         LinearLayout wrap=box(true); wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
         android.widget.Spinner mode=new android.widget.Spinner(this);
-        mode.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила","Россия — кроме местных","Китай — кроме местных","Авто по IP — кроме местных","Пресет: Россия — только заблокированные","Иран — только заблокированные","Туркменистан — только заблокированные","Мьянма — только заблокированные","Беларусь — только заблокированные","Турция — только заблокированные","Пакистан — только заблокированные","Китай — только заблокированные","Авто по IP — только блокировки","Иран — кроме местных","Туркменистан — кроме местных","Мьянма — кроме местных","Беларусь — кроме местных","Турция — кроме местных","Пакистан — кроме местных"}));
-        mode.setSelection(initial.mode.ordinal()); wrap.addView(mode);
-        TextView countryHint=text("",13,MUTED,false);wrap.addView(countryHint);
-        Button countryDetails=button("Домены пресета",BLUE,PANEL);wrap.addView(countryDetails);
-        countryDetails.setOnClickListener(v->{
-            RoutingSettings.Mode selected=RoutingSettings.Mode.values()[mode.getSelectedItemPosition()];
-            if(CountryRouting.isPreset(selected))new AlertDialog.Builder(this)
-                .setTitle("Домены маршрутизации").setMessage(CountryRouting.preview(selected))
-                .setPositiveButton("Закрыть",null).show();
-        });
-        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int index,long id){
-                RoutingSettings.Mode selected=RoutingSettings.Mode.values()[index];
-                boolean preset=CountryRouting.isPreset(selected);
-                countryHint.setVisibility(preset?View.VISIBLE:View.GONE);
-                countryDetails.setVisibility(preset?View.VISIBLE:View.GONE);
-                countryHint.setText(selected==RoutingSettings.Mode.COUNTRY_AUTO_BLOCKED?
-                    "Авто по IP: ограниченные сервисы через VPN, остальное напрямую; Китай — наоборот, только местные исключения напрямую. api.country.is видит исходный IP. При ошибке или другой стране весь VPN.":
-                    selected==RoutingSettings.Mode.COUNTRY_AUTO?
-                    "Авто: местные сервисы напрямую, остальные через VPN. Страна определяется по публичному IP через api.country.is (сервис видит ваш IP). При ошибке или другой стране весь трафик через VPN.":
-                    CountryRouting.isBlockedOnly(selected)?
-                    "Сервисы из списка — через VPN; всё остальное напрямую. DNS через VPN. Список неполный: другие ограничения возможны.":
-                    "Местные сервисы из списка — напрямую; остальные через VPN.");
-            }
-            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
-        });
+        java.util.List<RoutingSettings.Mode> modes=new ArrayList<>(java.util.Arrays.asList(
+            RoutingSettings.Mode.GLOBAL,RoutingSettings.Mode.SELECTED,RoutingSettings.Mode.EXCLUDED,RoutingSettings.Mode.CUSTOM));
+        modes.addAll(java.util.Arrays.asList(CountryRouting.manualModes()));
+        java.util.List<String> labels=new ArrayList<>(java.util.Arrays.asList("Весь трафик через VPN","Только выбранные сайты","Кроме выбранных сайтов","Пользовательские правила"));
+        for(RoutingSettings.Mode item:CountryRouting.manualModes())labels.add(CountryRouting.label(item));
+        mode.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+        int initialIndex=Math.max(0,modes.indexOf(initial.mode));
+        mode.setSelection(initialIndex); wrap.addView(mode);
+        TextView countryHint=text("",13,MUTED,false);countryHint.setSingleLine(false);wrap.addView(countryHint);
+        CheckBox directFallback=new CheckBox(this);directFallback.setText("Остальной трафик напрямую");wrap.addView(directFallback);
+        directFallback.setChecked(CountryRouting.isBlockedOnly(initial.mode));
+        final int[] previous={initialIndex};
+        final boolean[] selectionChanged={false};
         wrap.addView(text("DomainStrategy / разрешение имён",14,INK,false));
         android.widget.Spinner domainStrategy=new android.widget.Spinner(this);
         domainStrategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"AsIs / без дополнительного разрешения","IPIfNonMatch (Xray)","IPOnDemand (Xray)","Resolve (sing-box)"}));
         domainStrategy.setSelection(initial.domainStrategy.ordinal());domainStrategy.setTag("settings-domain-strategy");wrap.addView(domainStrategy);
-        wrap.addView(text("Домены и поддомены (в пресете — дополнительные через VPN)",14,INK,false));
+        wrap.addView(text("Домены и поддомены (для страны — дополнительные через VPN)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
         wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
         EditText rules=field("proxy domain example.org"); rules.setSingleLine(false); rules.setMinLines(3);
-        rules.setText(initial.ruleText()); wrap.addView(rules,-1,-2);
+        rules.setText(RoutingSettings.ruleText(initial.editableRules())); wrap.addView(rules,-1,-2);
+        java.util.function.Consumer<RoutingSettings.Mode> updateHint=selected->{
+            boolean country=CountryRouting.isPreset(selected);
+            countryHint.setVisibility(country?View.VISIBLE:View.GONE);
+            directFallback.setVisibility(country?View.VISIBLE:View.GONE);
+            countryHint.setText("Правила страны загружены в редактор. Изменения вступят в силу после сохранения. Списки не исчерпывающие.");
+        };
+        updateHint.accept(modes.get(initialIndex));
+        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int index,long id){
+                RoutingSettings.Mode selected=modes.get(index);
+                if(index!=previous[0]){
+                    selectionChanged[0]=true;previous[0]=index;
+                    if(CountryRouting.isPreset(selected)){
+                        rules.setText(RoutingSettings.ruleText(CountryRouting.rules(selected)));
+                        directFallback.setChecked(CountryRouting.isBlockedOnly(selected));
+                    }
+                }
+                updateHint.accept(selected);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
         wrap.addView(text("GeoIP: cn, de, ru, ua, us. GeoSite: cn, category-ru, category-ads-all, google, telegram, youtube.",13,MUTED,false));
         TextView geoStatus=text(GeoStore.status(this),13,MUTED,false);wrap.addView(geoStatus);
         Button geoDownload=button("Установить геобазы (около 26 МБ)",BLUE,PANEL);
@@ -1677,11 +1684,11 @@ public final class MainActivity extends Activity {
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
         return new SettingsPage<>("Маршрутизация",
-            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN. Страновой пресет: только перечисленные местные сервисы идут напрямую, остальные через VPN. Пресеты «только заблокированные»: через VPN идут ограниченные сервисы из списка, в некоторых странах также IP Telegram, всё остальное напрямую; DNS через VPN. Списки не исчерпывающие. Авто по IP — только блокировки выбирает списки России, Ирана, Туркменистана, Мьянмы, Беларуси, Турции или Пакистана; в Китае автоматически предпочитает исключения местных сайтов. Авто по IP — кроме местных выбирает исключения для всех восьми стран. При неизвестной стране либо ошибке остаётся полный VPN. Сохранённые пользовательские правила в пресете не применяются.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия для назначения с доменным именем, не точный аналог Xray. Распознанный домен сам по себе не гарантирует замену исходного IP. При IPIfNonMatch совпадение в первом проходе имеет приоритет над IP после DNS; IPOnDemand может дать другой результат. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
-            wrap,()->new RoutingSettings(RoutingSettings.Mode.values()[mode.getSelectedItemPosition()],
+            "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN. Выбор страны загружает редактируемые правила. «Всё, кроме местных»: указанные местные сервисы напрямую, остальные через VPN. «Только заблокированные»: через VPN идут указанные сервисы, остальные напрямую. Галочка меняет маршрут по умолчанию. Списки не исчерпывающие. При запуске страна определяется по публичному IP; api.country.is видит исходный IP. Изменение только после подтверждения.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия для назначения с доменным именем, не точный аналог Xray. Распознанный домен сам по себе не гарантирует замену исходного IP. При IPIfNonMatch совпадение в первом проходе имеет приоритет над IP после DNS; IPOnDemand может дать другой результат. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
+            wrap,()->new RoutingSettings(!selectionChanged[0]&&CountryRouting.isAuto(initial.mode)?RoutingSettings.Mode.COUNTRY_AUTO:CountryRouting.variant(modes.get(mode.getSelectedItemPosition()),directFallback.isChecked()),
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
-                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()]));
+                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition()))));
     }
 
     private void chooseRoutingApps(EditText packages) {
@@ -2060,6 +2067,55 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
     }
 
+    private boolean countryOfferStarted;
+    private android.net.Network countryOfferNetwork(){
+        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.checking||app.importing)return null;
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        if(cm==null)return null;
+        android.net.Network network=cm.getActiveNetwork();
+        android.net.NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
+        return caps!=null&&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                &&caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                &&!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)?network:null;
+    }
+    private void offerCountryRouting(){
+        if(countryOfferStarted||!resumed||!hasWindowFocus())return;
+        android.net.Network network=countryOfferNetwork();
+        if(network==null)return;
+        countryOfferStarted=true;
+        new Thread(()->{
+            String code=CountryRouting.lookup(network);
+            String title=CountryRouting.question(code);
+            if(title.isEmpty())return;
+            runOnUiThread(()->{
+                if(!resumed||isFinishing()||isDestroyed()||!hasWindowFocus()||!network.equals(countryOfferNetwork()))return;
+                SettingsRepository repo=new SettingsRepository(this);
+                try {
+                    RoutingSettings before=repo.routing();
+                    String snapshot=before.serialize();
+                    if(code.equals(getPreferences(MODE_PRIVATE).getString("country_offer_answered","")))return;
+                    LinearLayout form=box(true);form.setPadding(dp(24),dp(8),dp(24),dp(8));
+                    TextView info=text("Предлагаем загрузить правила маршрутизации для этой страны. Это заменит текущий список правил; остальные настройки сохранятся.",15,INK,false);
+                    info.setSingleLine(false);form.addView(info);
+                    CheckBox blocked=new CheckBox(this);blocked.setText("Только заблокированные ресурсы");form.addView(blocked);
+                    new AlertDialog.Builder(this).setTitle(title).setView(form)
+                        .setNegativeButton("Нет",(d,w)->getPreferences(MODE_PRIVATE).edit().putString("country_offer_answered",code).apply())
+                        .setPositiveButton("Да",(d,w)->{
+                            try{
+                                if(!network.equals(countryOfferNetwork())||!snapshot.equals(repo.routing().serialize()))
+                                    throw new IllegalStateException("Сеть или настройки изменились. Выберите страну в маршрутизации.");
+                                RoutingSettings.Mode next=CountryRouting.manualForCountry(code,blocked.isChecked());
+                                if(before.mode!=next||!before.countryRulesLoaded)repo.saveRouting(before.loadCountry(next));
+                                getPreferences(MODE_PRIVATE).edit().putString("country_offer_answered",code).apply();
+                                Toast.makeText(this,"Правила маршрутизации сохранены",Toast.LENGTH_SHORT).show();
+                                app.refresh();
+                            }catch(Exception e){new AlertDialog.Builder(this).setTitle("Маршрутизация").setMessage(e.getMessage()).setPositiveButton("Закрыть",null).show();}
+                        }).show();
+                }catch(Exception ignored){}
+            });
+        },"country-offer").start();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
@@ -2068,6 +2124,12 @@ public final class MainActivity extends Activity {
         GatewaySharingService.maybeRecover(this);
         app.listener = this::render;
         render();
+        offerCountryRouting();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus&&app!=null)offerCountryRouting();
     }
 
     @Override protected void onPause() {

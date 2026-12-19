@@ -508,6 +508,40 @@ public final class IglaApp extends Application {
         }catch(Exception invalid){}
         return list;
     }
+    /** Replace only this saved profile; never modify a running VPN or retain old measurements. */
+    boolean replaceProfile(Profile before,Profile after) {
+        if(state!=State.IDLE||importing||checking||speedChecking)return false;
+        int index=profiles.indexOf(before);if(index<0)return false;
+        String oldKey=ProfileList.identity(before),newKey=ProfileList.identity(after);
+        if(oldKey.equals(newKey))return true;
+        for(Profile other:profiles)if(other!=before&&ProfileList.identity(other).equals(newKey))return false;
+        List<Profile> next=new java.util.ArrayList<>(profiles);next.set(index,after);
+        java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
+        verifiedNext.remove(oldKey);verifiedNext.remove(newKey);
+        try{
+            List<Profile> backup=profiles;
+            if(checkpoint!=null&&checkpoint.deleteBad&&checkpoint.removed()>0){
+                String raw=prefs.getString("scan_backup","");
+                if(raw.isEmpty())return false;
+                backup=ProfileList.append(Subscription.decode(raw),profiles);
+            }
+            SharedPreferences.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next))
+                .putInt("index",selected).putString("scan_backup",ScanPolicy.serialize(backup))
+                .putStringSet("verified_ids",verifiedNext);
+            ScanCheckpoint nextCheckpoint=checkpoint;
+            if(checkpoint!=null){
+                nextCheckpoint=ScanCheckpoint.parse(checkpoint.serialize());
+                nextCheckpoint.remove(oldKey);nextCheckpoint.remove(newKey);
+                edit.putString(ScanCheckpoint.KEY,nextCheckpoint.serialize());
+            }
+            if(!edit.commit())return false;
+            checkpoint=nextCheckpoint;
+            profiles=next;groupOrder();verifiedIds.clear();verifiedIds.addAll(verifiedNext);
+            scanResults.remove(index);latency.remove(index);connectedSpeeds.clear();
+            cancelChecks();refresh();return true;
+        }catch(Exception failure){return false;}
+    }
+
     boolean queueListEdit(Profile target,boolean clear) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
         if(!clear && !profiles.contains(target)) return false;

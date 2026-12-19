@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -126,11 +127,11 @@ final class XrayConfig {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
                     .put("id", required(vm.getString("id"))).put("security", empty(vm.optString("scy")) ? "auto" : vm.getString("scy"));
-            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type"}) {
+            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
-            q.put("headerType", "http".equals(vm.optString("type")) ? "http" : "none");
             q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));
+            q.put("headerType", Arrays.asList("kcp","mkcp").contains(q.get("type"))?vm.optString("type","none"):("http".equals(vm.optString("type")) ? "http" : "none"));
             if (!empty(vm.optString("tls"))) security = vm.getString("tls");
         } else {
             if (protocol.equals("ss") && uri.getUserInfo() == null) {
@@ -146,7 +147,8 @@ final class XrayConfig {
             switch (protocol) {
                 case "vless":
                     settings.put("id", required(auth)).put("encryption", q.getOrDefault("encryption", "none"))
-                            .put("flow", q.get("flow")).put("seed", q.get("seed"));
+                            .put("flow", q.get("flow"));
+                    if(!Arrays.asList("kcp","mkcp").contains(q.get("type")))settings.put("seed",q.get("seed"));
                     break;
                 case "trojan":
                     settings.put("password", required(auth));
@@ -183,13 +185,17 @@ final class XrayConfig {
                     throw new InvalidProfile("Протокол не поддерживается");
             }
         }
+        if("splithttp".equals(q.get("type")))q.put("type","xhttp");
         if (q.containsKey("plugin") || q.containsKey("mport") || (q.containsKey("extra") && !"xhttp".equals(q.get("type")))
-                || !"none".equals(q.getOrDefault("obfs", "none")) || q.containsKey("fm")) {
+                || (!"none".equals(q.getOrDefault("obfs", "none"))&&!("hysteria".equals(protocol)&&"salamander".equals(q.get("obfs"))))) {
             throw new InvalidProfile("Дополнительные параметры транспорта не поддерживаются");
         }
         TransportCompatibility.checkSecurityFields(q,q.getOrDefault("security",security),true);
+        JSONObject stream=stream(q,q.getOrDefault("security",security));
+        if("wireguard".equals(protocol)&&(q.containsKey("fm")||DpiOptions.hasFragment(q)||DpiOptions.hasNoise(q)||q.containsKey("ech")))
+            throw new InvalidProfile("WireGuard: параметры TLS/UDP-масок не поддерживаются");
         return new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)
-                .put("streamSettings", stream(q, q.getOrDefault("security", security)));
+                .put("streamSettings",stream);
     }
 
     private static JSONObject wireguard(URI uri, Map<String, String> q) throws JSONException, InvalidProfile {
@@ -243,34 +249,39 @@ final class XrayConfig {
                     if(!java.util.Arrays.asList("auto","packet-up","stream-up","stream-one").contains(mode))
                         throw new InvalidProfile("Режим XHTTP не поддерживается");
                     options.put("mode", q.get("mode"));
-                    if(q.containsKey("xPaddingBytes"))options.put("xPaddingBytes",q.get("xPaddingBytes"));
-                    if (q.containsKey("extra")) {
-                        JSONObject extra = new JSONObject(q.get("extra"));
-                        java.util.Set<String> supported=new java.util.HashSet<>(java.util.Arrays.asList(
-                                "xPaddingBytes","scMaxBufferedPosts","scMaxEachPostBytes","scMinPostsIntervalMs",
-                                "noGRPCHeader","noSSEHeader","xmux","routing"));
-                        for(java.util.Iterator<String> it=extra.keys();it.hasNext();){
-                            if(!supported.contains(it.next()))throw new InvalidProfile("XHTTP: неподдерживаемый параметр extra");
-                        }
-                        for (String field : new String[]{"xPaddingBytes", "scMaxBufferedPosts",
-                                "scMaxEachPostBytes", "scMinPostsIntervalMs", "noGRPCHeader", "noSSEHeader"}) {
-                            if (extra.has(field)) {
-                                if(options.has(field)&&!options.get(field).toString().equals(extra.get(field).toString()))
-                                    throw new InvalidProfile("XHTTP: конфликт параметров");
-                                options.put(field, extra.get(field));
-                            }
-                        }
-                        // Preserve the old deliberate exclusion of arbitrary routing JSON.
-                        if(extra.has("xmux")){
-                            JSONObject mux=extra.getJSONObject("xmux");
-                            if(mux.length()!=1||!mux.has("maxConnections"))
-                                throw new InvalidProfile("XHTTP: неподдерживаемый параметр xmux");
-                            options.put("xmux",new JSONObject().put("maxConnections",mux.get("maxConnections")));
-                        }
-                    }
+                    DpiOptions.xhttp(options,q);
                 }
                 stream.put(type + "Settings", options);
                 break;
+            case "kcp":
+            case "mkcp": {
+                if(!Arrays.asList("none","tls").contains(security))throw new InvalidProfile("mKCP: неподдерживаемая защита");
+                JSONObject kcp=new JSONObject();
+                for(String key:new String[]{"mtu","tti","uplinkCapacity","downlinkCapacity","cwndMultiplier","maxSendingWindow"}){
+                    if(!q.containsKey(key))continue;
+                    int value=Integer.parseInt(q.get(key));
+                    int min=key.equals("mtu")?21:key.equals("tti")?10:1;
+                    int max=key.equals("tti")?1000:key.equals("mtu")?1500:10000000;
+                    if(value<min||value>max)throw new InvalidProfile("mKCP: неверный числовой параметр");
+                    kcp.put(key,value);
+                }
+                stream.put("network","kcp").put("kcpSettings",kcp);
+                String header=q.getOrDefault("headerType","none"), seed=q.get("seed");
+                if(!"none".equals(header)&&!Arrays.asList("srtp","utp","wechat","dtls","wireguard","dns").contains(header))
+                    throw new InvalidProfile("mKCP: неподдерживаемый заголовок");
+                if(!"none".equals(header)){
+                    JSONObject mask=new JSONObject().put("header",header);
+                    if("dns".equals(header)&&q.containsKey("host"))mask.put("value",q.get("host"));
+                    DpiOptions.mask(stream,"udp","mkcp-legacy",mask);
+                }
+                // The locked core uses explicit legacy masks rather than the obsolete KCP header/seed fields.
+                if(seed!=null&&!seed.isEmpty()){
+                    if(!"none".equals(header))throw new InvalidProfile("mKCP: сочетание seed и заголовка требует проверки");
+                    DpiOptions.mask(stream,"udp","mkcp-legacy",new JSONObject().put("value",seed));
+                }else if("none".equals(header)&&!q.containsKey("fm"))
+                    DpiOptions.mask(stream,"udp","mkcp-legacy",new JSONObject());
+                break;
+            }
             case "grpc":
                 stream.put("grpcSettings", new JSONObject().put("authority", q.getOrDefault("authority", host))
                         .put("serviceName", q.getOrDefault("serviceName", q.get("path")))
@@ -282,6 +293,7 @@ final class XrayConfig {
             default:
                 throw new InvalidProfile("Транспорт не поддерживается");
         }
+        if(q.containsKey("ech")&&!"tls".equals(security))throw new InvalidProfile("ECH требует TLS");
         JSONObject tls = new JSONObject().put("serverName", q.getOrDefault("sni", host));
         switch (security) {
             case "none": break;
@@ -289,6 +301,7 @@ final class XrayConfig {
                 tls.put("fingerprint", q.get("fp")).put("pinnedPeerCertSha256", q.getOrDefault("pcs", q.get("pinSHA256")))
                         .put("verifyPeerCertByName", q.get("vcn"));
                 if (q.containsKey("alpn")) tls.put("alpn", csv(q.get("alpn")));
+                if(q.containsKey("ech"))tls.put("echConfigList",DpiOptions.ech(q.get("ech")));
                 stream.put("tlsSettings", tls);
                 break;
             case "reality":
@@ -299,6 +312,9 @@ final class XrayConfig {
             default:
                 throw new InvalidProfile("Режим защиты не поддерживается");
         }
+        if("hysteria".equals(type)&&"salamander".equals(q.get("obfs")))
+            DpiOptions.mask(stream,"udp","salamander",new JSONObject().put("password",required(q.get("obfs-password"))));
+        DpiOptions.applyXray(stream,q);
         return stream;
     }
 }

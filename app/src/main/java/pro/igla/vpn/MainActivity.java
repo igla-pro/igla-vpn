@@ -747,7 +747,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(new String[]{"Подключить / переключить","Копировать ссылку",
                         "Экспортировать сервер (TXT)","Параметры Xray",
-                        "Параметры sing-box","Сравнить параметры","Удалить"},(d,w)->{
+                        "Параметры sing-box","Сравнить параметры","Настройки транспорта сервера","Удалить"},(d,w)->{
                     if(!canChoose() || !app.profiles.contains(profile))return;
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
@@ -759,9 +759,60 @@ public final class MainActivity extends Activity {
                         case 3:showProfileConfigs(profile,true,false);break;
                         case 4:showProfileConfigs(profile,false,true);break;
                         case 5:showProfileConfigs(profile,true,true);break;
-                        case 6:confirmDelete(profile,false);break;
+                        case 6:showDpiProfileEditor(profile);break;
+                        case 7:confirmDelete(profile,false);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
+    }
+
+    private EditText dpiField(LinearLayout parent,String label,String hint,String value){
+        parent.addView(text(label,14,INK,false));
+        EditText input=field(hint);input.setSingleLine(true);input.setText(value);parent.addView(input,-1,-2);return input;
+    }
+
+    private void showDpiProfileEditor(Profile profile) {
+        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
+            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+        }
+        if(!java.util.Arrays.asList("vless","vmess","trojan","hysteria2","hy2").contains(profile.protocol)){
+            Toast.makeText(this,"Индивидуальные настройки доступны для совместимых TLS/UDP-профилей",Toast.LENGTH_LONG).show();return;
+        }
+        LinearLayout panel=box(true);panel.setPadding(dp(14),dp(8),dp(14),dp(8));
+        TextView hint=text("Пустое поле — использовать исходные настройки транспорта. Параметры конкретного сервера сохраняются в его ссылке. Фрагментация и UDP Noise по профилю требуют Xray; ECH требует TLS.",14,MUTED,false);
+        hint.setSingleLine(false);panel.addView(hint,-1,-2);
+        java.util.Map<String,String> existing=DpiOptions.serverValues(profile);
+        String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECHConfigList (Base64)"};
+        String[] placeholders={"tlshello / all / диапазон","","","","",""};
+        java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
+        for(int i=0;i<DpiOptions.SERVER_FIELDS.length;i++){
+            String key=DpiOptions.SERVER_FIELDS[i];
+            fields.put(key,dpiField(panel,labels[i],placeholders[i],existing.getOrDefault(key,"")));
+        }
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Транспорт · "+ProfileList.displayName(profile))
+            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)throw new IllegalStateException("Отключите VPN и завершите проверки");
+                java.util.Map<String,String> values=new java.util.LinkedHashMap<>();
+                for(java.util.Map.Entry<String,EditText> e:fields.entrySet())values.put(e.getKey(),e.getValue().getText().toString().trim());
+                Profile edited=DpiOptions.edit(profile,values);
+                boolean compatible=false;
+                String reason="Параметры несовместимы с доступными ядрами";
+                for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING})if(app.engines.available(engine)){
+                    try{app.engines.compileForDisplay(edited,engine);compatible=true;}
+                    catch(XrayConfig.InvalidProfile unavailable){reason=unavailable.getMessage();}
+                }
+                if(!compatible)throw new IllegalArgumentException(reason);
+                if(!app.replaceProfile(profile,edited))throw new IllegalStateException("Не удалось сохранить сервер");
+                dialog.dismiss();Toast.makeText(this,"Параметры сервера сохранены",Toast.LENGTH_SHORT).show();
+            }catch(IllegalArgumentException|IllegalStateException invalid){
+                Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
+            }catch(Exception|LinkageError failure){
+                Toast.makeText(this,"Не удалось проверить параметры сервера",Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private TextView parameterCell(String value,boolean heading,int color){
@@ -1196,16 +1247,26 @@ public final class MainActivity extends Activity {
         Switch mux=new Switch(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
         wrap.addView(text("TLS и сетевые параметры",16,INK,true));
         Switch fragment=new Switch(this);fragment.setText("TLS Fragmentation · TLS ClientHello");fragment.setChecked(initial.fragment);wrap.addView(fragment);
-        Switch noise=new Switch(this);noise.setText("UDP Noise · Hysteria2 / Xray (эксперимент)");noise.setChecked(initial.noise);wrap.addView(noise);
+        EditText fragmentPackets=dpiField(wrap,"Пакеты фрагментации (Xray)","tlshello / all / диапазон",initial.fragmentPackets);
+        EditText fragmentLength=dpiField(wrap,"Размер фрагмента (байты, Xray)","100-200",initial.fragmentLength);
+        EditText fragmentInterval=dpiField(wrap,"Интервал фрагмента (мс, Xray)","0",initial.fragmentInterval);
+        Switch noise=new Switch(this);noise.setText("UDP Noise · Hysteria2 / mKCP (Xray)");noise.setChecked(initial.noise);wrap.addView(noise);
+        EditText noiseLength=dpiField(wrap,"Размер Noise (байты)","32-64",initial.noiseLength);
+        EditText noiseDelay=dpiField(wrap,"Интервал Noise (мс)","0",initial.noiseDelay);
+        for(EditText input:new EditText[]{fragmentPackets,fragmentLength,fragmentInterval})input.setEnabled(initial.fragment);
+        for(EditText input:new EditText[]{noiseLength,noiseDelay})input.setEnabled(initial.noise);
+        fragment.setOnCheckedChangeListener((v,on)->{for(EditText input:new EditText[]{fragmentPackets,fragmentLength,fragmentInterval})input.setEnabled(on);});
+        noise.setOnCheckedChangeListener((v,on)->{for(EditText input:new EditText[]{noiseLength,noiseDelay})input.setEnabled(on);});
         wrap.addView(text("IP-протокол трафика в VPN",14,INK,false));
         Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);
         Switch udp=new Switch(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
         Switch visionUdp443=new Switch(this);visionUdp443.setText("Xray Vision: разрешить UDP 443");visionUdp443.setChecked(initial.visionUdp443);visionUdp443.setEnabled(initial.allowUdp);visionUdp443.setTag("settings-vision-udp443");wrap.addView(visionUdp443);udp.setOnCheckedChangeListener((v,on)->visionUdp443.setEnabled(on));
         return new SettingsPage<>("Транспорт",
-            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). Не REALITY и не QUIC. UDP Noise — дополнительные случайные UDP-датаграммы перед Hysteria2 в Xray, а не шум внутри TLS. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. Неподдерживаемый профиль отклоняется. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",
+            "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимом профиле подключение с заданными опциями отклоняется. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). В Xray доступны настраиваемые диапазоны; для REALITY задайте параметры у конкретного сервера; в sing-box только обычный TLS с базовыми параметрами. UDP Noise — дополнительные UDP-датаграммы для Hysteria2 и mKCP в Xray. Настройки из ссылки сервера имеют приоритет над глобальными. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. Неподдерживаемый профиль отклоняется. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",
             wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),
-                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked(),fragment.isChecked(),noise.isChecked(),ConnectionSettings.IpMode.values()[ip.getSelectedItemPosition()],udp.isChecked(),visionUdp443.isChecked()));
+                keepAlive.isChecked(),Integer.parseInt(idle.getText().toString().trim()),Integer.parseInt(interval.getText().toString().trim()),tfo.isChecked(),mux.isChecked(),fragment.isChecked(),noise.isChecked(),ConnectionSettings.IpMode.values()[ip.getSelectedItemPosition()],udp.isChecked(),visionUdp443.isChecked(),
+                fragmentPackets.getText().toString(),fragmentLength.getText().toString(),fragmentInterval.getText().toString(),noiseLength.getText().toString(),noiseDelay.getText().toString()));
     }
 
     private SettingsPage<DnsSettings> dnsPage(SettingsRepository repo) {

@@ -25,7 +25,7 @@ final class SingBoxConfig {
             if(kind.equals("vmess")) {
                 vm=new JSONObject(b64(uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0]));
                 host=vm.getString("add"); port=vm.getInt("port"); auth=vm.getString("id");
-                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority"})
+                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay"})
                     if(!vm.optString(k).isEmpty()) q.put(k,vm.getString(k));
                 q.put("type",vm.optString("net","tcp"));
                 q.put("headerType",vm.optString("type","none"));
@@ -44,7 +44,7 @@ final class SingBoxConfig {
             TransportCompatibility.common(q);
             TransportCompatibility.quic(q,kind);
             require(!q.containsKey("extra")&&!q.containsKey("seed")&&!q.containsKey("fm")
-                &&!q.containsKey("pqv")&&!q.containsKey("spx"),"Дополнительные параметры не поддерживаются");
+                &&!q.containsKey("pqv")&&!q.containsKey("spx")&&!DpiOptions.hasFragment(q)&&!DpiOptions.hasNoise(q),"Дополнительные параметры не поддерживаются");
             JSONObject out=new JSONObject().put("type",kind.equals("ss")?"shadowsocks":kind)
                 .put("tag","proxy").put("server",host).put("server_port",port);
             boolean domain=!host.matches("[0-9]+(?:\\.[0-9]+){3}")&&!host.contains(":");
@@ -196,7 +196,7 @@ final class SingBoxConfig {
     }
     private static void requirePlain(Map<String,String> q,String network) throws XrayConfig.InvalidProfile {
         require((network.equals("tcp")||network.equals("raw"))&&"none".equals(q.getOrDefault("security","none"))
-            &&"none".equals(q.getOrDefault("headerType","none")),"Дополнительный транспорт не поддерживается");
+            &&"none".equals(q.getOrDefault("headerType","none"))&&!q.containsKey("ech"),"Дополнительный транспорт не поддерживается");
     }
     private static void transport(JSONObject out,Map<String,String> q,String type) throws JSONException,XrayConfig.InvalidProfile {
         if(type.equals("tcp")||type.equals("raw")) {
@@ -230,6 +230,7 @@ final class SingBoxConfig {
     private static void tls(JSONObject out,Map<String,String> q,boolean defaultTls) throws JSONException,XrayConfig.InvalidProfile {
         String security=q.getOrDefault("security",defaultTls?"tls":"none").toLowerCase(Locale.ROOT);
         TransportCompatibility.checkSecurityFields(q,security,false);
+        require(!q.containsKey("ech")||security.equals("tls"),"ECH требует TLS");
         if(security.equals("none")||security.isEmpty()) {
             require(!defaultTls,"Протокол требует TLS"); return;
         }
@@ -249,6 +250,7 @@ final class SingBoxConfig {
         }
         if(fp!=null&&!fp.isEmpty()&&!"none".equals(fp))
             tls.put("utls",new JSONObject().put("enabled",true).put("fingerprint",fp));
+        if(q.containsKey("ech"))tls.put("ech",new JSONObject().put("enabled",true).put("config",new JSONArray().put(DpiOptions.echPem(q.get("ech")))));
         out.put("tls",tls);
     }
 }

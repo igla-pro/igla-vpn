@@ -8,6 +8,7 @@ final class ConnectionSettings {
     final boolean sniff,keepAlive,tfo,mux,fragment,noise,allowUdp,visionUdp443;
     final int keepIdle,keepInterval;
     final IpMode ipMode;
+    final String fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay;
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff) {
         this(mtu,probeSeconds,sniff,false,60,15,false,false);
     }
@@ -18,26 +19,41 @@ final class ConnectionSettings {
         this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,fragment,noise,ipMode,allowUdp,true);
     }
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp,boolean visionUdp443) {
+        this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,fragment,noise,ipMode,allowUdp,visionUdp443,
+                DpiOptions.PACKETS,DpiOptions.LENGTH,DpiOptions.INTERVAL,DpiOptions.NOISE_LENGTH,DpiOptions.NOISE_DELAY);
+    }
+    ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,
+                       boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp,boolean visionUdp443,
+                       String fragmentPackets,String fragmentLength,String fragmentInterval,String noiseLength,String noiseDelay) {
         if(mtu<1280||mtu>1500)throw new IllegalArgumentException("MTU: от 1280 до 1500");
         if(probeSeconds<6||probeSeconds>60)throw new IllegalArgumentException("HTTPS-проверка: от 6 до 60 секунд");
         if(keepIdle<5||keepIdle>3600||keepInterval<1||keepInterval>300)throw new IllegalArgumentException("Keep Alive: ожидание 5–3600, интервал 1–300 секунд");
         this.mtu=mtu;this.probeSeconds=probeSeconds;this.sniff=sniff;
         this.keepAlive=keepAlive;this.keepIdle=keepIdle;this.keepInterval=keepInterval;this.tfo=tfo;this.mux=mux;
         this.fragment=fragment;this.noise=noise;this.ipMode=java.util.Objects.requireNonNull(ipMode);this.allowUdp=allowUdp;this.visionUdp443=visionUdp443;
+        this.fragmentPackets=DpiOptions.packets(fragmentPackets);
+        this.fragmentLength=DpiOptions.range(fragmentLength,1,16384,"Fragment: длина");
+        this.fragmentInterval=DpiOptions.range(fragmentInterval,0,1000,"Fragment: интервал");
+        this.noiseLength=DpiOptions.range(noiseLength,1,1400,"Noise: размер");
+        this.noiseDelay=DpiOptions.range(noiseDelay,0,1000,"Noise: интервал");
         if(noise&&(fragment||keepAlive||tfo||mux))throw new IllegalArgumentException("Noise для UDP-транспорта несовместим с выбранными TCP/Mux/TLS-параметрами");
     }
     static ConnectionSettings defaults(){return new ConnectionSettings(XrayConfig.MTU,18,false);}
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mtu",mtu).put("probeSeconds",probeSeconds).put("sniff",sniff)
             .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux)
-            .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).put("visionUdp443",visionUdp443).toString();
+            .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).put("visionUdp443",visionUdp443)
+            .put("fragmentPackets",fragmentPackets).put("fragmentLength",fragmentLength).put("fragmentInterval",fragmentInterval)
+            .put("noiseLength",noiseLength).put("noiseDelay",noiseDelay).toString();
     }
     static ConnectionSettings deserialize(String saved) throws JSONException {
         JSONObject j=new JSONObject(saved);
         if(j.getInt("version")!=1)throw new JSONException("connection settings version");
         return new ConnectionSettings(j.getInt("mtu"),j.getInt("probeSeconds"),j.getBoolean("sniff"),
             j.optBoolean("keepAlive",false),j.optInt("keepIdle",60),j.optInt("keepInterval",15),j.optBoolean("tfo",false),j.optBoolean("mux",false),
-            j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true),j.optBoolean("visionUdp443",true));
+            j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true),j.optBoolean("visionUdp443",true),
+            j.optString("fragmentPackets",DpiOptions.PACKETS),j.optString("fragmentLength",DpiOptions.LENGTH),j.optString("fragmentInterval",DpiOptions.INTERVAL),
+            j.optString("noiseLength",DpiOptions.NOISE_LENGTH),j.optString("noiseDelay",DpiOptions.NOISE_DELAY));
     }
     /** Apply outbound options before BOTH preflight and real tunnel. Reject unsupported
      * combinations rather than silently connecting without the requested options. */
@@ -59,11 +75,11 @@ final class ConnectionSettings {
         JSONObject stream=xray?proxy.optJSONObject("streamSettings"):proxy.optJSONObject("transport");
         String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
         if(o.noise) {
-            if(!xray||!"hysteria".equals(protocol)||!"hysteria".equals(network)||!"tls".equals(stream.optString("security")))
-                throw new XrayConfig.InvalidProfile("UDP Noise: только Hysteria2 с TLS в Xray");
-            if(stream.has("finalmask"))throw new XrayConfig.InvalidProfile("Noise: транспорт уже содержит маску");
-            stream.put("finalmask",new JSONObject().put("udp",new JSONArray().put(new JSONObject().put("type","noise")
-                .put("settings",new JSONObject().put("noise",new JSONArray().put(new JSONObject().put("rand","32-64").put("delay","0")))))));
+            if(!xray||stream==null||!DpiOptions.udp(network))
+                throw new XrayConfig.InvalidProfile("UDP Noise: требуется Hysteria2 или mKCP в Xray");
+            // Explicit profile parameters take precedence over global defaults.
+            if(!DpiOptions.hasMask(stream,"udp","noise"))
+                DpiOptions.mask(stream,"udp","noise",DpiOptions.noise(o.noiseLength,o.noiseDelay));
             return root.toString();
         }
         if(!java.util.Arrays.asList("vless","vmess","trojan","shadowsocks","socks","ssh").contains(protocol)
@@ -71,16 +87,19 @@ final class ConnectionSettings {
             throw new XrayConfig.InvalidProfile("TCP/Mux: выбранный транспорт не поддерживается");
         if(o.fragment) {
             if(xray) {
-                if(!"tls".equals(stream.optString("security"))||!java.util.Arrays.asList("tcp","raw","ws","grpc","httpupgrade").contains(network)||stream.has("finalmask"))
-                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: требуется обычный TLS поверх TCP без существующей маски");
-                stream.put("finalmask",new JSONObject().put("tcp",new JSONArray().put(new JSONObject().put("type","fragment")
-                    .put("settings",new JSONObject().put("packets","tlshello").put("length","100-200").put("delay","0")))));
+                if(stream==null||(!"tls".equals(stream.optString("security"))&&!("reality".equals(stream.optString("security"))&&DpiOptions.hasMask(stream,"tcp","fragment")))
+                    ||!java.util.Arrays.asList("tcp","raw","ws","grpc","httpupgrade").contains(network))
+                    throw new XrayConfig.InvalidProfile("TLS Fragmentation: обычный TLS; REALITY требует индивидуальной маски сервера");
+                if(!DpiOptions.hasMask(stream,"tcp","fragment"))
+                    DpiOptions.mask(stream,"tcp","fragment",DpiOptions.frag(o.fragmentPackets,o.fragmentLength,o.fragmentInterval));
             } else {
                 JSONObject tls=proxy.optJSONObject("tls");
                 if(tls==null||!tls.optBoolean("enabled")||tls.has("reality"))
                     throw new XrayConfig.InvalidProfile("TLS Fragmentation: требуется TLS sing-box без REALITY");
                 if(tls.optString("server_name","").isEmpty())
                     throw new XrayConfig.InvalidProfile("TLS Fragmentation sing-box: нужен SNI (имя сервера)");
+                if(!DpiOptions.PACKETS.equals(o.fragmentPackets)||!DpiOptions.LENGTH.equals(o.fragmentLength)||!DpiOptions.INTERVAL.equals(o.fragmentInterval))
+                    throw new XrayConfig.InvalidProfile("Настраиваемые размеры и интервалы фрагментации требуют Xray");
                 tls.put("record_fragment",true);
             }
         }

@@ -100,7 +100,7 @@ final class ProfileParameters {
                 if(item.isEmpty())continue;
                 String[] pair=item.split("=",2);
                 String key=decodePercent(pair[0]),value=pair.length==2?decodePercent(pair[1]):"";
-                if(("extra".equals(key)||"headers".equals(key))&&value.trim().startsWith("{")){
+                if(("extra".equals(key)||"headers".equals(key)||"fm".equals(key))&&value.trim().startsWith("{")){
                     try{sourceValue(out,key,new JSONObject(value),false);continue;}catch(org.json.JSONException ignored){}
                 }
                 sourceValue(out,key,value,false);
@@ -250,6 +250,14 @@ final class ProfileParameters {
             case "wsSettings":return "WebSocket";
             case "grpcSettings":return "gRPC";
             case "xhttpSettings":return "XHTTP";
+            case "kcpSettings":return "mKCP";
+            case "finalmask":case "fm":return "Маска транспорта";
+            case "fragmentPackets":return "Фрагментация · пакеты";
+            case "fragmentLength":return "Фрагментация · размер";
+            case "fragmentInterval":return "Фрагментация · интервал";
+            case "noiseLength":return "Noise · размер";
+            case "noiseDelay":return "Noise · интервал";
+            case "ech":case "echConfigList":return "ECH";
             case "httpupgradeSettings":return "HTTP Upgrade";
             case "hysteriaSettings":return "Hysteria";
             case "version":return "Версия";

@@ -287,10 +287,11 @@ public final class MainActivity extends Activity {
         summary = text("", 14, INK, true);
         report = text("", 13, MUTED, false);
         report.setSingleLine(false);
-        report.setMaxLines(4);report.setMinLines(3);
+        report.setMaxLines(4);report.setMinLines(1);
         report.setLineSpacing(dp(2),1f);
-        dock.addView(summary);
-        dock.addView(report);
+        summary.setVisibility(View.GONE);report.setVisibility(View.GONE);
+        dock.addView(summary,-1,-2);
+        dock.addView(report,-1,-2);
         scanProgressBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         scanProgressBar.setTag("server-scan-progress");
         android.graphics.drawable.ClipDrawable progressFill=new android.graphics.drawable.ClipDrawable(shape(MINT,3,0),Gravity.START,android.graphics.drawable.ClipDrawable.HORIZONTAL);
@@ -2007,12 +2008,16 @@ public final class MainActivity extends Activity {
         engineChoice.setAlpha(engineChoice.isEnabled()?1f:.55f);
         boolean scanning=app.state==State.SCANNING;
         int done=app.scanProgressDone(),total=app.scanProgressTotal();
-        boolean scanStatus=scanning||(total>0&&app.checkpointScan()&&((stopping&&scanProgressBar.getVisibility()==View.VISIBLE)
-            ||(idle&&(app.detail.startsWith("Готово:")||app.detail.startsWith("Проверка приостановлена")))));
-        report.setVisibility(View.VISIBLE);
+        // The weighted ListView takes back the space when the status is hidden.
+        // Keep the full scan panel until the scan actually stops; idle (including
+        // a saved/resumable scan) only needs the action row.
+        boolean scanStatus=scanning||(stopping&&scanProgressBar.getVisibility()==View.VISIBLE);
+        boolean showStatus=scanStatus||connected||pending||stopping;
+        summary.setVisibility(showStatus?View.VISIBLE:View.GONE);
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
-        report.setMinLines(scanStatus?4:3);report.setMaxLines(4);
+        report.setMinLines(scanStatus?4:1);report.setMaxLines(4);
         if(scanStatus){
+            report.setVisibility(View.VISIBLE);
             int percent=total>0?(int)Math.min(100,(long)done*100/total):0;
             SpannableStringBuilder heading=new SpannableStringBuilder(scanning?"Проверка серверов · ":stopping?"Остановка проверки · ":"Результат проверки · ");
             appendStatusValue(heading,done+"/"+total+" · "+percent+"%",BLUE);
@@ -2029,11 +2034,16 @@ public final class MainActivity extends Activity {
             scanProgressBar.setContentDescription("Проверено "+done+" из "+total+", "+percent+"%");
             scanProgressBar.setVisibility(View.VISIBLE);
         }else{
-            summary.setText(empty?"Список серверов пуст":connected?"Активен · "+name(app.active)
-                    : pending?"Подключение · "+name(app.selected):"Нет активного сервера");
-            String message=!app.report.isEmpty()?app.report:idle?app.detail:connected&&!same&&canChoose()?"Активен · "+name(app.active):app.detail;
-            report.setText(app.report.isEmpty()&&idle&&app.detail.equals("VPN отключён")?"":coloredScanMetrics(message));
             scanProgressBar.setVisibility(View.GONE);
+            if(showStatus){
+                summary.setText(stopping?"Отключение VPN":pending?"Подключение · "+name(app.selected)
+                        :connected?"Активен · "+name(app.active):"");
+                String message=pending||stopping?app.detail:!app.report.isEmpty()?app.report:connected&&!same&&canChoose()?"Активен · "+name(app.active):app.detail;
+                report.setText(coloredScanMetrics(message));
+                report.setVisibility(message==null||message.trim().isEmpty()?View.GONE:View.VISIBLE);
+            }else{
+                summary.setText("");report.setText("");report.setVisibility(View.GONE);
+            }
         }
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));

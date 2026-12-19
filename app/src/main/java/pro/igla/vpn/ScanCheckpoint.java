@@ -22,7 +22,7 @@ final class ScanCheckpoint {
   boolean recent(long now){return time>0&&now>=time&&now-time<MAX_AGE;}
  }
  ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun){this(revision,engine,minimum,ping,tun,false);}
- ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad){this(revision,engine,minimum,ping,tun,deleteBad,ScanTimeouts.FAST);}
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad){this(revision,engine,minimum,ping,tun,deleteBad,ScanTimeouts.DEFAULT);}
  ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad,ScanTimeouts timeouts){
   if(revision==null||revision.isEmpty()||revision.length()>128||
      !Arrays.asList(EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING).contains(engine)||
@@ -78,7 +78,7 @@ final class ScanCheckpoint {
    rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("scanTotal",timeouts.total).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
+   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -86,7 +86,7 @@ final class ScanCheckpoint {
   if(raw.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
-  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3),root.optInt("scanTotal",10)));
+  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3)));
   c.network=root.optString("network","");
   if(!c.network.isEmpty()&&!c.network.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid network identity");
   c.removed=root.optInt("removed",0);

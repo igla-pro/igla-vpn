@@ -70,7 +70,7 @@ public final class MainActivity extends Activity {
     private double scanMinimum = 2.0;
     private long scanMaxPing=ScanPolicy.DEFAULT_MAX_PING_MS;
     private boolean scanThroughTun=false;
-    private ScanTimeouts scanTimeouts=ScanTimeouts.FAST;
+    private ScanTimeouts scanTimeouts=ScanTimeouts.DEFAULT;
     private boolean scanDeleteBad=true;
     private String pendingScanEngine;
     private String protocolFilter="";
@@ -174,7 +174,7 @@ public final class MainActivity extends Activity {
         }
         scanMaxPing=saved==null?storedMaxPing:saved.getLong("scanMaxPing",storedMaxPing);
         scanAfterStop=saved!=null && saved.getBoolean("scanAfterStop");
-        if(saved!=null)scanTimeouts=new ScanTimeouts(saved.getInt("scanHttpsSeconds",3),saved.getInt("scanSpeedSeconds",3),saved.getInt("scanTotalSeconds",10));
+        scanTimeouts=new ScanTimeouts(saved==null?getPreferences(MODE_PRIVATE).getInt("scanHttpsSeconds",3):saved.getInt("scanHttpsSeconds",3),saved==null?getPreferences(MODE_PRIVATE).getInt("scanSpeedSeconds",3):saved.getInt("scanSpeedSeconds",3));
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
@@ -572,33 +572,45 @@ public final class MainActivity extends Activity {
         if(canChoose()&&!app.speedChecking&&!readingImportFile)return true;
         Toast.makeText(this,"Завершите текущую операцию",Toast.LENGTH_SHORT).show();return false;
     }
+    private CheckBox importClearOption(){
+        CheckBox clear=new CheckBox(this);clear.setText("Очистить список перед добавлением");clear.setChecked(true);
+        clear.setTag("import-clear-list");return clear;
+    }
+    private LinearLayout importOptionView(CheckBox clear){
+        LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));form.addView(clear,-1,-2);return form;
+    }
+    private void resetImportFilters(){
+        sourceFilter="";categoryFilter="";protocolFilter="";categoriesFrom=null;categorySignature="";
+        getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
+        if(filter!=null)filter.setText("");
+    }
+    private boolean applyImport(String payload,boolean save,boolean clear){
+        if(!importReady())return false;
+        if((save||clear)&&(app.state!=State.IDLE||app.checking)){
+            Toast.makeText(this,"Отключите VPN для очистки списка или снимите галочку для разового добавления",Toast.LENGTH_LONG).show();return false;
+        }
+        if(save||clear)resetImportFilters();
+        if(save)app.registerSubscription(payload,clear);else app.importServers(payload,clear);
+        showScreen(1);return true;
+    }
     private void importPayload(String value){
         if(!importReady())return;
         try{value=ServerImportPolicy.checked(value);}catch(Exception e){Toast.makeText(this,"Пустые, слишком большие или некорректные данные",Toast.LENGTH_LONG).show();return;}
         final String payload=value;
-        if(ServerImportPolicy.isUrl(payload)){
-            try{Subscription.validateUrl(payload);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
-            if(app.state!=State.IDLE||app.checking){
-                new AlertDialog.Builder(this).setTitle("Импорт подписки").setMessage("Для сохранения источника отключите VPN. Сейчас можно загрузить список без сохранения ссылки.").setNegativeButton("Отмена",null).setPositiveButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);}).show();
-            }else{
-                new AlertDialog.Builder(this).setTitle("Добавить подписку").setMessage("Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. Запрос без VPN может идти напрямую. Серверы из подписки, отсутствующие в списке, будут добавлены без дубликатов.")
-                    .setNegativeButton("Отмена",null).setNeutralButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);})
-                    .setPositiveButton("Сохранить",(d,w)->saveImportedSubscription(payload)).show();
-            }
-        }else{
-            // The same bounded parser validates clipboard, files and QR. Do not execute arbitrary JSON.
-            app.importServers(payload);
-        }
-        showScreen(1);
-    }
-    private void saveImportedSubscription(String payload){
-        if(!importReady())return;
-        if(app.state!=State.IDLE||app.checking){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
-        sourceFilter="";categoryFilter="";protocolFilter="";categoriesFrom=null;categorySignature="";
-        getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
-        if(filter!=null)filter.setText("");
-        app.registerSubscription(payload);
-        showScreen(1);
+        boolean url=ServerImportPolicy.isUrl(payload);
+        if(url)try{Subscription.validateUrl(payload);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
+        boolean canSave=url&&app.state==State.IDLE&&!app.checking;
+        CheckBox clear=importClearOption();
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(url?"Добавить подписку":"Добавить сервера")
+            .setMessage(canSave?"Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. При очистке прежний список сохранится в резервной копии.":url?"Разовый импорт без сохранения ссылки. Отключите VPN для очистки списка.":"При очистке прежний список сохранится в резервной копии.")
+            .setView(importOptionView(clear)).setNegativeButton("Отмена",null).setPositiveButton(canSave?"Сохранить":"Добавить",null);
+        if(canSave)builder.setNeutralButton("Разовый импорт",null);
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(v->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{if(applyImport(payload,canSave,clear.isChecked()))dialog.dismiss();});
+            if(canSave)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(w->{if(applyImport(payload,false,clear.isChecked()))dialog.dismiss();});
+        });
+        dialog.show();
     }
     private void scanImportQr(){
         if(!importReady())return;
@@ -675,14 +687,13 @@ public final class MainActivity extends Activity {
             CharSequence raw=clip==null||clip.getItemCount()!=1?null:clip.getItemAt(0).getText();
             if(raw==null)throw new IllegalArgumentException();
             String url=raw.toString().trim();Subscription.validateUrl(url);
-            new AlertDialog.Builder(this).setTitle("Сохранить источник?")
-                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление выключено по умолчанию и настраивается отдельно. При ручном сохранении отсутствующие серверы будут добавлены без дубликатов. Автообновление не возвращает удалённые ранее серверы.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить и загрузить",(d,w)->saveImportedSubscription(url)).show();
+            // Same default-checked replacement option as all other imports.
+            importPayload(url);
         }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
     }
     private void sourceActions(SubscriptionSources.Entry entry){
         new AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено")+"\nОбновление не меняет действующие правила и не удаляет серверы. Запрос может идти напрямую.")
+            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено")+"\nРучное обновление добавляет отсутствующие серверы заново, не удаляя существующие. Запрос может идти напрямую.")
             .setPositiveButton("Обновить",(d,w)->app.refreshSubscription(entry.id))
             .setNegativeButton("Расписание",(d,w)->showSourceSchedule(entry))
             .setNeutralButton("Удалить источник",(d,w)->new AlertDialog.Builder(this).setTitle("Удалить источник?")
@@ -994,7 +1005,7 @@ public final class MainActivity extends Activity {
         wrap.setPadding(dp(20), dp(12), dp(20), 0);
         wrap.addView(input, -1, -2);
         new AlertDialog.Builder(this).setTitle("Импорт серверов")
-                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. Новые серверы добавятся к текущим, без дубликатов конфигураций.")
+                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. На следующем шаге выберите, очистить список или добавить без дубликатов.")
                 .setView(wrap).setNegativeButton("Отмена", null)
                 .setPositiveButton(R.string.import_servers, (d, which) -> {
                     String value = input.getText().toString().trim();
@@ -1046,20 +1057,16 @@ public final class MainActivity extends Activity {
         EditText ping=field("3000");ping.setInputType(InputType.TYPE_CLASS_NUMBER);ping.setText(String.valueOf(initial.ping));ping.setTag("scan-dialog-ping");wrap.addView(ping,-1,-2);
         wrap.addView(text("Минимальная скорость, Мбит/с",14,INK,false));
         EditText speed=field("2.0");speed.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);speed.setText(String.valueOf(initial.minimum));speed.setTag("scan-dialog-speed");wrap.addView(speed,-1,-2);
-        TextView modeLabel=text("",14,INK,true);wrap.addView(modeLabel);
-        LinearLayout presets=box(false);Button fast=button("Быстрый · 3/3/10",BLUE,PANEL),normal=button("Нормальный · 5/5/14",BLUE,PANEL);flex(presets,fast);flex(presets,normal);wrap.addView(presets);
-        EditText https=dpiField(wrap,"HTTPS-проверка, с","3",String.valueOf(initial.timeouts.https));https.setInputType(InputType.TYPE_CLASS_NUMBER);https.setTag("scan-dialog-https");
-        EditText speedTime=dpiField(wrap,"Измерение скорости, с","3",String.valueOf(initial.timeouts.speed));speedTime.setInputType(InputType.TYPE_CLASS_NUMBER);speedTime.setTag("scan-dialog-speed-time");
-        EditText total=dpiField(wrap,"Общий лимит на сервер, с","10",String.valueOf(initial.timeouts.total));total.setInputType(InputType.TYPE_CLASS_NUMBER);total.setTag("scan-dialog-total");
-        Runnable label=()->{try{ScanTimeouts t=new ScanTimeouts(Integer.parseInt(https.getText().toString()),Integer.parseInt(speedTime.getText().toString()),Integer.parseInt(total.getText().toString()));modeLabel.setText("Режим: "+(t.same(ScanTimeouts.FAST)?"Быстрый":t.same(ScanTimeouts.NORMAL)?"Нормальный":"Свой"));}catch(RuntimeException e){modeLabel.setText("Режим: свои значения");}};
-        TextWatcher watcher=new TextWatcher(){public void beforeTextChanged(CharSequence x,int start,int count,int after){} public void onTextChanged(CharSequence x,int start,int before,int count){} public void afterTextChanged(Editable x){label.run();}};
-        for(EditText e:new EditText[]{https,speedTime,total})e.addTextChangedListener(watcher);
-        java.util.function.Consumer<ScanTimeouts> preset=t->{https.setText(String.valueOf(t.https));speedTime.setText(String.valueOf(t.speed));total.setText(String.valueOf(t.total));label.run();};
-        fast.setOnClickListener(v->preset.accept(ScanTimeouts.FAST));normal.setOnClickListener(v->preset.accept(ScanTimeouts.NORMAL));label.run();
+        LinearLayout timing=box(false),httpsColumn=box(true),speedColumn=box(true);
+        EditText https=dpiField(httpsColumn,"HTTPS, с","3",String.valueOf(initial.timeouts.https));https.setInputType(InputType.TYPE_CLASS_NUMBER);https.setTag("scan-dialog-https");
+        EditText speedTime=dpiField(speedColumn,"Скорость, с","3",String.valueOf(initial.timeouts.speed));speedTime.setInputType(InputType.TYPE_CLASS_NUMBER);speedTime.setTag("scan-dialog-speed-time");
+        timing.addView(httpsColumn,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams speedColumnParams=new LinearLayout.LayoutParams(0,-2,1);speedColumnParams.setMarginStart(dp(8));timing.addView(speedColumn,speedColumnParams);
+        wrap.addView(timing,-1,-2);
         CheckBox tun=new CheckBox(this);tun.setText("Проверять через системный VPN (TUN)");tun.setChecked(initial.tun);wrap.addView(tun);
         CheckBox delete=new CheckBox(this);delete.setText("Удалять не прошедшие проверку сразу");delete.setChecked(initial.delete);wrap.addView(delete);
-        return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Общий лимит расходуется на все ядра вместе; завершение нативного сеанса может занять дополнительное время. При включённом удалении серверы с тайм-аутом также удаляются в резервную копию. При иной неудаче измерения скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
-            ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked(),new ScanTimeouts(Integer.parseInt(https.getText().toString().trim()),Integer.parseInt(speedTime.getText().toString().trim()),Integer.parseInt(total.getText().toString().trim()))));
+        return new SettingsPage<>("Проверка","Сначала HTTPS-задержка, затем скорость. Без TUN используется локальный прокси ядра. Лимиты HTTPS и скорости действуют отдельно для каждого ядра; общего лимита на сервер нет. При включённом удалении серверы с тайм-аутом также удаляются в резервную копию. При иной неудаче измерения скорости, но успешном HTTPS, профиль сохраняется. Удалённые профили можно вернуть из резервной копии. Сохранение настроек не запускает проверку.",wrap,
+            ()->new ScanOptions(Double.parseDouble(speed.getText().toString().trim().replace(',','.')),Long.parseLong(ping.getText().toString().trim()),tun.isChecked(),delete.isChecked(),new ScanTimeouts(Integer.parseInt(https.getText().toString().trim()),Integer.parseInt(speedTime.getText().toString().trim()))));
     }
     private SettingsPage<RecoverySettings> recoveryPage(SettingsRepository repo) {
         RecoverySettings initial=repo.recovery();
@@ -1617,9 +1624,22 @@ public final class MainActivity extends Activity {
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         ScanCheckpoint saved=app.resumableScan();
-        ScanOptions initial=saved==null
-            ?new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad,ScanTimeouts.FAST)
-            :new ScanOptions(saved.minimum,saved.maxPing,saved.throughTun,saved.deleteBad,saved.timeouts);
+        if(saved!=null){
+            new AlertDialog.Builder(this).setTitle("Проверка серверов")
+                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()
+                    +(app.checkpointNetworkChanged()?"\nСеть изменилась: результаты будут проверены заново.":"")
+                    +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
+                .setPositiveButton("Продолжить",(d,w)->startScanDraft(null,new ScanOptions(saved.minimum,saved.maxPing,saved.throughTun,saved.deleteBad,saved.timeouts),saved.engine,true,saved))
+                .setNeutralButton("Новая проверка",(d,w)->showNewScan(saved))
+                .setNegativeButton("Отмена",null).show();
+            return;
+        }
+        showNewScan(null);
+    }
+
+    private void showNewScan(ScanCheckpoint saved){
+        if(!canChoose()||app.checking||app.profiles.isEmpty())return;
+        ScanOptions initial=new ScanOptions(scanMinimum,scanMaxPing,scanThroughTun,scanDeleteBad,scanTimeouts);
         SettingsPage<ScanOptions> page=scanPage(initial);
         LinearLayout form=page.form;
         form.setFocusableInTouchMode(true);
@@ -1634,12 +1654,6 @@ public final class MainActivity extends Activity {
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
         TextView estimate=text("",13,MUTED,false);
         form.addView(estimate,-1,-2);
-        if(saved!=null){
-            TextView note=text("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()
-                +(app.checkpointNetworkChanged()?"\nСеть изменилась: устаревшие результаты будут проверены заново.":"")
-                +"\nИзменение параметров требует новой проверки.",13,MUTED,false);
-            form.addView(note,0,new LinearLayout.LayoutParams(-1,-2));
-        }
         Runnable budget=()->{
             String mode=modes.get(Math.max(0,engine.getSelectedItemPosition()));
             long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(mode)?2:1);
@@ -1654,14 +1668,12 @@ public final class MainActivity extends Activity {
         styleSettingsForm(form);
         ScrollView scroll=new ScrollView(this);
         scroll.addView(form,new ScrollView.LayoutParams(-1,-2));
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(saved==null?"Проверить все серверы":"Проверка серверов")
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Новая проверка")
             .setView(scroll).setNegativeButton("Отмена",null)
-            .setPositiveButton(saved==null?"Проверить все":"Продолжить",null);
-        if(saved!=null)builder.setNeutralButton("Новая проверка",null);
+            .setPositiveButton("Проверить все",null);
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(ignored->{
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,false));
-            if(saved!=null)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,true));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,true));
         });
         dialog.show();
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -1704,10 +1716,10 @@ public final class MainActivity extends Activity {
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
         getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
             .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)
-            .putBoolean("scanPruneV2",scanDeleteBad).apply();
+            .putBoolean("scanPruneV2",scanDeleteBad).putInt("scanHttpsSeconds",scanTimeouts.https).putInt("scanSpeedSeconds",scanTimeouts.speed).apply();
         pendingScanEngine=mode;
         scanResume=resume;scanPending=true;checkOnly=false;autoPending=false;app.cancelChecks();
-        dialog.dismiss();
+        if(dialog!=null)dialog.dismiss();
         if(app.state==State.ACTIVE){scanAfterStop=true;disconnect();}else requestVpn();
     }
 
@@ -1816,7 +1828,7 @@ public final class MainActivity extends Activity {
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
         out.putBoolean("scanThroughTun",scanThroughTun);
-        out.putInt("scanHttpsSeconds",scanTimeouts.https);out.putInt("scanSpeedSeconds",scanTimeouts.speed);out.putInt("scanTotalSeconds",scanTimeouts.total);
+        out.putInt("scanHttpsSeconds",scanTimeouts.https);out.putInt("scanSpeedSeconds",scanTimeouts.speed);
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
@@ -1995,7 +2007,7 @@ public final class MainActivity extends Activity {
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             if(entries.isEmpty()){Toast.makeText(this,"Сначала сохраните источник подписки",Toast.LENGTH_SHORT).show();return;}
             String[] labels=new String[entries.size()];for(int i=0;i<entries.size();i++)labels[i]=entries.get(i).title;
-            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->new AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Запрос может идти напрямую без VPN. Новые серверы будут добавлены, существующие не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Обновить",(confirm,w)->app.refreshSubscription(entries.get(i).id)).show()).setNegativeButton("Отмена",null).show();
+            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->new AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Обновить",(confirm,w)->app.refreshSubscription(entries.get(i).id)).show()).setNegativeButton("Отмена",null).show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_SHORT).show();}
     }
     private void renderCategories(){
@@ -2285,7 +2297,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_total_seconds",scanTimeouts.total));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

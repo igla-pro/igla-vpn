@@ -146,7 +146,7 @@ public final class IglaApp extends Application {
         groupOrderSource=null;
     }
     private int scanRemoved;
-    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.FAST);}
+    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.DEFAULT);}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
         String network=ScanNetwork.current(this);
@@ -378,10 +378,12 @@ public final class IglaApp extends Application {
 
     }
 
-    void importServers(String input){runImport(input,null,false,null);}
-    void registerSubscription(String input){runImport(input,null,true,null);}
-    void refreshSubscription(String sourceId){runImport("",sourceId,false,null);}
-    void autoRefresh(String sourceId,SubscriptionRefreshWorker.Ticket ticket){runImport("",sourceId,false,ticket);}
+    void importServers(String input){importServers(input,false);}
+    void importServers(String input,boolean clear){runImport(input,null,false,null,clear);}
+    void registerSubscription(String input){registerSubscription(input,false);}
+    void registerSubscription(String input,boolean clear){runImport(input,null,true,null,clear);}
+    void refreshSubscription(String sourceId){runImport("",sourceId,false,null,false);}
+    void autoRefresh(String sourceId,SubscriptionRefreshWorker.Ticket ticket){runImport("",sourceId,false,ticket,false);}
     private static void finishAuto(SubscriptionRefreshWorker.Ticket ticket){if(ticket!=null)ticket.finish();}
     private void reconcileSubscriptionWork(){
         try{SubscriptionRefreshWorker.reconcile(this,subscriptionSources());}
@@ -411,9 +413,9 @@ public final class IglaApp extends Application {
             reconcileSubscriptionWork();report="Источник удалён; серверы сохранены";refresh();
         }catch(Exception e){error("Не удалось удалить источник");refresh();}
     }
-    private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket) {
+    private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear) {
         if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
-        if((register||sourceId!=null)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
+        if((register||sourceId!=null||clear)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
         final String value=input.trim();
         if(value.isEmpty()&&sourceId==null){finishAuto(ticket);return;}
         final SubscriptionSources.Entry previous;
@@ -443,32 +445,51 @@ public final class IglaApp extends Application {
                 Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
                         ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
                 SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,!register&&previous!=null?previous.cipher:
-                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis(),register):null;
+                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis(),ticket==null):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
                     if(ticket!=null&&ticket.cancellation.cancelled()){
                         importing=false;if(state==State.IMPORTING)update(State.IDLE,"Автообновление отменено");else refresh();
                         finishAuto(ticket);return;
                     }
-                    List<Profile> merged=ProfileList.append(profiles,plan==null?result:plan.candidates);
-                    int added=merged.size()-profiles.size();
+                    List<Profile> base=clear?Collections.emptyList():profiles;
+                    List<Profile> merged=ProfileList.append(base,plan==null?result:plan.candidates);
+                    int added=merged.size()-base.size();
                     SharedPreferences.Editor edit=prefs.edit();
-                    if(added>0)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",selected);
+                    if(added>0||clear)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",clear?0:selected);
                     try {
+                        // Replace only after a successful non-empty import. Keep a
+                        // recoverable copy and atomically reset the old scan.
+                        if(clear){
+                            if(merged.isEmpty())throw new IllegalStateException("Нет серверов для замены");
+                            if(!profiles.isEmpty()){
+                                List<Profile> backup=profiles;
+                                if(checkpoint!=null&&checkpoint.deleteBad&&checkpoint.removed()>0){
+                                    String raw=prefs.getString("scan_backup","");
+                                    if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
+                                    backup=ProfileList.append(Subscription.decode(raw),profiles);
+                                }
+                                edit.putString("scan_backup",ScanPolicy.serialize(backup));
+                            }
+                            edit.remove(ScanCheckpoint.KEY).remove("verified_ids");
+                        }
                         edit.putString("subscription_receipts_v1",SubscriptionMetadata.store(
                             prefs.getString("subscription_receipts_v1","[]"),imported.metadata.receipt(imported,added,System.currentTimeMillis())));
                         if(plan!=null){
                             edit.putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),plan.entry,null));
-                            if(!edit.commit())throw new IllegalStateException("Не удалось записать источник");
-                        }else edit.apply();
+                        }
+                        if(!edit.commit())throw new IllegalStateException("Не удалось записать импорт");
                     } catch(Exception e){
                         importing=false;error("Не удалось сохранить импорт");
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else refresh();
                         finishAuto(ticket);return;
                     }
-                    if(added>0){profiles=merged;groupOrder();}
+                    if(clear){
+                        checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();
+                        latency.clear();scanResults.clear();connectedSpeeds.clear();verifiedIds.clear();
+                    }else if(added>0){profiles=merged;groupOrder();}
                     importing=false;
-                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(plan==null||register?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
+                    String message=(clear?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();

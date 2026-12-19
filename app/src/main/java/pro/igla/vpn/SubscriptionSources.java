@@ -70,7 +70,7 @@ final class SubscriptionSources {
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now){
   return plan(previous,cipher,result,now,false);
  }
- /** An explicit re-import restores missing members; ordinary refresh preserves deletions. */
+ /** An explicit import or manual refresh restores missing members; automatic refresh preserves deletions. */
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now,boolean explicitImport){
   if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
   Set<String> seen=new LinkedHashSet<>(),members=new LinkedHashSet<>();

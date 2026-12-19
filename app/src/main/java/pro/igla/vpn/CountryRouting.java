@@ -112,7 +112,30 @@ final class CountryRouting {
         "baidu.com","qq.com","weixin.qq.com","wechat.com","weibo.com","sina.com.cn",
         "taobao.com","tmall.com","jd.com","pinduoduo.com","alipay.com",
         "bilibili.com","iqiyi.com","youku.com","douyin.com","xiaohongshu.com",
-        "meituan.com","dianping.com","amap.com","12306.cn","gov.cn"
+        "meituan.com","dianping.com","amap.com","12306.cn","gov.cn",
+        "ctrip.com","fliggy.com","suning.com","vip.com","10086.cn","10010.com","189.cn"
+    };
+    // Deliberately explicit domestic service domains; never bypass an entire
+    // country TLD, shared CDN, cloud network or foreign domain by default.
+    private static final String[] IRAN_DIRECT={
+        "digikala.com","divar.ir","sheypoor.com","snapp.ir","aparat.com","irancell.ir"
+    };
+    private static final String[] TURKMENISTAN_DIRECT={
+        "e.gov.tm","tmcell.tm","telecom.tm","metbugat.gov.tm","turkmenportal.com",
+        "turkmenistanairlines.tm","turkmenpost.gov.tm"
+    };
+    private static final String[] MYANMAR_DIRECT={
+        "mpt.com.mm","wavemoney.com.mm","kbzpay.com","kbzbank.com"
+    };
+    private static final String[] BELARUS_DIRECT={
+        "onliner.by","21vek.by","belpost.by","belarus.by","export.by"
+    };
+    private static final String[] TURKEY_DIRECT={
+        "turkiye.gov.tr","turktelekom.com.tr","turkcell.com.tr","ptt.gov.tr",
+        "trendyol.com","hepsiburada.com","sahibinden.com"
+    };
+    private static final String[] PAKISTAN_DIRECT={
+        "nadra.gov.pk","pakpost.gov.pk","daraz.pk","easypaisa.com.pk","jazzcash.com.pk"
     };
     static boolean isAuto(RoutingSettings.Mode mode){
         return mode==RoutingSettings.Mode.COUNTRY_AUTO||mode==RoutingSettings.Mode.COUNTRY_AUTO_BLOCKED;
@@ -125,15 +148,32 @@ final class CountryRouting {
             default: return false;
         }
     }
+    static boolean isExceptions(RoutingSettings.Mode mode){
+        switch(mode){
+            case COUNTRY_RU: case COUNTRY_CN: case COUNTRY_IR: case COUNTRY_TM:
+            case COUNTRY_MM: case COUNTRY_BY: case COUNTRY_TR: case COUNTRY_PK: return true;
+            default: return false;
+        }
+    }
     static boolean isPreset(RoutingSettings.Mode mode){
-        return mode==RoutingSettings.Mode.COUNTRY_RU||mode==RoutingSettings.Mode.COUNTRY_CN||isAuto(mode)||isBlockedOnly(mode);
+        return isExceptions(mode)||isAuto(mode)||isBlockedOnly(mode);
     }
     static RoutingSettings.Mode forCountry(String country){return forCountry(country,false);}
     static RoutingSettings.Mode forCountry(String country,boolean blockedOnly){
+        // China prefers exceptions in either automatic mode because
+        // cross-border destinations may be slow even without a domain block.
+        if("CN".equals(country))return RoutingSettings.Mode.COUNTRY_CN;
         if(!blockedOnly){
-            if("RU".equals(country))return RoutingSettings.Mode.COUNTRY_RU;
-            if("CN".equals(country))return RoutingSettings.Mode.COUNTRY_CN;
-            return RoutingSettings.Mode.COUNTRY_AUTO;
+            switch(country){
+                case "RU": return RoutingSettings.Mode.COUNTRY_RU;
+                case "IR": return RoutingSettings.Mode.COUNTRY_IR;
+                case "TM": return RoutingSettings.Mode.COUNTRY_TM;
+                case "MM": return RoutingSettings.Mode.COUNTRY_MM;
+                case "BY": return RoutingSettings.Mode.COUNTRY_BY;
+                case "TR": return RoutingSettings.Mode.COUNTRY_TR;
+                case "PK": return RoutingSettings.Mode.COUNTRY_PK;
+                default: return RoutingSettings.Mode.COUNTRY_AUTO;
+            }
         }
         switch(country){
             case "RU": return RoutingSettings.Mode.COUNTRY_RU_BLOCKED;
@@ -143,7 +183,6 @@ final class CountryRouting {
             case "BY": return RoutingSettings.Mode.COUNTRY_BY_BLOCKED;
             case "TR": return RoutingSettings.Mode.COUNTRY_TR_BLOCKED;
             case "PK": return RoutingSettings.Mode.COUNTRY_PK_BLOCKED;
-            case "CN": return RoutingSettings.Mode.COUNTRY_CN_BLOCKED;
             default: return RoutingSettings.Mode.COUNTRY_AUTO;
         }
     }
@@ -160,27 +199,59 @@ final class CountryRouting {
             default: throw new IllegalArgumentException("Не пресет блокировок");
         }
     }
+    private static RoutingSettings.Mode blockedVariant(RoutingSettings.Mode mode){
+        switch(mode){
+            case COUNTRY_RU: return RoutingSettings.Mode.COUNTRY_RU_BLOCKED;
+            case COUNTRY_CN: return RoutingSettings.Mode.COUNTRY_CN_BLOCKED;
+            case COUNTRY_IR: return RoutingSettings.Mode.COUNTRY_IR_BLOCKED;
+            case COUNTRY_TM: return RoutingSettings.Mode.COUNTRY_TM_BLOCKED;
+            case COUNTRY_MM: return RoutingSettings.Mode.COUNTRY_MM_BLOCKED;
+            case COUNTRY_BY: return RoutingSettings.Mode.COUNTRY_BY_BLOCKED;
+            case COUNTRY_TR: return RoutingSettings.Mode.COUNTRY_TR_BLOCKED;
+            case COUNTRY_PK: return RoutingSettings.Mode.COUNTRY_PK_BLOCKED;
+            default: throw new IllegalArgumentException("Не пресет исключений");
+        }
+    }
+    private static String[] directDomains(RoutingSettings.Mode mode){
+        switch(mode){
+            case COUNTRY_RU: return RUSSIA_DIRECT;
+            case COUNTRY_CN: return CHINA_DIRECT;
+            case COUNTRY_IR: return IRAN_DIRECT;
+            case COUNTRY_TM: return TURKMENISTAN_DIRECT;
+            case COUNTRY_MM: return MYANMAR_DIRECT;
+            case COUNTRY_BY: return BELARUS_DIRECT;
+            case COUNTRY_TR: return TURKEY_DIRECT;
+            case COUNTRY_PK: return PAKISTAN_DIRECT;
+            default: throw new IllegalArgumentException("Не пресет исключений");
+        }
+    }
     static List<RoutingSettings.Rule> rules(RoutingSettings.Mode mode){
         List<RoutingSettings.Rule> out=new ArrayList<>();
         if(isAuto(mode))return out;
         if(!isPreset(mode))throw new IllegalArgumentException("Не страновой пресет");
-        if(isBlockedOnly(mode)){
-            add(out,RoutingSettings.Action.PROXY,blockedDomains(mode));
-            if(mode==RoutingSettings.Mode.COUNTRY_RU_BLOCKED||mode==RoutingSettings.Mode.COUNTRY_IR_BLOCKED
-                    ||mode==RoutingSettings.Mode.COUNTRY_PK_BLOCKED||mode==RoutingSettings.Mode.COUNTRY_CN_BLOCKED)
-                for(String cidr:TELEGRAM_NETWORKS)out.add(new RoutingSettings.Rule(RoutingSettings.Action.PROXY,RoutingSettings.Kind.IP,cidr));
-            return out;
-        }
-        add(out,RoutingSettings.Action.PROXY,COMMON_PROXY);
+        RoutingSettings.Mode blocked=isBlockedOnly(mode)?mode:blockedVariant(mode);
+        add(out,RoutingSettings.Action.PROXY,blockedDomains(blocked));
+        // Full-VPN fallback already covers unmatched IPs; preserve existing split DNS semantics there.
+        if(isBlockedOnly(mode)&&(blocked==RoutingSettings.Mode.COUNTRY_RU_BLOCKED||blocked==RoutingSettings.Mode.COUNTRY_IR_BLOCKED
+                ||blocked==RoutingSettings.Mode.COUNTRY_PK_BLOCKED||blocked==RoutingSettings.Mode.COUNTRY_CN_BLOCKED))
+            for(String cidr:TELEGRAM_NETWORKS)out.add(new RoutingSettings.Rule(RoutingSettings.Action.PROXY,RoutingSettings.Kind.IP,cidr));
+        if(isBlockedOnly(mode))return out;
+        // Retain previous explicit VPN domain preferences in RU/CN modes.
+        if(mode==RoutingSettings.Mode.COUNTRY_RU||mode==RoutingSettings.Mode.COUNTRY_CN)
+            add(out,RoutingSettings.Action.PROXY,COMMON_PROXY);
         if(mode==RoutingSettings.Mode.COUNTRY_CN)add(out,RoutingSettings.Action.PROXY,CHINA_PROXY);
-        add(out,RoutingSettings.Action.DIRECT,mode==RoutingSettings.Mode.COUNTRY_RU?RUSSIA_DIRECT:CHINA_DIRECT);
+        add(out,RoutingSettings.Action.DIRECT,directDomains(mode));
         return out;
     }
     private static void add(List<RoutingSettings.Rule> out,RoutingSettings.Action action,String[] domains){
-        for(String domain:domains)out.add(new RoutingSettings.Rule(action,RoutingSettings.Kind.DOMAIN,domain));
+        for(String domain:domains){
+            boolean exists=false;
+            for(RoutingSettings.Rule rule:out)if(rule.action==action&&rule.kind==RoutingSettings.Kind.DOMAIN&&rule.value.equals(domain)){exists=true;break;}
+            if(!exists)out.add(new RoutingSettings.Rule(action,RoutingSettings.Kind.DOMAIN,domain));
+        }
     }
     static String label(RoutingSettings.Mode mode){
-        if(mode==RoutingSettings.Mode.COUNTRY_RU)return "Россия";
+        if(mode==RoutingSettings.Mode.COUNTRY_RU)return "Россия — кроме местных";
         switch(mode){
             case COUNTRY_RU_BLOCKED: return "Россия — только заблокированные";
             case COUNTRY_IR_BLOCKED: return "Иран — только заблокированные";
@@ -192,8 +263,16 @@ final class CountryRouting {
             case COUNTRY_CN_BLOCKED: return "Китай — только заблокированные";
             default: break;
         }
-        if(mode==RoutingSettings.Mode.COUNTRY_CN)return "Китай";
-        return "Весь трафик через VPN";
+        switch(mode){
+            case COUNTRY_CN: return "Китай — кроме местных";
+            case COUNTRY_IR: return "Иран — кроме местных";
+            case COUNTRY_TM: return "Туркменистан — кроме местных";
+            case COUNTRY_MM: return "Мьянма — кроме местных";
+            case COUNTRY_BY: return "Беларусь — кроме местных";
+            case COUNTRY_TR: return "Турция — кроме местных";
+            case COUNTRY_PK: return "Пакистан — кроме местных";
+            default: return "Весь трафик через VPN";
+        }
     }
     private static String details(RoutingSettings.Mode mode,RoutingSettings.Action action){
         List<String> domains=new ArrayList<>();
@@ -201,12 +280,18 @@ final class CountryRouting {
         return String.join(", ",domains);
     }
     static String preview(RoutingSettings.Mode mode){
-        if(mode==RoutingSettings.Mode.COUNTRY_AUTO)return preview(RoutingSettings.Mode.COUNTRY_RU)+"\n\n"+preview(RoutingSettings.Mode.COUNTRY_CN);
+        if(mode==RoutingSettings.Mode.COUNTRY_AUTO){
+            List<String> previews=new ArrayList<>();
+            for(RoutingSettings.Mode candidate:RoutingSettings.Mode.values())
+                if(isExceptions(candidate))previews.add(preview(candidate));
+            return "Авто по IP: VPN для всех, кроме указанных местных доменов; неизвестная страна — весь VPN.\n\n"+String.join("\n\n",previews);
+        }
         if(mode==RoutingSettings.Mode.COUNTRY_AUTO_BLOCKED){
             List<String> previews=new ArrayList<>();
             for(RoutingSettings.Mode candidate:RoutingSettings.Mode.values())
-                if(isBlockedOnly(candidate))previews.add(preview(candidate));
-            return "Авто по IP: страна из списка — соответствующий пресет; иначе весь VPN.\n\n"+String.join("\n\n",previews);
+                if(isBlockedOnly(candidate)&&candidate!=RoutingSettings.Mode.COUNTRY_CN_BLOCKED)previews.add(preview(candidate));
+            previews.add(preview(RoutingSettings.Mode.COUNTRY_CN));
+            return "Авто по IP: страна из списка — её блокировки; Китай — исключения местных сервисов; неизвестная страна — весь VPN.\n\n"+String.join("\n\n",previews);
         }
         if(isBlockedOnly(mode))return label(mode)+"\nЧерез VPN: "+details(mode,RoutingSettings.Action.PROXY)
             +"\n\nОстальные домены и IP — напрямую. DNS остаётся через VPN. Список не исчерпывающий; дополнительные домены можно указать вручную.";

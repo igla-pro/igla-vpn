@@ -25,7 +25,7 @@ final class SingBoxConfig {
             if(kind.equals("vmess")) {
                 vm=new JSONObject(b64(uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0]));
                 host=vm.getString("add"); port=vm.getInt("port"); auth=vm.getString("id");
-                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay"})
+                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay"})
                     if(!vm.optString(k).isEmpty()) q.put(k,vm.getString(k));
                 q.put("type",vm.optString("net","tcp"));
                 q.put("headerType",vm.optString("type","none"));

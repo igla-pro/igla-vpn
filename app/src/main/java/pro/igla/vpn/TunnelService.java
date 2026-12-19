@@ -918,7 +918,7 @@ public final class TunnelService extends VpnService {
             if(activeScanProxy==proxy) activeScanProxy=null;
             try {closeScanSession();}
             finally {
-                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+effectiveTransportSummary+"\n"+proxy.preflightTrace()+diagnostics.summary();
+                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+effectiveTransportSummary+"\n"+PreflightDiagnostics.configSummary(c.config,c.engine.usesHostTun())+"\nHTTPS конечного сайта через прокси (не TLS сервера):\n"+proxy.preflightTrace()+diagnostics.summary();
                 if(!passed)connectCertRejected|=diagnostics.hy2CertificateRejected();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);

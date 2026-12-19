@@ -130,7 +130,7 @@ final class XrayConfig {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
                     .put("id", required(vm.getString("id"))).put("security", empty(vm.optString("scy")) ? "auto" : vm.getString("scy"));
-            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
+            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
             q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));

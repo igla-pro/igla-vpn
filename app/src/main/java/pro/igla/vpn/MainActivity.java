@@ -382,9 +382,21 @@ public final class MainActivity extends Activity {
         }
     }
     private void showJournal(){
-        new AlertDialog.Builder(this).setTitle(R.string.journal)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(R.string.journal)
             .setMessage(app.journal()).setPositiveButton("Закрыть",null)
-            .setNeutralButton("Очистить",(dialog,which)->app.clearJournal()).show();
+            .setNegativeButton("Скопировать",null)
+            .setNeutralButton("Очистить",(d,which)->app.clearJournal()).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{
+            android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+            if(clipboard==null){Toast.makeText(this,"Буфер обмена недоступен",Toast.LENGTH_SHORT).show();return;}
+            android.content.ClipData clip=android.content.ClipData.newPlainText("igLA VPN · журнал ошибок",app.journal());
+            android.os.PersistableBundle extras=new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+            clip.getDescription().setExtras(extras);
+            clipboard.setPrimaryClip(clip);
+            Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
+        });
     }
     private View buildSettingsHome(){
         ScrollView sc=new ScrollView(this);LinearLayout root=box(true);sc.addView(root);

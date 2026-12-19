@@ -803,8 +803,7 @@ public final class MainActivity extends Activity {
         if(!canChoose() || !app.profiles.contains(profile))return;
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(new String[]{"Подключить / переключить","Копировать ссылку",
-                        "Экспортировать сервер (TXT)","Параметры Xray",
-                        "Параметры sing-box","Сравнить параметры","Настройки транспорта сервера","Удалить"},(d,w)->{
+                        "Экспортировать сервер (TXT)","Параметры","Настройки транспорта сервера","Удалить"},(d,w)->{
                     if(!canChoose() || !app.profiles.contains(profile))return;
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
@@ -813,11 +812,9 @@ public final class MainActivity extends Activity {
                                 .setNegativeButton("Отмена",null)
                                 .setPositiveButton("Копировать",(a,b)->copySensitiveProfileText(profile.raw)).show();break;
                         case 2:exportSnapshot(ScanPolicy.serialize(java.util.Collections.singletonList(profile)),"igla-vpn-profile.txt");break;
-                        case 3:showProfileConfigs(profile,true,false);break;
-                        case 4:showProfileConfigs(profile,false,true);break;
-                        case 5:showProfileConfigs(profile,true,true);break;
-                        case 6:showDpiProfileEditor(profile);break;
-                        case 7:confirmDelete(profile,false);break;
+                        case 3:showProfileConfigs(profile);break;
+                        case 4:showDpiProfileEditor(profile);break;
+                        case 5:confirmDelete(profile,false);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
     }
@@ -916,11 +913,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showProfileConfigs(Profile profile,boolean xray,boolean sing) {
+    private void showProfileConfigs(Profile profile) {
         LinearLayout form=box(true);form.setPadding(dp(12),dp(8),dp(12),dp(8));
         parameterTable(form,"Исходные параметры сервера",ProfileParameters.source(profile));
-        if(xray)appendProfileParameters(form,profile,EngineManager.XRAY);
-        if(sing)appendProfileParameters(form,profile,EngineManager.SING);
+        appendProfileParameters(form,profile,EngineManager.XRAY);
+        appendProfileParameters(form,profile,EngineManager.SING);
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setView(scroll).setPositiveButton("Закрыть",null).create();

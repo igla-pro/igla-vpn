@@ -240,7 +240,10 @@ public final class MainActivity extends Activity {
 
         servers = new ListView(this);
         servers.setDivider(null);
-        servers.setItemsCanFocus(false);
+        // The scrolling header contains an EditText. Blocking descendant focus
+        // prevents the search field from accepting input or opening the IME.
+        servers.setItemsCanFocus(true);
+        servers.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         servers.setVerticalScrollBarEnabled(true);
         servers.setSelector(android.R.color.transparent);
         servers.addHeaderView(header(), null, false);
@@ -326,7 +329,14 @@ public final class MainActivity extends Activity {
 
     private void showScreen(int page){
         int next=IglaUiPolicy.screen(page);
-        if(screen==1&&next!=1)clearExportSelection();
+        if(screen==1&&next!=1){
+            if(filter!=null&&filter.hasFocus()){
+                android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if(ime!=null)ime.hideSoftInputFromWindow(filter.getWindowToken(),0);
+                filter.clearFocus();
+            }
+            clearExportSelection();
+        }
         screen=next;
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings};
@@ -485,6 +495,19 @@ public final class MainActivity extends Activity {
         protocolChoice.setContentDescription("Тип протокола");
         filter = field("Поиск");
         filter.setTag("server-search");filter.setContentDescription("Поиск по названию или протоколу");
+        filter.setFocusable(true);filter.setFocusableInTouchMode(true);
+        filter.setInputType(InputType.TYPE_CLASS_TEXT);
+        filter.setSingleLine(true);
+        filter.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        filter.setShowSoftInputOnFocus(true);
+        filter.setOnClickListener(v->{
+            if(filter.requestFocus())filter.post(()->{
+                if(screen==1&&filter.hasFocus()&&filter.isShown()){
+                    android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
+                    if(ime!=null)ime.showSoftInput(filter,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
+            });
+        });
         filter.setOnEditorActionListener((v, action, event) -> {
             filter.clearFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class)

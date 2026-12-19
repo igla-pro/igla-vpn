@@ -48,6 +48,11 @@ public final class TunnelService extends VpnService {
     private static final long SCAN_SPEED_BUDGET_MS=pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
+    private boolean offerHy2Scan,hy2RetryScan,scanCaptureHy2,scanCertRejected,connectCertRejected;
+    private boolean eligibleHy2(Profile p){
+        return Hy2TlsPolicy.permitsTrustOffer(p)&&app.engines.available(EngineManager.SING)
+            &&Hy2TlsPolicy.DEFAULT.equals(app.engines.hy2Trust(p).mode);
+    }
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
@@ -258,10 +263,22 @@ public final class TunnelService extends VpnService {
                     boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                     boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
                     ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",10),intent.getIntExtra("scan_speed_seconds",10));
+                    java.util.Set<String> retryTargets=new java.util.LinkedHashSet<>(app.hy2RetryTargets);
+                    app.hy2RetryTargets.clear();hy2RetryScan=!retryTargets.isEmpty();
+                    offerHy2Scan=intent.getBooleanExtra("scan_hy2_offer",true)&&!hy2RetryScan;
+                    app.hy2ScanFailures.clear();app.hy2ScanOfferReady=false;app.hy2ConnectOffer=null;
+                    if(hy2RetryScan&&!app.hy2RetryAvailable())throw new IllegalStateException("Сеть или параметры проверки изменились");
                     java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits);
                     scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
                     java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
-                    worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed,limits));
+                    if(hy2RetryScan){
+                        plan=new java.util.ArrayList<>(plan);
+                        plan.removeIf(item->!retryTargets.contains(ProfileList.identity(original.get(item.sourceIndex))));
+                        if(plan.isEmpty())throw new IllegalStateException("Нет серверов для повторной проверки");
+                        app.retryProgress(plan.size());
+                    }
+                    final java.util.List<ProfileList.ScanItem> scanPlan=plan;
+                    worker.execute(() -> scanAll(original,scanPlan,minimum,maxPing,throughTun,deleteBad,completed,limits));
                 } else {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
@@ -329,7 +346,9 @@ public final class TunnelService extends VpnService {
 
     private static final class ConnectionFailure extends Exception {
         final boolean networkOnly;
-        ConnectionFailure(String diagnostic,boolean networkOnly) { super(diagnostic); this.networkOnly=networkOnly; }
+        final Profile certProfile;
+        ConnectionFailure(String diagnostic,boolean networkOnly) {this(diagnostic,networkOnly,null);}
+        ConnectionFailure(String diagnostic,boolean networkOnly,Profile certProfile) { super(diagnostic); this.networkOnly=networkOnly;this.certProfile=certProfile; }
     }
     private static String safeReason(Throwable failure) {
         return failure instanceof VerificationFailure || failure instanceof ConnectionFailure
@@ -586,8 +605,9 @@ public final class TunnelService extends VpnService {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
+        PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
-            String sessionConfig = config;
+            String sessionConfig = diagnostics==null?config:diagnostics.configure(this,config,xray);
             core = candidate.engine.open(this, () -> {}, code -> {});
             int fd=xray ? hostTun() : -1;
             if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
@@ -627,19 +647,26 @@ public final class TunnelService extends VpnService {
             // Startup errors may be device/local rather than profile-specific.
             if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"HTTPS");
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
-        } finally { closeScanSession(); }
+        } finally {
+            try{closeScanSession();}finally{finishHy2ScanCapture(diagnostics);}
+        }
+    }
+
+    private void finishHy2ScanCapture(PreflightDiagnostics diagnostics){
+        if(diagnostics!=null)try{scanCertRejected|=diagnostics.hy2CertificateRejected();}finally{diagnostics.close();}
     }
 
     private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits) throws Exception {
         XrayScanProxy proxy=null;
         long ms=-1;
+        PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
             awaitOrdinary();
             proxy=new XrayScanProxy(this);
             activeScanProxy=proxy;
             String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
             core=candidate.engine.open(this,()->{},code->{});
-            core.startProxyScan(config);
+            core.startProxyScan(diagnostics==null?config:diagnostics.configure(this,config,candidate.engine.usesHostTun()));
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaScan","mode=proxy system_vpn=false");
@@ -674,7 +701,7 @@ public final class TunnelService extends VpnService {
         } finally {
             activeScanProxy=null;
             if(proxy!=null) proxy.close();
-            closeScanSession();
+            try{closeScanSession();}finally{finishHy2ScanCapture(diagnostics);}
         }
     }
 
@@ -726,6 +753,7 @@ public final class TunnelService extends VpnService {
                 ScanPolicy.Result result=null;
                 boolean uncertain=false, allUnsuitable=true, timedOut=false;
                 ScanPolicy.Result speedUnknown=null;
+                boolean certRejected=false, anyHttps=false;
                 final String hy2Notice=app.engines.hy2Notice(original.get(index));
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
@@ -734,7 +762,12 @@ public final class TunnelService extends VpnService {
                     if(stopping) break;
                     scanStage("задержка · "+candidate.engine.name());
                     awaitOrdinary();
-                    ScanPolicy.Result attempt=scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);
+                    scanCaptureHy2=offerHy2Scan&&eligibleHy2(original.get(index));
+                    scanCertRejected=false;
+                    ScanPolicy.Result attempt;
+                    try{attempt=scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);}
+                    finally{scanCaptureHy2=false;}
+                    certRejected|=scanCertRejected;anyHttps|=attempt.ms>=0;
                     if(attempt.verdict==ScanPolicy.Verdict.TIMEOUT)timedOut=true;
                     // One bounded speed measurement per eligible core; a negative TUN connectivity result has one independent confirmation.
                     if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
@@ -757,6 +790,8 @@ public final class TunnelService extends VpnService {
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && uncertain)
                     result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
                         result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
+                final boolean offerCert=certRejected&&!anyHttps;
+                if(offerCert)result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"HY2 · ошибка проверки сертификата TLS · ожидается решение",false);
                 if (stopping) break;
                 awaitOrdinary(); // do not publish or prune after a network change
                 results.add(result);
@@ -770,6 +805,7 @@ public final class TunnelService extends VpnService {
                             (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note)
                             +(hy2Notice.isEmpty()?"":"\n"+hy2Notice));
                     }
+                    if(offerCert)app.hy2ScanFailures.add(ProfileList.identity(original.get(index)));
                     long bytes=payload.seal();
                     app.scanMeasured(original,index,measured.withBytes(bytes),deleteBad,item.progress());
                     android.util.Log.i("IglaScan","SCAN_PAYLOAD_COMMIT index="+index+" bytes="+bytes+" total="+app.checkpointBytes());
@@ -782,12 +818,17 @@ public final class TunnelService extends VpnService {
                     catch(Exception failure){commit.cancel(false);throw failure;}
                 }
             }
-            if (!stopping && results.size() == original.size()) app.main.post(() -> {
+            if (!stopping && results.size() == plan.size()) app.main.post(() -> {
                 if (stopping || app.state != State.SCANNING) return;
                 stopping = true;
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
-                app.scanFinished(original, results,deleteBad);
+                app.hy2ScanOfferReady=offerHy2Scan&&!app.hy2ScanFailures.isEmpty();
+                if(hy2RetryScan){
+                    java.util.List<Profile> retried=new java.util.ArrayList<>();
+                    for(ProfileList.ScanItem item:plan)retried.add(original.get(item.sourceIndex));
+                    app.scanFinished(retried,results,deleteBad);
+                }else app.scanFinished(original, results,deleteBad);
             });
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
@@ -865,6 +906,7 @@ public final class TunnelService extends VpnService {
             try {closeScanSession();}
             finally {
                 String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+connection.outboundOptionsSummary()+"\n"+proxy.preflightTrace()+diagnostics.summary();
+                if(!passed)connectCertRejected|=diagnostics.hy2CertificateRejected();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);
                 if(!passed&&!stopping)app.main.post(()->app.error(evidence));
@@ -1047,7 +1089,7 @@ public final class TunnelService extends VpnService {
     }
     private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
         StringBuilder failures=new StringBuilder();
-        boolean networkOnly=true;
+        boolean networkOnly=true, certRejected=false;
         for(EngineManager.Candidate c:app.engines.candidates(p,mode)) {
             if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
@@ -1061,9 +1103,11 @@ public final class TunnelService extends VpnService {
             }
             if(stopping) throw new IOException("cancelled");
             if(cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked or engine cleanup failed");
+            connectCertRejected=false;
             try { return attempt(c,p,state,checkOnly); }
             catch(Exception | LinkageError e) {
                 if(stopping) throw new IOException("cancelled");
+                certRejected|=connectCertRejected&&eligibleHy2(p)&&(checkOnly||!chain.enabled);
                 String reason=c.engine.name()+" · "+safeReason(e);
                 String hy2Notice=app.engines.hy2Notice(p);
                 if(!hy2Notice.isEmpty())reason+="\n"+hy2Notice;
@@ -1075,7 +1119,7 @@ public final class TunnelService extends VpnService {
             }
         }
         if(failures.length()==0) throw new ConnectionFailure("Нет совместимого ядра",false);
-        throw new ConnectionFailure(failures.toString(),networkOnly);
+        throw new ConnectionFailure(failures.toString(),networkOnly,certRejected?p:null);
     }
 
     private void cancelHealth() {
@@ -1251,7 +1295,8 @@ public final class TunnelService extends VpnService {
             try {verified=connectCandidates(profile,State.STARTING,checkOnly);}
             catch(Exception | LinkageError primaryFailure) {
                 int backup=checkOnly?-1:recovery.backupIndex(app.profiles,index);
-                if(backup<0||stopping||cleanupFailed||prepare(this)!=null)throw primaryFailure;
+                if(backup<0||stopping||cleanupFailed||prepare(this)!=null
+                    ||(!systemBootstrap&&!app.systemAlwaysOn&&primaryFailure instanceof ConnectionFailure&&((ConnectionFailure)primaryFailure).certProfile!=null))throw primaryFailure;
                 closeScanSession();
                 stage(State.STARTING,"Основной сервер недоступен · проверка резерва");
                 connectedProfile=app.profiles.get(backup);
@@ -1298,6 +1343,13 @@ public final class TunnelService extends VpnService {
                             worker.execute(()->startTunnel(index,profile,false));
                         },delay);
                         return;
+                    }
+                    if(!checkOnly&&!systemBootstrap&&!app.systemAlwaysOn&&!cleanupFailed&&e instanceof ConnectionFailure){
+                        Profile rejected=((ConnectionFailure)e).certProfile;
+                        if(app.hy2OfferEligible(rejected)){
+                            app.hy2ConnectOffer=rejected;
+                            stopTunnel("HY2 · ошибка проверки сертификата TLS","HY2 · требуется решение о сертификате");return;
+                        }
                     }
                     if(unavailable) {
                         app.latency.put(index,-1L);

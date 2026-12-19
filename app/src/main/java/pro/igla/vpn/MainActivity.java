@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private boolean scanThroughTun=false;
     private ScanTimeouts scanTimeouts=ScanTimeouts.DEFAULT;
     private boolean scanDeleteBad=true;
+    private boolean scanOfferHy2=true;
+    private boolean showingHy2Offer;
     private String pendingScanEngine;
     private String protocolFilter="";
     private ListView servers;
@@ -178,6 +180,7 @@ public final class MainActivity extends Activity {
         scanTimeouts=saved==null?ScanTimeouts.DEFAULT:new ScanTimeouts(saved.getInt("scanHttpsSeconds",10),saved.getInt("scanSpeedSeconds",10));
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
+        scanOfferHy2=getPreferences(MODE_PRIVATE).getBoolean("scanOfferHy2",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         if(saved!=null&&screen==1)exportSelection.restore(saved.getStringArrayList("exportSelection"));
@@ -804,6 +807,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseServer(int index) {
         if(index<0 || index>=app.profiles.size() || app.importing) return;
+        app.hy2RetryTargets.clear();
         if(app.state==State.PERMISSION){
             if(GatewaySharingService.blocksVpn(this))return;
             // Reuse the outstanding Android consent request, not a second dialog.
@@ -1752,6 +1756,9 @@ public final class MainActivity extends Activity {
         engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
         form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
+        CheckBox hy2Offer=new CheckBox(this);
+        hy2Offer.setText("Предлагать повторную проверку HY2 при ошибке сертификата");
+        hy2Offer.setChecked(scanOfferHy2);form.addView(hy2Offer);
         TextView estimate=text("",13,MUTED,false);
         form.addView(estimate,-1,-2);
         Runnable budget=()->{
@@ -1773,7 +1780,11 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Проверить все",null);
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(ignored->{
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->applyScanDialog(dialog,page,engine,modes,saved,true));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                scanOfferHy2=hy2Offer.isChecked();
+                getPreferences(MODE_PRIVATE).edit().putBoolean("scanOfferHy2",scanOfferHy2).apply();
+                applyScanDialog(dialog,page,engine,modes,saved,true);
+            });
         });
         dialog.show();
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -1813,6 +1824,7 @@ public final class MainActivity extends Activity {
 
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
+        app.hy2RetryTargets.clear();
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
         if(!resume)getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
             .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)
@@ -2115,6 +2127,64 @@ public final class MainActivity extends Activity {
         stop.setAlpha(stop.isEnabled()?1:.45f);
         if(screen==1)adapter.refreshVisibleRows();
         // The home button and server rows share the VPN lifecycle.
+        maybeOfferHy2();
+    }
+
+    private void maybeOfferHy2(){
+        if(!resumed||showingHy2Offer||app.state!=State.IDLE||app.systemAlwaysOn||app.importing||app.checking||app.speedChecking
+            ||GatewaySharingService.blocksVpn(this))return;
+        Profile single=app.hy2ConnectOffer;
+        app.hy2ConnectOffer=null;
+        if(app.hy2OfferEligible(single)){
+            showingHy2Offer=true;
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("HY2 · ошибка сертификата")
+                .setMessage(ProfileList.displayName(single)+"\n\nСертификат сервера не прошёл проверку. Без неё шифрование сохраняется, но возможна подмена сервера и перехват данных. Разрешение действует только для этого сервера через sing-box."
+                    +(EngineManager.XRAY.equals(app.engines.mode())?"\nДля подключения будет выбран sing-box.":""))
+                .setNegativeButton("Отмена",null)
+                .setNeutralButton("Отпечаток",(d,w)->showHy2Trust(single))
+                .setPositiveButton("Без проверки · подключить",(d,w)->{
+                    if(!resumed||!canEditHy2(single)||!app.hy2OfferEligible(single))return;
+                    if(!app.saveHy2Trust(single,Hy2TlsPolicy.of(Hy2TlsPolicy.INSECURE,""))){
+                        Toast.makeText(this,"Не удалось сохранить TLS-политику",Toast.LENGTH_LONG).show();return;
+                    }
+                    if(EngineManager.XRAY.equals(app.engines.mode()))app.engines.mode(EngineManager.SING);
+                    int index=app.profiles.indexOf(single);
+                    if(index>=0){app.select(index);showScreen(0);checkOnly=false;scanPending=false;autoPending=false;requestVpn();}
+                }).create();
+            dialog.setOnDismissListener(d->showingHy2Offer=false);
+            dialog.show();return;
+        }
+        if(!app.hy2ScanOfferReady)return;
+        List<Profile> failed=app.takeHy2ScanOffer();
+        if(failed.isEmpty()||!app.hy2RetryAvailable())return;
+        String[] names=new String[failed.size()];boolean[] chosen=new boolean[failed.size()];
+        for(int i=0;i<failed.size();i++){names[i]=ProfileList.displayName(failed.get(i));chosen[i]=true;}
+        showingHy2Offer=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("HY2 · сертификат не проверен ("+failed.size()+")")
+            .setMultiChoiceItems(names,chosen,(d,i,checked)->chosen[i]=checked)
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Повторить выбранные",null)
+            .create();
+        dialog.setOnDismissListener(d->showingHy2Offer=false);
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+            List<Profile> selected=new ArrayList<>();
+            for(int i=0;i<failed.size();i++)if(chosen[i])selected.add(failed.get(i));
+            if(selected.isEmpty())return;
+            new AlertDialog.Builder(this).setTitle("Разрешить для "+selected.size()+" HY2-серверов?")
+                .setMessage("Проверка подлинности выбранных VPN-серверов будет отключена в sing-box. Возможна подмена сервера и перехват данных. Остальные серверы и настройки TLS не изменятся. Разрешение запоминается локально; повторная проверка затронет только выбранные серверы.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Разрешить и проверить",(d,w)->{
+                    ScanCheckpoint saved=app.hy2RetryCheckpoint();
+                    if(!resumed||!canChoose()||app.systemAlwaysOn||saved==null||!app.allowHy2Retry(selected)){
+                        Toast.makeText(this,"Список, сеть или настройки изменились",Toast.LENGTH_LONG).show();return;
+                    }
+                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;
+                    scanDeleteBad=saved.deleteBad;scanTimeouts=saved.timeouts;
+                    pendingScanEngine=saved.engine;scanResume=true;scanPending=true;checkOnly=false;autoPending=false;
+                    dialog.dismiss();requestVpn();
+                }).show();
+        }));
+        dialog.show();
     }
 
     private void appendStatusValue(SpannableStringBuilder out,String value,int color){
@@ -2397,7 +2467,7 @@ public final class MainActivity extends Activity {
     }
 
     private void requestVpn() {
-        if(GatewaySharingService.blocksVpn(this)){Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
+        if(GatewaySharingService.blocksVpn(this)){app.hy2RetryTargets.clear();Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
         app.update(State.PERMISSION, "Ожидание разрешения…");
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -2442,12 +2512,13 @@ public final class MainActivity extends Activity {
         }
         if (request == VPN && app.state == State.PERMISSION) {
             if (result == RESULT_OK) connect();
-            else { scanPending=false; autoPending=false; checkOnly=false; app.fail("Разрешение VPN не получено"); }
+            else { app.hy2RetryTargets.clear();scanPending=false; autoPending=false; checkOnly=false; app.fail("Разрешение VPN не получено"); }
         }
     }
 
     private void connect() {
         boolean batch=scanPending;
+        if(!batch)app.hy2RetryTargets.clear();
         boolean resume=batch&&scanResume;scanResume=false;
         boolean auto=autoPending&&!batch&&!checkOnly;
         autoPending=false;
@@ -2458,7 +2529,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

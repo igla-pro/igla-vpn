@@ -45,6 +45,22 @@ public final class IglaApp extends Application {
     final Map<Integer, Double> connectedSpeeds = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
+    Profile hy2ConnectOffer;
+    final java.util.Set<String> hy2ScanFailures=new java.util.LinkedHashSet<>();
+    final java.util.Set<String> hy2RetryTargets=new java.util.LinkedHashSet<>();
+    boolean hy2ScanOfferReady;
+    boolean hy2OfferEligible(Profile p){
+        return p!=null&&profiles.contains(p)&&Hy2TlsPolicy.permitsTrustOffer(p)&&engines.available(EngineManager.SING)
+            &&Hy2TlsPolicy.DEFAULT.equals(engines.hy2Trust(p).mode);
+    }
+    List<Profile> takeHy2ScanOffer(){
+        List<Profile> result=new java.util.ArrayList<>();
+        if(hy2ScanOfferReady)for(Profile p:profiles)
+            if(hy2ScanFailures.contains(ProfileList.identity(p))&&hy2OfferEligible(p))result.add(p);
+        hy2ScanOfferReady=false;hy2ScanFailures.clear();return result;
+    }
+    boolean hy2RetryAvailable(){return checkpointCompatible()&&checkpoint!=null;}
+    ScanCheckpoint hy2RetryCheckpoint(){return hy2RetryAvailable()?checkpoint:null;}
     String pendingHandoffTarget; // main-thread-only latest requested profile identity
     volatile GatewayAttachedSession attachedSession;
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
@@ -151,6 +167,7 @@ public final class IglaApp extends Application {
     int scanProgressDone(){return scanProgressDone;}
     int scanProgressTotal(){return scanProgressTotal;}
     int scanProgressGood(){return verifiedIds.size();}
+    void retryProgress(int count){scanProgressDone=0;scanProgressTotal=count;refresh();}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.DEFAULT);}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
@@ -564,6 +581,25 @@ public final class IglaApp extends Application {
         }catch(Exception failure){return false;}
     }
 
+    boolean allowHy2Retry(java.util.List<Profile> selectedProfiles){
+        if(state!=State.IDLE||importing||checking||speedChecking||selectedProfiles.isEmpty())return false;
+        if(!hy2RetryAvailable())return false;
+        java.util.Set<String> ids=new java.util.LinkedHashSet<>(),verifiedNext=new java.util.HashSet<>(verifiedIds);
+        try{
+            ScanCheckpoint next=ScanCheckpoint.parse(checkpoint.serialize());
+            SharedPreferences.Editor edit=prefs.edit();
+            for(Profile p:selectedProfiles){
+                if(!hy2OfferEligible(p))return false;
+                String id=ProfileList.identity(p);ids.add(id);verifiedNext.remove(id);next.remove(id);
+                edit.putString(Hy2TlsPolicy.key(p),Hy2TlsPolicy.of(Hy2TlsPolicy.INSECURE,"").encode());
+            }
+            if(!edit.putString(ScanCheckpoint.KEY,next.serialize()).putStringSet("verified_ids",verifiedNext).commit())return false;
+            checkpoint=next;verifiedIds.clear();verifiedIds.addAll(verifiedNext);
+            for(Profile p:selectedProfiles){int index=profiles.indexOf(p);scanResults.remove(index);latency.remove(index);connectedSpeeds.remove(index);}
+            hy2RetryTargets.clear();hy2RetryTargets.addAll(ids);cancelChecks();refresh();return true;
+        }catch(Exception invalid){return false;}
+    }
+
     /** Replace only this saved profile; never modify a running VPN or retain old measurements. */
     boolean replaceProfile(Profile before,Profile after) {
         if(state!=State.IDLE||importing||checking||speedChecking)return false;
@@ -672,6 +708,9 @@ public final class IglaApp extends Application {
     }
 
     void update(State next, String text) {
+        if(next==State.PERMISSION||next==State.STARTING||next==State.SWITCHING||next==State.IMPORTING){
+            hy2ConnectOffer=null;hy2ScanOfferReady=false;
+        }
         if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
@@ -689,6 +728,7 @@ public final class IglaApp extends Application {
     }
 
     void fail(String safeText) {
+        hy2RetryTargets.clear();
         error(safeText);
         update(State.IDLE, safeText);
     }

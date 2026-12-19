@@ -10,6 +10,13 @@ final class Hy2TlsPolicy {
     final String mode,pin;
     private Hy2TlsPolicy(String mode,String pin){this.mode=mode;this.pin=pin;}
     static boolean applies(Profile p){return "hy2".equals(p.protocol)||"hysteria2".equals(p.protocol);}
+    static boolean permitsTrustOffer(Profile p){
+        if(!applies(p))return false;
+        java.util.Map<String,String> values=DpiOptions.serverValues(p);
+        for(String key:new String[]{"pin","pinSHA256","pcs","vcn","certificate_public_key_sha256","pinnedPeerCertSha256"})
+            if(values.containsKey(key))return false;
+        return true;
+    }
     static String key(Profile p){return "hy2_tls_v1_"+ProfileList.identity(p);}
     static Hy2TlsPolicy defaults(){return new Hy2TlsPolicy(DEFAULT,"");}
     static Hy2TlsPolicy of(String mode,String pin){

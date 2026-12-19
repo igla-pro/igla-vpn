@@ -35,6 +35,25 @@ final class PreflightDiagnostics implements AutoCloseable {
             return "Журнал ядра: ошибка чтения";
         }
     }
+    // Only native outbound HY2 certificate validation evidence; not target HTTPS,
+    // generic TLS alerts, timeouts, or a failure of an explicitly configured pin.
+    boolean hy2CertificateRejected() {
+        try {
+            if(cursor==null)return false;
+            for(CallLogPolicy.Entry e:cursor.read().entries){
+                String line=e.detail.toLowerCase(Locale.ROOT);
+                if(line.contains("pin mismatch")||line.contains("pinned certificate")||line.contains("public key hash"))continue;
+                if(!(line.contains("hysteria2")||line.contains("hysteria 2")||line.contains("proxy/hysteria")||line.contains("quic")))continue;
+                if(line.contains("x509: certificate signed by unknown authority")
+                    ||line.contains("x509: certificate has expired or is not yet valid")
+                    ||line.contains("x509: certificate is valid for")
+                    ||line.contains("x509: cannot validate certificate for")
+                    ||line.contains("x509: certificate relies on legacy common name")
+                    ||line.contains("tls: failed to verify certificate"))return true;
+            }
+        }catch(RuntimeException ignored){}
+        return false;
+    }
     static String summarize(List<CallLogPolicy.Entry> entries) {
         Map<String,Integer> counts=new LinkedHashMap<>();
         for(CallLogPolicy.Entry e:entries){

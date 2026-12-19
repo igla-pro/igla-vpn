@@ -242,7 +242,10 @@ final class XrayScanProxy implements AutoCloseable {
         return downloadBatch(size,cancelled,n->{});
     }
     double downloadBatch(int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws Exception {
-        return download(size,cancelled,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS,true,payload);
+        return downloadBatch(size,cancelled,payload,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
+    }
+    double downloadBatch(int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload,long budgetMs) throws Exception {
+        return download(size,cancelled,budgetMs,true,payload);
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch) throws Exception {
         return download(size,cancelled,budgetMs,batch,n->{});
@@ -272,6 +275,7 @@ final class XrayScanProxy implements AutoCloseable {
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" failed="+failure.getClass().getSimpleName());
             }
         }
+        if(batch&&System.nanoTime()>=deadline)throw new SocketTimeoutException("speed timeout");
         throw last;
     }
 

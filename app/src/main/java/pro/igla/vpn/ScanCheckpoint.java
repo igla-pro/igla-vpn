@@ -12,6 +12,7 @@ final class ScanCheckpoint {
  final double minimum;
  final long maxPing;
  final boolean throughTun,deleteBad;
+ final ScanTimeouts timeouts;
  private int removed;
  private long payloadBytes;
  private final Map<String,Entry> entries=new LinkedHashMap<>();
@@ -21,15 +22,17 @@ final class ScanCheckpoint {
   boolean recent(long now){return time>0&&now>=time&&now-time<MAX_AGE;}
  }
  ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun){this(revision,engine,minimum,ping,tun,false);}
- ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad){
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad){this(revision,engine,minimum,ping,tun,deleteBad,ScanTimeouts.FAST);}
+ ScanCheckpoint(String revision,String engine,double minimum,long ping,boolean tun,boolean deleteBad,ScanTimeouts timeouts){
   if(revision==null||revision.isEmpty()||revision.length()>128||
      !Arrays.asList(EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING).contains(engine)||
      !Double.isFinite(minimum)||minimum<0.1||minimum>1000||ping<1||ping>60000)throw new IllegalArgumentException("Invalid checkpoint");
-  this.revision=revision;this.engine=engine;this.minimum=minimum;maxPing=ping;throughTun=tun;this.deleteBad=deleteBad;
+  this.revision=revision;this.engine=engine;this.minimum=minimum;maxPing=ping;throughTun=tun;this.deleteBad=deleteBad;this.timeouts=Objects.requireNonNull(timeouts);
  }
  boolean compatible(String rev,String mode){return revision.equals(rev)&&engine.equals(mode);}
  boolean matches(String rev,String mode,double speed,long ping,boolean tun){return compatible(rev,mode)&&Double.compare(minimum,speed)==0&&maxPing==ping&&throughTun==tun;}
  boolean matches(String rev,String mode,double speed,long ping,boolean tun,boolean prune){return deleteBad==prune&&matches(rev,mode,speed,ping,tun);}
+ boolean matches(String rev,String mode,double speed,long ping,boolean tun,boolean prune,ScanTimeouts limits){return timeouts.same(limits)&&matches(rev,mode,speed,ping,tun,prune);}
  int removed(){return removed;}
  long payloadBytes(){return payloadBytes;}
  void accountBytes(long bytes){if(bytes<0)throw new IllegalArgumentException("Negative payload");payloadBytes=Math.addExact(payloadBytes,bytes);}
@@ -75,7 +78,7 @@ final class ScanCheckpoint {
    rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
+   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("scanTotal",timeouts.total).put("throughTun",throughTun).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -83,7 +86,7 @@ final class ScanCheckpoint {
   if(raw.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
-  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false));
+  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3),root.optInt("scanTotal",10)));
   c.network=root.optString("network","");
   if(!c.network.isEmpty()&&!c.network.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid network identity");
   c.removed=root.optInt("removed",0);

@@ -5,7 +5,7 @@ import java.util.List;
 /** Filtering is distinct from proving a server is dead. Preserve untested profiles and infrastructure failures; back up removals. */
 final class ScanPolicy {
     static final long DEFAULT_MAX_PING_MS=3000;
-    enum Verdict { GOOD, SLOW, HIGH_PING, FAILED, UNKNOWN }
+    enum Verdict { GOOD, SLOW, HIGH_PING, FAILED, UNKNOWN, TIMEOUT }
     static final class Result {
         final Verdict verdict;
         final long ms;
@@ -29,13 +29,16 @@ final class ScanPolicy {
             this.measurementCompleted=measurementCompleted;
         }
         Result withBytes(long bytes){return new Result(verdict,ms,mbps,note,measurementCompleted,bytes);}
-        boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED; }
+        boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED || verdict == Verdict.TIMEOUT; }
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.
         boolean speedUnmeasured() { return verdict==Verdict.UNKNOWN && ms>=0 && !(mbps>0); }
         boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
+    static Result timeout(long ms,String phase){return new Result(Verdict.TIMEOUT,ms,-1,"Тайм-аут · "+phase,false);}
+    static boolean timedOut(Throwable e){return e instanceof java.net.SocketTimeoutException||"тайм-аут".equals(Checks.reason(e));}
+    static boolean timedOut(Checks.Result r){return r.ms<0&&r.errors.contains("тайм-аут");}
     static boolean needsTunConfirmation(Result r) {
         return r.ms<0 && r.unsuitable();
     }
@@ -43,7 +46,7 @@ final class ScanPolicy {
         if(!needsTunConfirmation(first))return first;
         // A successful HTTPS measurement (including a failed speed test)
         // takes precedence over the earlier connectivity failure.
-        if(second.ms>=0)return second;
+        if(second.ms>=0||second.verdict==Verdict.TIMEOUT)return second;
         if(needsTunConfirmation(second))
             return new Result(Verdict.UNKNOWN,-1,-1,second.note+" · повторная проверка не прошла",true);
         // Do not infer a remote failure from incomplete/local infrastructure errors.

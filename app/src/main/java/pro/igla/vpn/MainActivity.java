@@ -759,6 +759,26 @@ public final class MainActivity extends Activity {
     }
     private void chooseServer(int index) {
         if(index<0 || index>=app.profiles.size() || app.importing) return;
+        if(app.state==State.SCANNING){
+            if(app.systemAlwaysOn||GatewaySharingService.blocksVpn(this))return;
+            Profile target=app.profiles.get(index);
+            scanAfterStop=false;scanPending=false;scanResume=false;autoPending=false;checkOnly=false;pendingScanEngine=null;
+            // Stop publishing scan results immediately: the selected profile must not
+            // be pruned by the measurement that is being cancelled.
+            try{
+                startService(new Intent(this,TunnelService.class).setAction(TunnelService.CONNECT_AFTER_SCAN)
+                    .putExtra(TunnelService.EXTRA_SCAN_TARGET,ProfileList.identity(target)));
+            }catch(RuntimeException e){
+                app.error("Не удалось прервать проверку для подключения");
+                app.refresh();
+                return;
+            }
+            // Service dispatch and scan publication both run on the main thread.
+            app.update(State.STOPPING,"Остановка проверки · подключение выбранного сервера…");
+            app.select(index);
+            showScreen(0);
+            return;
+        }
         // The same server toggles its live connection; disconnect() also
         // handles attached Gateway sharing and system Always-on restrictions.
         if(app.state==State.ACTIVE && app.active==index){

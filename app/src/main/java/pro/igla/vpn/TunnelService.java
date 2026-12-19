@@ -17,6 +17,8 @@ import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
+    static final String CONNECT_AFTER_SCAN="pro.igla.vpn.CONNECT_AFTER_SCAN";
+    static final String EXTRA_SCAN_TARGET="scan_target_identity";
     static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
     static final String REFRESH_GATEWAY="pro.igla.vpn.REFRESH_GATEWAY";
     private volatile Profile gatewayVerifiedProfile;
@@ -47,6 +49,8 @@ public final class TunnelService extends VpnService {
     private static final long SCAN_SPEED_BUDGET_MS=pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
+    // Main-thread-only handoff target; null means do not reconnect after cleanup.
+    private String scanConnectTarget;
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
@@ -164,6 +168,24 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaConnect","ALWAYS_ON_SYSTEM_START lockdown="+app.systemLockdown);
             intent=new Intent(this,TunnelService.class).setAction(CONNECT);
         }
+        if(CONNECT_AFTER_SCAN.equals(action)){
+            String target=intent.getStringExtra(EXTRA_SCAN_TARGET);
+            if(started&&scanning&&target!=null&&app.state==State.STOPPING){
+                scanConnectTarget=target;
+                android.util.Log.i("IglaScan","SCAN_HANDOFF_REQUEST");
+                if(!stopping)stopTunnel(null,"Проверка приостановлена");
+            }else if(!started&&!stopping&&app.state==State.STOPPING){
+                // Android may recreate the service between the scan and the tap.
+                launchScanTarget(target);
+            }else if(!stopping&&app.state==State.STOPPING){
+                stopTunnel("Не удалось переключиться с проверки");
+            }
+            return START_NOT_STICKY;
+        }
+        if(DISCONNECT.equals(action)&&scanConnectTarget!=null){
+            scanConnectTarget=null; // explicit stop wins over a pending handoff
+            return START_NOT_STICKY;
+        }
         if(intent!=null&&DISCONNECT.equals(intent.getAction())&&app.systemAlwaysOn&&started&&!scanning){
             app.refresh();
             return START_STICKY;
@@ -208,60 +230,83 @@ public final class TunnelService extends VpnService {
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
             stopTunnel(null, scanning ? (app.checkpointScan()?"Проверка приостановлена · прогресс сохранён":"Проверка отменена · непроверенные сохранены · удалённые в резервной копии") : null);
         } else if (!started && !stopping) {
-            started = true;
-            try {
-                startForeground(NOTIFICATION, notification("Проверка сервера…"));
-                if (prepare(this) != null || app.profiles.isEmpty()) {
-                    stopTunnel("Нет разрешения VPN или выбранного сервера");
-                } else {
-                    if (SCAN.equals(intent.getAction())) {
-                        scanning = true;
-                        routing=RoutingSettings.defaults();
-                        dns=DnsSettings.defaults();
-                        connection=ConnectionSettings.defaults();
-                        double minimum = intent.getDoubleExtra("minimum", 2.0);
-                        if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
-                            throw new IllegalArgumentException("speed threshold");
-                        long maxPing=intent.getLongExtra("maximum_ping",ScanPolicy.DEFAULT_MAX_PING_MS);
-                        if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
-                        java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
-                        boolean throughTun=intent.getBooleanExtra("scan_tun",false);
-                        boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
-                        ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",3),intent.getIntExtra("scan_speed_seconds",3),intent.getIntExtra("scan_total_seconds",10));
-                        java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits);
-                        scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
-                        java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
-                        worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed,limits));
-                    } else {
-                        int index = app.selected;
-                        Profile profile = app.profiles.get(index);
-                        boolean checkOnly = CHECK.equals(intent.getAction());
-                        SettingsRepository settings=new SettingsRepository(this);
-                        routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
-                        dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
-                        connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
-                        recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
-                        chain=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
-                        chainEntry=chain.entry(app.profiles);
-                        if(chain.enabled&&chainEntry==null)throw new IllegalArgumentException("Входной SOCKS5-сервер отсутствует");
-                        dns.validate(routing);
-                        connection.validateDns(dns);
-                        if(AUTO_CONNECT.equals(intent.getAction())){
-                            java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
-                            java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,app.freshScanResults());
-                            if(!BuildConfig.SINGLE_APK_TUN||plan.isEmpty())stopTunnel("Нет результатов массовой проверки");
-                            else worker.execute(()->connectBalanced(profiles,plan));
-                        }else worker.execute(() -> startTunnel(index, profile, checkOnly));
-                    }
-                }
-            } catch (RuntimeException e) {
-                stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
-            }
+            startRequested(intent);
         }
         // Continuous foreground service: let Android restore the service itself.
         boolean keep=(systemBootstrap||app.systemAlwaysOn)&&started&&!stopping&&!scanning;
         android.util.Log.i("IglaConnect","VPN_START_RESULT sticky="+keep+" id="+id);
         return keep?START_STICKY:START_NOT_STICKY;
+    }
+
+    // Invoked on the main thread after the previous scan worker has fully unwound.
+    private void startRequested(Intent intent) {
+        started = true;
+        try {
+            startForeground(NOTIFICATION, notification("Проверка сервера…"));
+            if (prepare(this) != null || app.profiles.isEmpty()) {
+                stopTunnel("Нет разрешения VPN или выбранного сервера");
+            } else {
+                if (SCAN.equals(intent.getAction())) {
+                    scanning = true;
+                    routing=RoutingSettings.defaults();
+                    dns=DnsSettings.defaults();
+                    connection=ConnectionSettings.defaults();
+                    double minimum = intent.getDoubleExtra("minimum", 2.0);
+                    if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
+                        throw new IllegalArgumentException("speed threshold");
+                    long maxPing=intent.getLongExtra("maximum_ping",ScanPolicy.DEFAULT_MAX_PING_MS);
+                    if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
+                    java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
+                    boolean throughTun=intent.getBooleanExtra("scan_tun",false);
+                    boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
+                    ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",3),intent.getIntExtra("scan_speed_seconds",3),intent.getIntExtra("scan_total_seconds",10));
+                    java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits);
+                    scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
+                    java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
+                    worker.execute(() -> scanAll(original,plan,minimum,maxPing,throughTun,deleteBad,completed,limits));
+                } else {
+                    int index = app.selected;
+                    Profile profile = app.profiles.get(index);
+                    boolean checkOnly = CHECK.equals(intent.getAction());
+                    SettingsRepository settings=new SettingsRepository(this);
+                    routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
+                    dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
+                    connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
+                    recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
+                    chain=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
+                    chainEntry=chain.entry(app.profiles);
+                    if(chain.enabled&&chainEntry==null)throw new IllegalArgumentException("Входной SOCKS5-сервер отсутствует");
+                    dns.validate(routing);
+                    connection.validateDns(dns);
+                    if(AUTO_CONNECT.equals(intent.getAction())){
+                        java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
+                        java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,app.freshScanResults());
+                        if(!BuildConfig.SINGLE_APK_TUN||plan.isEmpty())stopTunnel("Нет результатов массовой проверки");
+                        else worker.execute(()->connectBalanced(profiles,plan));
+                    }else worker.execute(() -> startTunnel(index, profile, checkOnly));
+                }
+            }
+        } catch (RuntimeException e) {
+            stopTunnel("Android не разрешил запуск VPN · " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void launchScanTarget(String identity){
+        int index=-1;
+        if(identity!=null)for(int i=0;i<app.profiles.size();i++){
+            if(identity.equals(ProfileList.identity(app.profiles.get(i)))){index=i;break;}
+        }
+        if(index<0||app.systemAlwaysOn||GatewaySharingService.blocksVpn(this)||prepare(this)!=null){
+            stopping=true;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            app.fail(index<0?"Выбранный сервер больше не доступен":"Подключение после проверки недоступно");
+            return;
+        }
+        app.select(index);
+        app.update(State.STARTING,"Проверка выбранного сервера…");
+        android.util.Log.i("IglaScan","SCAN_HANDOFF_CONNECT");
+        startRequested(new Intent(this,TunnelService.class).setAction(CONNECT));
     }
 
     private Notification notification(String text) {
@@ -1408,7 +1453,7 @@ public final class TunnelService extends VpnService {
         if(routed!=null) routed.cancel(true);
         final long stopStarted=android.os.SystemClock.elapsedRealtime();
         if (reason != null) app.error(reason);
-        app.update(State.STOPPING, "Отключение…");
+        app.update(State.STOPPING, scanConnectTarget!=null?"Остановка проверки · подключение выбранного сервера…":"Отключение…");
         worker.execute(() -> {
             try {
                 disposeCore();
@@ -1419,14 +1464,26 @@ public final class TunnelService extends VpnService {
                 try {
                     if (tun != null) tun.close();
                 } catch (IOException e) {
+                    cleanupFailed=true;
                     app.main.post(() -> app.error("Ошибка закрытия интерфейса VPN"));
                 }
                 tun = null;
                 app.main.post(() -> {
+                    String target=scanConnectTarget;
+                    scanConnectTarget=null;
+                    // The old scan, proxy and TUN have been closed on the same
+                    // serial worker before any new engine can start.
+                    if(target!=null&&!cleanupFailed){
+                        scanning=false;scanNetwork="";scanOwner=null;ordinaryNetwork=null;
+                        started=false;stopping=false;
+                        launchScanTarget(target);
+                        return;
+                    }
+                    if(target!=null)app.error("Не удалось безопасно остановить ядро для подключения");
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
                     android.util.Log.i("IglaConnect","DISCONNECT_TIMING total_ms="+(android.os.SystemClock.elapsedRealtime()-stopStarted));
-                    app.update(State.IDLE, successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
+                    app.update(State.IDLE, target!=null?"Не удалось безопасно остановить проверку":successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
                 });
             }
         });
@@ -1434,10 +1491,11 @@ public final class TunnelService extends VpnService {
 
     @Override public void onRevoke() {
         stopSharing();
-        app.main.post(() -> {app.systemAlwaysOn=false;app.systemLockdown=false;stopTunnel("Система отозвала разрешение VPN");});
+        app.main.post(() -> {scanConnectTarget=null;app.systemAlwaysOn=false;app.systemLockdown=false;stopTunnel("Система отозвала разрешение VPN");});
     }
 
     @Override public void onDestroy() {
+        scanConnectTarget=null;
         releaseApi35UnbindGuard();
         stopTunnel(null);
         speedWorker.shutdownNow();

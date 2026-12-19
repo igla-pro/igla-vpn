@@ -441,7 +441,7 @@ public final class IglaApp extends Application {
                 Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
                         ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
                 SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,!register&&previous!=null?previous.cipher:
-                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis()):null;
+                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis(),register):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
                     if(ticket!=null&&ticket.cancellation.cancelled()){
@@ -466,7 +466,7 @@ public final class IglaApp extends Application {
                     }
                     if(added>0){profiles=merged;groupOrder();}
                     importing=false;
-                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(plan==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
+                    String message=(plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(plan==null||register?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();

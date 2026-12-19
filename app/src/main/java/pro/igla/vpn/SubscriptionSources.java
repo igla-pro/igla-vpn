@@ -68,13 +68,17 @@ final class SubscriptionSources {
   Plan(Entry entry,List<Profile> candidates){this.entry=entry;this.candidates=Collections.unmodifiableList(candidates);}
  }
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now){
+  return plan(previous,cipher,result,now,false);
+ }
+ /** An explicit re-import restores missing members; ordinary refresh preserves deletions. */
+ static Plan plan(Entry previous,String cipher,Subscription.Result result,long now,boolean explicitImport){
   if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
   Set<String> seen=new LinkedHashSet<>(),members=new LinkedHashSet<>();
   if(previous!=null)seen.addAll(previous.seen);
   List<Profile> candidates=new ArrayList<>();
   for(Profile p:result.profiles){
    String id=ProfileList.identity(p);
-   if(members.add(id)&&!seen.contains(id))candidates.add(p);
+   if(members.add(id)&&(explicitImport||!seen.contains(id)))candidates.add(p);
   }
   seen.addAll(members);
   if(seen.size()>MAX_IDS)throw new IllegalArgumentException("Too many historical source members");

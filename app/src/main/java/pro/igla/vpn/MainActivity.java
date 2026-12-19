@@ -541,14 +541,23 @@ public final class MainActivity extends Activity {
             if(app.state!=State.IDLE||app.checking){
                 new AlertDialog.Builder(this).setTitle("Импорт подписки").setMessage("Для сохранения источника отключите VPN. Сейчас можно загрузить список без сохранения ссылки.").setNegativeButton("Отмена",null).setPositiveButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);}).show();
             }else{
-                new AlertDialog.Builder(this).setTitle("Добавить подписку").setMessage("Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. Запрос без VPN может идти напрямую. Новые серверы добавляются без дубликатов.")
+                new AlertDialog.Builder(this).setTitle("Добавить подписку").setMessage("Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. Запрос без VPN может идти напрямую. Серверы из подписки, отсутствующие в списке, будут добавлены без дубликатов.")
                     .setNegativeButton("Отмена",null).setNeutralButton("Разовый импорт",(d,w)->{if(importReady())app.importServers(payload);})
-                    .setPositiveButton("Сохранить",(d,w)->{if(importReady()&&app.state==State.IDLE&&!app.checking)app.registerSubscription(payload);}).show();
+                    .setPositiveButton("Сохранить",(d,w)->saveImportedSubscription(payload)).show();
             }
         }else{
             // The same bounded parser validates clipboard, files and QR. Do not execute arbitrary JSON.
             app.importServers(payload);
         }
+        showScreen(1);
+    }
+    private void saveImportedSubscription(String payload){
+        if(!importReady())return;
+        if(app.state!=State.IDLE||app.checking){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+        sourceFilter="";categoryFilter="";protocolFilter="";categoriesFrom=null;categorySignature="";
+        getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
+        if(filter!=null)filter.setText("");
+        app.registerSubscription(payload);
         showScreen(1);
     }
     private void scanImportQr(){
@@ -627,8 +636,8 @@ public final class MainActivity extends Activity {
             if(raw==null)throw new IllegalArgumentException();
             String url=raw.toString().trim();Subscription.validateUrl(url);
             new AlertDialog.Builder(this).setTitle("Сохранить источник?")
-                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление выключено по умолчанию и настраивается отдельно. Новые серверы добавляются, существующие не удаляются, удалённые ранее не возвращаются.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить и загрузить",(d,w)->app.registerSubscription(url)).show();
+                .setMessage("HTTPS-ссылка будет храниться зашифрованной в Android Keystore. Выполнится запрос по обычному сетевому маршруту приложения; без VPN он будет прямым. Автообновление выключено по умолчанию и настраивается отдельно. При ручном сохранении отсутствующие серверы будут добавлены без дубликатов. Автообновление не возвращает удалённые ранее серверы.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить и загрузить",(d,w)->saveImportedSubscription(url)).show();
         }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
     }
     private void sourceActions(SubscriptionSources.Entry entry){

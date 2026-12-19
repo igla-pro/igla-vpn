@@ -819,6 +819,9 @@ public final class MainActivity extends Activity {
             if(GatewaySharingService.blocksVpn(this)||(app.state==State.SCANNING&&app.systemAlwaysOn))return;
             if(app.state==State.STARTING&&index==app.selected)return;
             Profile target=app.profiles.get(index);
+            if(maybeOfferTransport(target,app.engines.mode(),false,()->{
+                int next=app.profiles.indexOf(target);if(next>=0)chooseServer(next);
+            }))return;
             scanAfterStop=false;scanPending=false;scanResume=false;autoPending=false;checkOnly=false;pendingScanEngine=null;
             try{
                 startService(new Intent(this,TunnelService.class).setAction(TunnelService.REPLACE_PENDING));
@@ -860,11 +863,13 @@ public final class MainActivity extends Activity {
         if(canChoose()){
             actions.add("Настройки транспорта сервера");actions.add("Удалить");
             if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
+            actions.add("Адаптация маскировки");
         }
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(actions.toArray(new String[0]),(d,w)->{
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
+                    if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
                         case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")
@@ -880,6 +885,61 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Отмена",null).show();
     }
 
+    private void cancelTransportOffer(Profile profile){
+        if(app.state==State.PERMISSION)app.update(State.IDLE,"Подключение отменено");
+        else if(app.state==State.ACTIVE&&app.active>=0&&app.selected>=0
+                &&app.selected<app.profiles.size()&&app.profiles.get(app.selected)==profile)app.select(app.active);
+    }
+    private boolean maybeOfferTransport(Profile profile,String mode,boolean manage,Runnable continuation){
+        if(!BuildConfig.SINGLE_APK_TUN||!resumed||app.importing||!app.profiles.contains(profile))return false;
+        try{
+            SettingsRepository repo=new SettingsRepository(this);
+            ConnectionSettings options=repo.connection();
+            if(options.optionalMask()==0)return false;
+            EngineManager.TransportPreview preview=app.engines.transportPreview(profile,mode,options,repo.routing(),repo.dns());
+            if(preview.omissions.isEmpty()||(!manage&&preview.hasUsable))return false;
+            StringBuilder body=new StringBuilder(ProfileList.displayName(profile)).append("\n\nДля этого сервера несовместимы следующие глобальные параметры:");
+            for(java.util.Map.Entry<String,Integer> item:preview.omissions.entrySet())
+                body.append("\n• ").append(item.getKey()).append(": ").append(ConnectionSettings.optionalNames(item.getValue()));
+            body.append("\n\nРазрешить подключение без перечисленных параметров? Остальные настройки, исходная конфигурация сервера и проверка TLS сохраняются. Маскировка может стать менее эффективной. Разрешение действует только для указанного сервера и текущих настроек.");
+            final String signature=options.transportSignature();
+            final java.util.Map<String,Integer> accepted=new java.util.LinkedHashMap<>(preview.omissions);
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Совместимость маскировки").setMessage(body.toString())
+                .setNegativeButton("Отмена",(d,w)->{if(!manage)cancelTransportOffer(profile);})
+                .setPositiveButton(manage?"Разрешить":"Разрешить и подключить",(d,w)->{
+                    try{
+                        if(!resumed||app.importing||!app.profiles.contains(profile))throw new IllegalStateException();
+                        SettingsRepository current=new SettingsRepository(this);
+                        ConnectionSettings currentOptions=current.connection();
+                        if(!signature.equals(currentOptions.transportSignature()))throw new IllegalStateException();
+                        EngineManager.TransportPreview now=app.engines.transportPreview(profile,mode,currentOptions,current.routing(),current.dns());
+                        if(!accepted.equals(now.omissions)||!app.engines.saveTransportConsent(profile,currentOptions,accepted))throw new IllegalStateException();
+                        Toast.makeText(this,"Индивидуальное разрешение сохранено",Toast.LENGTH_SHORT).show();
+                        if(continuation!=null)continuation.run();else app.refresh();
+                    }catch(Exception invalid){
+                        if(!manage)cancelTransportOffer(profile);
+                        Toast.makeText(this,"Настройки изменились. Повторите действие.",Toast.LENGTH_LONG).show();
+                    }
+                }).create();
+            dialog.setOnCancelListener(d->{if(!manage)cancelTransportOffer(profile);});
+            dialog.show();return true;
+        }catch(Exception|LinkageError invalid){return false;}
+    }
+    private void showTransportAdaptation(Profile profile){
+        if(app.importing||!app.profiles.contains(profile))return;
+        if(app.engines.hasTransportConsent(profile)){
+            new AlertDialog.Builder(this).setTitle("Адаптация маскировки · "+ProfileList.displayName(profile))
+                .setMessage("Для этого сервера ранее сохранено индивидуальное разрешение. Оно действует только при совпадении настроек и ядра. Сброс применяется при следующем подключении.")
+                .setNegativeButton("Закрыть",null)
+                .setPositiveButton("Сбросить разрешение",(d,w)->{
+                    if(app.profiles.contains(profile)&&app.engines.clearTransportConsent(profile))app.refresh();
+                }).show();return;
+        }
+        if(!maybeOfferTransport(profile,app.engines.mode(),true,null))
+            new AlertDialog.Builder(this).setTitle("Адаптация маскировки")
+                .setMessage("Нет доступных исключений для текущих настроек и выбранного ядра.")
+                .setPositiveButton("Закрыть",null).show();
+    }
     private boolean canEditHy2(Profile profile){
         return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking
             &&!GatewaySharingService.blocksVpn(this)&&app.profiles.contains(profile);
@@ -1027,6 +1087,10 @@ public final class MainActivity extends Activity {
         String trustNotice=app.engines.hy2Notice(profile);
         if(!trustNotice.isEmpty()){
             TextView notice=text(trustNotice,14,PEACH,false);notice.setSingleLine(false);notice.setPadding(dp(8),dp(6),dp(8),dp(6));form.addView(notice,-1,-2);
+        }
+        if(app.engines.hasTransportConsent(profile)){
+            TextView adaptation=text("Адаптация маскировки: индивидуальное разрешение сохранено (см. меню сервера).",14,PEACH,false);
+            adaptation.setSingleLine(false);form.addView(adaptation,-1,-2);
         }
         appendProfileParameters(form,profile,EngineManager.XRAY);
         appendProfileParameters(form,profile,EngineManager.SING);
@@ -2260,6 +2324,13 @@ public final class MainActivity extends Activity {
         checkOnly = false;
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
+            if(app.selected>=0&&app.selected<app.profiles.size()){
+                Profile profile=app.profiles.get(app.selected);
+                String mode=requestedMode==null?app.engines.mode():requestedMode;
+                if(maybeOfferTransport(profile,mode,false,()->{
+                    int index=app.profiles.indexOf(profile);if(index>=0){app.select(index);startSelected(requestedMode);}
+                }))return;
+            }
             app.update(State.SWITCHING, requestedMode==null?"Проверка нового сервера…":"Переключение ядра на "+requestedMode+"…");
             try {
                 Intent intent=new Intent(this, TunnelService.class).setAction(TunnelService.SWITCH);
@@ -2468,6 +2539,8 @@ public final class MainActivity extends Activity {
 
     private void requestVpn() {
         if(GatewaySharingService.blocksVpn(this)){app.hy2RetryTargets.clear();Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
+        if(!scanPending&&!autoPending&&!checkOnly&&app.selected>=0&&app.selected<app.profiles.size()
+                &&maybeOfferTransport(app.profiles.get(app.selected),app.engines.mode(),false,this::requestVpn))return;
         app.update(State.PERMISSION, "Ожидание разрешения…");
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -2517,6 +2590,8 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() {
+        if(!scanPending&&!autoPending&&!checkOnly&&app.selected>=0&&app.selected<app.profiles.size()
+                &&maybeOfferTransport(app.profiles.get(app.selected),app.engines.mode(),false,this::connect))return;
         boolean batch=scanPending;
         if(!batch)app.hy2RetryTargets.clear();
         boolean resume=batch&&scanResume;scanResume=false;

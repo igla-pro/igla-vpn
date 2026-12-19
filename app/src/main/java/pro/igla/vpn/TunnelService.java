@@ -56,6 +56,8 @@ public final class TunnelService extends VpnService {
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
+    private String effectiveTransportSummary="";
+    private String effectiveTransportNotice="";
     private RecoverySettings recovery=RecoverySettings.defaults();
     private ChainSettings chain=ChainSettings.defaults();
     private Profile chainEntry;
@@ -847,9 +849,10 @@ public final class TunnelService extends VpnService {
     private static final class Verified {
         final EngineManager.Candidate candidate;
         final Checks.Result result;
-        final String traffic;
-        Verified(EngineManager.Candidate candidate,Checks.Result result,String traffic) {
-            this.candidate=candidate; this.result=result; this.traffic=traffic;
+        final String traffic,transportNotice;
+        Verified(EngineManager.Candidate candidate,Checks.Result result,String traffic) {this(candidate,result,traffic,"");}
+        Verified(EngineManager.Candidate candidate,Checks.Result result,String traffic,String transportNotice) {
+            this.candidate=candidate; this.result=result; this.traffic=traffic; this.transportNotice=transportNotice;
         }
     }
 
@@ -908,7 +911,7 @@ public final class TunnelService extends VpnService {
             if(activeScanProxy==proxy) activeScanProxy=null;
             try {closeScanSession();}
             finally {
-                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+connection.outboundOptionsSummary()+"\n"+proxy.preflightTrace()+diagnostics.summary();
+                String evidence="Предварительная проверка · "+c.engine.name()+" · "+checkpoint+" · "+(passed?"PASS":"FAIL")+"\nНастройки транспорта: "+effectiveTransportSummary+"\n"+proxy.preflightTrace()+diagnostics.summary();
                 if(!passed)connectCertRejected|=diagnostics.hy2CertificateRejected();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);
@@ -920,6 +923,8 @@ public final class TunnelService extends VpnService {
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
+        effectiveTransportSummary=connection.outboundOptionsSummary();
+        effectiveTransportNotice="";
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
@@ -930,7 +935,15 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaConnect","TRANSPORT_OPTIONS engine="+c.engine.name()+" requested="+requestedOptions);
             String configured;
             try {
-                configured=ConnectionSettings.compileOutbound(base,c.engine.usesHostTun(),connection);
+                ConnectionSettings.Adapted adapted=app.engines.compileOutboundWithConsent(p,c.engine,base,connection);
+                configured=adapted.config;
+                if(adapted.omitted!=0){
+                    effectiveTransportNotice="Без "+ConnectionSettings.optionalNames(adapted.omitted)+" · по разрешению сервера";
+                    effectiveTransportSummary=connection.withOptionalMask(connection.optionalMask()&~adapted.omitted).outboundOptionsSummary()+" · "+effectiveTransportNotice;
+                    android.util.Log.i("IglaConnect","TRANSPORT_ADAPTED engine="+c.engine.name()+" "+effectiveTransportNotice);
+                    final String notice=c.engine.name()+" · "+effectiveTransportNotice;
+                    if(!stopping)app.main.post(()->app.error(notice));
+                }
             } catch (XrayConfig.InvalidProfile failure) {
                 String evidence=c.engine.name()+" · Настройки транспорта: "+requestedOptions+" · "+safeReason(failure);
                 android.util.Log.w("IglaConnect",evidence);
@@ -997,7 +1010,7 @@ public final class TunnelService extends VpnService {
         android.util.Log.i("IglaConnect","TUN_VERIFICATION_COMPLETE engine="+engine);
         android.util.Log.i("IglaConnect",engine+" CONNECT_TIMING total_ms="+
                 (android.os.SystemClock.elapsedRealtime()-startedAt));
-        return new Verified(c,preflight,traffic);
+        return new Verified(c,preflight,traffic,effectiveTransportNotice);
     }
 
     private Verified attemptLegacy(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
@@ -1464,7 +1477,7 @@ public final class TunnelService extends VpnService {
         app.latency.put(index,verified.result.ms);
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
-        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":""));
+        app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":"")+(verified.transportNotice.isEmpty()?"":" · "+verified.transportNotice));
         if(chain.enabled)android.util.Log.i("IglaConnect","CHAIN_VERIFIED engine="+engine.name());
         if(new SettingsRepository(this).autoMeasureSpeed())beginSpeed(false);
         cancelHealth();

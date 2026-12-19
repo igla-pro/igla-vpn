@@ -64,6 +64,43 @@ final class ConnectionSettings {
         if(noise)enabled.add("UDP Noise");
         return enabled.isEmpty()?"нет дополнительных опций":String.join(", ",enabled);
     }
+    static final int KEEP=1,FAST=2,MULTIPLEX=4,FRAGMENT=8,NOISE=16,ALL_OPTIONAL=31;
+    int optionalMask(){return (keepAlive?KEEP:0)|(tfo?FAST:0)|(mux?MULTIPLEX:0)|(fragment?FRAGMENT:0)|(noise?NOISE:0);}
+    String transportSignature(){
+        return "v1:"+optionalMask()+":"+keepIdle+":"+keepInterval+":"+fragmentPackets+":"+fragmentLength+":"+fragmentInterval+":"+noiseLength+":"+noiseDelay;
+    }
+    ConnectionSettings withOptionalMask(int mask){
+        return new ConnectionSettings(mtu,probeSeconds,sniff,(mask&KEEP)!=0,keepIdle,keepInterval,(mask&FAST)!=0,
+            (mask&MULTIPLEX)!=0,(mask&FRAGMENT)!=0,(mask&NOISE)!=0,ipMode,allowUdp,visionUdp443,
+            fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay);
+    }
+    static String optionalNames(int mask){
+        java.util.List<String> names=new java.util.ArrayList<>();
+        if((mask&KEEP)!=0)names.add("TCP Keep Alive");
+        if((mask&FAST)!=0)names.add("TCP Fast Open");
+        if((mask&MULTIPLEX)!=0)names.add("Mux");
+        if((mask&FRAGMENT)!=0)names.add("TLS Fragmentation");
+        if((mask&NOISE)!=0)names.add("UDP Noise");
+        return String.join(", ",names);
+    }
+    static final class Adapted {
+        final String config;final int omitted;
+        Adapted(String config,int omitted){this.config=config;this.omitted=omitted;}
+    }
+    /** Preview only; caller must authorize each omission for this profile/engine.
+     * All imported transport, TLS and routing settings remain unchanged. */
+    static Adapted previewCompatible(String base,boolean xray,ConnectionSettings o)throws JSONException,XrayConfig.InvalidProfile{
+        try{return new Adapted(compileOutbound(base,xray,o),0);}
+        catch(XrayConfig.InvalidProfile strict){
+            int requested=o.optionalMask(),omitted=0;
+            for(int bit:new int[]{KEEP,FAST,MULTIPLEX,FRAGMENT,NOISE})if((requested&bit)!=0){
+                try{compileOutbound(base,xray,o.withOptionalMask(bit));}
+                catch(XrayConfig.InvalidProfile unsupported){omitted|=bit;}
+            }
+            if(omitted==0)throw strict;
+            return new Adapted(compileOutbound(base,xray,o.withOptionalMask(requested&~omitted)),omitted);
+        }
+    }
     /** Apply outbound options before BOTH preflight and real tunnel. Reject unsupported
      * combinations rather than silently connecting without the requested options. */
     static String compileOutbound(String base,boolean xray,ConnectionSettings o) throws JSONException,XrayConfig.InvalidProfile {

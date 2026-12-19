@@ -107,6 +107,57 @@ final class EngineManager {
         }
         throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
     }
+    private static String adaptationKey(Profile p){return "transport_adaptation_v1_"+ProfileList.identity(p);}
+    private org.json.JSONObject transportConsent(Profile p,ConnectionSettings options){
+        try{
+            org.json.JSONObject saved=new org.json.JSONObject(trustPrefs.getString(adaptationKey(p),"{}"));
+            return options.transportSignature().equals(saved.optString("signature"))?saved:new org.json.JSONObject();
+        }catch(Exception invalid){return new org.json.JSONObject();}
+    }
+    int allowedOmissions(Profile p,ConnectionSettings options,String engine){
+        int mask=transportConsent(p,options).optInt(engine,0);
+        return mask&ConnectionSettings.ALL_OPTIONAL&options.optionalMask();
+    }
+    boolean hasTransportConsent(Profile p){return trustPrefs.contains(adaptationKey(p));}
+    boolean clearTransportConsent(Profile p){return trustPrefs.edit().remove(adaptationKey(p)).commit();}
+    boolean saveTransportConsent(Profile p,ConnectionSettings options,Map<String,Integer> omissions){
+        if(omissions.isEmpty())return false;
+        try{
+            org.json.JSONObject saved=transportConsent(p,options).put("signature",options.transportSignature());
+            for(Map.Entry<String,Integer> item:omissions.entrySet()){
+                int mask=item.getValue();
+                if(!available(item.getKey())||AUTO.equals(item.getKey())||mask==0||(mask&~options.optionalMask())!=0)return false;
+                saved.put(item.getKey(),allowedOmissions(p,options,item.getKey())|mask);
+            }
+            return trustPrefs.edit().putString(adaptationKey(p),saved.toString()).commit();
+        }catch(Exception invalid){return false;}
+    }
+    static final class TransportPreview {
+        final Map<String,Integer> omissions=new LinkedHashMap<>();boolean hasUsable;
+    }
+    TransportPreview transportPreview(Profile p,String mode,ConnectionSettings options,RoutingSettings routing,DnsSettings dns){
+        TransportPreview preview=new TransportPreview();
+        for(Candidate c:candidates(p,mode)){
+            if(!routing.supports(c.engine.usesHostTun())||!dns.supports(c.engine.usesHostTun()))continue;
+            try{
+                ConnectionSettings.Adapted result=ConnectionSettings.previewCompatible(c.config,c.engine.usesHostTun(),options);
+                int unapproved=result.omitted&~allowedOmissions(p,options,c.engine.name());
+                if(unapproved==0)preview.hasUsable=true;else preview.omissions.put(c.engine.name(),unapproved);
+            }catch(Exception invalid){/* other incompatible settings remain strict */}
+        }
+        return preview;
+    }
+    ConnectionSettings.Adapted compileOutboundWithConsent(Profile p,VpnEngine engine,String base,ConnectionSettings options)
+            throws org.json.JSONException,XrayConfig.InvalidProfile {
+        try{return new ConnectionSettings.Adapted(ConnectionSettings.compileOutbound(base,engine.usesHostTun(),options),0);}
+        catch(XrayConfig.InvalidProfile strict){
+            int allowed=allowedOmissions(p,options,engine.name());
+            if(allowed==0)throw strict;
+            ConnectionSettings.Adapted adapted=ConnectionSettings.previewCompatible(base,engine.usesHostTun(),options);
+            if((adapted.omitted&~allowed)!=0)throw strict;
+            return adapted;
+        }
+    }
     Hy2TlsPolicy hy2Trust(Profile p){return Hy2TlsPolicy.read(trustPrefs,p);}
     String hy2Notice(Profile p){return hy2Trust(p).notice(p);}
     String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {

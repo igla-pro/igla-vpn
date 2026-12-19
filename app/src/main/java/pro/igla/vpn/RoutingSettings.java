@@ -7,7 +7,7 @@ import org.json.*;
 
 /** Immutable, versioned, engine-independent routing settings. No arbitrary JSON. */
 final class RoutingSettings {
-    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED }
+    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, DIRECT }
@@ -33,7 +33,7 @@ final class RoutingSettings {
         this.domainStrategy=Objects.requireNonNull(strategy);
         // IPIfNonMatch requires an implicit proxy fallback. A direct default
         // would also change unrelated diagnostic traffic, so reject this pair.
-        if(strategy==DomainStrategy.IP_IF_NON_MATCH&&(mode==Mode.SELECTED||mode==Mode.COUNTRY_RU_BLOCKED))
+        if(strategy==DomainStrategy.IP_IF_NON_MATCH&&(mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)||mode==Mode.COUNTRY_AUTO_BLOCKED))
             throw new IllegalArgumentException("IPIfNonMatch несовместим с прямым маршрутом по умолчанию");
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
@@ -59,7 +59,7 @@ final class RoutingSettings {
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
     boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
-    Action fallback() { return mode==Mode.SELECTED||mode==Mode.COUNTRY_RU_BLOCKED?Action.DIRECT:Action.PROXY; }
+    Action fallback() { return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     List<Rule> effectiveRules() {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));

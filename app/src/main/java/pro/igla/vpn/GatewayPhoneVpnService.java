@@ -19,7 +19,7 @@ public final class GatewayPhoneVpnService extends VpnService {
  @Override public IBinder onBind(Intent i){return i!=null&&CONTROL.equals(i.getAction())?inbox.getBinder():super.onBind(i);}
  @Override public int onStartCommand(Intent i,int f,int id){
   if(i==null||!WAIT.equals(i.getAction())||!GatewayOfflinePolicy.enabled()){stopSelf();return START_NOT_STICKY;}
-  if(!foreground){NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"VPN телефона и Gateway",NotificationManager.IMPORTANCE_LOW));startForeground(NOTIFICATION,new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("igLA ratVPN · телефон").setContentText("Совместный режим Gateway; возможны утечки при сбое").setOngoing(true).build());foreground=true;lastPing=SystemClock.elapsedRealtime();main.post(watchdog);}
+  if(!foreground){NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel(CHANNEL,"VPN телефона и Gateway",NotificationManager.IMPORTANCE_LOW));startForeground(NOTIFICATION,new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle(getString(R.string.app_name)+" · телефон").setContentText("Совместный режим Gateway; возможны утечки при сбое").setOngoing(true).build());foreground=true;lastPing=SystemClock.elapsedRealtime();main.post(watchdog);}
   return START_NOT_STICKY;
  }
  private boolean receive(Message m){
@@ -40,7 +40,7 @@ public final class GatewayPhoneVpnService extends VpnService {
   try{
    ConnectivityManager cm=getSystemService(ConnectivityManager.class);Network uplink=cm.getActiveNetwork();NetworkCapabilities caps=uplink==null?null:cm.getNetworkCapabilities(uplink);
    if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))throw new SecurityException("PHONE_PHYSICAL_REQUIRED");
-   Builder b=new Builder().setSession("igLA ratVPN · телефон + Gateway").setMtu(1500).addAddress(GatewayCombinedPolicy.PHONE4,30).addAddress(GatewayCombinedPolicy.PHONE6,126).addRoute("0.0.0.0",0).addRoute("::",0).addDnsServer("1.1.1.1").setUnderlyingNetworks(new Network[]{uplink});
+   Builder b=new Builder().setSession(getString(R.string.app_name)+" · телефон + Gateway").setMtu(1500).addAddress(GatewayCombinedPolicy.PHONE4,30).addAddress(GatewayCombinedPolicy.PHONE6,126).addRoute("0.0.0.0",0).addRoute("::",0).addDnsServer("1.1.1.1").setUnderlyingNetworks(new Network[]{uplink});
    b.addDisallowedApplication(getPackageName());b.addDisallowedApplication("com.android.shell");if(stopped.get())return;
    ParcelFileDescriptor tun=b.establish();if(tun==null)throw new SecurityException("PHONE_TUN_FAILED");master=tun;if(stopped.get())return;
    int completed=0;while(!stopped.get()){

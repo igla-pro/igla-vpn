@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">igLA ratVPN</string>
+    <string name="app_name">igLA VPN</string>
     <string name="brand_website">igla.pro</string>
     <string name="count">Сервера  %1$d</string>
     <string name="number">%1$d</string>

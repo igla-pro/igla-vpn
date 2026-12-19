@@ -120,7 +120,7 @@ public final class GatewayLabActivity extends Activity {
   try{
    switch(next){
     case OPEN_MANAGER:
-     lastAction="Запустите Shizuku или разрешите igLA ratVPN в разделе разрешённых приложений. Вернитесь и повторите проверку.";
+     lastAction="Запустите Shizuku или разрешите igLA VPN в разделе разрешённых приложений. Вернитесь и повторите проверку.";
      refresh();openManager();return;
     case REFRESH:refresh();return;
     case UNSUPPORTED:Toast.makeText(this,"Требуется Android 11+",Toast.LENGTH_SHORT).show();return;
@@ -387,15 +387,15 @@ public final class GatewayLabActivity extends Activity {
   String status;
   switch(state){
    case UNSUPPORTED:status="Android ниже 11 — этап недоступен";break;
-   case NOT_RUNNING:status=installed?"Shizuku не передал Binder. Убедитесь, что служба запущена. Если она уже запущена, закройте igLA ratVPN и запустите снова; при необходимости перезапустите Shizuku.":"Shizuku не установлен";break;
+   case NOT_RUNNING:status=installed?"Shizuku не передал Binder. Убедитесь, что служба запущена. Если она уже запущена, закройте igLA VPN и запустите снова; при необходимости перезапустите Shizuku.":"Shizuku не установлен";break;
    case OLD_SERVER:status="Требуется Shizuku API 13+";break;
-   case NEED_PERMISSION:status=rationale?"Запрос ранее запрещён. Разрешите igLA ratVPN вручную в Shizuku.":"Нужно разрешение в Shizuku";break;
+   case NEED_PERMISSION:status=rationale?"Запрос ранее запрещён. Разрешите igLA VPN вручную в Shizuku.":"Нужно разрешение в Shizuku";break;
    case WRONG_UID:status="Этот эксперимент требует shell UID 2000 (без root)";break;
    case MISSING_PRIVILEGES:status="Нет необходимых системных прав";break;
    case CHECK_FAILED:status="Ошибка связи; повторите проверку";break;
    default:status="Права доступны. Шлюз ещё не проверен.";
   }
-  String s=status+"\n\nigLA ratVPN: "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+")"+"\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
+  String s=status+"\n\nigLA VPN: "+BuildConfig.VERSION_NAME+" ("+BuildConfig.VERSION_CODE+")"+"\nAndroid API: "+Build.VERSION.SDK_INT+"\nShizuku установлен: "+yes(installed)+"\nBinder: "+yes(alive)
    +"\nВерсия приложения Shizuku: "+managerVersion+" ("+managerCode+")"+"\nВерсия API Shizuku: "+(version<0?"—":version)+"\nРазрешение: "+yes(granted)+"\nЗапрет повторного запроса: "+yes(rationale)+"\nUID: "+(uid<0?"—":uid)
    +"\nMANAGE_TEST_NETWORKS: "+checked(uid,test)+"\nTETHER_PRIVILEGED: "+checked(uid,tether)
    +"\nNETWORK_SETTINGS: "+checked(uid,settings)

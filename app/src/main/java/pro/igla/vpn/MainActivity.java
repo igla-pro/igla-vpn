@@ -198,16 +198,20 @@ public final class MainActivity extends Activity {
         LinearLayout brand = box(false);
         brandLogo=new RatRunView(this,INK);
         brandLogo.setTag("brand-rat");
-        brand.addView(brandLogo,dp(narrow?84:98),dp(narrow?52:60));
+        LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(narrow?84:98),dp(narrow?52:60));
+        logoParams.bottomMargin=dp(6); // raise the logo 3dp without clipping its running animation
+        brand.addView(brandLogo,logoParams);
         LinearLayout brandLabels = box(true);
-        brandLabels.setPadding(dp(10),0,dp(4),0);
+        brandLabels.setPadding(dp(narrow?14:16),0,dp(6),0);
         TextView brandTitle = text(getString(R.string.app_name),narrow?17:20,INK,true);
         brandTitle.setSingleLine(false);
         brandTitle.setMaxLines(2);
         brandLabels.addView(brandTitle,-1,-2);
         TextView brandLink = text(getString(R.string.brand_website),12,MINT,false);
         brandLink.setPaintFlags(brandLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
-        brandLabels.addView(brandLink,-1,-2);
+        LinearLayout.LayoutParams brandLinkParams=new LinearLayout.LayoutParams(-1,-2);
+        brandLinkParams.topMargin=dp(2);
+        brandLabels.addView(brandLink,brandLinkParams);
         brand.addView(brandLabels,new LinearLayout.LayoutParams(0,-2,1));
         brand.setMinimumHeight(dp(48));
         brand.setContentDescription(getString(R.string.app_name)+" · Открыть сайт "+getString(R.string.brand_website));
@@ -644,8 +648,8 @@ public final class MainActivity extends Activity {
         hours.setText(String.valueOf(entry.schedule.choiceHours));wrap.addView(hours,-1,-2);
         wrap.addView(text("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан; обновите вручную"),13,MUTED,false));
         CheckBox wifi=new CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(entry.schedule.wifiOnly);wrap.addView(wifi);
-        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA ratVPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
-        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA ratVPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
+        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
+        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(wrap)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
@@ -874,7 +878,7 @@ public final class MainActivity extends Activity {
 
     private void copySensitiveProfileText(String snapshot) {
         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-        android.content.ClipData data=android.content.ClipData.newPlainText("igLA ratVPN",snapshot);
+        android.content.ClipData data=android.content.ClipData.newPlainText(getString(R.string.app_name),snapshot);
         if(Build.VERSION.SDK_INT>=33) {
             android.os.PersistableBundle extras=new android.os.PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
@@ -1826,7 +1830,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  igLA ratVPN  /  " + BuildConfig.VERSION_NAME);
+        badge.setText(connected ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  "+getString(R.string.app_name)+"  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
                 ? "VPN подключён" : app.detail);
@@ -2193,7 +2197,7 @@ public final class MainActivity extends Activity {
 
     private void openVpnSettings(){
         try{startActivity(new Intent(android.provider.Settings.ACTION_VPN_SETTINGS));}
-        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA ratVPN.").setPositiveButton("Закрыть",null).show();}
+        catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA VPN.").setPositiveButton("Закрыть",null).show();}
     }
     private void disconnect() {
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}

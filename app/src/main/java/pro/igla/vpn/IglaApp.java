@@ -541,6 +541,29 @@ public final class IglaApp extends Application {
         }catch(Exception invalid){}
         return list;
     }
+    /** Persist trust independently of the exported provider link and invalidate
+     * only this profile's saved scan result in the same transaction. */
+    boolean saveHy2Trust(Profile profile,Hy2TlsPolicy policy){
+        if(state!=State.IDLE||importing||checking||speedChecking||!Hy2TlsPolicy.applies(profile))return false;
+        int index=profiles.indexOf(profile);if(index<0)return false;
+        String id=ProfileList.identity(profile);
+        java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);verifiedNext.remove(id);
+        try{
+            SharedPreferences.Editor edit=prefs.edit().putStringSet("verified_ids",verifiedNext);
+            if(Hy2TlsPolicy.DEFAULT.equals(policy.mode))edit.remove(Hy2TlsPolicy.key(profile));
+            else edit.putString(Hy2TlsPolicy.key(profile),policy.encode());
+            ScanCheckpoint next=checkpoint;
+            if(checkpoint!=null){
+                next=ScanCheckpoint.parse(checkpoint.serialize());next.remove(id);
+                edit.putString(ScanCheckpoint.KEY,next.serialize());
+            }
+            if(!edit.commit())return false;
+            checkpoint=next;verifiedIds.clear();verifiedIds.addAll(verifiedNext);
+            scanResults.remove(index);latency.remove(index);connectedSpeeds.remove(index);
+            cancelChecks();refresh();return true;
+        }catch(Exception failure){return false;}
+    }
+
     /** Replace only this saved profile; never modify a running VPN or retain old measurements. */
     boolean replaceProfile(Profile before,Profile after) {
         if(state!=State.IDLE||importing||checking||speedChecking)return false;
@@ -561,6 +584,8 @@ public final class IglaApp extends Application {
             SharedPreferences.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next))
                 .putInt("index",selected).putString("scan_backup",ScanPolicy.serialize(backup))
                 .putStringSet("verified_ids",verifiedNext);
+            if(Hy2TlsPolicy.applies(before))edit.remove(Hy2TlsPolicy.key(before));
+            if(Hy2TlsPolicy.applies(after))edit.remove(Hy2TlsPolicy.key(after));
             ScanCheckpoint nextCheckpoint=checkpoint;
             if(checkpoint!=null){
                 nextCheckpoint=ScanCheckpoint.parse(checkpoint.serialize());
@@ -600,7 +625,13 @@ public final class IglaApp extends Application {
         int chosen=clear?0:ProfileList.afterDelete(selected,index,next.size());
         SharedPreferences.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
-        if(clear)verifiedNext.clear();else verifiedNext.remove(ProfileList.identity(target));
+        if(clear){
+            verifiedNext.clear();
+            for(String key:prefs.getAll().keySet())if(key.startsWith("hy2_tls_v1_"))edit.remove(key);
+        }else{
+            verifiedNext.remove(ProfileList.identity(target));
+            if(Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));
+        }
         ScanCheckpoint checkpointNext=checkpoint;
         try{
             List<Profile> backup=previous;

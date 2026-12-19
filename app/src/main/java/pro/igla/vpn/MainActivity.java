@@ -844,12 +844,23 @@ public final class MainActivity extends Activity {
         startSelected(null);
     }
 
+    private boolean canOpenProfileActions(){
+        return !app.importing&&(canChoose()||app.state==State.SCANNING);
+    }
     private void showProfileActions(Profile profile) {
-        if(!canChoose() || !app.profiles.contains(profile))return;
+        if(!canOpenProfileActions()||!app.profiles.contains(profile))return;
+        java.util.List<String> actions=new java.util.ArrayList<>(java.util.Arrays.asList(
+            "Подключить / переключить","Копировать ссылку","Экспортировать сервер (TXT)","Параметры"));
+        // Scans own their immutable list snapshot. Read-only actions can use
+        // the displayed profile even if a scan later prunes it.
+        if(canChoose()){
+            actions.add("Настройки транспорта сервера");actions.add("Удалить");
+            if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
+        }
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
-                .setItems(new String[]{"Подключить / переключить","Копировать ссылку",
-                        "Экспортировать сервер (TXT)","Параметры","Настройки транспорта сервера","Удалить"},(d,w)->{
-                    if(!canChoose() || !app.profiles.contains(profile))return;
+                .setItems(actions.toArray(new String[0]),(d,w)->{
+                    if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
+                    if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
                         case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")
@@ -860,8 +871,56 @@ public final class MainActivity extends Activity {
                         case 3:showProfileConfigs(profile);break;
                         case 4:showDpiProfileEditor(profile);break;
                         case 5:confirmDelete(profile,false);break;
+                        case 6:showHy2Trust(profile);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
+    }
+
+    private boolean canEditHy2(Profile profile){
+        return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking
+            &&!GatewaySharingService.blocksVpn(this)&&app.profiles.contains(profile);
+    }
+    private void saveHy2Trust(Profile profile,String mode,String pin){
+        try{
+            if(!canEditHy2(profile))throw new IllegalStateException("Отключите VPN и завершите проверку");
+            if(!app.saveHy2Trust(profile,Hy2TlsPolicy.of(mode,pin)))throw new IllegalStateException("Не удалось сохранить TLS-политику");
+            String engine=app.engines.mode();
+            String advice=Hy2TlsPolicy.XRAY_PIN.equals(mode)&&EngineManager.SING.equals(engine)?" · выберите Xray или Оба":
+                (Hy2TlsPolicy.SING_PIN.equals(mode)||Hy2TlsPolicy.INSECURE.equals(mode))&&EngineManager.XRAY.equals(engine)?" · выберите sing-box или Оба":"";
+            Toast.makeText(this,"TLS-политика сохранена для этого сервера"+advice,Toast.LENGTH_LONG).show();
+        }catch(IllegalArgumentException|IllegalStateException invalid){
+            Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
+        }
+    }
+    private void showHy2Trust(Profile profile){
+        if(!canEditHy2(profile)){Toast.makeText(this,"Отключите VPN и завершите проверку",Toast.LENGTH_SHORT).show();return;}
+        Hy2TlsPolicy current=app.engines.hy2Trust(profile);
+        String[] modes={Hy2TlsPolicy.DEFAULT,Hy2TlsPolicy.XRAY_PIN,Hy2TlsPolicy.SING_PIN,Hy2TlsPolicy.INSECURE};
+        String[] labels={"Проверять сертификат (по умолчанию)","SHA-256 сертификата · Xray","SHA-256 ключа SPKI · sing-box","Не проверять сертификат · sing-box (небезопасно)"};
+        for(int i=0;i<modes.length;i++)if(modes[i].equals(current.mode))labels[i]="✓ "+labels[i];
+        new AlertDialog.Builder(this).setTitle("TLS · "+ProfileList.displayName(profile))
+            .setItems(labels,(dialog,index)->{
+                if(!canEditHy2(profile))return;
+                String mode=modes[index];
+                if(index==0){saveHy2Trust(profile,mode,"");return;}
+                if(index==3){
+                    new AlertDialog.Builder(this).setTitle("Разрешить недоверенный сертификат?")
+                        .setMessage("Подлинность сервера не проверяется: возможен перехват соединения и данных. Разрешение действует только для выбранного HY2-сервера в sing-box и не экспортируется. Используйте только если доверяете серверу.")
+                        .setNegativeButton("Отмена",null).setPositiveButton("Разрешить для сервера",(d,w)->saveHy2Trust(profile,mode,"")).show();
+                    return;
+                }
+                LinearLayout body=box(true);body.setPadding(dp(16),dp(8),dp(16),dp(8));
+                TextView note=text(index==1?"SHA-256 DER-сертификата (64 hex-символа).":"SHA-256 публичного ключа SPKI (Base64).",14,INK,false);note.setSingleLine(false);body.addView(note);
+                TextView warning=text("Получите отпечаток у доверенного владельца сервера. Проверяется закреплённая криптографическая идентичность; обычное доверие CA может не требоваться.",13,MUTED,false);warning.setSingleLine(false);body.addView(warning);
+                EditText input=field(index==1?"SHA-256 (hex)":"SHA-256 (Base64)");input.setSingleLine(true);if(mode.equals(current.mode))input.setText(current.pin);body.addView(input,-1,-2);
+                AlertDialog pinDialog=new AlertDialog.Builder(this).setTitle(labels[index]).setView(body).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+                pinDialog.show();
+                pinDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                    try{Hy2TlsPolicy.of(mode,input.getText().toString());}
+                    catch(IllegalArgumentException invalid){input.setError(invalid.getMessage());return;}
+                    saveHy2Trust(profile,mode,input.getText().toString());pinDialog.dismiss();
+                });
+            }).setNegativeButton("Закрыть",null).show();
     }
 
     private EditText dpiField(LinearLayout parent,String label,String hint,String value){
@@ -961,6 +1020,10 @@ public final class MainActivity extends Activity {
     private void showProfileConfigs(Profile profile) {
         LinearLayout form=box(true);form.setPadding(dp(12),dp(8),dp(12),dp(8));
         parameterTable(form,"Исходные параметры сервера",ProfileParameters.source(profile));
+        String trustNotice=app.engines.hy2Notice(profile);
+        if(!trustNotice.isEmpty()){
+            TextView notice=text(trustNotice,14,PEACH,false);notice.setSingleLine(false);notice.setPadding(dp(8),dp(6),dp(8),dp(6));form.addView(notice,-1,-2);
+        }
         appendProfileParameters(form,profile,EngineManager.XRAY);
         appendProfileParameters(form,profile,EngineManager.SING);
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
@@ -1984,7 +2047,9 @@ public final class MainActivity extends Activity {
         int current=pending?app.selected:connected?app.active:app.selected;
         boolean validIndex=current>=0&&current<displayed.size();
         homeServer.setText(validIndex?name(current)+"  ›":"Добавьте сервер  ›");
-        homeProtocol.setText(validIndex?displayed.get(current).protocol.toUpperCase(Locale.ROOT)+(connected?" · "+app.activeEngine:""):"—");
+        boolean homeInsecure=validIndex&&Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(displayed.get(current)).mode);
+        homeProtocol.setText(validIndex?displayed.get(current).protocol.toUpperCase(Locale.ROOT)+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
+        homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
         homeSpeed.setVisibility(app.state==State.ACTIVE?View.VISIBLE:View.GONE);
@@ -2288,7 +2353,7 @@ public final class MainActivity extends Activity {
             card.setFocusable(false);
             remove.setContentDescription("Действия: "+name(index));
             remove.setOnClickListener(v->showProfileActions(item));
-            remove.setEnabled(canChoose());
+            remove.setEnabled(canOpenProfileActions());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING || (app.state==State.STOPPING&&app.pendingHandoffTarget!=null);
@@ -2321,9 +2386,11 @@ public final class MainActivity extends Activity {
             Double connectedSpeed=app.connectedSpeeds.get(index);
             if(connectedSpeed!=null) delay+=" · TUN "+TunTraffic.speedLabel(connectedSpeed);
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
+            boolean insecure=Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(item).mode);
+            if(insecure)delay+=" · TLS без проверки";
             subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
                     active ? "  ·  активен" : "", delay));
-            subtitle.setTextColor(active ? MINT : ms != null && ms < 0 ? PEACH : MUTED);
+            subtitle.setTextColor(insecure?PEACH:active?MINT:ms!=null&&ms<0?PEACH:MUTED);
             selection.setText(chosen ? "◉" : active ? "●" : "○");
             selection.setTextColor(chosen || active ? MINT : MUTED);
         }

@@ -18,11 +18,12 @@ final class EngineManager {
     }
     private final List<VpnEngine> engines;
     private final Context context;
-    private final SharedPreferences prefs;
+    private final SharedPreferences prefs, trustPrefs;
     EngineManager(Context context) {
         this.context=context.getApplicationContext();
         engines=EngineProvider.create(context);
         prefs=context.getSharedPreferences("engine_selection",Context.MODE_PRIVATE);
+        trustPrefs=context.getSharedPreferences("servers",Context.MODE_PRIVATE);
     }
     boolean dual() { return engines.size()>1; }
     boolean available(String name) {
@@ -106,18 +107,25 @@ final class EngineManager {
         }
         throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
     }
-    static String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {
-        return engine.compile(TransportCompatibility.verifiedHysteria2(p),tunnel);
+    Hy2TlsPolicy hy2Trust(Profile p){return Hy2TlsPolicy.read(trustPrefs,p);}
+    String hy2Notice(Profile p){return hy2Trust(p).notice(p);}
+    String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {
+        String base=engine.compile(TransportCompatibility.verifiedHysteria2(p),tunnel);
+        return hy2Trust(p).apply(base,engine.usesHostTun());
     }
     boolean supportsProbe() { for(VpnEngine e:engines) if(e.supportsProbe()) return true; return false; }
     // Legacy fast auto-pick is only a preliminary Xray outbound probe. Real
     // connect always uses the complete ordered list and verifies its session.
     Checks.Result probe(Profile profile,BooleanSupplier cancelled) throws Exception {
-        for(Candidate c:candidates(profile)) if(c.engine.supportsProbe()) return probe(c.engine,profile,cancelled);
+        for(Candidate c:candidates(profile)) if(c.engine.supportsProbe()) return probeWithTrust(c.engine,profile,cancelled);
         return new Checks.Result(-1,"Нет совместимого автономного теста",false);
     }
-    static Checks.Result probe(VpnEngine engine,Profile p,BooleanSupplier cancelled) throws Exception {
+    Checks.Result probeWithTrust(VpnEngine engine,Profile p,BooleanSupplier cancelled) throws Exception {
         String config=compileVerified(engine,p,false);
+        return Checks.run(url->engine.probe(config,url),cancelled);
+    }
+    static Checks.Result probe(VpnEngine engine,Profile p,BooleanSupplier cancelled) throws Exception {
+        String config=engine.compile(TransportCompatibility.verifiedHysteria2(p),false);
         return Checks.run(url->engine.probe(config,url),cancelled);
     }
 }

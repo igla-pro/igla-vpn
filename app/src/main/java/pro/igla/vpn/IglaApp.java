@@ -45,6 +45,7 @@ public final class IglaApp extends Application {
     final Map<Integer, Double> connectedSpeeds = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
+    String pendingHandoffTarget; // main-thread-only latest requested profile identity
     volatile GatewayAttachedSession attachedSession;
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
     volatile WireguardExperiment qaWireguard; // only read with the dedicated QA build flag
@@ -611,7 +612,7 @@ public final class IglaApp extends Application {
     void update(State next, String text) {
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { active = -1; activeEngine = ""; activeHostTun = false; }
+            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; }
         }
         state = next;
         detail = text;

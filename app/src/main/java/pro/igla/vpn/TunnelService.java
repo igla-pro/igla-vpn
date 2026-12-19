@@ -17,8 +17,7 @@ import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
-    static final String CONNECT_AFTER_SCAN="pro.igla.vpn.CONNECT_AFTER_SCAN";
-    static final String EXTRA_SCAN_TARGET="scan_target_identity";
+    static final String REPLACE_PENDING="pro.igla.vpn.REPLACE_PENDING";
     static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
     static final String REFRESH_GATEWAY="pro.igla.vpn.REFRESH_GATEWAY";
     private volatile Profile gatewayVerifiedProfile;
@@ -49,8 +48,6 @@ public final class TunnelService extends VpnService {
     private static final long SCAN_SPEED_BUDGET_MS=pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
-    // Main-thread-only handoff target; null means do not reconnect after cleanup.
-    private String scanConnectTarget;
     private RoutingSettings routing=RoutingSettings.defaults();
     private DnsSettings dns=DnsSettings.defaults();
     private ConnectionSettings connection=ConnectionSettings.defaults();
@@ -168,22 +165,23 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaConnect","ALWAYS_ON_SYSTEM_START lockdown="+app.systemLockdown);
             intent=new Intent(this,TunnelService.class).setAction(CONNECT);
         }
-        if(CONNECT_AFTER_SCAN.equals(action)){
-            String target=intent.getStringExtra(EXTRA_SCAN_TARGET);
-            if(started&&scanning&&target!=null&&app.state==State.STOPPING){
-                scanConnectTarget=target;
-                android.util.Log.i("IglaScan","SCAN_HANDOFF_REQUEST");
-                if(!stopping)stopTunnel(null,"Проверка приостановлена");
-            }else if(!started&&!stopping&&app.state==State.STOPPING){
-                // Android may recreate the service between the scan and the tap.
-                launchScanTarget(target);
-            }else if(!stopping&&app.state==State.STOPPING){
-                stopTunnel("Не удалось переключиться с проверки");
+        boolean pendingLaunch=CONNECT.equals(action)||AUTO_CONNECT.equals(action)||SCAN.equals(action)||CHECK.equals(action)||SWITCH.equals(action);
+        if(REPLACE_PENDING.equals(action)||(pendingLaunch&&app.pendingHandoffTarget!=null)){
+            if(app.pendingHandoffTarget==null||app.state!=State.STOPPING)
+                return started&&!stopping&&app.systemAlwaysOn?START_STICKY:START_NOT_STICKY;
+            if(started){
+                android.util.Log.i("IglaConnect","CONNECT_HANDOFF_REQUEST");
+                if(!stopping)stopTunnel(null,scanning?"Проверка приостановлена":"Подключение отменено");
+            }else if(!stopping){
+                String target=app.pendingHandoffTarget;
+                app.pendingHandoffTarget=null;
+                launchHandoffTarget(target);
             }
             return START_NOT_STICKY;
         }
-        if(DISCONNECT.equals(action)&&scanConnectTarget!=null){
-            scanConnectTarget=null; // explicit stop wins over a pending handoff
+        if(DISCONNECT.equals(action)&&app.pendingHandoffTarget!=null){
+            app.pendingHandoffTarget=null; // explicit stop wins over pending selection
+            if(!stopping)stopTunnel(null);
             return START_NOT_STICKY;
         }
         if(intent!=null&&DISCONNECT.equals(intent.getAction())&&app.systemAlwaysOn&&started&&!scanning){
@@ -291,21 +289,23 @@ public final class TunnelService extends VpnService {
         }
     }
 
-    private void launchScanTarget(String identity){
+    private void launchHandoffTarget(String identity){
         int index=-1;
         if(identity!=null)for(int i=0;i<app.profiles.size();i++){
             if(identity.equals(ProfileList.identity(app.profiles.get(i)))){index=i;break;}
         }
-        if(index<0||app.systemAlwaysOn||GatewaySharingService.blocksVpn(this)||prepare(this)!=null){
+        if(index<0||GatewaySharingService.blocksVpn(this)||prepare(this)!=null){
             stopping=true;
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
-            app.fail(index<0?"Выбранный сервер больше не доступен":"Подключение после проверки недоступно");
+            app.fail(index<0?"Выбранный сервер больше не доступен":"Подключение к выбранному серверу недоступно");
             return;
         }
+        app.active=-1;app.activeEngine="";app.activeHostTun=false;
+        current=null;activeAdapter=null;bootstrapFailures=0;
         app.select(index);
         app.update(State.STARTING,"Проверка выбранного сервера…");
-        android.util.Log.i("IglaScan","SCAN_HANDOFF_CONNECT");
+        android.util.Log.i("IglaConnect","CONNECT_HANDOFF_START");
         startRequested(new Intent(this,TunnelService.class).setAction(CONNECT));
     }
 
@@ -1171,7 +1171,7 @@ public final class TunnelService extends VpnService {
                     if(stopping)return;
                     current=verified.candidate;
                     app.main.post(()->{
-                        if(stopping)return;
+                        if(obsoleteConnectionResult())return;
                         app.select(index);
                         recovering=false;
                         onVerified(index,profile,verified);
@@ -1210,7 +1210,7 @@ public final class TunnelService extends VpnService {
                     if(stopping)return;
                     current=verified.candidate;
                     app.main.post(()->{
-                        if(stopping)return;
+                        if(obsoleteConnectionResult())return;
                         app.select(index);
                         onVerified(index,profile,verified);
                         android.util.Log.i("IglaConnect","BALANCE_VERIFIED index="+index+" engine="+verified.candidate.engine.name());
@@ -1250,7 +1250,7 @@ public final class TunnelService extends VpnService {
             final Profile confirmedProfile=connectedProfile;
             if(checkOnly) {
                 app.main.post(()->{
-                    if(stopping) return;
+                    if(obsoleteConnectionResult()) return;
                     app.latency.put(index,confirmed.result.ms);
                     stopTunnel(null,"Сервер доступен · "+confirmed.candidate.engine.name()+" · "+confirmed.result.ms+" мс");
                 });
@@ -1258,7 +1258,7 @@ public final class TunnelService extends VpnService {
             }
             current=confirmed.candidate;
             app.main.post(()->{
-                if(stopping)return;
+                if(obsoleteConnectionResult())return;
                 if(confirmedIndex!=index){
                     app.select(confirmedIndex);
                     android.util.Log.i("IglaConnect","BACKUP_VERIFIED engine="+confirmed.candidate.engine.name());
@@ -1270,7 +1270,7 @@ public final class TunnelService extends VpnService {
                 String reason=(checkOnly?"Проверка · ":"")+safeReason(e);
                 boolean unavailable=noConnection(e);
                 app.main.post(()->{
-                    if(stopping) return;
+                    if(obsoleteConnectionResult()) return;
                     long delay=AlwaysOnPolicy.bootstrapRetryMs(bootstrapFailures+1,systemBootstrap&&!checkOnly,prepare(this)==null,!cleanupFailed,unavailable);
                     if(delay>=0){
                         bootstrapFailures++;
@@ -1278,7 +1278,7 @@ public final class TunnelService extends VpnService {
                         app.update(State.STARTING,"Always-on · повторная проверка соединения");
                         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                         app.main.postDelayed(()->{
-                            if(stopping||!systemBootstrap)return;
+                            if(obsoleteConnectionResult()||!systemBootstrap)return;
                             if(prepare(this)!=null){stopTunnel("Система отозвала разрешение VPN");return;}
                             // Reuse only the original authorized profile and the full verification pipeline.
                             worker.execute(()->startTunnel(index,profile,false));
@@ -1302,7 +1302,7 @@ public final class TunnelService extends VpnService {
         try {
             if(BuildConfig.SINGLE_APK_TUN) {
                 app.main.post(()->{
-                    if(!stopping && app.state==State.SWITCHING) {
+                    if(!obsoleteConnectionResult() && app.state==State.SWITCHING) {
                         app.active=-1; app.activeEngine=""; app.activeHostTun=false; app.refresh();
                     }
                 });
@@ -1315,7 +1315,7 @@ public final class TunnelService extends VpnService {
                     requestedMode==null?app.engines.mode():requestedMode);
             current=verified.candidate;
             app.main.post(()->{
-                if(stopping)return;
+                if(obsoleteConnectionResult())return;
                 if(requestedMode!=null)app.engines.mode(requestedMode);
                 onVerified(next,target,verified);
             });
@@ -1331,7 +1331,7 @@ public final class TunnelService extends VpnService {
                 Verified restored=attempt(prior,original,State.SWITCHING,false);
                 current=prior;
                 app.main.post(()->{
-                    if(stopping) return;
+                    if(obsoleteConnectionResult()) return;
                     app.select(previous);
                     onVerified(previous,original,restored);
                     app.detail=requestedMode!=null?"Смена ядра не удалась · прежнее подключение активно":
@@ -1340,6 +1340,7 @@ public final class TunnelService extends VpnService {
                 });
             } catch(Exception | LinkageError rollback) {
                 if(!stopping) app.main.post(()->{
+                    if(obsoleteConnectionResult())return;
                     String diagnostic="Не удалось восстановить VPN · "+safeReason(rollback);
                     if(noConnection(rollback)) {
                         android.util.Log.w("IglaConnect",diagnostic);
@@ -1371,8 +1372,10 @@ public final class TunnelService extends VpnService {
             app.refresh();
         }
     }
+    private boolean obsoleteConnectionResult(){return stopping||app.pendingHandoffTarget!=null||app.state==State.STOPPING;}
+
     private void onVerified(int index,Profile profile,Verified verified) {
-        if(stopping) return;
+        if(obsoleteConnectionResult()) return;
         VpnEngine engine=verified.candidate.engine;
         app.active=index;
         app.connectedSpeeds.remove(index);
@@ -1453,7 +1456,7 @@ public final class TunnelService extends VpnService {
         if(routed!=null) routed.cancel(true);
         final long stopStarted=android.os.SystemClock.elapsedRealtime();
         if (reason != null) app.error(reason);
-        app.update(State.STOPPING, scanConnectTarget!=null?"Остановка проверки · подключение выбранного сервера…":"Отключение…");
+        app.update(State.STOPPING, app.pendingHandoffTarget!=null?"Отмена предыдущей операции · подключение выбранного сервера…":"Отключение…");
         worker.execute(() -> {
             try {
                 disposeCore();
@@ -1469,21 +1472,21 @@ public final class TunnelService extends VpnService {
                 }
                 tun = null;
                 app.main.post(() -> {
-                    String target=scanConnectTarget;
-                    scanConnectTarget=null;
-                    // The old scan, proxy and TUN have been closed on the same
+                    String target=app.pendingHandoffTarget;
+                    app.pendingHandoffTarget=null;
+                    // The previous connection/scan, proxy and TUN have been closed on the same
                     // serial worker before any new engine can start.
                     if(target!=null&&!cleanupFailed){
                         scanning=false;scanNetwork="";scanOwner=null;ordinaryNetwork=null;
                         started=false;stopping=false;
-                        launchScanTarget(target);
+                        launchHandoffTarget(target);
                         return;
                     }
                     if(target!=null)app.error("Не удалось безопасно остановить ядро для подключения");
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
                     android.util.Log.i("IglaConnect","DISCONNECT_TIMING total_ms="+(android.os.SystemClock.elapsedRealtime()-stopStarted));
-                    app.update(State.IDLE, target!=null?"Не удалось безопасно остановить проверку":successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
+                    app.update(State.IDLE, target!=null?"Не удалось безопасно отменить предыдущую операцию":successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
                 });
             }
         });
@@ -1491,11 +1494,11 @@ public final class TunnelService extends VpnService {
 
     @Override public void onRevoke() {
         stopSharing();
-        app.main.post(() -> {scanConnectTarget=null;app.systemAlwaysOn=false;app.systemLockdown=false;stopTunnel("Система отозвала разрешение VPN");});
+        app.main.post(() -> {app.pendingHandoffTarget=null;app.systemAlwaysOn=false;app.systemLockdown=false;stopTunnel("Система отозвала разрешение VPN");});
     }
 
     @Override public void onDestroy() {
-        scanConnectTarget=null;
+        app.pendingHandoffTarget=null;
         releaseApi35UnbindGuard();
         stopTunnel(null);
         speedWorker.shutdownNow();

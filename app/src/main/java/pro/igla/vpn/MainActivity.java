@@ -759,22 +759,29 @@ public final class MainActivity extends Activity {
     }
     private void chooseServer(int index) {
         if(index<0 || index>=app.profiles.size() || app.importing) return;
-        if(app.state==State.SCANNING){
-            if(app.systemAlwaysOn||GatewaySharingService.blocksVpn(this))return;
+        if(app.state==State.PERMISSION){
+            if(GatewaySharingService.blocksVpn(this))return;
+            // Reuse the outstanding Android consent request, not a second dialog.
+            scanAfterStop=false;scanPending=false;scanResume=false;autoPending=false;checkOnly=false;pendingScanEngine=null;
+            app.select(index);showScreen(0);return;
+        }
+        if(app.state==State.SCANNING||app.state==State.STARTING||app.state==State.SWITCHING
+                ||(app.state==State.STOPPING&&app.pendingHandoffTarget!=null)){
+            if(GatewaySharingService.blocksVpn(this)||(app.state==State.SCANNING&&app.systemAlwaysOn))return;
+            if(app.state==State.STARTING&&index==app.selected)return;
             Profile target=app.profiles.get(index);
             scanAfterStop=false;scanPending=false;scanResume=false;autoPending=false;checkOnly=false;pendingScanEngine=null;
-            // Stop publishing scan results immediately: the selected profile must not
-            // be pruned by the measurement that is being cancelled.
             try{
-                startService(new Intent(this,TunnelService.class).setAction(TunnelService.CONNECT_AFTER_SCAN)
-                    .putExtra(TunnelService.EXTRA_SCAN_TARGET,ProfileList.identity(target)));
+                startService(new Intent(this,TunnelService.class).setAction(TunnelService.REPLACE_PENDING));
             }catch(RuntimeException e){
-                app.error("Не удалось прервать проверку для подключения");
+                app.error("Не удалось сменить сервер");
                 app.refresh();
                 return;
             }
-            // Service dispatch and scan publication both run on the main thread.
-            app.update(State.STOPPING,"Остановка проверки · подключение выбранного сервера…");
+            // UI and service dispatch share the main thread. A subsequent tap
+            // overwrites the target before the old serial worker finishes.
+            app.pendingHandoffTarget=ProfileList.identity(target);
+            app.update(State.STOPPING,"Отмена предыдущей операции · подключение выбранного сервера…");
             app.select(index);
             showScreen(0);
             return;
@@ -2161,7 +2168,7 @@ public final class MainActivity extends Activity {
             remove.setEnabled(canChoose());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
-            boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
+            boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING || (app.state==State.STOPPING&&app.pendingHandoffTarget!=null);
             boolean chosen=pending ? index==app.selected : active;
             boolean selecting=exportSelection.active(), marked=selecting&&exportSelection.contains(item);
             card.setBackground(shape((selecting?marked:chosen)?SELECTED:PANEL,17,(selecting?marked:chosen)?MINT:0));
@@ -2270,6 +2277,7 @@ public final class MainActivity extends Activity {
         catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA VPN.").setPositiveButton("Закрыть",null).show();}
     }
     private void disconnect() {
+        app.pendingHandoffTarget=null;
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}
         if(GatewaySharingService.attachedActive&&GatewaySharingService.busy){
             try{startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP).putExtra("disconnectVpn",true));}catch(RuntimeException e){app.error("Не удалось остановить раздачу");app.refresh();}return;

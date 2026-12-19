@@ -381,8 +381,23 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
         settingsEntry(root,"Журнал","Ошибки и диагностика",this::showJournal);
+        settingsEntry(root,"Вернуть по умолчанию","Общие настройки VPN, без удаления серверов",this::confirmResetVpnSettings);
         settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
         detailLine(root,getString(R.string.app_name)+" · "+BuildConfig.VERSION_NAME,12);return sc;
+    }
+    private boolean canResetVpnSettings(){return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);}
+    private void confirmResetVpnSettings(){
+        if(!canResetVpnSettings()){Toast.makeText(this,"Отключите VPN и завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("Вернуть настройки по умолчанию?")
+            .setMessage("Будут сброшены ядро, транспорт, DNS, маршрутизация (включая правила приложений и сайтов), восстановление, балансировка, цепочки и автозамер скорости. Серверы, подписки, индивидуальные параметры серверов, оформление и системные настройки Android останутся без изменений.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Вернуть",(d,w)->{
+                if(!canResetVpnSettings()){Toast.makeText(this,"Завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
+                try{
+                    new SettingsRepository(this).resetDefaults();
+                    if(app.engines.available(EngineManager.AUTO))app.engines.mode(EngineManager.AUTO);
+                    render();Toast.makeText(this,"Настройки восстановлены",Toast.LENGTH_SHORT).show();
+                }catch(Exception e){Toast.makeText(this,"Не удалось вернуть настройки",Toast.LENGTH_LONG).show();}
+            }).show();
     }
     private View header() {
         LinearLayout header = box(true);
@@ -1258,7 +1273,8 @@ public final class MainActivity extends Activity {
         keepAlive.setOnCheckedChangeListener((v,on)->{idle.setEnabled(on);interval.setEnabled(on);});
         Switch tfo=new Switch(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
         Switch mux=new Switch(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
-        wrap.addView(text("TLS и сетевые параметры",16,INK,true));
+        wrap.addView(text("Маскировка · пресеты",16,INK,true));
+        Button presets=button("Выбрать пресет",BLUE,PANEL);presets.setTag("settings-dpi-presets");wrap.addView(presets,-1,-2);
         Switch fragment=new Switch(this);fragment.setText("TLS Fragmentation · TLS ClientHello");fragment.setChecked(initial.fragment);wrap.addView(fragment);
         EditText fragmentPackets=dpiField(wrap,"Пакеты фрагментации (Xray)","tlshello / all / диапазон",initial.fragmentPackets);
         EditText fragmentLength=dpiField(wrap,"Размер фрагмента (байты, Xray)","100-200",initial.fragmentLength);
@@ -1270,6 +1286,17 @@ public final class MainActivity extends Activity {
         for(EditText input:new EditText[]{noiseLength,noiseDelay})input.setEnabled(initial.noise);
         fragment.setOnCheckedChangeListener((v,on)->{for(EditText input:new EditText[]{fragmentPackets,fragmentLength,fragmentInterval})input.setEnabled(on);});
         noise.setOnCheckedChangeListener((v,on)->{for(EditText input:new EditText[]{noiseLength,noiseDelay})input.setEnabled(on);});
+        presets.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресеты маскировки")
+            .setItems(new String[]{"Исходный профиль · без дополнительных параметров","TLS Fragmentation · обычный TLS","UDP Noise · Xray Hysteria2 / mKCP"},(d,which)->{
+                fragment.setChecked(which==1);noise.setChecked(which==2);
+                fragmentPackets.setText(DpiOptions.PACKETS);fragmentLength.setText(DpiOptions.LENGTH);fragmentInterval.setText(DpiOptions.INTERVAL);
+                noiseLength.setText(DpiOptions.NOISE_LENGTH);noiseDelay.setText(DpiOptions.NOISE_DELAY);
+                if(which==2){
+                    keepAlive.setChecked(false);tfo.setChecked(false);mux.setChecked(false);
+                    Toast.makeText(this,"UDP Noise: несовместимые TCP и Mux выключены; требуется Xray",Toast.LENGTH_LONG).show();
+                }else if(which==1){Toast.makeText(this,"Фрагментация: обычный TLS; REALITY настраивается в профиле",Toast.LENGTH_LONG).show();}
+            }).setNegativeButton("Отмена",null).show());
+        wrap.addView(text("Пресет заполняет параметры ниже; примените через «Сохранить». REALITY, ECH, XHTTP и Salamander зависят от профиля сервера и не подменяются пресетом.",12,MUTED,false));
         wrap.addView(text("IP-протокол трафика в VPN",14,INK,false));
         Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);

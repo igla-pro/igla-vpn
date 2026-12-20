@@ -221,6 +221,7 @@ final class ByeDpiScanner {
                 try{sum+=probe(host,address,port,network);passed=true;break;}
                 catch(IOException failure){check(network);last=failure;}
             }
+            if(!passed){try{sum+=probe(host,addresses.get(0),port,network,true);passed=true;}catch(IOException failure){check(network);last=new IOException("Domain fallback: "+failure.getMessage()+"; IP: "+(last==null?"none":last.getMessage()),failure);}}
             if(!passed)throw new IOException(host+": "+(last==null?"HTTPS failed":last.getMessage()),last);
             if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
         }
@@ -248,7 +249,7 @@ final class ByeDpiScanner {
         check(n);
         diagnosticBridge=bridge;
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(binary(context).getAbsolutePath(),
-                "--ip","127.0.0.1","--port",Integer.toString(port),"--no-domain","--no-udp",
+                "--ip","127.0.0.1","--port",Integer.toString(port),"--no-udp",
                 "--max-conn","16","--protect-path",bridge.path.getAbsolutePath()));
         cmd.addAll(strategy.args);
         synchronized(nativeOutput){nativeOutput.setLength(0);}
@@ -290,6 +291,9 @@ final class ByeDpiScanner {
         return out.toString();
     }
     private long probe(String host,InetAddress address,int port,Network n)throws IOException{
+        return probe(host,address,port,n,false);
+    }
+    private long probe(String host,InetAddress address,int port,Network n,boolean domain)throws IOException{
         check(n);
         long begin=SystemClock.elapsedRealtime();
         String stage=port==0?"TCP direct":"SOCKS listener";
@@ -316,7 +320,9 @@ final class ByeDpiScanner {
             stage="SOCKS CONNECT";
             byte[] ip=address.getAddress();
             ByteArrayOutputStream request=new ByteArrayOutputStream();
-            request.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});request.write(ip);request.write(new byte[]{1,(byte)187});
+            if(domain){byte[] name=host.getBytes(StandardCharsets.US_ASCII);request.write(new byte[]{5,1,0,3,(byte)name.length});request.write(name);}
+            else{request.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});request.write(ip);}
+            request.write(new byte[]{1,(byte)187});
             byte[] packet=request.toByteArray();tx=hex(packet);out.write(packet);out.flush();
             InputStream traced=new FilterInputStream(in){@Override public int read()throws IOException{int b=super.read();if(b>=0)rx.write(b);return b;}};
             in=traced;
@@ -349,7 +355,7 @@ final class ByeDpiScanner {
         }catch(IOException|RuntimeException failure){
             check(n);
             ProtectBridge bridge=diagnosticBridge;Process p=process;
-            String details=port==0?"":" · target="+address.getHostAddress()+" · TX="+tx+" · RX="+hex(rx.toByteArray())+" · process="+(p==null?"absent":p.isAlive()?"alive":"exit "+p.exitValue())+" · "+(bridge==null?"IPC absent":bridge.trace+"; failure="+bridge.lastFailure)+" · native="+nativeDetails();
+            String details=port==0?"":" · target="+(domain?host:address.getHostAddress())+" · TX="+tx+" · RX="+hex(rx.toByteArray())+" · process="+(p==null?"absent":p.isAlive()?"alive":"exit "+p.exitValue())+" · "+(bridge==null?"IPC absent":bridge.trace+"; failure="+bridge.lastFailure)+" · native="+nativeDetails();
             throw new IOException(stage+" / "+describe(failure)+details,failure);
         }finally{probeSocket=null;}
     }
@@ -371,6 +377,7 @@ final class ByeDpiScanner {
             progress.accept(label+" · "+host+" · DNS: нет адресов");
             return -1;
         }
+        long best=-1;
         for(InetAddress target:addresses){
             check(n);
             String family=target instanceof Inet4Address?"IPv4":"IPv6";
@@ -378,7 +385,8 @@ final class ByeDpiScanner {
                 if(bridge!=null)bridge.lastFailure=null;
                 long ms=probe(host,target,port,n);
                 progress.accept(label+" · "+host+" · "+family+" · HTTPS OK · "+ms+" мс");
-                return ms;
+                if(port==0)return ms;
+                if(best<0||ms<best)best=ms;
             }catch(IOException failure){
                 check(n);
                 String ipc=bridge==null?null:bridge.lastFailure;
@@ -386,7 +394,11 @@ final class ByeDpiScanner {
                         (ipc==null?"":" · "+ipc));
             }
         }
-        return -1;
+        if(port!=0){
+            try{long ms=probe(host,addresses.get(0),port,n,true);progress.accept(label+" · "+host+" · DOMAIN · HTTPS OK · "+ms+" мс");if(best<0||ms<best)best=ms;}
+            catch(IOException failure){check(n);progress.accept(label+" · "+host+" · DOMAIN · "+failure.getMessage());}
+        }
+        return best;
     }
     private ByeDpiStrategySelector.Result diagnoseStrategy(Strategy strategy,List<String> hosts,
             Map<String,List<InetAddress>> resolved,Network n,Consumer<String> progress)throws IOException{

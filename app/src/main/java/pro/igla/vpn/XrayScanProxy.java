@@ -35,7 +35,13 @@ final class XrayScanProxy implements AutoCloseable {
     private Call activeCall;
     private boolean closed;
     private volatile String probePhase="local-connect",probeTrace="";
+    private volatile long probeConnectMs=-1,probeTlsMs=-1,probeHeadersMs=-1;
     String preflightTrace(){return probeTrace;}
+    private String probeTimes(long start){
+        return " · CONNECT/VPN "+duration(probeConnectMs)+" · TLS сайта "+duration(probeTlsMs)
+            +" · заголовки от начала "+duration(probeHeadersMs)+" · HTTPS "+duration(Math.max(1,(System.nanoTime()-start)/1_000_000L));
+    }
+    private static String duration(long ms){return ms<0?"—":ms+" мс";}
 
     XrayScanProxy() throws IOException { this(null); }
     XrayScanProxy(android.content.Context context) throws IOException {
@@ -54,10 +60,18 @@ final class XrayScanProxy implements AutoCloseable {
                 .retryOnConnectionFailure(false)
                 .eventListenerFactory(call -> new okhttp3.EventListener() {
                     private String phase="local-connect";
+                    private long started,tlsStarted;
+                    private long elapsed(long time){return Math.max(0,(System.nanoTime()-time)/1_000_000L);}
                     private void mark(String next){phase=next;probePhase=next;}
+                    @Override public void callStart(Call c){started=System.nanoTime();}
                     @Override public void connectStart(Call c,InetSocketAddress address,Proxy proxy){mark("local-connect");}
-                    @Override public void secureConnectStart(Call c) { mark("destination-tls"); }
-                    @Override public void secureConnectEnd(Call c, okhttp3.Handshake h) { mark("destination-http"); }
+                    @Override public void secureConnectStart(Call c) {
+                        probeConnectMs=elapsed(started);tlsStarted=System.nanoTime();mark("destination-tls");
+                    }
+                    @Override public void secureConnectEnd(Call c, okhttp3.Handshake h) {
+                        probeTlsMs=elapsed(tlsStarted);mark("destination-http");
+                    }
+                    @Override public void responseHeadersEnd(Call c,Response response){probeHeadersMs=elapsed(started);}
                     @Override public void responseHeadersStart(Call c) { mark("destination-headers"); }
                     @Override public void responseBodyStart(Call c) { mark("destination-body"); }
                     @Override public void callFailed(Call c,IOException failure) {
@@ -204,6 +218,7 @@ final class XrayScanProxy implements AutoCloseable {
         return Checks.run(url->{
             final String target=url.contains("cloudflare")?"Cloudflare":url.contains("gstatic")?"Gstatic":"Google";
             probePhase="local-connect";
+            probeConnectMs=-1;probeTlsMs=-1;probeHeadersMs=-1;
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
@@ -219,10 +234,10 @@ final class XrayScanProxy implements AutoCloseable {
                         (response.code()!=204 && (body==null || body.byteStream().read()<0)))
                     throw new IOException("invalid status or empty response");
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled");
-                probeTrace+=target+" · "+probePhase+" · HTTP "+response.code()+"\n";
+                probeTrace+=target+" · "+probePhase+" · HTTP "+response.code()+probeTimes(start)+"\n";
                 return Math.max(1,(System.nanoTime()-start)/1_000_000L);
             } catch(IOException failure){
-                probeTrace+=target+" · "+probePhase+" · "+Checks.reason(failure)+"\n";
+                probeTrace+=target+" · "+probePhase+" · "+Checks.reason(failure)+probeTimes(start)+"\n";
                 throw failure;
             } finally { detach(call); }
         },cancelled);

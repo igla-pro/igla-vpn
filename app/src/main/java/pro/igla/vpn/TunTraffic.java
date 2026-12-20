@@ -68,22 +68,35 @@ final class TunTraffic {
         return c;
     }
 
+    private volatile String probeTrace="";
+    String probeTrace(){return probeTrace;}
     Checks.Result verify() {
+        probeTrace="";
         Checks.Result domain=Checks.run(url -> {
+            long waitStarted=SystemClock.elapsedRealtime();
             Network n = awaitVpn();
             long start = SystemClock.elapsedRealtime();
+            String target=url.contains("cloudflare")?"Cloudflare":url.contains("gstatic")?"Gstatic":"Google";
+            long headers=-1;
             boolean fixture=BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE;
             HttpURLConnection c = connection(n, fixture?"https://198.51.100.42/check":url);
             try {
                 if(fixture) ((javax.net.ssl.HttpsURLConnection)c).setSSLSocketFactory(qaTls());
                 int code=c.getResponseCode();
+                headers=SystemClock.elapsedRealtime()-start;
                 if (fixture ? code!=200 : !Checks.validProbeStatus(url,code)) throw new IOException("invalid status");
                 // Only the explicit generate_204 endpoint is expected to have no body.
                 if(code!=204) try (InputStream in = c.getInputStream()) {
                     if (in.read() < 0) throw new IOException("empty response");
                 }
                 check(n);
-                return Math.max(1, SystemClock.elapsedRealtime() - start);
+                long ms=Math.max(1,SystemClock.elapsedRealtime()-start);
+                probeTrace+=target+" · VPN ready "+(start-waitStarted)+" мс · DNS/TCP/TLS/HTTP headers "+headers+" мс · HTTPS "+ms+" мс\n";
+                return ms;
+            } catch(Exception failure){
+                probeTrace+=target+" · VPN ready "+(start-waitStarted)+" мс · "
+                    +Checks.reason(failure)+" · "+(SystemClock.elapsedRealtime()-start)+" мс\n";
+                throw failure;
             } finally { c.disconnect(); }
         }, cancelled);
         if(domain.ms>=0 || cancelled.getAsBoolean() || !BuildConfig.SINGLE_APK_TUN || BuildConfig.QA_PROXY_FIXTURE)

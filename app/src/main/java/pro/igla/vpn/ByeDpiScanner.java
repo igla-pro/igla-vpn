@@ -227,6 +227,10 @@ final class ByeDpiScanner {
         }
         return sum/hosts.size();
     }
+    boolean isHopRunning(){
+        Process running=process;
+        return !cancelled.get()&&running!=null&&running.isAlive();
+    }
     void watchHopExit(Runnable callback){
         Process watched=process;
         if(watched==null)throw new IllegalStateException("ByeDPI not running");

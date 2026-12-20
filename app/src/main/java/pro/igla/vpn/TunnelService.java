@@ -907,14 +907,24 @@ public final class TunnelService extends VpnService {
             core = candidate.engine.open(this, () -> {}, code -> {});
             int fd=xray ? hostTun() : -1;
             if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
+            long coreStarted=android.os.SystemClock.elapsedRealtime();
             core.start(sessionConfig, fd);
+            long coreMs=android.os.SystemClock.elapsedRealtime()-coreStarted;
             if (!core.isRunning()) throw new IllegalStateException("core not running");
             TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping||Thread.currentThread().isInterrupted());
             // Measure the actual routed connection whenever our UID is in the VPN.
             // The native proxy probe is not a prerequisite for a working TUN.
             long httpsLimit=limits.https*1000L;
             long httpsDeadline=ScanTimeouts.deadline(httpsLimit);
-            Checks.Result checked = traffic!=null ? routedRequest(traffic::verify,httpsLimit) : core.verify(() -> stopping||ScanTimeouts.expired(httpsDeadline));
+            long probeStarted=android.os.SystemClock.elapsedRealtime();
+            Checks.Result checked;
+            try{
+                checked=traffic!=null ? routedRequest(traffic::verify,httpsLimit) : core.verify(() -> stopping||ScanTimeouts.expired(httpsDeadline));
+            }finally{
+                if(connectionByeDpi!=null)scanProbeTiming+="Ядро: "+coreMs+" мс · HTTPS целиком: "
+                    +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"
+                    +(traffic==null?"":traffic.probeTrace());
+            }
             if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return ScanPolicy.timeout(-1,"HTTPS");
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
@@ -962,11 +972,19 @@ public final class TunnelService extends VpnService {
             activeScanProxy=proxy;
             String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
             core=candidate.engine.open(this,()->{},code->{});
+            long coreStarted=android.os.SystemClock.elapsedRealtime();
             core.startProxyScan(diagnostics==null?config:diagnostics.configure(this,config,candidate.engine.usesHostTun()));
+            long coreMs=android.os.SystemClock.elapsedRealtime()-coreStarted;
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
             android.util.Log.i("IglaScan","mode=proxy system_vpn=false");
-            Checks.Result ping=proxy.quickVerify(()->stopping,limits.https*1000L);
+            long probeStarted=android.os.SystemClock.elapsedRealtime();
+            Checks.Result ping;
+            try{ping=proxy.quickVerify(()->stopping,limits.https*1000L);}
+            finally{
+                if(connectionByeDpi!=null)scanProbeTiming+="Ядро: "+coreMs+" мс · HTTPS целиком: "
+                    +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"+proxy.preflightTrace();
+            }
             if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
             if(ScanPolicy.timedOut(ping))return ScanPolicy.timeout(-1,"HTTPS");
@@ -1022,18 +1040,39 @@ public final class TunnelService extends VpnService {
     private ScanPolicy.Result scanCombined(EngineManager.Candidate candidate,Profile profile,double minimum,long maxPing,boolean throughTun,ScanPayload payload,ScanTimeouts limits) throws Exception {
         if(!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this))
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: ядро недоступно");
+        long started=android.os.SystemClock.elapsedRealtime();
+        long setupMs=-1;
+        scanHopReused=false;
+        scanProbeTiming="";
+        ScanPolicy.Result result=null;
         try{
-            closeByeDpiHop();
             scanStage("VPN + ByeDPI · "+candidate.engine.name());
             String compiled;
             try{compiled=attachByeDpiHop(candidate,profile,candidate.config,State.SCANNING);}
             catch(Exception|LinkageError failure){
-                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+                result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+                return result;
             }
-            // The very same chain is retained by both proxy-only and TUN probes.
+            setupMs=android.os.SystemClock.elapsedRealtime()-started;
+            // The verified local hop can serve subsequent cores, but each VPN
+            // candidate still gets an independent core and a fresh HTTPS request.
             EngineManager.Candidate chained=new EngineManager.Candidate(candidate.engine,compiled);
-            return scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
-        }finally{closeByeDpiHop();}
+            result=scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
+            return result;
+        }finally{
+            long total=android.os.SystemClock.elapsedRealtime()-started;
+            String detail="VPN + ByeDPI · "+scanProgress+" · "+candidate.engine.name()+" · "+(throughTun?"TUN":"прокси")
+                +"\nByeDPI: "+(scanHopReused?"повторное использование":"запуск / проверка стратегии")
+                +" · "+(setupMs>=0?setupMs:total)+" мс"
+                +"\nHTTPS: "+(result!=null&&result.ms>=0?result.ms+" мс":"нет замера")
+                +" · вся проверка (включая скорость): "+total+" мс"
+                +(scanProbeTiming.isEmpty()?"":"\n"+scanProbeTiming);
+            android.util.Log.i("IglaScan",detail);
+            if(!stopping)app.main.post(()->{if(!stopping&&app.state==State.SCANNING)app.error(detail);});
+            // A failed HTTPS probe, cancellation or failed teardown invalidates
+            // the scan lease. A failed speed test alone does not invalidate it.
+            if(stopping||cleanupFailed||result==null||result.ms<0)closeByeDpiHop();
+        }
     }
 
     private void awaitOrdinary() throws Exception {awaitOrdinary(5000);}
@@ -1070,12 +1109,14 @@ public final class TunnelService extends VpnService {
                 final boolean awg=original.get(index).isAwg();
                 final String hy2Notice=awg?"":app.engines.hy2Notice(original.get(index));
                 if(awg){
+                    closeByeDpiHop();
                     result=scanAmnezia(original.get(index),minimum,maxPing,payload,limits);
                 }else{
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
                 boolean combined=scanByeDpi&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
+                if(!combined)closeByeDpiHop();
                 for (EngineManager.Candidate candidate: selection.candidates) {
                     if(combined&&!ConnectionMode.compatible(candidate))continue;
                     if(stopping) break;
@@ -1143,6 +1184,7 @@ public final class TunnelService extends VpnService {
                     catch(Exception failure){commit.cancel(false);throw failure;}
                 }
             }
+            closeByeDpiHop(); // release the native process before publishing scan completion
             if (!stopping && results.size() == plan.size()) app.main.post(() -> {
                 if (stopping || app.state != State.SCANNING) return;
                 stopping = true;
@@ -1158,6 +1200,7 @@ public final class TunnelService extends VpnService {
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
         } finally {
+            closeByeDpiHop();
             if(interrupted!=null){
                 ScanPayload pending=interrupted;
                 app.main.post(()->app.accountInterruptedPayload(scanOwner,pending.seal()));
@@ -1258,7 +1301,15 @@ public final class TunnelService extends VpnService {
     }
 
     private volatile ByeDpiScanner connectionByeDpi;
+    // Only the serial scan worker owns the cached lease; cancellation can
+    // destroy the process concurrently and is checked before reusing it.
+    private int scanHopPort;
+    private android.net.Network scanHopNetwork;
+    private String scanHopFingerprint="",scanHopStrategy="";
+    private boolean scanHopReused;
+    private String scanProbeTiming="";
     private void closeByeDpiHop(){
+        scanHopPort=0;scanHopNetwork=null;scanHopFingerprint="";scanHopStrategy="";
         ByeDpiScanner old=connectionByeDpi;connectionByeDpi=null;
         if(old!=null)old.closeHop();
     }
@@ -1316,7 +1367,25 @@ public final class TunnelService extends VpnService {
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         ByeDpiScanner.Strategy strategy=ByeDpiCatalog.verified(prefs,network,hosts);
         try{
-            int port=openVerifiedByeDpiHop(strategy,hosts,network,coreUnderlyingNetwork(),state);
+            android.net.Network underlying=coreUnderlyingNetwork();
+            int port;
+            boolean scan=state==State.SCANNING;
+            String encoded=strategy==null?"":ByeDpiCatalog.encode(strategy);
+            ByeDpiScanner hop=connectionByeDpi;
+            if(scan&&ScanByeDpiReuse.canReuse(scanHopPort,!stopping&&hop!=null&&hop.isHopRunning(),
+                    scanHopNetwork,underlying,scanHopFingerprint,network,scanHopStrategy,encoded)){
+                scanHopReused=true;
+                port=scanHopPort;
+            }else{
+                closeByeDpiHop();
+                if(stopping)throw new IOException("cancelled");
+                port=openVerifiedByeDpiHop(strategy,hosts,network,underlying,state);
+                if(scan){
+                    ByeDpiScanner.Strategy winner=ByeDpiCatalog.verified(prefs,network,hosts);
+                    scanHopPort=port;scanHopNetwork=underlying;scanHopFingerprint=network;
+                    scanHopStrategy=winner==null?"":ByeDpiCatalog.encode(winner);
+                }
+            }
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
             String entry=app.engines.compileVerified(candidate.engine,local,true);
             // ByeDPI-specific experimental chain preserves the configured Vision flow.

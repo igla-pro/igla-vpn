@@ -186,6 +186,25 @@ final class ByeDpiScanner {
             return port;
         }catch(IOException|RuntimeException failure){closeHop();throw failure;}
     }
+    long verifyOpenHop(List<String> hosts,int port,Network network)throws IOException{
+        long sum=0;
+        for(String host:hosts){
+            check(network);
+            InetAddress[] addresses=network.getAllByName(host);
+            if(addresses.length==0)throw new UnknownHostException();
+            sum+=probe(host,addresses[0],port,network);
+        }
+        return sum/hosts.size();
+    }
+    void watchHopExit(Runnable callback){
+        Process watched=process;
+        if(watched==null)throw new IllegalStateException("ByeDPI not running");
+        Thread watcher=new Thread(()->{
+            try{watched.waitFor();if(!cancelled.get())callback.run();}
+            catch(InterruptedException e){Thread.currentThread().interrupt();}
+        },"igla-byedpi-exit");
+        watcher.setDaemon(true);watcher.start();
+    }
     void closeHop(){
         cancel();stopProcess();
         ProtectBridge bridge=liveBridge;liveBridge=null;if(bridge!=null)bridge.close();

@@ -30,7 +30,10 @@ public final class IglaApp extends Application {
     private SharedPreferences prefs;
     List<Profile> profiles = Collections.emptyList();
     volatile State state = State.IDLE;
-    boolean awgMode;
+    boolean awgMode,byeDpiMode;
+    ByeDpiStandalone.Request pendingByeDpi;
+    boolean specialVpn(){return awgMode||byeDpiMode;}
+    String specialVpnLabel(){return byeDpiMode?"ByeDPI":"AmneziaWG";}
     AwgProfile pendingAwg; // memory only, never Intent extras or preferences
     long awgLatency=-1;
     String detail = "VPN отключён";
@@ -717,7 +720,7 @@ public final class IglaApp extends Application {
         if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; pendingAwg=null; awgLatency=-1; }
+            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; pendingAwg=null; pendingByeDpi=null; awgLatency=-1; }
         }
         state = next;
         detail = text;

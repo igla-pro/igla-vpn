@@ -23,7 +23,7 @@ import java.util.Locale;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
-    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5, AWG_VPN = 6;
+    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5, AWG_VPN = 6, BYEDPI_VPN = 7;
     private int BG,PANEL,INK,MUTED,MINT,BLUE,PEACH,EDGE,SELECTED;
     private IglaUi palette;
     private final android.os.Handler themeHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -438,7 +438,8 @@ public final class MainActivity extends Activity {
         content.addView(combined);
         combined.setOnCheckedChangeListener((button,checked)->prefs.edit().putBoolean("combined",checked).apply());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
-            .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null).create();
+            .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null)
+            .setNeutralButton("Без сервера",null).create();
         byeDpiDialog=dialog;
         dialog.setOnDismissListener(d->{
             ByeDpiScanner active=byeDpiScanner;byeDpiScanner=null;
@@ -446,6 +447,8 @@ public final class MainActivity extends Activity {
             if(byeDpiDialog==dialog)byeDpiDialog=null;
         });
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(canStartStandaloneByeDpi(prefs));
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->startStandaloneByeDpiPermission(prefs,dialog));
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(byeDpiScanner!=null){
                 byeDpiScanner.cancel();
@@ -462,6 +465,7 @@ public final class MainActivity extends Activity {
             String scanNetwork=ScanNetwork.current(this);
             ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
             strategy.setEnabled(false);hosts.setEnabled(false);combined.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
             result.setText("Запуск…");
             Thread worker=new Thread(()->{
@@ -492,12 +496,14 @@ public final class MainActivity extends Activity {
                         if(bestName!=null){
                             for(ByeDpiScanner.Strategy verified:strategies)if(verified.name.equals(bestName)){
                                 prefs.edit().putString("winner_"+scanNetwork,bestName)
-                                    .putString("verified_"+scanNetwork,verified.name+"|"+String.join(" ",verified.args)).apply();
+                                    .putString("verified_"+scanNetwork,verified.name+"|"+String.join(" ",verified.args))
+                                    .putString("verified_hosts_"+scanNetwork,String.join("\n",domains)).apply();
                                 break;
                             }
-                        }else prefs.edit().remove("winner_"+scanNetwork).remove("verified_"+scanNetwork).apply();
+                        }else prefs.edit().remove("winner_"+scanNetwork).remove("verified_"+scanNetwork).remove("verified_hosts_"+scanNetwork).apply();
                     }
                     combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(!prefs.getString("verified_"+scanNetwork,"").isEmpty()||combined.isChecked()));
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(canStartStandaloneByeDpi(prefs));
                     result.setText(runner.isCancelled()?"Проверка остановлена":reportText);
                     strategy.setEnabled(true);hosts.setEnabled(true);
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");
@@ -505,6 +511,43 @@ public final class MainActivity extends Activity {
                 });
             },"igla-byedpi-scan");worker.setDaemon(true);worker.start();
         });
+    }
+
+    private boolean canStartStandaloneByeDpi(android.content.SharedPreferences prefs){
+        String network=ScanNetwork.current(this);
+        return BuildConfig.SINGLE_APK_TUN&&app.engines.available(EngineManager.SING)&&canResetVpnSettings()
+            &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
+            &&!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty();
+    }
+    private void startStandaloneByeDpiPermission(android.content.SharedPreferences prefs,AlertDialog lab){
+        if(!canStartStandaloneByeDpi(prefs))return;
+        String network=ScanNetwork.current(this);
+        final ByeDpiStandalone.Request request;
+        try{
+            request=new ByeDpiStandalone.Request(
+                ByeDpiScanner.strategies(prefs.getString("verified_"+network,"")).get(0),
+                ByeDpiScanner.hosts(prefs.getString("verified_hosts_"+network,"")),network);
+        }catch(IllegalArgumentException invalid){Toast.makeText(this,"Повторите проверку стратегии",Toast.LENGTH_LONG).show();return;}
+        new AlertDialog.Builder(this).setTitle("ByeDPI без сервера")
+            .setMessage("Локальный TCP-прокси. Внешний IP не скрывается. DNS через HTTPS, остальной UDP блокируется. Маршрутизация по приложениям, раздача и Always-on недоступны.\nСтратегия: "+request.strategy.name)
+            .setNegativeButton("Отмена",null).setPositiveButton("Подключить",(d,w)->{
+                if(!canStartStandaloneByeDpi(prefs)||!ScanNetwork.matches(network,ScanNetwork.current(this)))return;
+                lab.dismiss();
+                app.pendingByeDpi=request;app.byeDpiMode=true;app.report="";
+                app.update(State.PERMISSION,"ByeDPI · разрешение VPN");
+                try{
+                    Intent consent=VpnService.prepare(this);
+                    if(consent==null)startStandaloneByeDpiService();else startActivityForResult(consent,BYEDPI_VPN);
+                }catch(RuntimeException failure){app.fail("ByeDPI: разрешение VPN недоступно");}
+            }).show();
+    }
+    private void startStandaloneByeDpiService(){
+        if(!app.byeDpiMode||app.pendingByeDpi==null||app.state!=State.PERMISSION){
+            app.fail("ByeDPI: стратегия отсутствует");return;
+        }
+        app.update(State.STARTING,"ByeDPI · подключение");showScreen(0);
+        try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.BYEDPI_CONNECT));}
+        catch(RuntimeException failure){app.fail("ByeDPI: не удалось запустить VPN");}
     }
 
     private void showAmnezia(){
@@ -970,7 +1013,7 @@ public final class MainActivity extends Activity {
         autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
     }
     private void chooseServer(int index) {
-        if(index<0 || index>=app.profiles.size() || app.importing) return;
+        if(app.specialVpn()||index<0 || index>=app.profiles.size() || app.importing) return;
         app.hy2RetryTargets.clear();
         if(app.state==State.PERMISSION){
             if(GatewaySharingService.blocksVpn(this))return;
@@ -1894,6 +1937,7 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Закрыть",null).show();
     }
     private void gatewayStart(int type){
+        if(app.specialVpn())return;
         if(app.state!=State.ACTIVE){Toast.makeText(this,"Сначала подключите VPN телефона",Toast.LENGTH_LONG).show();return;}
         if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
         if(gatewayPreparing||GatewaySharingService.busy)return;
@@ -1933,6 +1977,7 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private void showSharing(){
+        if(app.specialVpn())return;
         if(app.state!=State.ACTIVE)return;
         ShareGateway g=app.shareGateway;
         if(g!=null&&g.running()){
@@ -2211,7 +2256,7 @@ public final class MainActivity extends Activity {
         },"config-export").start();
     }
 
-    private boolean canChoose() { return !app.awgMode&&!GatewaySharingService.blocksVpn(this)&&!app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
+    private boolean canChoose() { return !app.specialVpn()&&!GatewaySharingService.blocksVpn(this)&&!app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
@@ -2371,14 +2416,14 @@ public final class MainActivity extends Activity {
             transparentShare.setTextColor(gr?palette.onAccent:MINT);transparentShare.setBackground(shape(gr?MINT:SELECTED,14,0));
             String gs=GatewaySharingService.status;long up=GatewayTrafficGraph.number(gs,"uploadBps"),down=GatewayTrafficGraph.number(gs,"downloadBps");
             String clients=GatewayTunPolicy.field(gs,"clients");
-            transparentShare.setEnabled(!app.awgMode&&!gatewayPreparing);
+            transparentShare.setEnabled(!app.specialVpn()&&!gatewayPreparing);
             gatewayTraffic.setText(gatewayPreparing?GatewayAttachedSession.lastCaptureStatus:gr?"↓ "+GatewayTrafficGraph.rate(down)+"   ↑ "+GatewayTrafficGraph.rate(up)+"   ·   Клиенты: "+(clients==null||"-1".equals(clients)?"—":clients):gb?"Подготовка / остановка · "+GatewaySharingService.phoneStatus:app.state==State.ACTIVE?((gs.startsWith("FAIL")||gs.contains("FAIL_SHARING"))?gs:app.attachedSession!=null?"Wi-Fi / USB · "+app.activeEngine:"Gateway · "+GatewayAttachedSession.lastCaptureStatus):"Wi-Fi / USB · сначала подключите VPN");
             gatewayGraph.setVisibility(gr?View.VISIBLE:View.GONE);if(gr)gatewayGraph.sample(down,up);else gatewayGraph.reset();
             homeGatewayTotal.setText("Трафик раздачи за сеанс: ↓ "+IglaUiPolicy.bytes(GatewayTrafficGraph.number(gs,"downloadBytes"))+"  ↑ "+IglaUiPolicy.bytes(GatewayTrafficGraph.number(gs,"uploadBytes")));
         }
         ShareGateway gateway=app.shareGateway;
         share.setText(gateway!=null&&gateway.running()?"Раздача VPN · включена":"Раздача VPN");
-        share.setEnabled(!app.awgMode&&BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
+        share.setEnabled(!app.specialVpn()&&BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected);
         boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
@@ -2387,7 +2432,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&!empty&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        boolean awgActive=app.awgMode&&app.state==State.ACTIVE;
+        boolean awgActive=app.specialVpn()&&app.state==State.ACTIVE;
         badge.setText(connected||awgActive ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  "+getString(R.string.app_name)+"  /  " + BuildConfig.VERSION_NAME);
         badge.setTextColor(connected||awgActive ? MINT : BLUE);
         status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
@@ -2402,8 +2447,8 @@ public final class MainActivity extends Activity {
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
-        if(app.awgMode){heroName.setText("AmneziaWG");homeServer.setText("Профиль AWG-quick");homeProtocol.setText("AmneziaWG");homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?app.awgLatency+" мс":"Задержка —");}
-        homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.awgMode?View.VISIBLE:View.GONE);
+        if(app.specialVpn()){heroName.setText(app.specialVpnLabel());homeServer.setText(app.byeDpiMode?"Локальный прокси":"Профиль AWG-quick");homeProtocol.setText(app.specialVpnLabel());homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?app.awgLatency+" мс":"Задержка —");}
+        homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.specialVpn()?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
@@ -2428,7 +2473,7 @@ public final class MainActivity extends Activity {
         // Keep the full scan panel until the scan actually stops; idle (including
         // a saved/resumable scan) only needs the action row.
         boolean scanStatus=scanning||(stopping&&scanProgressBar.getVisibility()==View.VISIBLE);
-        boolean showStatus=scanStatus||connected||pending||stopping||app.awgMode;
+        boolean showStatus=scanStatus||connected||pending||stopping||app.specialVpn();
         summary.setVisibility(showStatus?View.VISIBLE:View.GONE);
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
         report.setMinLines(scanStatus?4:1);report.setMaxLines(4);
@@ -2452,7 +2497,7 @@ public final class MainActivity extends Activity {
         }else{
             scanProgressBar.setVisibility(View.GONE);
             if(showStatus){
-                summary.setText(stopping?"Отключение VPN":app.awgMode?"AmneziaWG":pending&&!empty?"Подключение · "+name(app.selected)
+                summary.setText(stopping?"Отключение VPN":app.specialVpn()?app.specialVpnLabel():pending&&!empty?"Подключение · "+name(app.selected)
                         :connected?"Активен · "+name(app.active):"");
                 String message=pending||stopping?app.detail:!app.report.isEmpty()?app.report:connected&&!same&&canChoose()?"Активен · "+name(app.active):app.detail;
                 report.setText(coloredScanMetrics(message));
@@ -2845,6 +2890,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==BYEDPI_VPN){
+            if(result==RESULT_OK&&app.byeDpiMode&&app.state==State.PERMISSION)startStandaloneByeDpiService();
+            else if(app.byeDpiMode&&app.state==State.PERMISSION)app.fail("ByeDPI: разрешение VPN не получено");
+            return;
+        }
         if(request==AWG_VPN){
             if(result==RESULT_OK&&app.awgMode&&app.state==State.PERMISSION)startAmneziaService();
             else if(app.awgMode&&app.state==State.PERMISSION)app.fail("AmneziaWG: разрешение VPN не получено");

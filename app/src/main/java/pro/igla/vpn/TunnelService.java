@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String BYEDPI_CONNECT = "pro.igla.vpn.BYEDPI_CONNECT";
     static final String AWG_CONNECT = "pro.igla.vpn.AWG_CONNECT";
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String REPLACE_PENDING="pro.igla.vpn.REPLACE_PENDING";
@@ -149,6 +150,18 @@ public final class TunnelService extends VpnService {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         updateSystemPolicy();
         String action=intent==null?null:intent.getAction();
+        if(BYEDPI_CONNECT.equals(action)){
+            if(started||stopping)return START_NOT_STICKY;
+            ByeDpiStandalone.Request request=app.pendingByeDpi;app.pendingByeDpi=null;
+            started=true;
+            startForeground(NOTIFICATION,notification("ByeDPI · подключение"));
+            if(request==null||!app.byeDpiMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()
+                    ||!BuildConfig.SINGLE_APK_TUN||!app.engines.available(EngineManager.SING)||!ByeDpiScanner.available(this)){
+                stopTunnel("ByeDPI: нет стратегии, разрешения или доступного ядра");return START_NOT_STICKY;
+            }
+            worker.execute(()->startStandaloneByeDpi(request));
+            return START_NOT_STICKY;
+        }
         if(AWG_CONNECT.equals(action)){
             if(started||stopping)return START_NOT_STICKY;
             AwgProfile profile=app.pendingAwg;app.pendingAwg=null;
@@ -160,11 +173,11 @@ public final class TunnelService extends VpnService {
             worker.execute(()->startAmnezia(profile));
             return START_NOT_STICKY;
         }
-        if(app.awgMode&&started&&systemAlwaysOn()){
-            stopTunnel("AmneziaWG: Always-on не поддерживается в экспериментальном режиме");
+        if(app.specialVpn()&&started&&systemAlwaysOn()){
+            stopTunnel(app.specialVpnLabel()+": Always-on не поддерживается в экспериментальном режиме");
             return START_NOT_STICKY;
         }
-        if(app.awgMode&&started&&action!=null&&!DISCONNECT.equals(action)&&!SERVICE_INTERFACE.equals(action)){
+        if(app.specialVpn()&&started&&action!=null&&!DISCONNECT.equals(action)&&!SERVICE_INTERFACE.equals(action)){
             app.refresh();return START_NOT_STICKY;
         }
         boolean systemRequest=action==null||SERVICE_INTERFACE.equals(action);
@@ -595,6 +608,48 @@ public final class TunnelService extends VpnService {
         return engineTun(builder,true);
     }
 
+    private void startStandaloneByeDpi(ByeDpiStandalone.Request request){
+        try{
+            awaitOrdinary();
+            if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
+            android.net.Network network=coreUnderlyingNetwork();
+            ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
+            int port=hop.openHop(request.strategy,network);
+            stage(State.STARTING,"ByeDPI · HTTPS без TUN");
+            hop.verifyOpenHop(request.hosts,port,network);
+            if(stopping)throw new IOException("cancelled");
+            Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
+            EngineManager.ScanSelection choices=app.engines.connectSelection(local,EngineManager.SING);
+            if(choices.candidates.size()!=1)throw new IOException("ByeDPI: sing-box недоступен");
+            EngineManager.Candidate candidate=choices.candidates.get(0);
+            String config=ByeDpiStandalone.compile(candidate.config);
+            activeAdapter=candidate.engine;
+            long token=++sessionGeneration;
+            core=candidate.engine.open(this,()->app.main.post(()->{
+                if(sessionGeneration==token&&!stopping&&app.byeDpiMode)stopTunnel("ByeDPI: TUN остановлен");
+            }),code->{});
+            if(stopping)throw new IOException("cancelled");
+            core.start(config,-1);
+            if(!core.isRunning()||tun==null)throw new IOException("ByeDPI: TUN не установлен");
+            stage(State.STARTING,"ByeDPI · проверка HTTPS через TUN");
+            long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping),
+                    Math.min(90000L,14000L*request.hosts.size()+6000L));
+            if(stopping||!core.isRunning())throw new IOException("cancelled");
+            hop.watchHopExit(()->app.main.post(()->{
+                if(connectionByeDpi==hop&&app.byeDpiMode&&!stopping)stopTunnel("ByeDPI: локальный прокси остановлен");
+            }));
+            app.main.post(()->{
+                if(stopping||!app.byeDpiMode)return;
+                app.active=-1;app.activeEngine="ByeDPI";app.activeHostTun=false;app.awgLatency=measured;
+                app.report="";app.update(State.ACTIVE,"ByeDPI · TCP · "+measured+" мс");
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
+                watchAwgNetwork(network);
+            });
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel("ByeDPI: подключение не подтверждено"));
+        }
+    }
+
     private void startAmnezia(AwgProfile profile){
         try{
             if(stopping)throw new IOException("cancelled");
@@ -634,7 +689,7 @@ public final class TunnelService extends VpnService {
         android.net.ConnectivityManager.NetworkCallback callback=new android.net.ConnectivityManager.NetworkCallback(){
             @Override public void onLost(android.net.Network n){
                 if(expected.equals(n))app.main.post(()->{
-                    if(awgNetworkCallback==this&&app.awgMode&&!stopping)stopTunnel("AmneziaWG: исходная сеть потеряна");
+                    if(awgNetworkCallback==this&&app.specialVpn()&&!stopping)stopTunnel(app.specialVpnLabel()+": исходная сеть потеряна");
                 });
             }
         };
@@ -643,8 +698,8 @@ public final class TunnelService extends VpnService {
             cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback);
-            if(cm.getNetworkCapabilities(expected)==null)stopTunnel("AmneziaWG: исходная сеть потеряна");
-        }catch(RuntimeException failure){awgNetworkCallback=null;stopTunnel("AmneziaWG: наблюдение за сетью недоступно");}
+            if(cm.getNetworkCapabilities(expected)==null)stopTunnel(app.specialVpnLabel()+": исходная сеть потеряна");
+        }catch(RuntimeException failure){awgNetworkCallback=null;stopTunnel(app.specialVpnLabel()+": наблюдение за сетью недоступно");}
     }
     private void cancelAwgWatch(){
         android.net.ConnectivityManager.NetworkCallback callback=awgNetworkCallback;awgNetworkCallback=null;

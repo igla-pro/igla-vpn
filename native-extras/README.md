@@ -76,9 +76,7 @@ candidates, reconnect/rollback, cancellation and stop. Missing verified
 strategy, incompatible profile or absent binary produces an explicit
 failure, not direct fallback. Batch server checks are unchanged.
 
-This is experimental source integration, not a verified release. Standalone
-global ByeDPI TUN routing (including DNS and UDP semantics), wider transports,
-remote strategy updates and AmneziaWG session integration remain pending.
+This is experimental source integration, not a verified release. Standalone integration is described below. Wider transports and remote strategy updates remain pending.
 
 ## AWG-02 — experimental single-peer AmneziaWG session
 
@@ -99,6 +97,21 @@ serial-worker teardown. No persistent AWG profile, Always-on, sharing,
 split routing or automatic recovery is enabled; incompatible operations
 are blocked. This path has not been compiled or runtime-tested.
 
+## BYEDPI-04 — experimental standalone full-device TCP mode
+
+After a fully successful diagnostic on the current ordinary network, Settings
+offers a serverless session. The verified strategy and exact diagnostic host
+list are used once. The existing VPN service starts one protected loopback
+ByeDPI process and confirms HTTPS through it before establishing the sing-box
+TUN. The TUN forwards TCP to that SOCKS process; DNS port 53 is intercepted,
+using HTTPS through the same proxy, with domain resolution in-core. Other UDP
+is rejected (including QUIC); there is no configured direct outbound. DNS
+during preflight uses the captured physical network. The public IP is not hidden.
+ACTIVE requires successful HTTPS through the Android VPN for every chosen
+host. Process exit, loss of the captured network, revocation and disconnect
+stop the session. No automatic recovery, split routing, sharing or Always-on.
+Source implementation only, native/API compatibility and leak testing NOT RUN.
+
 ## Next implementation gates (not run)
 
 1. Build and validate AWG-02 against the pinned native core: UAPI parsing,
@@ -115,6 +128,6 @@ are blocked. This path has not been compiled or runtime-tested.
 4. Enable the feature only following QA and release approval.
 
 Status: source lock, build/packaging implementation, ranking and local HTTPS
-diagnostic runner/UI, limited combined entry and experimental AWG session
+diagnostic runner/UI, limited combined entry, experimental standalone TCP mode and AWG session
 prepared. Native build, signing, APK and runtime tests NOT RUN; remaining
 full integration and compatibility gates remain pending.

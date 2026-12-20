@@ -105,3 +105,7 @@ Codex выполняет только разработку. Все поруче�
 
 ## Ревизия 5 — следующие версии (2026-12-15)
 Актуальная дорожная карта для ветки `qa/remerge-0.8` после 0.9.1: [docs/ROADMAP-0.9.md](docs/ROADMAP-0.9.md). G01–G05 GeoIP/GeoSite (0.9.2), D01–D04 DomainStrategy/DNS (0.9.3), I01–I05 импорт подписок (0.9.4), S09–S10 resume (0.9.5, перенос ранее планируемого 0.9.2). UseChunkFiles исключён решением владельца, только игнорирование устаревшего ключа при импорте. Прежние задачи и QA gates не удалять. Номера предварительные, статус NOT RUN.
+
+
+## Optional native extras — feature/awg-byedpi
+- BYEDPI-04: standalone TCP-only TUN via local ByeDPI SOCKS, routed HTTPS verification, explicit UDP rejection, network/process lifecycle. Source implemented; build and device QA NOT RUN. See native-extras/README.md.

@@ -156,7 +156,7 @@ public final class TunnelService extends VpnService {
             started=true;
             startForeground(NOTIFICATION,notification("ByeDPI · подключение"));
             if(request==null||!app.byeDpiMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()
-                    ||!BuildConfig.SINGLE_APK_TUN||!app.engines.available(EngineManager.SING)||!ByeDpiScanner.available(this)){
+                    ||!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this)){
                 stopTunnel("ByeDPI: нет стратегии, разрешения или доступного ядра");return START_NOT_STICKY;
             }
             worker.execute(()->startStandaloneByeDpi(request));
@@ -610,26 +610,53 @@ public final class TunnelService extends VpnService {
 
     private void startStandaloneByeDpi(ByeDpiStandalone.Request request){
         try{
+            // This experimental mode owns the full device TUN, independent of prior profiles.
+            routing=RoutingSettings.defaults();dns=DnsSettings.defaults();connection=ConnectionSettings.defaults();
             awaitOrdinary();
             if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
             android.net.Network network=coreUnderlyingNetwork();
+            EngineManager.Candidate remote=null;
+            if(request.udp==ByeDpiUdpPolicy.VPN){
+                if(!ByeDpiUdpPolicy.supports(request.udpProfile))throw new IOException("ByeDPI: выберите VPN-сервер для UDP");
+                EngineManager.ScanSelection candidates=app.engines.connectSelection(request.udpProfile,request.engineMode);
+                for(EngineManager.Candidate option:candidates.candidates){
+                    if(stopping||cleanupFailed)throw new IOException("cancelled");
+                    try{
+                        stage(State.STARTING,"ByeDPI · проверка VPN для UDP · "+option.engine.name());
+                        probeBeforeTun(option,State.STARTING);
+                        remote=option;break;
+                    }catch(Exception|LinkageError failure){
+                        if(stopping||cleanupFailed)throw new IOException("ByeDPI: проверка VPN прервана");
+                    }
+                }
+                if(remote==null){
+                    app.main.post(()->stopTunnel("ByeDPI: VPN для UDP недоступен; прямой UDP не разрешён"));return;
+                }
+                if(!network.equals(coreUnderlyingNetwork())||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
+                    throw new IOException("ByeDPI: сеть изменилась");
+            }
             ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
             int port=hop.openHop(request.strategy,network);
             stage(State.STARTING,"ByeDPI · HTTPS без TUN");
             hop.verifyOpenHop(request.hosts,port,network);
             if(stopping)throw new IOException("cancelled");
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
-            EngineManager.ScanSelection choices=app.engines.connectSelection(local,EngineManager.SING);
-            if(choices.candidates.size()!=1)throw new IOException("ByeDPI: sing-box недоступен");
+            String selectedEngine=remote!=null?remote.engine.name():
+                app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY;
+            EngineManager.ScanSelection choices=app.engines.connectSelection(local,selectedEngine);
+            if(choices.candidates.size()!=1)throw new IOException("ByeDPI: ядро недоступно");
             EngineManager.Candidate candidate=choices.candidates.get(0);
-            String config=ByeDpiStandalone.compile(candidate.config);
+            boolean xray=candidate.engine.usesHostTun();
+            String config=ByeDpiStandalone.compile(candidate.config,remote==null?null:remote.config,xray,request.udp);
+            final String udpLabel=request.udp.label+(remote==null?"":" · "+remote.engine.name()+" (UDP не проверен)");
             activeAdapter=candidate.engine;
             long token=++sessionGeneration;
             core=candidate.engine.open(this,()->app.main.post(()->{
                 if(sessionGeneration==token&&!stopping&&app.byeDpiMode)stopTunnel("ByeDPI: TUN остановлен");
             }),code->{});
             if(stopping)throw new IOException("cancelled");
-            core.start(config,-1);
+            if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("cancelled");
+            core.start(config,xray?hostTun():-1);
             if(!core.isRunning()||tun==null)throw new IOException("ByeDPI: TUN не установлен");
             stage(State.STARTING,"ByeDPI · проверка HTTPS через TUN");
             long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping),
@@ -640,8 +667,9 @@ public final class TunnelService extends VpnService {
             }));
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode)return;
-                app.active=-1;app.activeEngine="ByeDPI";app.activeHostTun=false;app.awgLatency=measured;
-                app.report="";app.update(State.ACTIVE,"ByeDPI · TCP · "+measured+" мс");
+                app.active=-1;app.activeEngine="ByeDPI";app.activeHostTun=xray;app.awgLatency=measured;
+                app.report="ByeDPI · TCP\nUDP: "+udpLabel;
+                app.update(State.ACTIVE,"ByeDPI · "+measured+" мс · UDP: "+request.udp.label);
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 watchAwgNetwork(network);
             });
@@ -1111,10 +1139,13 @@ public final class TunnelService extends VpnService {
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
         effectiveTransportNotice="";
+        final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
             boolean useByeDpi=wantsByeDpiHop();
+            if(useByeDpi&&byeUdp==ByeDpiUdpPolicy.DIRECT&&systemLockdown())
+                throw new XrayConfig.InvalidProfile("ByeDPI: прямой UDP запрещён в Lockdown");
             String base=chain.enabled||useByeDpi?app.engines.compileVerified(c.engine,p,true):c.config;
             String hy2Notice=app.engines.hy2Notice(p);
             if(!hy2Notice.isEmpty())android.util.Log.i("IglaConnect",hy2Notice);
@@ -1164,6 +1195,10 @@ public final class TunnelService extends VpnService {
         GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo);
         liveConfig=DnsManager.compile(liveConfig,c.engine.usesHostTun(),routing,dns,geo);
+        if(connectionByeDpi!=null){
+            liveConfig=byeUdp.applyCombined(liveConfig,c.engine.usesHostTun());
+            effectiveTransportNotice+=" · UDP: "+(connection.allowUdp?byeUdp.label:"Блокировать (общие настройки)");
+        }
         liveConfig=ConnectionSettings.compile(liveConfig,c.engine.usesHostTun(),connection);
         if(routing.custom() || dns.enabled) {
             activeSpeedProxy=new XrayScanProxy(this);

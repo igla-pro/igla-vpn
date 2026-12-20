@@ -437,9 +437,22 @@ public final class MainActivity extends Activity {
         combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(!prefs.getString("verified_"+network,"").isEmpty()||combined.isChecked()));
         content.addView(combined);
         combined.setOnCheckedChangeListener((button,checked)->prefs.edit().putBoolean("combined",checked).apply());
+        content.addView(text("UDP",14,INK,true));
+        Spinner udp=new Spinner(this);
+        udp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Через VPN (по умолчанию)","Напрямую","Блокировать"}));
+        udp.setSelection(ByeDpiUdpPolicy.read(prefs).ordinal());content.addView(udp,-1,-2);
+        TextView udpHelp=text("Через VPN: выбранный сервер. Напрямую: реальный IP виден получателю. DNS обрабатывается отдельно.",12,MUTED,false);
+        udpHelp.setSingleLine(false);content.addView(udpHelp,-1,-2);
+        udp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
+                ByeDpiUdpPolicy.values()[position].save(prefs);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
             .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null)
-            .setNeutralButton("Без сервера",null).create();
+            .setNeutralButton("Запустить ByeDPI",null).create();
         byeDpiDialog=dialog;
         dialog.setOnDismissListener(d->{
             ByeDpiScanner active=byeDpiScanner;byeDpiScanner=null;
@@ -464,7 +477,7 @@ public final class MainActivity extends Activity {
             prefs.edit().putString("strategies",strategy.getText().toString()).putString("hosts",hosts.getText().toString()).apply();
             String scanNetwork=ScanNetwork.current(this);
             ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
-            strategy.setEnabled(false);hosts.setEnabled(false);combined.setEnabled(false);
+            strategy.setEnabled(false);hosts.setEnabled(false);combined.setEnabled(false);udp.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
             result.setText("Запуск…");
@@ -505,7 +518,7 @@ public final class MainActivity extends Activity {
                     combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(!prefs.getString("verified_"+scanNetwork,"").isEmpty()||combined.isChecked()));
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(canStartStandaloneByeDpi(prefs));
                     result.setText(runner.isCancelled()?"Проверка остановлена":reportText);
-                    strategy.setEnabled(true);hosts.setEnabled(true);
+                    strategy.setEnabled(true);hosts.setEnabled(true);udp.setEnabled(true);
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                 });
@@ -515,21 +528,32 @@ public final class MainActivity extends Activity {
 
     private boolean canStartStandaloneByeDpi(android.content.SharedPreferences prefs){
         String network=ScanNetwork.current(this);
-        return BuildConfig.SINGLE_APK_TUN&&app.engines.available(EngineManager.SING)&&canResetVpnSettings()
+        return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY))&&canResetVpnSettings()
             &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
             &&!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty();
     }
     private void startStandaloneByeDpiPermission(android.content.SharedPreferences prefs,AlertDialog lab){
         if(!canStartStandaloneByeDpi(prefs))return;
         String network=ScanNetwork.current(this);
+        final ByeDpiUdpPolicy policy=ByeDpiUdpPolicy.read(prefs);
+        final Profile selected=app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
+        if(policy==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(selected)){
+            new AlertDialog.Builder(this).setTitle("Выберите VPN для UDP")
+                .setMessage("Выберите совместимый сервер на вкладке «Сервера» или явно измените режим UDP в настройках ByeDPI. Прямой UDP не включается автоматически.")
+                .setPositiveButton("Сервера",(d,w)->{lab.dismiss();showScreen(1);}).setNegativeButton("Закрыть",null).show();return;
+        }
         final ByeDpiStandalone.Request request;
         try{
             request=new ByeDpiStandalone.Request(
                 ByeDpiScanner.strategies(prefs.getString("verified_"+network,"")).get(0),
-                ByeDpiScanner.hosts(prefs.getString("verified_hosts_"+network,"")),network);
+                ByeDpiScanner.hosts(prefs.getString("verified_hosts_"+network,"")),network,
+                policy,policy==ByeDpiUdpPolicy.VPN?selected:null,app.engines.mode());
         }catch(IllegalArgumentException invalid){Toast.makeText(this,"Повторите проверку стратегии",Toast.LENGTH_LONG).show();return;}
-        new AlertDialog.Builder(this).setTitle("ByeDPI без сервера")
-            .setMessage("Локальный TCP-прокси. Внешний IP не скрывается. DNS через HTTPS, остальной UDP блокируется. Маршрутизация по приложениям, раздача и Always-on недоступны.\nСтратегия: "+request.strategy.name)
+        String udpMessage=policy==ByeDpiUdpPolicy.VPN?"UDP: через выбранный VPN-сервер · "+name(app.selected):
+            policy==ByeDpiUdpPolicy.DIRECT?"UDP: напрямую (реальный IP виден)":"UDP: блокируется";
+        new AlertDialog.Builder(this).setTitle("Запустить ByeDPI?")
+            .setMessage("TCP: локальный прокси; внешний IP TCP не скрывается. DNS через HTTPS.\n"+udpMessage+
+                "\nМаршрутизация по приложениям, раздача и Always-on недоступны.\nСтратегия: "+request.strategy.name)
             .setNegativeButton("Отмена",null).setPositiveButton("Подключить",(d,w)->{
                 if(!canStartStandaloneByeDpi(prefs)||!ScanNetwork.matches(network,ScanNetwork.current(this)))return;
                 lab.dismiss();
@@ -622,11 +646,12 @@ public final class MainActivity extends Activity {
     private void confirmResetVpnSettings(){
         if(!canResetVpnSettings()){Toast.makeText(this,"Отключите VPN и завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
         new AlertDialog.Builder(this).setTitle("Вернуть настройки по умолчанию?")
-            .setMessage("Будут сброшены ядро, транспорт, DNS, маршрутизация (включая правила приложений и сайтов), восстановление, балансировка, цепочки и автозамер скорости. Серверы, подписки, индивидуальные параметры серверов, оформление и системные настройки Android останутся без изменений.")
+            .setMessage("Будут сброшены ядро, транспорт, DNS, маршрутизация (включая правила приложений и сайтов), восстановление, балансировка, цепочки, режим UDP ByeDPI и автозамер скорости. Серверы, подписки, индивидуальные параметры серверов, оформление и системные настройки Android останутся без изменений.")
             .setNegativeButton("Отмена",null).setPositiveButton("Вернуть",(d,w)->{
                 if(!canResetVpnSettings()){Toast.makeText(this,"Завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
                 try{
                     new SettingsRepository(this).resetDefaults();
+                    ByeDpiUdpPolicy.VPN.save(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
                     if(app.engines.available(EngineManager.AUTO))app.engines.mode(EngineManager.AUTO);
                     render();Toast.makeText(this,"Настройки восстановлены",Toast.LENGTH_SHORT).show();
                 }catch(Exception e){Toast.makeText(this,"Не удалось вернуть настройки",Toast.LENGTH_LONG).show();}

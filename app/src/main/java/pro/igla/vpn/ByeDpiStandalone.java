@@ -10,32 +10,71 @@ import java.net.*;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
-/** Standalone TCP-only ByeDPI. sing-box provides TUN and DNS, not a remote VPN. */
+/** One TUN, local ByeDPI TCP and an explicit independent UDP egress. */
 final class ByeDpiStandalone {
     static final class Request {
         final ByeDpiScanner.Strategy strategy;
         final List<String> hosts;
-        final String network;
-        Request(ByeDpiScanner.Strategy strategy,List<String> hosts,String network){
+        final String network,engineMode;
+        final ByeDpiUdpPolicy udp;
+        final Profile udpProfile; // memory only
+        Request(ByeDpiScanner.Strategy strategy,List<String> hosts,String network,ByeDpiUdpPolicy udp,Profile udpProfile,String engineMode){
             this.strategy=strategy;this.hosts=Collections.unmodifiableList(new ArrayList<>(hosts));this.network=network;
+            this.udp=Objects.requireNonNull(udp);this.udpProfile=udpProfile;this.engineMode=engineMode;
+            if(udp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(udpProfile))
+                throw new IllegalArgumentException("ByeDPI: выберите совместимый VPN-сервер для UDP");
         }
     }
-    static String compile(String config)throws JSONException{
+    static String compile(String config,String remoteConfig,boolean xray,ByeDpiUdpPolicy policy)throws JSONException{
         JSONObject root=new JSONObject(config);
         JSONArray out=root.getJSONArray("outbounds");
         if(out.length()!=1)throw new JSONException("ByeDPI: unexpected outbounds");
         JSONObject proxy=out.getJSONObject(0);
-        if(!"proxy".equals(proxy.optString("tag"))||!"socks".equals(proxy.optString("type"))
-            ||!"127.0.0.1".equals(proxy.optString("server")))throw new JSONException("ByeDPI: expected loopback SOCKS");
-        proxy.put("network","tcp");
-        root.put("dns",new JSONObject().put("servers",new JSONArray().put(new JSONObject()
+        if(!"proxy".equals(proxy.optString("tag"))||!"socks".equals(proxy.optString(xray?"protocol":"type")))
+            throw new JSONException("ByeDPI: expected loopback SOCKS");
+        if(!"127.0.0.1".equals(xray?proxy.getJSONObject("settings").optString("address"):proxy.optString("server")))
+            throw new JSONException("ByeDPI: expected loopback SOCKS");
+        if(!xray)proxy.put("network","tcp");
+        JSONArray dnsServers=new JSONArray().put(new JSONObject()
             .put("type","https").put("tag","vpn-dns").put("server","1.1.1.1").put("server_port",443)
-            .put("path","/dns-query").put("detour","proxy"))).put("final","vpn-dns"));
-        root.put("route",new JSONObject().put("auto_detect_interface",true).put("final","proxy")
-            .put("rules",new JSONArray()
-                .put(new JSONObject().put("inbound","tun").put("port",53).put("action","hijack-dns"))
-                .put(new JSONObject().put("network","udp").put("action","reject"))
-                .put(new JSONObject().put("action","resolve").put("server","vpn-dns"))));
+            .put("path","/dns-query").put("detour","proxy"));
+        if(policy==ByeDpiUdpPolicy.VPN){
+            if(remoteConfig==null)throw new JSONException("ByeDPI: UDP VPN missing");
+            JSONObject remote=new JSONObject(remoteConfig);
+            JSONArray remoteOut=remote.getJSONArray("outbounds");
+            JSONArray endpoints=remote.optJSONArray("endpoints");
+            boolean endpoint=!xray&&endpoints!=null&&endpoints.length()==1&&remoteOut.length()==0;
+            JSONObject hop=endpoint?endpoints.getJSONObject(0):remoteOut.getJSONObject(0);
+            if(!"proxy".equals(hop.optString("tag"))||hop.has("detour"))
+                throw new JSONException("ByeDPI: invalid UDP VPN outbound");
+            hop.put("tag",ByeDpiUdpPolicy.REMOTE);
+            if(endpoint)root.put("endpoints",new JSONArray().put(hop));else out.put(hop);
+            if(!xray){
+                JSONArray remoteDns=remote.getJSONObject("dns").getJSONArray("servers");
+                for(int i=0;i<remoteDns.length();i++){
+                    JSONObject server=remoteDns.getJSONObject(i);
+                    if("bootstrap".equals(server.optString("tag")))dnsServers.put(server);
+                }
+            }
+        }
+        policy.appendOutbounds(out,xray);
+        if(xray){
+            // Xray default DNS outbound handles A/AAAA; other qtypes return empty.
+            out.put(new JSONObject().put("protocol","dns").put("tag","vpn-dns"));
+            root.put("dns",new JSONObject().put("servers",new JSONArray().put("https://1.1.1.1/dns-query")).put("tag","byedpi-dns"));
+            root.put("routing",new JSONObject().put("rules",new JSONArray()
+                .put(ByeDpiUdpPolicy.xroute("byedpi-dns","proxy"))
+                .put(ByeDpiUdpPolicy.xroute("tun","vpn-dns").put("port","53"))
+                .put(policy.rule(true,ByeDpiUdpPolicy.REMOTE))
+                .put(ByeDpiUdpPolicy.xroute("tun","proxy").put("network","tcp"))));
+        }else{
+            root.put("dns",new JSONObject().put("servers",dnsServers).put("final","vpn-dns"));
+            root.put("route",new JSONObject().put("auto_detect_interface",true).put("final","proxy")
+                .put("rules",new JSONArray()
+                    .put(new JSONObject().put("inbound","tun").put("port",53).put("action","hijack-dns"))
+                    .put(policy.rule(false,ByeDpiUdpPolicy.REMOTE))
+                    .put(new JSONObject().put("action","resolve").put("server","vpn-dns"))));
+        }
         return root.toString();
     }
     static long verifyRouted(TunnelService service,List<String> hosts,BooleanSupplier cancelled)throws Exception{

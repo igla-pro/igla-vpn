@@ -97,20 +97,44 @@ serial-worker teardown. No persistent AWG profile, Always-on, sharing,
 split routing or automatic recovery is enabled; incompatible operations
 are blocked. This path has not been compiled or runtime-tested.
 
-## BYEDPI-04 — experimental standalone full-device TCP mode
+## BYEDPI-04 — experimental standalone full-device mode
 
 After a fully successful diagnostic on the current ordinary network, Settings
 offers a serverless session. The verified strategy and exact diagnostic host
 list are used once. The existing VPN service starts one protected loopback
 ByeDPI process and confirms HTTPS through it before establishing the sing-box
 TUN. The TUN forwards TCP to that SOCKS process; DNS port 53 is intercepted,
-using HTTPS through the same proxy, with domain resolution in-core. Other UDP
-is rejected (including QUIC); there is no configured direct outbound. DNS
+using HTTPS through the same proxy, with domain resolution in-core. Initially other UDP was rejected. BYEDPI-05 adds explicit UDP policy below. DNS
 during preflight uses the captured physical network. The public IP is not hidden.
 ACTIVE requires successful HTTPS through the Android VPN for every chosen
 host. Process exit, loss of the captured network, revocation and disconnect
 stop the session. No automatic recovery, split routing, sharing or Always-on.
 Source implementation only, native/API compatibility and leak testing NOT RUN.
+
+## BYEDPI-05 — UDP egress policy
+
+Settings > ByeDPI persists an explicit choice: VPN (default), Direct, or Block.
+Resetting general settings restores VPN. In the standalone/hybrid mode one
+existing Xray or sing-box TUN routes TCP and HTTPS DNS via the protected local
+SOCKS process. VPN mode requires a selected compatible remote profile and
+preflights its HTTPS through the normal proxy-only engine before creating
+the TUN; the matching engine is reused with that outbound as the UDP target.
+The remote transport may itself use TCP or UDP. The local ByeDPI SOCKS
+outbound is not used for app UDP. No direct fallback is configured; an
+unavailable selected VPN fails activation. Direct is an explicit alternate
+choice and does not hide the public IP. Block rejects non-DNS UDP.
+DNS uses the existing scheme; Xray's DNS outbound handles A/AAAA (other query
+types return empty), sing-box intercepts DNS port 53. Remote endpoint
+bootstrap may use the protected ordinary network. TCP is not anonymized
+in standalone/hybrid mode. HTTPS preflight and routed checks do not prove UDP
+relay; UI states UDP has not been verified. Real STUN/TURN, voice, QUIC, DNS,
+IPv4/IPv6 and leak/device tests are mandatory before release.
+
+In the combined VLESS TCP entry mode, UDP is routed to the existing remote
+VPN outbound by default, or explicitly direct/reject. The UDP policy takes
+precedence over custom destination routing for non-DNS UDP; existing global
+network blocks and DNS handling remain. Direct UDP under system Lockdown
+is rejected. Other VPN modes and server scans are unchanged.
 
 ## Next implementation gates (not run)
 

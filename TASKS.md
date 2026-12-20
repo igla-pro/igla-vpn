@@ -109,3 +109,5 @@ Codex выполняет только разработку. Все поруче�
 
 ## Optional native extras — feature/awg-byedpi
 - BYEDPI-04: standalone TCP-only TUN via local ByeDPI SOCKS, routed HTTPS verification, explicit UDP rejection, network/process lifecycle. Source implemented; build and device QA NOT RUN. See native-extras/README.md.
+
+- BYEDPI-05: persisted VPN/direct/block UDP policy (VPN default), hybrid Xray/sing-box outbound routing, preflight, no silent direct fallback, settings reset. Source implemented; build, voice and UDP leak/device QA NOT RUN.

@@ -50,7 +50,7 @@ final class ChainSettings {
         JSONArray out=root.getJSONArray("outbounds");
         JSONObject exit=out.getJSONObject(0), entry=upstream.getJSONArray("outbounds").getJSONObject(0);
         if(!"proxy".equals(exit.optString("tag"))||!"proxy".equals(entry.optString("tag"))||
-            !"vless".equals(exit.optString(xray?"protocol":"type"))||!"socks".equals(entry.optString(xray?"protocol":"type")))
+            !allowedExit(exit,xray,byeDpi)||!"socks".equals(entry.optString(xray?"protocol":"type")))
             throw new XrayConfig.InvalidProfile("Цепочка: SOCKS5 → VLESS TCP");
         String exitHost,entryHost;
         int exitPort,entryPort;
@@ -82,9 +82,13 @@ final class ChainSettings {
         out.put(entry);
         return root.toString();
     }
+    private static boolean allowedExit(JSONObject exit,boolean xray,boolean byeDpi){
+        String protocol=exit.optString(xray?"protocol":"type");
+        return "vless".equals(protocol)||(byeDpi&&"trojan".equals(protocol));
+    }
     static boolean validPair(JSONObject exit,JSONObject entry,boolean xray){
         if(!"proxy".equals(exit.optString("tag"))||!ENTRY.equals(entry.optString("tag"))||
-            !"vless".equals(exit.optString(xray?"protocol":"type"))||!"socks".equals(entry.optString(xray?"protocol":"type")))return false;
+            !allowedExit(exit,xray,true)||!"socks".equals(entry.optString(xray?"protocol":"type")))return false;
         if(!xray)return ENTRY.equals(exit.optString("detour"));
         JSONObject stream=exit.optJSONObject("streamSettings");
         JSONObject sock=stream==null?null:stream.optJSONObject("sockopt");

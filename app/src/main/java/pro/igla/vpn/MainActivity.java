@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private boolean showingHy2Offer;
     private String pendingScanEngine;
     private String protocolFilter="";
+    private String securityFilter="",transportFilter="",flowFilter="",byeDpiFilter="";
     private ListView servers;
     private final ServerSelection exportSelection=new ServerSelection();
     private LinearLayout selectionBar;
@@ -189,6 +190,7 @@ public final class MainActivity extends Activity {
         scanOfferHy2=getPreferences(MODE_PRIVATE).getBoolean("scanOfferHy2",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
+        if(saved!=null){securityFilter=saved.getString("securityFilter","");transportFilter=saved.getString("transportFilter","");flowFilter=saved.getString("flowFilter","");byeDpiFilter=saved.getString("byeDpiFilter","");}
         if(saved!=null&&screen==1)exportSelection.restore(saved.getStringArrayList("exportSelection"));
         app = (IglaApp) getApplication();
         compact = getResources().getConfiguration().screenHeightDp < 640;
@@ -852,7 +854,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));form.addView(clear,-1,-2);return form;
     }
     private void resetImportFilters(){
-        sourceFilter="";categoryFilter="";protocolFilter="";categoriesFrom=null;categorySignature="";
+        sourceFilter="";categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
         getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
         if(filter!=null)filter.setText("");
     }
@@ -1461,13 +1463,39 @@ public final class MainActivity extends Activity {
     }
 
     private void showProtocolChoice() {
-        String[] values={"","vless","vmess","ss","trojan","hysteria2","socks","wireguard","tuic","ssh"};
-        String[] labels={"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","TUIC","SSH"};
-        int selected=java.util.Arrays.asList(values).indexOf(protocolFilter);
-        new AlertDialog.Builder(this).setTitle("Протокол")
-                .setSingleChoiceItems(labels,Math.max(0,selected),(d,i)->{
-                    protocolFilter=values[i]; adapter.rebuild(); render(); d.dismiss();
-                }).setNegativeButton("Отмена",null).show();
+        LinearLayout wrap=box(true);
+        wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
+        Spinner protocol=filterSpinner(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","AmneziaWG","TUIC","SSH"},
+                new String[]{"","vless","vmess","ss","trojan","hysteria2","socks","wireguard","amneziawg","tuic","ssh"},protocolFilter);
+        Spinner security=filterSpinner(wrap,"Безопасность",new String[]{"Все","TLS","REALITY","Без TLS / REALITY"},new String[]{"","TLS","REALITY","none"},securityFilter);
+        Spinner transport=filterSpinner(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
+        Spinner flow=filterSpinner(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
+        Spinner bye=filterSpinner(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
+        ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
+        new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";adapter.rebuild();render();})
+            .setPositiveButton("Применить",(d,w)->{
+                protocolFilter=filterValue(protocol);securityFilter=filterValue(security);transportFilter=filterValue(transport);
+                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);adapter.rebuild();render();
+            }).show();
+    }
+    private Spinner filterSpinner(LinearLayout wrap,String title,String[] labels,String[] values,String current){
+        wrap.addView(text(title,14,INK,true));
+        Spinner spinner=new Spinner(this);
+        ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(choices);spinner.setTag(values);
+        spinner.setSelection(Math.max(0,java.util.Arrays.asList(values).indexOf(current)));
+        wrap.addView(spinner,-1,dp(48));return spinner;
+    }
+    private String filterValue(Spinner spinner){return ((String[])spinner.getTag())[spinner.getSelectedItemPosition()];}
+    private boolean matchesAdvancedFilters(Profile profile){
+        java.util.List<String> tokens=java.util.Arrays.asList(XrayConfig.connectionLabel(profile).split(" · "));
+        if(!securityFilter.isEmpty()&&("none".equals(securityFilter)?tokens.contains("TLS")||tokens.contains("REALITY"):!tokens.contains(securityFilter)))return false;
+        if(!transportFilter.isEmpty()&&!tokens.contains(transportFilter))return false;
+        if(!flowFilter.isEmpty()&&("none".equals(flowFilter)?tokens.contains("Vision"):!tokens.contains(flowFilter)))return false;
+        return byeDpiFilter.isEmpty()||supportsByeDpi(profile)=="yes".equals(byeDpiFilter);
     }
 
     private void showImport() {
@@ -2372,7 +2400,7 @@ public final class MainActivity extends Activity {
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
-        out.putString("protocolFilter",protocolFilter);
+        out.putString("protocolFilter",protocolFilter);out.putString("securityFilter",securityFilter);out.putString("transportFilter",transportFilter);out.putString("flowFilter",flowFilter);out.putString("byeDpiFilter",byeDpiFilter);
         if(screen==1&&exportSelection.active())out.putStringArrayList("exportSelection",exportSelection.save());
         out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
         super.onSaveInstanceState(out);
@@ -2583,7 +2611,8 @@ public final class MainActivity extends Activity {
         if(!servers.isEnabled()) servers.setEnabled(true);
         filter.setVisibility(View.VISIBLE);
         String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
-        protocolChoice.setText("Тип: "+protocolName+" ▾");
+        int extraFilters=(securityFilter.isEmpty()?0:1)+(transportFilter.isEmpty()?0:1)+(flowFilter.isEmpty()?0:1)+(byeDpiFilter.isEmpty()?0:1);
+        protocolChoice.setText("Тип: "+protocolName+(extraFilters>0?" +"+extraFilters:"")+" ▾");
         protocolChoice.setContentDescription("Тип протокола: "+protocolName);
         protocolChoice.setEnabled(canChoose()||(app.byeDpiMode&&app.state==State.ACTIVE));
         engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
@@ -2824,7 +2853,7 @@ public final class MainActivity extends Activity {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
-                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
+                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)&&matchesAdvancedFilters(displayed.get(i))
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);

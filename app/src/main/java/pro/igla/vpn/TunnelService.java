@@ -1174,7 +1174,7 @@ public final class TunnelService extends VpnService {
     }
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
-        if(!"vless".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS TCP, Vision экспериментально");
+        if(!"vless".equals(profile.protocol)&&!"trojan".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS/Trojan TCP, Vision экспериментально");
         awaitOrdinary();
         String network=ScanNetwork.current(this);
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);

@@ -1,0 +1,27 @@
+package pro.igla.vpn;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** Device-wide requested mode. The service reports the actual mode separately. */
+enum ConnectionMode {
+    VPN("VPN"), COMBINED("VPN + ByeDPI"), ONLY("ByeDPI Only");
+    final String label;
+    ConnectionMode(String label){this.label=label;}
+    static ConnectionMode read(Context context){
+        SharedPreferences p=ByeDpiCatalog.prefs(context);
+        try{return valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));}
+        catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
+    }
+    void save(Context context){
+        ByeDpiCatalog.prefs(context).edit().putString("connection_mode",name()).putBoolean("combined",this==COMBINED).apply();
+    }
+    static boolean compatible(EngineManager.Candidate c){
+        try{return ChainSettings.byeDpiUnsupported(c.config,c.engine.usesHostTun())==null;}
+        catch(org.json.JSONException invalid){return false;}
+    }
+    static boolean compatible(EngineManager engines,Profile profile){
+        for(EngineManager.Candidate c:engines.candidates(profile))if(compatible(c))return true;
+        return false;
+    }
+}

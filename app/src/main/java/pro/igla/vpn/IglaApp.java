@@ -31,6 +31,8 @@ public final class IglaApp extends Application {
     List<Profile> profiles = Collections.emptyList();
     volatile State state = State.IDLE;
     boolean awgMode,byeDpiMode;
+    String actualConnectionMode="";
+    boolean byeDpiUdpNoticePending;
     ByeDpiStandalone.Request pendingByeDpi;
     boolean specialVpn(){return awgMode||byeDpiMode;}
     String specialVpnLabel(){return byeDpiMode?"ByeDPI":"AmneziaWG";}
@@ -720,7 +722,7 @@ public final class IglaApp extends Application {
         if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; pendingAwg=null; pendingByeDpi=null; awgLatency=-1; }
+            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; awgLatency=-1; }
         }
         state = next;
         detail = text;
@@ -756,3 +758,4 @@ public final class IglaApp extends Application {
         return e.getClass().getSimpleName();
     }
 }
+

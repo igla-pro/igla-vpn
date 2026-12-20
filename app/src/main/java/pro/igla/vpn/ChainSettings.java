@@ -45,7 +45,35 @@ final class ChainSettings {
     static String compileByeDpi(String exitConfig,String entryConfig,boolean xray) throws JSONException,XrayConfig.InvalidProfile {
         return compile(exitConfig,entryConfig,xray,true);
     }
+    /** Structural eligibility, before starting a local proxy. Never guess from the display name. */
+    static String byeDpiUnsupported(String exitConfig,boolean xray)throws JSONException{
+        JSONArray out=new JSONObject(exitConfig).getJSONArray("outbounds");
+        if(out.length()==0)return "UDP-транспорт";
+        JSONObject exit=out.getJSONObject(0);
+        if(!"proxy".equals(exit.optString("tag"))||!allowedExit(exit,xray,true))
+            return "Протокол не поддерживает TCP-цепочку ByeDPI";
+        JSONObject stream=xray?exit.optJSONObject("streamSettings"):exit.optJSONObject("transport");
+        String transport=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
+        if(!Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp","http","h2").contains(transport))
+            return "Транспорт "+transport+" не поддерживает TCP-цепочку ByeDPI";
+        JSONObject tls=xray&&stream!=null?stream.optJSONObject("tlsSettings"):exit.optJSONObject("tls");
+        JSONArray alpn=tls==null?null:tls.optJSONArray("alpn");
+        if(alpn!=null)for(int i=0;i<alpn.length();i++)if(alpn.optString(i).startsWith("h3"))
+            return "HTTP/3 использует UDP";
+        JSONObject settings=xray?exit.optJSONObject("settings"):exit;
+        if(settings==null)throw new JSONException("Missing outbound settings");
+        String flow=settings.optString("flow","");
+        if(!flow.isEmpty()&&!"xtls-rprx-vision".equals(flow)&&!"xtls-rprx-vision-udp443".equals(flow))
+            return "Неподдерживаемый flow";
+        JSONObject sock=xray&&stream!=null?stream.optJSONObject("sockopt"):null;
+        if((sock!=null&&sock.has("dialerProxy"))||(!xray&&exit.has("detour")))return "Цепочка уже задана";
+        return null;
+    }
     private static String compile(String exitConfig,String entryConfig,boolean xray,boolean byeDpi) throws JSONException,XrayConfig.InvalidProfile {
+        if(byeDpi){
+            String unsupported=byeDpiUnsupported(exitConfig,xray);
+            if(unsupported!=null)throw new XrayConfig.InvalidProfile("ByeDPI: "+unsupported);
+        }
         JSONObject root=new JSONObject(exitConfig), upstream=new JSONObject(entryConfig);
         JSONArray out=root.getJSONArray("outbounds");
         JSONObject exit=out.getJSONObject(0), entry=upstream.getJSONArray("outbounds").getJSONObject(0);
@@ -60,9 +88,9 @@ final class ChainSettings {
             exitPort=es.optInt("port");entryPort=is.optInt("port");
             JSONObject stream=exit.getJSONObject("streamSettings");
             String network=stream.optString("network","tcp");
-            if(!"tcp".equals(network)&&!"raw".equals(network))
+            if(!byeDpi&&!"tcp".equals(network)&&!"raw".equals(network))
                 throw new XrayConfig.InvalidProfile("Цепочка: выходной транспорт должен быть TCP");
-            if(!es.optString("flow","").isEmpty()&&(!byeDpi||!"xtls-rprx-vision".equals(es.optString("flow"))))
+            if(!byeDpi&&!es.optString("flow","").isEmpty())
                 throw new XrayConfig.InvalidProfile("Цепочка: Vision пока не поддерживается");
             JSONObject sock=stream.optJSONObject("sockopt");
             if(sock==null){sock=new JSONObject();stream.put("sockopt",sock);}
@@ -71,7 +99,7 @@ final class ChainSettings {
         }else{
             exitHost=exit.optString("server");entryHost=entry.optString("server");
             exitPort=exit.optInt("server_port");entryPort=entry.optInt("server_port");
-            if(exit.has("transport")||(!exit.optString("flow","").isEmpty()&&(!byeDpi||!"xtls-rprx-vision".equals(exit.optString("flow"))))||exit.has("detour"))
+            if((!byeDpi&&(exit.has("transport")||!exit.optString("flow","").isEmpty()))||exit.has("detour"))
                 throw new XrayConfig.InvalidProfile("Цепочка: выход VLESS TCP без Vision");
             exit.put("detour",ENTRY);
         }
@@ -84,7 +112,7 @@ final class ChainSettings {
     }
     private static boolean allowedExit(JSONObject exit,boolean xray,boolean byeDpi){
         String protocol=exit.optString(xray?"protocol":"type");
-        return "vless".equals(protocol)||(byeDpi&&"trojan".equals(protocol));
+        return "vless".equals(protocol)||(byeDpi&&Arrays.asList("trojan","vmess").contains(protocol));
     }
     static boolean validPair(JSONObject exit,JSONObject entry,boolean xray){
         if(!"proxy".equals(exit.optString("tag"))||!ENTRY.equals(entry.optString("tag"))||
@@ -95,3 +123,4 @@ final class ChainSettings {
         return sock!=null&&ENTRY.equals(sock.optString("dialerProxy"));
     }
 }
+

@@ -25,6 +25,17 @@ final class ByeDpiStandalone {
                 throw new IllegalArgumentException("ByeDPI: выберите совместимый VPN-сервер для UDP");
         }
     }
+    static Request requested(android.content.Context context,Profile selected,String engineMode){
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
+        String network=ScanNetwork.current(context);
+        if(network.isEmpty())throw new IllegalArgumentException("ByeDPI: обычная сеть недоступна");
+        List<String> domains=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
+        ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,network,domains);
+        if(cached==null&&!ByeDpiCatalog.autoSelect(prefs))
+            throw new IllegalArgumentException("ByeDPI: сначала проверьте стратегии");
+        ByeDpiUdpPolicy policy=ByeDpiUdpPolicy.read(prefs);
+        return new Request(cached,domains,network,policy,policy==ByeDpiUdpPolicy.VPN?selected:null,engineMode);
+    }
     static String compile(String config,String remoteConfig,boolean xray,ByeDpiUdpPolicy policy)throws JSONException{
         JSONObject root=new JSONObject(config);
         JSONArray out=root.getJSONArray("outbounds");
@@ -102,3 +113,4 @@ final class ByeDpiStandalone {
             throw new IOException("ByeDPI: сеть VPN изменилась");
     }
 }
+

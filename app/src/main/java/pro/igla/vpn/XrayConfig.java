@@ -73,6 +73,40 @@ final class XrayConfig {
         return protocol;
     }
 
+    // Display only known transport/security tokens, never credentials or arbitrary query values.
+    static String connectionLabel(Profile profile) {
+        String protocol=profile.protocol.toLowerCase(Locale.ROOT);
+        String label=protocol.equals("hy2")?"Hysteria2":protocol.equals("hysteria2")?"Hysteria2":
+                protocol.equals("ss")?"Shadowsocks":protocol.equals("trojan")?"Trojan":
+                protocol.equals("wireguard")?"WireGuard":protocol.toUpperCase(Locale.ROOT);
+        try {
+            URI uri=URI.create(profile.raw);
+            Map<String,String> q=query(uri);
+            String transport=q.getOrDefault("type","tcp"), security=q.getOrDefault("security",protocol.equals("trojan")?"tls":"none");
+            if(protocol.equals("vmess")){
+                JSONObject vm=vmess(uri);
+                transport=vm.optString("net","tcp");security=vm.optString("tls","none");
+            }
+            if(Arrays.asList("hy2","hysteria2","tuic").contains(protocol)){transport="quic";security="tls";}
+            if(protocol.equals("wireguard")){transport="udp";security="none";}
+            if("tls".equalsIgnoreCase(security))label+=" · TLS";
+            else if("reality".equalsIgnoreCase(security))label+=" · REALITY";
+            switch(transport.toLowerCase(Locale.ROOT)){
+                case "tcp":case "raw":label+=" · TCP";break;
+                case "ws":case "websocket":label+=" · WebSocket";break;
+                case "grpc":label+=" · gRPC";break;
+                case "xhttp":case "splithttp":label+=" · XHTTP";break;
+                case "httpupgrade":label+=" · HTTPUpgrade";break;
+                case "http":case "h2":label+=" · HTTP/2";break;
+                case "quic":label+=" · QUIC";break;
+                case "udp":label+=" · UDP";break;
+                case "kcp":case "mkcp":label+=" · mKCP";break;
+            }
+            if("xtls-rprx-vision".equals(q.get("flow")))label+=" · Vision";
+        }catch(Exception ignored){}
+        return label;
+    }
+
     private static boolean empty(String value) { return value == null || value.isEmpty(); }
 
     private static String required(String value) throws InvalidProfile {

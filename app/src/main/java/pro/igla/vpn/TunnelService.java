@@ -57,6 +57,7 @@ public final class TunnelService extends VpnService {
     private static final long SCAN_SPEED_BUDGET_MS=pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS;
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
+    private boolean scanByeDpi;
     private boolean offerHy2Scan,hy2RetryScan,scanCaptureHy2,scanCertRejected,connectCertRejected;
     private boolean eligibleHy2(Profile p){
         return Hy2TlsPolicy.permitsTrustOffer(p)&&app.engines.available(EngineManager.SING)
@@ -319,6 +320,7 @@ public final class TunnelService extends VpnService {
                     if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                     java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                     boolean throughTun=intent.getBooleanExtra("scan_tun",false);
+                    scanByeDpi=intent.getBooleanExtra("scan_byedpi",false);
                     boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
                     ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",10),intent.getIntExtra("scan_speed_seconds",10));
                     java.util.Set<String> retryTargets=new java.util.LinkedHashSet<>(app.hy2RetryTargets);
@@ -326,7 +328,7 @@ public final class TunnelService extends VpnService {
                     offerHy2Scan=intent.getBooleanExtra("scan_hy2_offer",true)&&!hy2RetryScan;
                     app.hy2ScanFailures.clear();app.hy2ScanOfferReady=false;app.hy2ConnectOffer=null;
                     if(hy2RetryScan&&!app.hy2RetryAvailable())throw new IllegalStateException("Сеть или параметры проверки изменились");
-                    java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits);
+                    java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits,scanByeDpi);
                     scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
                     java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
                     if(hy2RetryScan){
@@ -1017,6 +1019,23 @@ public final class TunnelService extends VpnService {
         return confirmed;
     }
 
+    private ScanPolicy.Result scanCombined(EngineManager.Candidate candidate,Profile profile,double minimum,long maxPing,boolean throughTun,ScanPayload payload,ScanTimeouts limits) throws Exception {
+        if(!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this))
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: ядро недоступно");
+        try{
+            closeByeDpiHop();
+            scanStage("VPN + ByeDPI · "+candidate.engine.name());
+            String compiled;
+            try{compiled=attachByeDpiHop(candidate,profile,candidate.config,State.SCANNING);}
+            catch(Exception|LinkageError failure){
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+            }
+            // The very same chain is retained by both proxy-only and TUN probes.
+            EngineManager.Candidate chained=new EngineManager.Candidate(candidate.engine,compiled);
+            return scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
+        }finally{closeByeDpiHop();}
+    }
+
     private void awaitOrdinary() throws Exception {awaitOrdinary(5000);}
     private void awaitOrdinary(long budget) throws Exception {
         long end=android.os.SystemClock.elapsedRealtime()+budget;
@@ -1056,14 +1075,17 @@ public final class TunnelService extends VpnService {
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
+                boolean combined=scanByeDpi&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
                 for (EngineManager.Candidate candidate: selection.candidates) {
+                    if(combined&&!ConnectionMode.compatible(candidate))continue;
                     if(stopping) break;
                     scanStage("задержка · "+candidate.engine.name());
                     awaitOrdinary();
                     scanCaptureHy2=offerHy2Scan&&eligibleHy2(original.get(index));
                     scanCertRejected=false;
                     ScanPolicy.Result attempt;
-                    try{attempt=scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);}
+                    try{attempt=combined?scanCombined(candidate,original.get(index),minimum,maxPing,throughTun,payload,limits)
+                        :scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);}
                     finally{scanCaptureHy2=false;}
                     certRejected|=scanCertRejected;anyHttps|=attempt.ms>=0;
                     if(attempt.verdict==ScanPolicy.Verdict.TIMEOUT){
@@ -1091,6 +1113,7 @@ public final class TunnelService extends VpnService {
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && uncertain)
                     result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
                         result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
+                if(combined&&result.byeDpiUsed())result=result.safeCombined();
                 }
                 final boolean offerCert=certRejected&&!anyHttps;
                 if(offerCert)result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"HY2 · ошибка проверки сертификата TLS · ожидается решение",false);
@@ -1264,7 +1287,8 @@ public final class TunnelService extends VpnService {
             if(android.os.SystemClock.elapsedRealtime()>=deadline)break;
             ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
             try{
-                stage(state,"ByeDPI · проверка стратегии: "+option.name);
+                if(state==State.SCANNING)scanStage("ByeDPI · проверка стратегии: "+option.name);
+                else stage(state,"ByeDPI · проверка стратегии: "+option.name);
                 if(stopping)throw new IOException("cancelled");
                 int port=hop.openHop(option,network);
                 hop.verifyOpenHop(hosts,port,network,deadline);

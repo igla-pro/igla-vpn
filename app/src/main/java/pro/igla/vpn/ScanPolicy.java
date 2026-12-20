@@ -28,6 +28,16 @@ final class ScanPolicy {
             this.note = note;
             this.measurementCompleted=measurementCompleted;
         }
+        boolean byeDpiUsed(){return note.startsWith("VPN + ByeDPI");}
+        Result withByeDpi(){
+            if(byeDpiUsed())return this;
+            return new Result(verdict,ms,mbps,"VPN + ByeDPI · "+note,measurementCompleted,downloadedBytes);
+        }
+        // An unsuccessful chain is not proof that the underlying VPN is dead.
+        Result safeCombined(){
+            if(ms<0||verdict==Verdict.TIMEOUT)return new Result(Verdict.UNKNOWN,ms,mbps,note,false,downloadedBytes).withByeDpi();
+            return withByeDpi();
+        }
         Result withBytes(long bytes){return new Result(verdict,ms,mbps,note,measurementCompleted,bytes);}
         boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED || verdict == Verdict.TIMEOUT; }
         // A completed unsuccessful network measurement fails the user's filter,

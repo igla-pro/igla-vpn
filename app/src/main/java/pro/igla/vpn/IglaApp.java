@@ -177,17 +177,18 @@ public final class IglaApp extends Application {
     int scanProgressGood(){return verifiedIds.size();}
     void retryProgress(int count){scanProgressDone=0;scanProgressTotal=count;refresh();}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.DEFAULT);}
-    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){
+    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,timeouts,false);}
+    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts,boolean byeDpi){
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
         String network=ScanNetwork.current(this);
         if(network.isEmpty())throw new IllegalStateException("Обычная сеть недоступна для проверки");
         try{
             ScanCheckpoint next;
             if(resume){
-                if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts))
+                if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi))
                     throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
                 next=ScanCheckpoint.parse(checkpoint.serialize());
-            }else next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts);
+            }else next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
             if(next.removed()>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
             long now=System.currentTimeMillis();next.bindNetwork(network);next.retain(profiles,now);
             Map<String,ScanPolicy.Result> completed=next.completed(profiles,now);

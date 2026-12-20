@@ -80,6 +80,7 @@ public final class MainActivity extends Activity {
     private ScanTimeouts scanTimeouts=ScanTimeouts.DEFAULT;
     private boolean scanDeleteBad=true;
     private boolean scanOfferHy2=true;
+    private boolean scanByeDpi;
     private boolean showingHy2Offer;
     private String pendingScanEngine;
     private String protocolFilter="";
@@ -187,6 +188,7 @@ public final class MainActivity extends Activity {
         scanTimeouts=saved==null?ScanTimeouts.DEFAULT:new ScanTimeouts(saved.getInt("scanHttpsSeconds",10),saved.getInt("scanSpeedSeconds",10));
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
+        scanByeDpi=saved!=null&&saved.getBoolean("scanByeDpi");
         scanOfferHy2=getPreferences(MODE_PRIVATE).getBoolean("scanOfferHy2",true);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
@@ -2169,7 +2171,7 @@ public final class MainActivity extends Activity {
         ScanCheckpoint saved=app.resumableScan();
         if(saved!=null){
             new AlertDialog.Builder(this).setTitle("Проверка серверов")
-                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()
+                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()+" · "+(saved.byeDpi?"VPN + ByeDPI (где возможно)":"VPN")
                     +(app.checkpointNetworkChanged()?"\nСеть изменилась: результаты будут проверены заново.":"")
                     +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
                 .setPositiveButton("Продолжить",(d,w)->startScanDraft(null,new ScanOptions(saved.minimum,saved.maxPing,saved.throughTun,saved.deleteBad,saved.timeouts),saved.engine,true,saved))
@@ -2199,6 +2201,13 @@ public final class MainActivity extends Activity {
         engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
         form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
+        CheckBox byeDpi=new CheckBox(this);
+        byeDpi.setText("Тестировать с ByeDPI (совместимые серверы)");
+        byeDpi.setTag("scan-dialog-byedpi");
+        boolean byeAvailable=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
+        byeDpi.setEnabled(byeAvailable);
+        byeDpi.setChecked(byeAvailable&&ConnectionMode.read(this)==ConnectionMode.COMBINED);
+        form.addView(byeDpi);
         CheckBox hy2Offer=new CheckBox(this);
         hy2Offer.setText("Предлагать повторную проверку HY2 при ошибке сертификата");
         hy2Offer.setChecked(scanOfferHy2);form.addView(hy2Offer);
@@ -2225,6 +2234,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(ignored->{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                scanByeDpi=byeDpi.isChecked();
                 scanOfferHy2=hy2Offer.isChecked();
                 getPreferences(MODE_PRIVATE).edit().putBoolean("scanOfferHy2",scanOfferHy2).apply();
                 applyScanDialog(dialog,page,engine,modes,saved,true);
@@ -2254,7 +2264,7 @@ public final class MainActivity extends Activity {
                 if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))
                     throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
             }
-            boolean resume=saved!=null&&!forceNew&&saved.matches(BuildConfig.VERSION_NAME,mode,draft.minimum,draft.ping,draft.tun,draft.delete,draft.timeouts);
+            boolean resume=saved!=null&&!forceNew&&saved.matches(BuildConfig.VERSION_NAME,mode,draft.minimum,draft.ping,draft.tun,draft.delete,draft.timeouts,scanByeDpi);
             if(saved!=null&&!forceNew&&!resume){
                 new AlertDialog.Builder(this).setTitle("Начать новую проверку?")
                     .setMessage("Параметры изменились. Результаты сохранённой проверки не будут использованы; резервная копия сохранится.")
@@ -2269,6 +2279,7 @@ public final class MainActivity extends Activity {
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
         app.hy2RetryTargets.clear();
+        if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
         if(!resume)getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
             .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)
@@ -2384,6 +2395,7 @@ public final class MainActivity extends Activity {
         out.putDouble("scanMinimum", scanMinimum);
         out.putLong("scanMaxPing",scanMaxPing);
         out.putBoolean("scanThroughTun",scanThroughTun);
+        out.putBoolean("scanByeDpi",scanByeDpi);
         out.putInt("scanHttpsSeconds",scanTimeouts.https);out.putInt("scanSpeedSeconds",scanTimeouts.speed);
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putString("pendingScanEngine",pendingScanEngine);
@@ -2704,7 +2716,7 @@ public final class MainActivity extends Activity {
                     if(!resumed||!canChoose()||app.systemAlwaysOn||saved==null||!app.allowHy2Retry(selected)){
                         Toast.makeText(this,"Список, сеть или настройки изменились",Toast.LENGTH_LONG).show();return;
                     }
-                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;
+                    scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanByeDpi=saved.byeDpi;
                     scanDeleteBad=saved.deleteBad;scanTimeouts=saved.timeouts;
                     pendingScanEngine=saved.engine;scanResume=true;scanPending=true;checkOnly=false;autoPending=false;
                     dialog.dismiss();requestVpn();
@@ -3017,6 +3029,8 @@ public final class MainActivity extends Activity {
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay = ms == null || ms<0 ? "" : "  ·  " + ms + " мс";
             if (measured != null) {
+                if(measured.byeDpiUsed())delay+=" · + ByeDPI";
+                else if(measured.ms>=0&&app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
                 if(measured.verdict==ScanPolicy.Verdict.TIMEOUT)delay+=" · Тайм-аут";
                 else if(measured.noConnection()) delay+=" · Нет подключения";
                 else if(measured.verdict==ScanPolicy.Verdict.HIGH_PING) delay+=" · высокий пинг";
@@ -3130,7 +3144,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2).putExtra("scan_byedpi",scanByeDpi));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

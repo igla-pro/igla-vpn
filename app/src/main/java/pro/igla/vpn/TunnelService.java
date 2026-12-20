@@ -613,7 +613,17 @@ public final class TunnelService extends VpnService {
         return engineTun(builder,true);
     }
 
+    private static String byeDpiError(Throwable failure){
+        StringBuilder out=new StringBuilder();
+        for(Throwable t=failure;t!=null&&out.length()<4096;t=t.getCause()){
+            if(out.length()>0)out.append(" <- ");
+            out.append(t.getClass().getSimpleName()).append(": ").append(String.valueOf(t.getMessage()));
+            if(t.getCause()==t)break;
+        }
+        return out.toString();
+    }
     private void startStandaloneByeDpi(ByeDpiStandalone.Request request){
+        String phase="ordinary network";
         try{
             // This experimental mode owns the full device TUN, independent of prior profiles.
             routing=RoutingSettings.defaults();dns=DnsSettings.defaults();connection=ConnectionSettings.defaults();
@@ -640,9 +650,11 @@ public final class TunnelService extends VpnService {
                 if(!network.equals(coreUnderlyingNetwork())||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
                     throw new IOException("ByeDPI: сеть изменилась");
             }
+            phase="native / SOCKS / IPC / HTTPS";
             int port=openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING);
             ByeDpiScanner hop=connectionByeDpi;
             if(stopping)throw new IOException("cancelled");
+            phase="core configuration";
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
             String selectedEngine=remote!=null?remote.engine.name():
                 app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY;
@@ -659,8 +671,10 @@ public final class TunnelService extends VpnService {
             }),code->{});
             if(stopping)throw new IOException("cancelled");
             if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("cancelled");
+            phase="core start / TUN";
             core.start(config,xray?hostTun():-1);
             if(!core.isRunning()||tun==null)throw new IOException("ByeDPI: TUN не установлен");
+            phase="HTTPS through TUN";
             stage(State.STARTING,"ByeDPI · проверка HTTPS через TUN");
             long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping),
                     Math.min(90000L,14000L*request.hosts.size()+6000L));
@@ -677,7 +691,9 @@ public final class TunnelService extends VpnService {
                 watchAwgNetwork(network);
             });
         }catch(Exception|LinkageError failure){
-            if(!stopping)app.main.post(()->stopTunnel("ByeDPI: подключение не подтверждено"));
+            final String detail="ByeDPI · "+phase+" · "+byeDpiError(failure);
+            android.util.Log.e("IglaByeDPI",detail,failure);
+            if(!stopping)app.main.post(()->stopTunnel(detail));
         }
     }
 
@@ -1131,6 +1147,7 @@ public final class TunnelService extends VpnService {
             for(ByeDpiScanner.Strategy option:all)if(seen.add(option.args)){candidates.add(option);if(candidates.size()>=6)break;}
         }
         long deadline=android.os.SystemClock.elapsedRealtime()+45000L;
+        StringBuilder failures=new StringBuilder();
         for(ByeDpiScanner.Strategy option:candidates){
             if(stopping||tun!=null||!network.equals(coreUnderlyingNetwork())||
                 !ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
@@ -1145,12 +1162,15 @@ public final class TunnelService extends VpnService {
                 ByeDpiCatalog.remember(prefs,fingerprint,option,hosts);
                 return port;
             }catch(IOException|RuntimeException failed){
+                String detail=option.name+" · "+byeDpiError(failed);
+                failures.append(detail).append("\n");
+                android.util.Log.e("IglaByeDPI",detail,failed);
                 closeByeDpiHop();
                 if(stopping||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: проверка остановлена");
                 if(cached!=null&&cached.args.equals(option.args))ByeDpiCatalog.forget(prefs,fingerprint);
             }
         }
-        throw new IOException("ByeDPI: нет подтверждённой стратегии, запустите полную проверку");
+        throw new IOException("ByeDPI: нет подтверждённой стратегии · "+failures);
     }
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");

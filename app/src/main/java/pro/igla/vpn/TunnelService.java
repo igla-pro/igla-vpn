@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
+    static final String AWG_CONNECT = "pro.igla.vpn.AWG_CONNECT";
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String REPLACE_PENDING="pro.igla.vpn.REPLACE_PENDING";
     static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
@@ -80,6 +81,8 @@ public final class TunnelService extends VpnService {
     private boolean tunHost;
     private boolean cleanupFailed;
     private VpnEngine.Session core;
+    private AwgSession awgSession;
+    private android.net.ConnectivityManager.NetworkCallback awgNetworkCallback;
     private volatile TunLease tun;
     private volatile android.net.Network ordinaryNetwork;
     private volatile ShareUpstream shareUpstream;
@@ -146,6 +149,24 @@ public final class TunnelService extends VpnService {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         updateSystemPolicy();
         String action=intent==null?null:intent.getAction();
+        if(AWG_CONNECT.equals(action)){
+            if(started||stopping)return START_NOT_STICKY;
+            AwgProfile profile=app.pendingAwg;app.pendingAwg=null;
+            started=true;
+            startForeground(NOTIFICATION,notification("AmneziaWG · подключение"));
+            if(profile==null||!app.awgMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()||!AwgSession.available(this)){
+                stopTunnel("AmneziaWG: нет профиля, разрешения или доступного ядра");return START_NOT_STICKY;
+            }
+            worker.execute(()->startAmnezia(profile));
+            return START_NOT_STICKY;
+        }
+        if(app.awgMode&&started&&systemAlwaysOn()){
+            stopTunnel("AmneziaWG: Always-on не поддерживается в экспериментальном режиме");
+            return START_NOT_STICKY;
+        }
+        if(app.awgMode&&started&&action!=null&&!DISCONNECT.equals(action)&&!SERVICE_INTERFACE.equals(action)){
+            app.refresh();return START_NOT_STICKY;
+        }
         boolean systemRequest=action==null||SERVICE_INTERFACE.equals(action);
         boolean stickyRestart=intent==null&&stickySystemSession();
         if(systemRequest){
@@ -574,7 +595,64 @@ public final class TunnelService extends VpnService {
         return engineTun(builder,true);
     }
 
+    private void startAmnezia(AwgProfile profile){
+        try{
+            if(stopping)throw new IOException("cancelled");
+            awaitOrdinary();
+            android.net.Network network=coreUnderlyingNetwork();
+            java.net.InetAddress[] found=network.getAllByName(profile.host);
+            if(found.length==0)throw new IOException("AWG DNS");
+            java.net.InetAddress endpoint=found[0];
+            if(stopping||!network.equals(coreUnderlyingNetwork()))throw new IOException("AWG network changed");
+            Builder builder=new Builder().setSession("igLA · AmneziaWG").setMtu(profile.mtu)
+                .setBlocking(true).setUnderlyingNetworks(new android.net.Network[]{network});
+            for(AwgProfile.Address address:profile.addresses)builder.addAddress(address.ip,address.prefix);
+            for(java.net.InetAddress dnsAddress:profile.dns)builder.addDnsServer(dnsAddress);
+            if(profile.ipv4)builder.addRoute("0.0.0.0",0);
+            if(profile.ipv6)builder.addRoute("::",0);
+            // Do not allow an absent address family to escape the full tunnel.
+            if(stopping||prepare(this)!=null)throw new IOException("cancelled");
+            tun=TunLease.establish(builder);tunHost=true;
+            awgSession=new AwgSession();awgSession.start(this,tun.fd(),profile,network,endpoint);
+            stage(State.STARTING,"AmneziaWG · проверка HTTPS через TUN");
+            Checks.Result result=routedRequest(()->new TunTraffic(this,()->stopping).verify(),SCAN_PING_BUDGET_MS);
+            if(stopping)return;
+            if(result.ms<0||!awgSession.handshake())throw new IOException("AWG handshake or HTTPS not verified");
+            app.main.post(()->{
+                if(stopping||!app.awgMode)return;
+                app.active=-1;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
+                app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс");
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
+                watchAwgNetwork(network);
+            });
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel("AmneziaWG: подключение не подтверждено"));
+        }
+    }
+    private void watchAwgNetwork(android.net.Network expected){
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        android.net.ConnectivityManager.NetworkCallback callback=new android.net.ConnectivityManager.NetworkCallback(){
+            @Override public void onLost(android.net.Network n){
+                if(expected.equals(n))app.main.post(()->{
+                    if(awgNetworkCallback==this&&app.awgMode&&!stopping)stopTunnel("AmneziaWG: исходная сеть потеряна");
+                });
+            }
+        };
+        awgNetworkCallback=callback;
+        try{
+            cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback);
+            if(cm.getNetworkCapabilities(expected)==null)stopTunnel("AmneziaWG: исходная сеть потеряна");
+        }catch(RuntimeException failure){awgNetworkCallback=null;stopTunnel("AmneziaWG: наблюдение за сетью недоступно");}
+    }
+    private void cancelAwgWatch(){
+        android.net.ConnectivityManager.NetworkCallback callback=awgNetworkCallback;awgNetworkCallback=null;
+        if(callback!=null)try{getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
+    }
+
     private void disposeCore() throws Exception {
+        if(awgSession!=null){AwgSession old=awgSession;awgSession=null;old.close();}
         invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
@@ -1582,6 +1660,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        cancelAwgWatch();
         ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
         invalidateAttached();
         setStickySystemSession(false);

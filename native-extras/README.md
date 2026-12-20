@@ -80,12 +80,30 @@ This is experimental source integration, not a verified release. Standalone
 global ByeDPI TUN routing (including DNS and UDP semantics), wider transports,
 remote strategy updates and AmneziaWG session integration remain pending.
 
+## AWG-02 — experimental single-peer AmneziaWG session
+
+In an optional APK with libwg-go present, Settings exposes AmneziaWG.
+The user explicitly pastes one AWG-quick configuration with Interface and
+one Peer, and confirms the full-tunnel routes. A strict parser accepts
+numeric interface/DNS addresses, full IPv4/IPv6 defaults and the known
+upstream AWG fields; it rejects extra sections, scripts, unknown fields,
+partial routes and inconsistent address families. Profiles and private
+keys remain in process memory (not preferences, intents or logs).
+The existing service receives the parsed profile once, resolves the
+endpoint on the captured ordinary network, establishes its owned TUN and
+provides a duplicated descriptor to Go. Native UDP socket protection and
+network binding are required. ACTIVE is reported only after a positive
+handshake timestamp and real routed HTTPS. A network-loss callback stops
+the experimental tunnel. Disconnect and revocation use the existing
+serial-worker teardown. No persistent AWG profile, Always-on, sharing,
+split routing or automatic recovery is enabled; incompatible operations
+are blocked. This path has not been compiled or runtime-tested.
+
 ## Next implementation gates (not run)
 
-1. Integrate the AmneziaWG native JNI API using the existing application's
-   single VPN service, explicit host TUN FD ownership and protected UDP
-   sockets; parse AWG profiles with strict field validation and preserve
-   peer-negotiated parameters. Add handshake and routed traffic checks.
+1. Build and validate AWG-02 against the pinned native core: UAPI parsing,
+   protect/bind, actual handshake, TUN IPv4/IPv6 and DNS, teardown and network
+   loss. Extend persistence, supported profiles and recovery only after QA.
 2. Validate the new diagnostic runner and FD IPC on Android, including failure
    and cancellation. Validate the experimental combined entry under the existing single VPN
    service, then add standalone TUN routing with full DNS/UDP policy, network
@@ -97,5 +115,6 @@ remote strategy updates and AmneziaWG session integration remain pending.
 4. Enable the feature only following QA and release approval.
 
 Status: source lock, build/packaging implementation, ranking and local HTTPS
-diagnostic runner/UI and limited combined entry prepared. Native build,
-signing, APK and runtime tests NOT RUN; full VPN integration remains pending.
+diagnostic runner/UI, limited combined entry and experimental AWG session
+prepared. Native build, signing, APK and runtime tests NOT RUN; remaining
+full integration and compatibility gates remain pending.

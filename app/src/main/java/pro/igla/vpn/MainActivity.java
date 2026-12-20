@@ -408,9 +408,9 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_LONG).show();return;
         }
         android.content.SharedPreferences prefs=getSharedPreferences("byedpi_lab",MODE_PRIVATE);
-        ScrollView scroll=new ScrollView(this);LinearLayout content=box(true);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=box(true);
         content.setPadding(dp(20),dp(8),dp(20),dp(16));scroll.addView(content);
-        TextView info=text("Диагностика через локальный ByeDPI, без VPN-сервера. Только выбранные HTTPS-сайты; DNS обычной сети. Трафик приложений не перенаправляется.",14,MUTED,false);
+        TextView info=text("Контроль HTTPS напрямую и через локальный SOCKS без модификации, затем подбор стратегий. Только обычная сеть без VPN; трафик приложений не перенаправляется.",14,MUTED,false);
         info.setSingleLine(false);content.addView(info);
         CheckBox autoCatalog=new CheckBox(this);autoCatalog.setText("Автообновление каталога (24 часа)");autoCatalog.setTextColor(INK);
         autoCatalog.setChecked(ByeDpiCatalog.auto(prefs));content.addView(autoCatalog);
@@ -431,7 +431,7 @@ public final class MainActivity extends Activity {
         hosts.setMinLines(2);hosts.setMaxLines(4);
         hosts.setText(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));content.addView(hosts);
         TextView result=text("Результаты — после запуска проверки",14,INK,false);
-        result.setSingleLine(false);
+        result.setSingleLine(false);result.setTextIsSelectable(true);
         String network=ScanNetwork.current(this);
         String previous=prefs.getString("winner_"+network,"");
         if(!previous.isEmpty())result.setText("Последняя полностью успешная стратегия этой сети: "+previous);
@@ -458,7 +458,7 @@ public final class MainActivity extends Activity {
         });
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
             .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null)
-            .setNeutralButton("Запустить ByeDPI",null).create();
+            .setNeutralButton("Запустить",null).create();
         byeDpiDialog=dialog;
         dialog.setOnDismissListener(d->{
             ByeDpiScanner active=byeDpiScanner;byeDpiScanner=null;
@@ -466,6 +466,7 @@ public final class MainActivity extends Activity {
             if(byeDpiDialog==dialog)byeDpiDialog=null;
         });
         dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         java.util.function.Consumer<String> catalogResult=message->{if(dialog.isShowing())catalogStatus.setText(message);};
         autoCatalog.setOnCheckedChangeListener((b,on)->{
             prefs.edit().putBoolean("catalog_auto",on).apply();
@@ -507,10 +508,14 @@ public final class MainActivity extends Activity {
             Thread worker=new Thread(()->{
                 String finalText;
                 String winner=null;boolean completed=false;
+                StringBuilder details=new StringBuilder();
                 try{
-                    List<ByeDpiStrategySelector.Result> ranked=runner.run(strategies,domains,line->runOnUiThread(()->{
-                        if(byeDpiScanner==runner&&dialog.isShowing())result.setText(line);
-                    }));
+                    List<ByeDpiStrategySelector.Result> ranked=runner.run(strategies,domains,line->{
+                        details.append(line).append('\n');
+                        runOnUiThread(()->{
+                            if(byeDpiScanner==runner&&dialog.isShowing())result.setText(line);
+                        });
+                    });
                     StringBuilder report=new StringBuilder();
                     for(ByeDpiStrategySelector.Result r:ranked){
                         report.append(r.id).append(" · ").append(r.passed).append('/').append(r.total);
@@ -524,7 +529,7 @@ public final class MainActivity extends Activity {
                 }catch(Exception failure){
                     finalText=runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+(failure.getMessage()==null?"ошибка":failure.getMessage());
                 }
-                final String reportText=finalText,bestName=winner;final boolean scanCompleted=completed;
+                final String reportText=finalText+"\n\nПодробности проверки:\n"+details,bestName=winner;final boolean scanCompleted=completed;
                 runOnUiThread(()->{
                     if(byeDpiScanner!=runner||!dialog.isShowing())return;
                     byeDpiScanner=null;
@@ -538,7 +543,8 @@ public final class MainActivity extends Activity {
                     }
                     combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(ByeDpiCatalog.autoSelect(prefs)||!prefs.getString("verified_"+scanNetwork,"").isEmpty()||combined.isChecked()));
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(canStartStandaloneByeDpi(prefs));
-                    result.setText(runner.isCancelled()?"Проверка остановлена":reportText);
+                    result.setText(runner.isCancelled()?"Проверка остановлена\n\n"+details:reportText);
+                    scroll.post(()->scroll.smoothScrollTo(0,Math.max(0,result.getTop()-dp(12))));
                     strategy.setEnabled(true);hosts.setEnabled(true);udp.setEnabled(true);autoSelect.setEnabled(true);autoCatalog.setEnabled(true);updateCatalog.setEnabled(true);
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);

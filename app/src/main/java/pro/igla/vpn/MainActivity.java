@@ -2964,6 +2964,7 @@ public final class MainActivity extends Activity {
     private final class Row {
         final LinearLayout outer = box(true), card = box(false);
         final TextView incompatibleMark=text("× ByeDPI",12,0xffd32f2f,false);
+        final TextView metrics=text("",12,MUTED,false);
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
@@ -2975,8 +2976,7 @@ public final class MainActivity extends Activity {
             outer.setTag(this);
             outer.setPadding(0, dp(4), 0, dp(4));
             outer.addView(card, -1, -2);
-            incompatibleMark.setGravity(Gravity.END);incompatibleMark.setPadding(0,0,dp(14),dp(3));
-            outer.addView(incompatibleMark,-1,-2);
+            incompatibleMark.setGravity(Gravity.END);
             card.setPadding(dp(12), dp(12), dp(14), dp(12));
             check.setTag("server-selection-check");check.setFocusable(false);
             check.setButtonTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
@@ -2984,8 +2984,12 @@ public final class MainActivity extends Activity {
             card.addView(check,dp(42),dp(44));
             LinearLayout info = box(true);
             info.setPadding(0, 0, dp(8), 0);
-            info.addView(title);
+            LinearLayout heading=box(false);
+            flex(heading,title);
+            heading.addView(incompatibleMark,-2,-2);
+            info.addView(heading,-1,-2);
             info.addView(subtitle);
+            info.addView(metrics);
             flex(card, info);
             card.addView(selection);
             remove.setTextSize(21); remove.setPadding(0,0,0,0);
@@ -3027,25 +3031,29 @@ public final class MainActivity extends Activity {
             if(scanning&&measured==null)measured=app.scanResults.get(index);
             card.setAlpha(scanning&&measured==null?.55f:1f);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
-            String delay = ms == null || ms<0 ? "" : "  ·  " + ms + " мс";
+            String delay = ms == null || ms<0 ? "" : ms + " мс";
+            String speed = "";
             if (measured != null) {
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
                 else if(measured.ms>=0&&app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
                 if(measured.verdict==ScanPolicy.Verdict.TIMEOUT)delay+=" · Тайм-аут";
                 else if(measured.noConnection()) delay+=" · Нет подключения";
                 else if(measured.verdict==ScanPolicy.Verdict.HIGH_PING) delay+=" · высокий пинг";
-                else if(measured.mbps>0) delay+=" · "+TunTraffic.speedLabel(measured.mbps)
-                        +(measured.verdict==ScanPolicy.Verdict.SLOW?" · медленно":"");
+                else if(measured.mbps>0 && measured.verdict==ScanPolicy.Verdict.SLOW) delay+=" · медленно";
                 else if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
                     delay+=measured.note.startsWith("Нет совместимого ядра")?" · несовместимая конфигурация":measured.ms>=0?" · скорость не измерена":" · не подтверждён";
             } else if(ms!=null && ms<0) delay+=" · Нет подключения";
             Double connectedSpeed=app.connectedSpeeds.get(index);
-            if(connectedSpeed!=null) delay+=" · TUN "+TunTraffic.speedLabel(connectedSpeed);
+            if(connectedSpeed!=null) speed="↓ "+TunTraffic.speedLabel(connectedSpeed);
+            else if(measured!=null&&measured.mbps>0) speed="↓ "+TunTraffic.speedLabel(measured.mbps);
+            String metricText=(ms==null||ms<0?"":ms+" мс")+(speed.isEmpty()?"":"  "+speed);
+            metrics.setText(metricText.trim());metrics.setVisibility(metricText.trim().isEmpty()?View.GONE:View.VISIBLE);
+            if(ms!=null&&ms>=0)delay=delay.substring((ms+" мс").length());
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             boolean insecure=Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(item).mode);
             if(insecure)delay+=" · TLS без проверки";
             subtitle.setText(getString(R.string.description, XrayConfig.connectionLabel(item),
-                    active ? "  ·  активен" : "", delay));
+                    "", delay));
             subtitle.setTextColor(insecure?PEACH:active?MINT:ms!=null&&ms<0?PEACH:MUTED);
             selection.setText(chosen ? "◉" : active ? "●" : "○");
             selection.setTextColor(chosen || active ? MINT : MUTED);

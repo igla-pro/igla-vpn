@@ -109,7 +109,7 @@ final class ProfileList {
                 json.remove("ps");
                 normalized="vmess:"+canonical(json);
                 if(uri.getRawQuery()!=null) normalized+="?"+uri.getRawQuery();
-            } else if(uri.getHost()!=null) {
+            } else if(!profile.isAwg()&&uri.getHost()!=null) {
                 String host=uri.getHost().toLowerCase(Locale.ROOT);
                 List<String> query=new ArrayList<>();
                 if(uri.getRawQuery()!=null) {

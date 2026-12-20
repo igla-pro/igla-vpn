@@ -587,34 +587,17 @@ public final class MainActivity extends Activity {
 
     private void showAmnezia(){
         if(!AwgSession.available(this)){Toast.makeText(this,"AmneziaWG отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
-        if(!canResetVpnSettings()||app.systemAlwaysOn||app.systemLockdown){
-            Toast.makeText(this,"Отключите VPN, Always-on и раздачу перед запуском AmneziaWG",Toast.LENGTH_LONG).show();return;
+        if(!importReady())return;
+        android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipData data=clipboard==null?null:clipboard.getPrimaryClip();
+        if(data==null||data.getItemCount()==0||data.getItemAt(0).getText()==null){
+            Toast.makeText(this,"В буфере нет текстового профиля AWG-quick",Toast.LENGTH_LONG).show();return;
         }
-        new AlertDialog.Builder(this).setTitle("AmneziaWG")
-            .setMessage("Вставьте конфигурацию AWG-quick с [Interface] и одним [Peer]. Поддерживаются только полные маршруты (IPv4 и/или IPv6), DNS из профиля. Ключи остаются в памяти до завершения сеанса. Маршрутизация по приложениям, раздача и автоматическое восстановление в этом экспериментальном режиме недоступны.")
-            .setNegativeButton("Отмена",null)
-            .setPositiveButton("Вставить из буфера",(d,w)->{
-                android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
-                android.content.ClipData data=clipboard==null?null:clipboard.getPrimaryClip();
-                if(data==null||data.getItemCount()==0||data.getItemAt(0).getText()==null){
-                    Toast.makeText(this,"В буфере нет текстового профиля",Toast.LENGTH_LONG).show();return;
-                }
-                final AwgProfile profile;
-                try{profile=AwgProfile.parse(data.getItemAt(0).getText().toString());}
-                catch(IllegalArgumentException invalid){Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();return;}
-                new AlertDialog.Builder(this).setTitle("Подключить AmneziaWG?")
-                    .setMessage("Маршруты: "+(profile.ipv4?"IPv4 ":"")+(profile.ipv6?"IPv6":"")+
-                        "\nMTU: "+profile.mtu+"\nDNS: "+profile.dns.size()+"\nПроверка рукопожатия и HTTPS обязательна.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Подключить",(confirm,which)->{
-                        if(!canResetVpnSettings())return;
-                        app.pendingAwg=profile;app.awgMode=true;app.report="";
-                        app.update(State.PERMISSION,"AmneziaWG · разрешение VPN");
-                        try{
-                            Intent consent=VpnService.prepare(this);
-                            if(consent==null)startAmneziaService();else startActivityForResult(consent,AWG_VPN);
-                        }catch(RuntimeException failure){app.fail("AmneziaWG: разрешение VPN недоступно");}
-                    }).show();
-            }).show();
+        String raw=data.getItemAt(0).getText().toString();
+        try{Profile.fromAwgQuick(raw);}catch(IllegalArgumentException invalid){
+            Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();return;
+        }
+        importPayload(raw);
     }
     private void startAmneziaService(){
         if(!app.awgMode||app.pendingAwg==null||app.state!=State.PERMISSION){
@@ -647,7 +630,7 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
         if(ByeDpiScanner.available(this))settingsEntry(root,"ByeDPI","Стратегии HTTPS и маршрутизация UDP",this::showByeDpiLab);
-        if(AwgSession.available(this))settingsEntry(root,"AmneziaWG","Экспериментальный VPN · импорт AWG-quick",this::showAmnezia);
+        if(AwgSession.available(this))settingsEntry(root,"AmneziaWG","Импорт AWG-quick в список серверов",this::showAmnezia);
         settingsEntry(root,"Журнал","Ошибки и диагностика",this::showJournal);
         settingsEntry(root,"Вернуть по умолчанию","Общие настройки VPN, без удаления серверов",this::confirmResetVpnSettings);
         settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
@@ -913,7 +896,7 @@ public final class MainActivity extends Activity {
             &&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))!=ByeDpiUdpPolicy.VPN);
     }
     private boolean canChangeMode(){
-        return !app.awgMode&&!app.systemAlwaysOn&&!app.systemLockdown&&!app.importing&&!app.checking
+        return !app.systemAlwaysOn&&!app.systemLockdown&&!app.importing&&!app.checking
             &&!GatewaySharingService.blocksVpn(this)&&(app.state==State.IDLE||app.state==State.ACTIVE);
     }
     private void reconnectMode(){
@@ -941,7 +924,7 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Отмена",null).show();
     }
     private boolean canChooseEngine(){
-        return (canChoose()||(app.byeDpiMode&&app.state==State.ACTIVE&&canChangeMode()))&&!app.checking&&(app.state==State.ACTIVE||!app.speedChecking);
+        return !app.awgMode&&(canChoose()||(app.byeDpiMode&&app.state==State.ACTIVE&&canChangeMode()))&&!app.checking&&(app.state==State.ACTIVE||!app.speedChecking);
     }
 
     private void showEngineChoice(){
@@ -1101,7 +1084,7 @@ public final class MainActivity extends Activity {
     }
     private void chooseServer(int index) { chooseServer(index,false); }
     private void chooseServer(int index,boolean confirmedWithoutByeDpi) {
-        if(app.awgMode||index<0 || index>=app.profiles.size() || app.importing) return;
+        if(index<0 || index>=app.profiles.size() || app.importing) return;
         if(!confirmedWithoutByeDpi && ConnectionMode.read(this)==ConnectionMode.COMBINED
                 && !(app.state==State.ACTIVE&&app.active==index) && !supportsByeDpi(app.profiles.get(index))){
             Profile target=app.profiles.get(index);
@@ -1202,6 +1185,7 @@ public final class MainActivity extends Activity {
                 &&app.selected<app.profiles.size()&&app.profiles.get(app.selected)==profile)app.select(app.active);
     }
     private boolean maybeOfferTransport(Profile profile,String mode,boolean manage,Runnable continuation){
+        if(profile.isAwg())return false;
         if(!BuildConfig.SINGLE_APK_TUN||!resumed||app.importing||!app.profiles.contains(profile))return false;
         try{
             SettingsRepository repo=new SettingsRepository(this);
@@ -1427,8 +1411,8 @@ public final class MainActivity extends Activity {
             TextView adaptation=text("Адаптация маскировки: индивидуальное разрешение сохранено (см. меню сервера).",14,PEACH,false);
             adaptation.setSingleLine(false);form.addView(adaptation,-1,-2);
         }
-        appendProfileParameters(form,profile,EngineManager.XRAY);
-        appendProfileParameters(form,profile,EngineManager.SING);
+        if(!profile.isAwg()){appendProfileParameters(form,profile,EngineManager.XRAY);
+        appendProfileParameters(form,profile,EngineManager.SING);}
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setView(scroll).setPositiveButton("Закрыть",null).create();
@@ -2221,7 +2205,8 @@ public final class MainActivity extends Activity {
             String mode=modes.get(Math.max(0,engine.getSelectedItemPosition()));
             long mib=app.profiles.size()*2L*(EngineManager.AUTO.equals(mode)?2:1);
             estimate.setText("До "+mib+" МиБ тестовых данных плюс служебный трафик. При несовместимости выбранного ядра проверяется второе. Резервная копия удалённых серверов сохраняется."
-                +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""));
+                +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":"")
+                +(app.profiles.stream().anyMatch(Profile::isAwg)?"\nAmneziaWG проверяется через TUN независимо от выбранного режима проверки.":""));
         };
         engine.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int position,long id){budget.run();}
@@ -2386,7 +2371,7 @@ public final class MainActivity extends Activity {
         },"config-export").start();
     }
 
-    private boolean canChoose() { return !app.specialVpn()&&!GatewaySharingService.blocksVpn(this)&&!app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
+    private boolean canChoose() { return !app.byeDpiMode&&!GatewaySharingService.blocksVpn(this)&&!app.importing && (app.state == State.IDLE || app.state == State.ACTIVE); }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("checkOnly", checkOnly);
@@ -2592,13 +2577,13 @@ public final class MainActivity extends Activity {
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
-        if(app.specialVpn()){
+        if(app.byeDpiMode){
             heroName.setText(app.byeDpiMode?ConnectionMode.ONLY.label:app.specialVpnLabel());
             homeServer.setText(app.byeDpiMode?(udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси"):"Профиль AWG-quick");
             homeProtocol.setText(app.specialVpnLabel()+(app.byeDpiMode&&!app.activeEngine.isEmpty()?" · "+app.activeEngine:""));
             homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?app.awgLatency+" мс":"Задержка —");
         }
-        homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.specialVpn()?View.VISIBLE:View.GONE);
+        homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.byeDpiMode?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
@@ -2818,7 +2803,7 @@ public final class MainActivity extends Activity {
         checkOnly = false;
         app.cancelChecks();
         if (app.state == State.ACTIVE) {
-            if(ConnectionMode.read(this)==ConnectionMode.ONLY||app.byeDpiMode){
+            if(ConnectionMode.read(this)==ConnectionMode.ONLY||app.specialVpn()||(app.selected>=0&&app.selected<app.profiles.size()&&app.profiles.get(app.selected).isAwg())){
                 if(requestedMode!=null)app.engines.mode(requestedMode);
                 reconnectMode();return;
             }

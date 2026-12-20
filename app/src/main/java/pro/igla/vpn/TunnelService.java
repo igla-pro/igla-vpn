@@ -159,7 +159,7 @@ public final class TunnelService extends VpnService {
         String action=intent==null?null:intent.getAction();
         if(DISCONNECT.equals(action))restartMode=false;
         if(RECONNECT_MODE.equals(action)){
-            if(started&&!stopping&&app.state==State.ACTIVE&&!app.awgMode&&!systemAlwaysOn()&&!systemLockdown()
+            if(started&&!stopping&&app.state==State.ACTIVE&&!systemAlwaysOn()&&!systemLockdown()
                     &&!GatewaySharingService.blocksVpn(this)){
                 restartMode=true;stopTunnel(null);
             }else app.refresh();
@@ -185,14 +185,15 @@ public final class TunnelService extends VpnService {
             if(profile==null||!app.awgMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()||!AwgSession.available(this)){
                 stopTunnel("AmneziaWG: нет профиля, разрешения или доступного ядра");return START_NOT_STICKY;
             }
-            worker.execute(()->startAmnezia(profile));
+            worker.execute(()->startAmnezia(profile,-1,false));
             return START_NOT_STICKY;
         }
         if(app.specialVpn()&&started&&systemAlwaysOn()){
             stopTunnel(app.specialVpnLabel()+": Always-on не поддерживается в экспериментальном режиме");
             return START_NOT_STICKY;
         }
-        if(app.specialVpn()&&started&&action!=null&&!DISCONNECT.equals(action)&&!SERVICE_INTERFACE.equals(action)){
+        if(app.specialVpn()&&started&&action!=null&&!DISCONNECT.equals(action)&&!SERVICE_INTERFACE.equals(action)
+                &&!(app.awgMode&&(SPEED.equals(action)||CANCEL_SPEED.equals(action)))){
             app.refresh();return START_NOT_STICKY;
         }
         boolean systemRequest=action==null||SERVICE_INTERFACE.equals(action);
@@ -340,6 +341,9 @@ public final class TunnelService extends VpnService {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
                     boolean checkOnly = CHECK.equals(intent.getAction());
+                    if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
+                        worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
+                    }
                     SettingsRepository settings=new SettingsRepository(this);
                     routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
                     requestedRouting=routing;countryNetwork=null;countryCode="";countryCheckedAt=0;countryNotice="";
@@ -380,7 +384,7 @@ public final class TunnelService extends VpnService {
         current=null;activeAdapter=null;bootstrapFailures=0;
         app.select(index);
         if(ConnectionMode.read(this)==ConnectionMode.ONLY){startModeAfterStop();return;}
-        app.byeDpiMode=false;app.actualConnectionMode="";
+        app.awgMode=false;app.byeDpiMode=false;app.actualConnectionMode="";
         app.update(State.STARTING,"Проверка выбранного сервера…");
         android.util.Log.i("IglaConnect","CONNECT_HANDOFF_START");
         startRequested(new Intent(this,TunnelService.class).setAction(CONNECT));
@@ -542,7 +546,7 @@ public final class TunnelService extends VpnService {
     private void measureActiveSpeed(long token,boolean host,int measuredIndex,int bytes) {
         String detail;
         double measuredSpeed=-1;
-        String path=(host?"Xray":"sing-box")+((routing.custom() || dns.enabled)?" · прокси":" · TUN");
+        String path=(app.awgMode?"AmneziaWG":host?"Xray":"sing-box")+((routing.custom() || dns.enabled)?" · прокси":" · TUN");
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
             if(cancelled.getAsBoolean()) return;
@@ -741,8 +745,9 @@ public final class TunnelService extends VpnService {
         }
     }
 
-    private void startAmnezia(AwgProfile profile){
-        try{
+    private android.net.Network openAmnezia(AwgProfile profile) throws Exception {
+        if(!AwgSession.available(this)||!BuildConfig.SINGLE_APK_TUN)throw new IOException("AWG native unavailable");
+        if(systemAlwaysOn()||systemLockdown())throw new IOException("AWG Always-on unavailable");
             if(stopping)throw new IOException("cancelled");
             awaitOrdinary();
             android.net.Network network=coreUnderlyingNetwork();
@@ -760,20 +765,71 @@ public final class TunnelService extends VpnService {
             if(stopping||prepare(this)!=null)throw new IOException("cancelled");
             tun=TunLease.establish(builder);tunHost=true;
             awgSession=new AwgSession();awgSession.start(this,tun.fd(),profile,network,endpoint);
+        return network;
+    }
+    private void startAmnezia(AwgProfile profile,int index,boolean checkOnly){
+        String phase="запуск нативного ядра";
+        try{
+            // The native AWG session owns its DNS and routes. Never silently
+            // bypass a user-configured routing policy or chained proxy.
+            SettingsRepository settings=new SettingsRepository(this);
+            if(!checkOnly&&(settings.routing().custom()||settings.dns().enabled||settings.chain().enabled)){
+                app.main.post(()->stopTunnel("AmneziaWG: отключите пользовательскую маршрутизацию, DNS и цепочку прокси"));return;
+            }
+            if(systemAlwaysOn()||systemLockdown()){
+                app.main.post(()->stopTunnel("AmneziaWG: Always-on и Lockdown пока не поддерживаются"));return;
+            }
+            routing=RoutingSettings.defaults();requestedRouting=routing;dns=DnsSettings.defaults();
+            android.net.Network network=openAmnezia(profile);
+            phase="HTTPS через TUN";
             stage(State.STARTING,"AmneziaWG · проверка HTTPS через TUN");
-            Checks.Result result=routedRequest(()->new TunTraffic(this,()->stopping).verify(),SCAN_PING_BUDGET_MS);
+            Checks.Result result=routedRequest(()->new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted()).verify(),SCAN_PING_BUDGET_MS);
             if(stopping)return;
-            if(result.ms<0||!awgSession.handshake())throw new IOException("AWG handshake or HTTPS not verified");
+            if(result.ms<0){
+                app.main.post(()->stopTunnel("AmneziaWG · HTTPS не подтверждён · "+result.errors));return;
+            }
+            phase="рукопожатие";
+            if(!awgSession.handshake())throw new IOException("AWG handshake not verified");
             app.main.post(()->{
-                if(stopping||!app.awgMode)return;
-                app.active=-1;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
+                if(obsoleteConnectionResult())return;
+                if(index>=0)app.latency.put(index,result.ms);
+                if(checkOnly){stopTunnel(null,"AmneziaWG · сервер доступен · "+result.ms+" мс");return;}
+                app.awgMode=true;app.active=index;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
+                app.actualConnectionMode=ConnectionMode.VPN.label;
                 app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс");
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 watchAwgNetwork(network);
+                if(index>=0&&settings.autoMeasureSpeed())beginSpeed(false);
             });
         }catch(Exception|LinkageError failure){
-            if(!stopping)app.main.post(()->stopTunnel("AmneziaWG: подключение не подтверждено"));
+            String detail="AmneziaWG · "+phase+" · "+safeReason(failure);
+            if(!stopping)app.main.post(()->stopTunnel(detail));
         }
+    }
+
+    private ScanPolicy.Result scanAmnezia(Profile profile,double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits) throws Exception {
+        long ms=-1;
+        String phase="запуск ядра";
+        try {
+            scanStage("AmneziaWG · TUN");
+            openAmnezia(profile.awg());
+            phase="HTTPS";
+            TunTraffic traffic=new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted());
+            Checks.Result checked=routedRequest(traffic::verify,limits.https*1000L);
+            if(checked.ms<0)return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"AmneziaWG · HTTPS · "+checked.errors);
+            phase="рукопожатие";
+            if(!awgSession.handshake())return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"AmneziaWG · рукопожатие не подтверждено");
+            ms=checked.ms;
+            ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
+            if(rejected!=null)return rejected;
+            phase="скорость";
+            scanStage("AmneziaWG · "+ms+" мс · скорость через TUN");
+            double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),limits.speed*1000L);
+            return ScanPolicy.speed(ms,speed,minimum,"AmneziaWG · TUN");
+        }catch(Exception|LinkageError failure){
+            // Infrastructure/handshake errors are inconclusive; never prune them.
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,"AmneziaWG · "+phase+" · "+safeReason(failure));
+        }finally{closeScanSession();}
     }
     private void watchAwgNetwork(android.net.Network expected){
         android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
@@ -798,7 +854,10 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
-        if(awgSession!=null){AwgSession old=awgSession;awgSession=null;old.close();}
+        if(awgSession!=null){
+            AwgSession old=awgSession;awgSession=null;
+            try{old.close();}catch(RuntimeException|LinkageError failure){cleanupFailed=true;throw new IOException("AWG cleanup failed",failure);}
+        }
         invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
@@ -987,7 +1046,11 @@ public final class TunnelService extends VpnService {
                 boolean uncertain=false, allUnsuitable=true, timedOut=false,httpsTimedOut=false,speedTimedOut=false;
                 ScanPolicy.Result speedUnknown=null;
                 boolean certRejected=false, anyHttps=false;
-                final String hy2Notice=app.engines.hy2Notice(original.get(index));
+                final boolean awg=original.get(index).isAwg();
+                final String hy2Notice=awg?"":app.engines.hy2Notice(original.get(index));
+                if(awg){
+                    result=scanAmnezia(original.get(index),minimum,maxPing,payload,limits);
+                }else{
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
@@ -1026,6 +1089,7 @@ public final class TunnelService extends VpnService {
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && uncertain)
                     result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
                         result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
+                }
                 final boolean offerCert=certRejected&&!anyHttps;
                 if(offerCert)result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"HY2 · ошибка проверки сертификата TLS · ожидается решение",false);
                 if (stopping) break;
@@ -1583,6 +1647,7 @@ public final class TunnelService extends VpnService {
                 stage(State.SWITCHING,"Восстановление · сервер #"+(index+1));
                 try {
                     Profile profile=profiles.get(index);
+                    if(profile.isAwg())continue; // native AWG is currently manual selection only
                     Verified verified=connectCandidates(profile,State.SWITCHING,false);
                     if(stopping)return;
                     current=verified.candidate;

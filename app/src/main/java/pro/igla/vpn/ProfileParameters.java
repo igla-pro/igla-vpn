@@ -40,6 +40,24 @@ final class ProfileParameters {
     static List<Row> source(Profile profile) {
         List<Row> out=new ArrayList<>();
         out.add(new Row("Протокол",profile.protocol.toUpperCase(Locale.ROOT)));
+        if(profile.isAwg()){
+            AwgProfile awg=profile.awg();
+            endpoint(out,awg.host,awg.port);
+            out.add(new Row("Транспорт","UDP"));
+            out.add(new Row("Ядро","AmneziaWG"));
+            out.add(new Row("MTU",String.valueOf(awg.mtu)));
+            for(AwgProfile.Address a:awg.addresses)out.add(new Row("Address",a.ip.getHostAddress()+"/"+a.prefix));
+            for(java.net.InetAddress a:awg.dns)out.add(new Row("DNS",a.getHostAddress()));
+            for(String line:profile.awgQuick().split("\\n")){
+                String[] pair=line.split("=",2);
+                if(pair.length!=2)continue;
+                String key=pair[0].trim();
+                if(key.toLowerCase(Locale.ROOT).contains("key"))continue;
+                if(!java.util.Arrays.asList("address","dns","endpoint","mtu").contains(key.toLowerCase(Locale.ROOT)))
+                    out.add(new Row(key,pair[1].trim()));
+            }
+            return out;
+        }
         try{
             java.net.URI uri=java.net.URI.create(profile.raw);
             String kind=profile.protocol;

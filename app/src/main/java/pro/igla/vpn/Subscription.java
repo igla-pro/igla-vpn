@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
-     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh)://", java.util.regex.Pattern.CASE_INSENSITIVE);
+     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh|amneziawg)://", java.util.regex.Pattern.CASE_INSENSITIVE);
  private static void addProfile(List<Profile> profiles,String value,SubscriptionMetadata.Builder meta){
   try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
@@ -26,10 +26,12 @@ public final class Subscription {
  if(bounded&&(body.length()>LIMIT||body.getBytes(StandardCharsets.UTF_8).length>LIMIT))throw new IllegalArgumentException("Subscription too large");
  SubscriptionMetadata.Builder meta=new SubscriptionMetadata.Builder(headers);
  String s=body.trim().replace("\uFEFF","");
+ if(Profile.isAwgQuick(s))return new Result(Collections.singletonList(Profile.fromAwgQuick(s)),meta.build(),source);
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
  if(s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("JSON subscription not supported yet");
  s=unwrapEnvelope(s,meta);
  s=s.trim().replace("\uFEFF","");
+ if(Profile.isAwgQuick(s))return new Result(Collections.singletonList(Profile.fromAwgQuick(s)),meta.build(),source);
  if(s.startsWith("<")||s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("Unsupported subscription format");
  List<Profile> profiles=new ArrayList<>();
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
@@ -84,7 +86,7 @@ public final class Subscription {
     .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
     .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-   if(!PROFILE_START.matcher(decoded).find())throw new IllegalArgumentException();
+   if(!PROFILE_START.matcher(decoded).find()&&!Profile.isAwgQuick(decoded))throw new IllegalArgumentException();
    for(int i=0;i<first;i++){
     String line=lines[i].trim();
     if(line.startsWith("#"))meta.comment(line);

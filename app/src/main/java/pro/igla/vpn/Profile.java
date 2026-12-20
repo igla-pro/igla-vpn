@@ -7,15 +7,55 @@ import java.util.Set;
 
 public final class Profile {
     private static final Set<String> SCHEMES = new HashSet<>(Arrays.asList(
-            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "wireguard", "tuic", "ssh"));
+            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "wireguard", "tuic", "ssh", "amneziawg"));
     public final String protocol;
     public final String raw;
+    private final AwgProfile nativeAwg;
 
     private Profile(String protocol, String raw) {
+        this(protocol,raw,null);
+    }
+    private Profile(String protocol,String raw,AwgProfile nativeAwg){
+        this.nativeAwg=nativeAwg;
         this.protocol = protocol;
         this.raw = raw;
     }
 
+    static boolean isAwgQuick(String text) {
+        if(text==null)return false;
+        for(String row:text.split("\\r?\\n")){
+            row=row.trim();
+            if(row.isEmpty()||row.startsWith("#")||row.startsWith(";"))continue;
+            return row.equalsIgnoreCase("[Interface]");
+        }
+        return false;
+    }
+    static Profile fromAwgQuick(String input) {
+        AwgProfile parsed=AwgProfile.parse(input);
+        // Keep only configuration lines, never comments which may contain unrelated secrets.
+        StringBuilder normalized=new StringBuilder();
+        for(String row:input.split("\\r?\\n")){
+            row=row.trim();
+            if(!row.isEmpty()&&!row.startsWith("#")&&!row.startsWith(";"))normalized.append(row).append('\n');
+        }
+        String encoded=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            normalized.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new Profile("amneziawg","amneziawg://"+encoded,parsed);
+    }
+    boolean isAwg(){return "amneziawg".equals(protocol);}
+    AwgProfile awg(){if(nativeAwg==null)throw new IllegalArgumentException("Not an AWG profile");return nativeAwg;}
+    String awgQuick(){
+        if(!isAwg())throw new IllegalArgumentException("Not an AWG profile");
+        return decodeAwg(raw);
+    }
+    private static String decodeAwg(String value){
+        try {
+            String body=value.substring("amneziawg://".length()).split("#",2)[0];
+            if(body.length()>44000||!body.matches("[A-Za-z0-9_-]+"))throw new IllegalArgumentException();
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                .decode(java.nio.ByteBuffer.wrap(java.util.Base64.getUrlDecoder().decode(body))).toString();
+        }catch(Exception invalid){throw new IllegalArgumentException("AmneziaWG: неверный формат профиля");}
+    }
     public static Profile parse(String input) {
         String value = input.trim();
         int start = value.indexOf("://");
@@ -23,6 +63,7 @@ public final class Profile {
             throw new IllegalArgumentException("Unsupported or empty profile");
         String scheme = value.substring(0, start).toLowerCase(java.util.Locale.ROOT);
         value = scheme + value.substring(start);
+        if("amneziawg".equals(scheme))return fromAwgQuick(decodeAwg(value));
         // Providers often append an unescaped human-readable name, including punctuation.
         int hash = value.indexOf('#');
         if (hash >= 0) {

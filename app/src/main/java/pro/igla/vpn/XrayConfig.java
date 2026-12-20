@@ -56,6 +56,7 @@ final class XrayConfig {
     }
 
     static String label(Profile profile) {
+        if(profile.isAwg()){AwgProfile awg=profile.awg();return "AmneziaWG  ·  "+awg.host+":"+awg.port;}
         String protocol = profile.protocol.toUpperCase(Locale.ROOT);
         try {
             URI uri = URI.create(profile.raw);
@@ -75,6 +76,7 @@ final class XrayConfig {
 
     // Display only known transport/security tokens, never credentials or arbitrary query values.
     static String connectionLabel(Profile profile) {
+        if(profile.isAwg())return "AmneziaWG · UDP";
         String protocol=profile.protocol.toLowerCase(Locale.ROOT);
         String label=protocol.equals("hy2")?"Hysteria2":protocol.equals("hysteria2")?"Hysteria2":
                 protocol.equals("ss")?"Shadowsocks":protocol.equals("trojan")?"Trojan":

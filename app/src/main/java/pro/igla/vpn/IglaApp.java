@@ -750,6 +750,7 @@ public final class IglaApp extends Application {
         if (e instanceof SocketTimeoutException) return "Время ожидания истекло";
         if (e instanceof ConnectException) return "Сервер недоступен";
         String m = e.getMessage();
+        if(e instanceof IllegalArgumentException && m!=null && (m.startsWith("AmneziaWG: проверьте ")||m.equals("AmneziaWG: неверный формат профиля")))return m;
         if (m != null && (m.matches("HTTP [0-9]{3}") || Arrays.asList(
                 "Server returned HTML, not a subscription", "JSON subscription not supported yet",
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",

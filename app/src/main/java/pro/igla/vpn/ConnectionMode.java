@@ -21,6 +21,7 @@ enum ConnectionMode {
         catch(org.json.JSONException invalid){return false;}
     }
     static boolean compatible(EngineManager engines,Profile profile){
+        if(profile.isAwg())return false;
         for(EngineManager.Candidate c:engines.candidates(profile))if(compatible(c))return true;
         return false;
     }

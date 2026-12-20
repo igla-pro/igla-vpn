@@ -833,6 +833,12 @@ public final class MainActivity extends Activity {
             .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?").setMessage("Список серверов не изменится.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show();
     }
+    private void spaceSubscriptionRows(AlertDialog dialog){
+        android.widget.ListView list=dialog.getListView();
+        if(list==null)return;
+        list.setDivider(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        list.setDividerHeight(dp(8));
+    }
     private void showSubscriptionPicker(){
         try{
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
@@ -844,7 +850,7 @@ public final class MainActivity extends Activity {
                 renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}d.dismiss();showScreen(1);
             }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources())
                 .setPositiveButton("Обновить текущую",(d,w)->refreshCurrentSource()).create();
-            picker.show();picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked>0&&canRefreshSource());
+            picker.show();spaceSubscriptionRows(picker);picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked>0&&canRefreshSource());
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
     }
     private boolean importReady(){
@@ -953,10 +959,11 @@ public final class MainActivity extends Activity {
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             java.util.List<String> titles=new java.util.ArrayList<>();
             for(SubscriptionSources.Entry e:entries)titles.add(e.title+" · "+e.members.size()+" серверов · "+new java.util.Date(e.updatedAt));
-            new AlertDialog.Builder(this).setTitle("Сохранённые источники")
+            AlertDialog sources=new AlertDialog.Builder(this).setTitle("Список подписок")
                 .setItems(titles.toArray(new String[0]),(d,i)->sourceActions(entries.get(i)))
                 .setPositiveButton("Добавить из буфера",(d,w)->registerSourceClipboard())
                 .setNegativeButton("Закрыть",null).show();
+            spaceSubscriptionRows(sources);
         }catch(Exception e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_LONG).show();}
     }
     private void registerSourceClipboard(){

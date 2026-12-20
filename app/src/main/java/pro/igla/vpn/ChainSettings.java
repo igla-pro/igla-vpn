@@ -40,6 +40,12 @@ final class ChainSettings {
         try{return ipv4(URI.create(p.raw).getHost());}catch(IllegalArgumentException e){return false;}
     }
     static String compile(String exitConfig,String entryConfig,boolean xray) throws JSONException,XrayConfig.InvalidProfile {
+        return compile(exitConfig,entryConfig,xray,false);
+    }
+    static String compileByeDpi(String exitConfig,String entryConfig,boolean xray) throws JSONException,XrayConfig.InvalidProfile {
+        return compile(exitConfig,entryConfig,xray,true);
+    }
+    private static String compile(String exitConfig,String entryConfig,boolean xray,boolean byeDpi) throws JSONException,XrayConfig.InvalidProfile {
         JSONObject root=new JSONObject(exitConfig), upstream=new JSONObject(entryConfig);
         JSONArray out=root.getJSONArray("outbounds");
         JSONObject exit=out.getJSONObject(0), entry=upstream.getJSONArray("outbounds").getJSONObject(0);
@@ -56,7 +62,7 @@ final class ChainSettings {
             String network=stream.optString("network","tcp");
             if(!"tcp".equals(network)&&!"raw".equals(network))
                 throw new XrayConfig.InvalidProfile("Цепочка: выходной транспорт должен быть TCP");
-            if(!es.optString("flow","").isEmpty())
+            if(!es.optString("flow","").isEmpty()&&(!byeDpi||!"xtls-rprx-vision".equals(es.optString("flow"))))
                 throw new XrayConfig.InvalidProfile("Цепочка: Vision пока не поддерживается");
             JSONObject sock=stream.optJSONObject("sockopt");
             if(sock==null){sock=new JSONObject();stream.put("sockopt",sock);}
@@ -65,11 +71,11 @@ final class ChainSettings {
         }else{
             exitHost=exit.optString("server");entryHost=entry.optString("server");
             exitPort=exit.optInt("server_port");entryPort=entry.optInt("server_port");
-            if(exit.has("transport")||!exit.optString("flow","").isEmpty()||exit.has("detour"))
+            if(exit.has("transport")||(!exit.optString("flow","").isEmpty()&&(!byeDpi||!"xtls-rprx-vision".equals(exit.optString("flow"))))||exit.has("detour"))
                 throw new XrayConfig.InvalidProfile("Цепочка: выход VLESS TCP без Vision");
             exit.put("detour",ENTRY);
         }
-        if(!ipv4(exitHost)||!ipv4(entryHost)||exitPort<=0||entryPort<=0||
+        if((!ipv4(exitHost)&&(!byeDpi||exitHost.isEmpty()))||!ipv4(entryHost)||exitPort<=0||entryPort<=0||
             (exitHost.equals(entryHost)&&exitPort==entryPort))
             throw new XrayConfig.InvalidProfile("Цепочка требует два разных IPv4-адреса/порта");
         entry.put("tag",ENTRY);

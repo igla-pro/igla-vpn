@@ -90,7 +90,7 @@ final class ByeDpiCatalog {
                 Network n=cm.getActiveNetwork();
                 String fingerprint=ScanNetwork.current(c);
                 if(n==null||fingerprint.isEmpty())throw new IOException();
-                HttpURLConnection connection=(HttpURLConnection)n.openConnection(new URL(URL),Proxy.NO_PROXY);
+                HttpURLConnection connection=(HttpURLConnection)n.openConnection(new URL(URL),java.net.Proxy.NO_PROXY);
                 connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(7000);connection.setReadTimeout(7000);
                 connection.setUseCaches(false);connection.setRequestProperty("Accept","text/plain");
                 connection.setRequestProperty("User-Agent","igLA-VPN-ByeDPI");

@@ -124,6 +124,7 @@ final class ByeDpiScanner {
         final Network network;
         final Thread thread;
         volatile boolean closed;
+        volatile String lastFailure;
         ProtectBridge(Network n)throws IOException{
             network=n;
             dir=new File(context.getCacheDir(),"bd-"+UUID.randomUUID().toString().substring(0,12));
@@ -142,14 +143,14 @@ final class ByeDpiScanner {
         void serve(){
             while(!closed){
                 LocalSocket accepted;
-                try{accepted=server.accept();}catch(IOException|RuntimeException failure){return;}
+                try{accepted=server.accept();}catch(IOException|RuntimeException failure){if(!closed)lastFailure="IPC accept: "+describe(failure);return;}
                 try(LocalSocket peer=accepted){
                     peer.setSoTimeout(800);
-                    if(peer.getPeerCredentials().getUid()!=android.os.Process.myUid())continue;
+                    if(peer.getPeerCredentials().getUid()!=android.os.Process.myUid()){lastFailure="IPC: UID mismatch";continue;}
                     int value=peer.getInputStream().read();
                     FileDescriptor[] fds=peer.getAncillaryFileDescriptors();
                     try{
-                        if(value!='1'||fds==null||fds.length!=1)continue;
+                        if(value!='1'||fds==null||fds.length!=1){lastFailure="IPC: invalid SCM_RIGHTS request";continue;}
                         check(network);
                         if(vpnService!=null){
                             try(android.os.ParcelFileDescriptor copy=android.os.ParcelFileDescriptor.dup(fds[0])){
@@ -162,7 +163,7 @@ final class ByeDpiScanner {
                     }finally{
                         if(fds!=null)for(FileDescriptor fd:fds)try{Os.close(fd);}catch(Exception ignored){}
                     }
-                }catch(IOException|RuntimeException e){if(closed)return;}
+                }catch(IOException|RuntimeException e){if(closed)return;lastFailure="IPC protect/bind: "+describe(e);}
             }
         }
         @Override public void close(){
@@ -194,9 +195,17 @@ final class ByeDpiScanner {
         for(String host:hosts){
             check(network);
             if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
-            InetAddress[] addresses=network.getAllByName(host);
-            if(addresses.length==0)throw new UnknownHostException();
-            sum+=probe(host,addresses[0],port,network);
+            List<InetAddress> addresses=diagnosticAddresses(network.getAllByName(host));
+            if(addresses.isEmpty())throw new UnknownHostException(host);
+            IOException last=null;
+            boolean passed=false;
+            for(InetAddress address:addresses){
+                check(network);
+                if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
+                try{sum+=probe(host,address,port,network);passed=true;break;}
+                catch(IOException failure){check(network);last=failure;}
+            }
+            if(!passed)throw new IOException(host+": "+(last==null?"HTTPS failed":last.getMessage()),last);
             if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
         }
         return sum/hosts.size();
@@ -252,26 +261,43 @@ final class ByeDpiScanner {
         int b=in.read();if(b<0)throw new EOFException();return b;
     }
     private static void drain(InputStream in,int count)throws IOException{for(int i=0;i<count;i++)readByte(in);}
+    private static String describe(Throwable failure){
+        String message=failure.getMessage();
+        return failure.getClass().getSimpleName()+(message==null||message.isEmpty()?"":": "+message.replaceAll("[\\r\\n]+"," "));
+    }
     private long probe(String host,InetAddress address,int port,Network n)throws IOException{
         check(n);
         long begin=SystemClock.elapsedRealtime();
+        String stage=port==0?"TCP direct":"SOCKS listener";
         try(Socket socket=new Socket()){
             probeSocket=socket;
             java.util.concurrent.ScheduledFuture<?> deadline=watchdog.schedule(()->{
                 try{socket.close();}catch(IOException ignored){}
             },8,TimeUnit.SECONDS);
             try{
-            socket.connect(new InetSocketAddress("127.0.0.1",port),TIMEOUT);
             socket.setSoTimeout(TIMEOUT);
+            if(port==0){
+                stage="TCP direct bind";
+                n.bindSocket(socket);
+                stage="TCP direct connect";
+                socket.connect(new InetSocketAddress(address,443),TIMEOUT);
+            }else{
+            socket.connect(new InetSocketAddress("127.0.0.1",port),TIMEOUT);
+            stage="SOCKS greeting";
             InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
             out.write(new byte[]{5,1,0});out.flush();
             if(readByte(in)!=5||readByte(in)!=0)throw new IOException("SOCKS authentication");
+            stage="SOCKS CONNECT";
             byte[] ip=address.getAddress();
             out.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});out.write(ip);out.write(new byte[]{1,(byte)187});out.flush();
-            if(readByte(in)!=5||readByte(in)!=0||readByte(in)!=0)throw new IOException("SOCKS connect");
+            int version=readByte(in),reply=readByte(in),reserved=readByte(in);
+            if(version!=5||reserved!=0)throw new IOException("Invalid SOCKS response");
+            if(reply!=0)throw new IOException("SOCKS REP="+reply);
             int atyp=readByte(in);
             if(atyp==1)drain(in,4);else if(atyp==4)drain(in,16);else if(atyp==3)drain(in,readByte(in));else throw new IOException("SOCKS reply");
             drain(in,2);
+            }
+            stage="TLS";
             SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
             try(SSLSocket tls=(SSLSocket)factory.createSocket(socket,host,443,true)){
                 tls.setSoTimeout(TIMEOUT);
@@ -279,56 +305,110 @@ final class ByeDpiScanner {
                 params.setEndpointIdentificationAlgorithm("HTTPS");params.setServerNames(Collections.singletonList(new SNIHostName(host)));
                 tls.setSSLParameters(params);tls.startHandshake();
                 check(n);
+                stage="HTTP";
                 tls.getOutputStream().write(("GET / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nUser-Agent: igLA-VPN-Diagnostic\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 tls.getOutputStream().flush();
                 ByteArrayOutputStream first=new ByteArrayOutputStream();InputStream response=tls.getInputStream();
                 for(int i=0;i<256;i++){int b=readByte(response);if(b=='\n')break;first.write(b);}
                 String status=first.toString("US-ASCII");
-                if(!status.matches("HTTP/1\\.[01] [23][0-9]{2}( .*)?\\r?"))throw new IOException("HTTPS status");
+                if(!status.matches("HTTP/1\\.[01] [23][0-9]{2}( .*)?\\r?"))throw new IOException(status.trim());
                 check(n);
                 return SystemClock.elapsedRealtime()-begin;
             }
             }finally{deadline.cancel(false);}
+        }catch(IOException|RuntimeException failure){
+            check(n);
+            throw new IOException(stage+" / "+describe(failure),failure);
         }finally{probeSocket=null;}
     }
     List<ByeDpiStrategySelector.Result> run(List<Strategy> strategies,List<String> hosts,Consumer<String> progress)throws IOException{
         try{return scan(strategies,hosts,progress);}
         finally{stopProcess();watchdog.shutdownNow();}
     }
+    private static List<InetAddress> diagnosticAddresses(InetAddress[] addresses){
+        // Try one IPv4 and one IPv6, in that order, so a broken IPv6 route
+        // cannot make all strategies fail solely due to DNS answer ordering.
+        List<InetAddress> result=new ArrayList<>();
+        for(InetAddress address:addresses)if(address instanceof Inet4Address){result.add(address);break;}
+        for(InetAddress address:addresses)if(address instanceof Inet6Address){result.add(address);break;}
+        return result;
+    }
+    private long diagnoseHost(String label,String host,List<InetAddress> addresses,int port,Network n,
+                              ProtectBridge bridge,Consumer<String> progress)throws IOException{
+        if(addresses==null||addresses.isEmpty()){
+            progress.accept(label+" · "+host+" · DNS: нет адресов");
+            return -1;
+        }
+        for(InetAddress target:addresses){
+            check(n);
+            String family=target instanceof Inet4Address?"IPv4":"IPv6";
+            try{
+                if(bridge!=null)bridge.lastFailure=null;
+                long ms=probe(host,target,port,n);
+                progress.accept(label+" · "+host+" · "+family+" · HTTPS OK · "+ms+" мс");
+                return ms;
+            }catch(IOException failure){
+                check(n);
+                String ipc=bridge==null?null:bridge.lastFailure;
+                progress.accept(label+" · "+host+" · "+family+" · "+failure.getMessage()+
+                        (ipc==null?"":" · "+ipc));
+            }
+        }
+        return -1;
+    }
+    private ByeDpiStrategySelector.Result diagnoseStrategy(Strategy strategy,List<String> hosts,
+            Map<String,List<InetAddress>> resolved,Network n,Consumer<String> progress)throws IOException{
+        check(n);
+        int hits=0;long totalMs=0;
+        progress.accept("Проверка: "+strategy.name);
+        try(ProtectBridge bridge=new ProtectBridge(n)){
+            int port=choosePort();
+            try{
+                start(strategy,port,bridge,n);
+                for(String host:hosts){
+                    long ms=diagnoseHost(strategy.name,host,resolved.get(host),port,n,bridge,progress);
+                    if(ms>=0){hits++;totalMs+=ms;}
+                }
+            }finally{stopProcess();}
+        }catch(IOException|RuntimeException failure){
+            check(n);
+            progress.accept(strategy.name+" · запуск/IPC: "+describe(failure));
+        }
+        return new ByeDpiStrategySelector.Result(strategy.name,hits,hosts.size(),hits==0?Long.MAX_VALUE:totalMs/hits);
+    }
     private List<ByeDpiStrategySelector.Result> scan(List<Strategy> strategies,List<String> hosts,Consumer<String> progress)throws IOException{
         if(!available(context))throw new IOException("Нативный ByeDPI отсутствует");
         Network n=ordinary();check(n);
-        Map<String,InetAddress> resolved=new LinkedHashMap<>();
+        Map<String,List<InetAddress>> resolved=new LinkedHashMap<>();
         for(String host:hosts){
             check(n);
-            try{
-                InetAddress[] addresses=n.getAllByName(host);
-                if(addresses.length>0)resolved.put(host,addresses[0]);
-            }catch(UnknownHostException ignored){}
+            try{resolved.put(host,diagnosticAddresses(n.getAllByName(host)));}
+            catch(UnknownHostException failure){progress.accept("DNS · "+host+" · "+describe(failure));}
         }
+        int direct=0;
+        progress.accept("Контроль напрямую (обычная сеть, без SOCKS)");
+        for(String host:hosts)if(diagnoseHost("Напрямую",host,resolved.get(host),0,n,null,progress)>=0)direct++;
+        progress.accept("Контроль напрямую: "+direct+"/"+hosts.size());
+        // Always run a no-modification SOCKS baseline even when the custom list omitted it.
+        Strategy baseline=null;
+        for(Strategy candidate:strategies)if(candidate.args.isEmpty()){baseline=candidate;break;}
+        boolean listed=baseline!=null;
+        if(!listed)baseline=new Strategy("Контроль SOCKS без модификации",Collections.emptyList());
+        ByeDpiStrategySelector.Result plain=diagnoseStrategy(baseline,hosts,resolved,n,progress);
+        progress.accept("Контроль SOCKS: "+plain.passed+"/"+plain.total);
         List<ByeDpiStrategySelector.Result> results=new ArrayList<>();
+        if(listed)results.add(plain);
         for(Strategy strategy:strategies){
-            check(n);
-            int hits=0;long totalMs=0;
-            try(ProtectBridge bridge=new ProtectBridge(n)){
-                int port=choosePort();
-                try{
-                    progress.accept("Проверка: "+strategy.name);
-                    start(strategy,port,bridge,n);
-                    for(String host:hosts){
-                        check(n);
-                        InetAddress target=resolved.get(host);
-                        if(target==null){progress.accept(strategy.name+" · "+host+" · DNS");continue;}
-                        try{long ms=probe(host,target,port,n);hits++;totalMs+=ms;
-                            progress.accept(strategy.name+" · "+host+" · "+ms+" мс");
-                        }catch(IOException failure){check(n);progress.accept(strategy.name+" · "+host+" · FAIL");}
-                    }
-                }catch(IOException failure){check(n);progress.accept(strategy.name+" · "+failure.getMessage());}
-                finally{stopProcess();}
-            }
-            results.add(new ByeDpiStrategySelector.Result(strategy.name,hits,hosts.size(),hits==0?Long.MAX_VALUE:totalMs/hits));
+            if(strategy==baseline)continue;
+            results.add(diagnoseStrategy(strategy,hosts,resolved,n,progress));
         }
         check(n);
+        // An unsuccessful scan is not evidence that no strategy works if even
+        // the controls could not establish a valid HTTPS path.
+        if(ByeDpiStrategySelector.select(results)==null && plain.passed==0)
+            throw new IOException(direct>0
+                    ?"Напрямую HTTPS доступен, но контроль SOCKS не прошёл. Результат подбора недостоверен."
+                    :"Ни прямой HTTPS, ни контроль SOCKS не прошли. Проверьте DNS, TCP, TLS и сеть; результат подбора недостоверен.");
         return ByeDpiStrategySelector.rank(results);
     }
 }

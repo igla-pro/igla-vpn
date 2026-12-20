@@ -37,20 +37,45 @@ The existing build stays unchanged when those variables are unset. The
 optional build extracts native binaries to allow a later controlled PIE
 process; its package size can differ. Do not use it as a release yet.
 
+## BYEDPI-02 — local HTTPS diagnostics
+
+The optional APK now exposes a ByeDPI diagnostics entry in Settings only
+when the packaged native executable is present and executable. A foreground
+dialog accepts up to 20 named strategies and six HTTPS hostnames, including
+pasted lists in `name | parameters` format. The initial candidates are
+unverified examples, not a claimed working regional strategy database.
+Only supported, bounded position parameters are accepted; command execution
+uses an argument vector, never a shell. Listener and protection arguments
+are owned by the application.
+
+Each candidate starts a separate loopback SOCKS process, uses the upstream
+SCM_RIGHTS protection request to bind outbound sockets to the captured
+ordinary network, and performs a real TLS/HTTP request through SOCKS with
+certificate and hostname verification. A direct DNS lookup is deliberate
+for this diagnostic; no direct fallback for HTTPS is performed. Testing is
+disallowed while a VPN is active. The process stops after each candidate or
+on cancellation; the screen cancels on dismiss/pause. The fastest candidate
+passing all selected hosts is recorded for the current per-boot network
+fingerprint. A successful HTTPS response is not proof of global VPN or app
+traffic availability. No remote strategy downloader or full VPN integration
+is enabled yet.
+
 ## Next implementation gates (not run)
 
 1. Integrate the AmneziaWG native JNI API using the existing application's
    single VPN service, explicit host TUN FD ownership and protected UDP
    sockets; parse AWG profiles with strict field validation and preserve
    peer-negotiated parameters. Add handshake and routed traffic checks.
-2. Own ByeDPI process lifecycle and local SOCKS endpoint within igLA, use
-   upstream FD protection IPC with same-UID checks and fail-closed handling,
-   confirm bind/underlying network changes and DNS leak controls. Only then
-   expose compatible modes to the user. Avoid a second Android VpnService.
+2. Validate the new diagnostic runner and FD IPC on Android, including failure
+   and cancellation. Then integrate the tested proxy into the existing single
+   VPN service with VpnService.protect, TUN routing, full DNS/UDP policy, network
+   changes, trusted strategy imports and explicit fallback. Avoid a second
+   Android VpnService.
 3. Verify actual output ABI, 16 KiB ELF/APK compatibility, shutdown and
    reconnect, no DNS/routing leaks, size and battery on device; keep current
    Xray/sing-box regression checks intact. Review transitive notices.
 4. Enable the feature only following QA and release approval.
 
-Status: source lock and build/packaging implementation prepared; native
-build, signing, APK, runtime tests and functional integration NOT RUN.
+Status: source lock, build/packaging implementation, ranking and local HTTPS
+diagnostic runner/UI prepared. Native build, signing, APK and runtime tests
+NOT RUN; full VPN integration remains pending.

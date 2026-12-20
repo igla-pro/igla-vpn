@@ -398,6 +398,100 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
         });
     }
+    private ByeDpiScanner byeDpiScanner;
+    private AlertDialog byeDpiDialog;
+    private void showByeDpiLab(){
+        if(!ByeDpiScanner.available(this)){
+            Toast.makeText(this,"ByeDPI отсутствует в этой сборке",Toast.LENGTH_SHORT).show();return;
+        }
+        if(!canResetVpnSettings()||ScanNetwork.current(this).isEmpty()){
+            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_LONG).show();return;
+        }
+        android.content.SharedPreferences prefs=getSharedPreferences("byedpi_lab",MODE_PRIVATE);
+        ScrollView scroll=new ScrollView(this);LinearLayout content=box(true);
+        content.setPadding(dp(20),dp(8),dp(20),dp(16));scroll.addView(content);
+        TextView info=text("Диагностика через локальный ByeDPI, без VPN-сервера. Только выбранные HTTPS-сайты; DNS обычной сети. Трафик приложений не перенаправляется.",14,MUTED,false);
+        info.setSingleLine(false);content.addView(info);
+        TextView labels=text("Стратегии · название | параметры",14,INK,true);content.addView(labels);
+        EditText strategy=field("Стратегии");
+        strategy.setSingleLine(false);strategy.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        strategy.setMinLines(4);strategy.setMaxLines(7);
+        strategy.setText(prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));content.addView(strategy);
+        TextView help=text("Параметры: --split, --disorder, --tlsrec, --oob, --disoob. Можно вставить список из буфера. Кандидаты не гарантируют обход.",12,MUTED,false);
+        help.setSingleLine(false);content.addView(help);
+        content.addView(text("Домены для HTTPS-проверки",14,INK,true));
+        EditText hosts=field("example.com");
+        hosts.setSingleLine(false);hosts.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        hosts.setMinLines(2);hosts.setMaxLines(4);
+        hosts.setText(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));content.addView(hosts);
+        TextView result=text("Результаты — после запуска проверки",14,INK,false);
+        result.setSingleLine(false);
+        String network=ScanNetwork.current(this);
+        String previous=prefs.getString("winner_"+network,"");
+        if(!previous.isEmpty())result.setText("Последняя полностью успешная стратегия этой сети: "+previous);
+        content.addView(result);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
+            .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null).create();
+        byeDpiDialog=dialog;
+        dialog.setOnDismissListener(d->{
+            ByeDpiScanner active=byeDpiScanner;byeDpiScanner=null;
+            if(active!=null)active.cancel();
+            if(byeDpiDialog==dialog)byeDpiDialog=null;
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(byeDpiScanner!=null){
+                byeDpiScanner.cancel();
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                result.setText("Остановка проверки…");return;
+            }
+            if(!canResetVpnSettings()||ScanNetwork.current(this).isEmpty()){
+                result.setText("Требуется обычная сеть без VPN");return;
+            }
+            final List<ByeDpiScanner.Strategy> strategies;final List<String> domains;
+            try{strategies=ByeDpiScanner.strategies(strategy.getText().toString());domains=ByeDpiScanner.hosts(hosts.getText().toString());}
+            catch(IllegalArgumentException invalid){result.setText(invalid.getMessage());return;}
+            prefs.edit().putString("strategies",strategy.getText().toString()).putString("hosts",hosts.getText().toString()).apply();
+            String scanNetwork=ScanNetwork.current(this);
+            ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
+            strategy.setEnabled(false);hosts.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
+            result.setText("Запуск…");
+            Thread worker=new Thread(()->{
+                String finalText;
+                String winner=null;
+                try{
+                    List<ByeDpiStrategySelector.Result> ranked=runner.run(strategies,domains,line->runOnUiThread(()->{
+                        if(byeDpiScanner==runner&&dialog.isShowing())result.setText(line);
+                    }));
+                    StringBuilder report=new StringBuilder();
+                    for(ByeDpiStrategySelector.Result r:ranked){
+                        report.append(r.id).append(" · ").append(r.passed).append('/').append(r.total);
+                        if(r.passed>0)report.append(" · ").append(r.latencyMs).append(" мс");
+                        report.append('\n');
+                    }
+                    ByeDpiStrategySelector.Result best=ByeDpiStrategySelector.select(ranked);
+                    if(best!=null){winner=best.id;report.append("Лучшая: ").append(best.id);}
+                    else report.append("Нет полностью успешной стратегии");
+                    finalText=report.toString();
+                }catch(Exception failure){
+                    finalText=runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+(failure.getMessage()==null?"ошибка":failure.getMessage());
+                }
+                final String reportText=finalText,bestName=winner;
+                runOnUiThread(()->{
+                    if(byeDpiScanner!=runner||!dialog.isShowing())return;
+                    byeDpiScanner=null;
+                    if(!runner.isCancelled()&&bestName!=null&&ScanNetwork.matches(scanNetwork,ScanNetwork.current(this)))
+                        prefs.edit().putString("winner_"+scanNetwork,bestName).apply();
+                    result.setText(runner.isCancelled()?"Проверка остановлена":reportText);
+                    strategy.setEnabled(true);hosts.setEnabled(true);
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                });
+            },"igla-byedpi-scan");worker.setDaemon(true);worker.start();
+        });
+    }
+
     private View buildSettingsHome(){
         ScrollView sc=new ScrollView(this);LinearLayout root=box(true);sc.addView(root);
         root.setPadding(0,dp(8),0,dp(10));root.addView(text("Настройки",26,INK,true));
@@ -418,6 +512,7 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Оформление",IglaUi.modeLabel(this),this::showThemeMenu);
         settingsEntry(root,"Системные настройки VPN","Always-on и системная блокировка",this::openVpnSettings);
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
+        if(ByeDpiScanner.available(this))settingsEntry(root,"ByeDPI","Экспериментальная проверка стратегий HTTPS",this::showByeDpiLab);
         settingsEntry(root,"Журнал","Ошибки и диагностика",this::showJournal);
         settingsEntry(root,"Вернуть по умолчанию","Общие настройки VPN, без удаления серверов",this::confirmResetVpnSettings);
         settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
@@ -2145,6 +2240,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if(byeDpiDialog!=null)byeDpiDialog.dismiss();
         resumed = false;
         if(brandLogo!=null)brandLogo.setRunning(false);
         themeHandler.removeCallbacks(themeTick);

@@ -805,10 +805,11 @@ public final class MainActivity extends Activity {
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
         String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками","История подписок","Правила маршрутизации"};
-        for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i,items[i]);
-        p.getMenu().add(0,10,9,"Экспорт").setEnabled(canExport());
-        p.getMenu().add(0,11,10,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
-        p.getMenu().add(0,12,11,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
+        for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
+        p.getMenu().add(0,13,4,"Обновить текущую").setEnabled(!sourceFilter.isEmpty()&&canRefreshSource());
+        p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
+        p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
+        p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
@@ -822,6 +823,7 @@ public final class MainActivity extends Activity {
             case 10:showExport();break;
             case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
+            case 13:refreshCurrentSource();break;
             default:return false;
         }return true;});p.show();
     }
@@ -836,11 +838,13 @@ public final class MainActivity extends Activity {
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             String[] labels=new String[entries.size()+1];labels[0]="Все серверы";int checked=0;
             for(int i=0;i<entries.size();i++){SubscriptionSources.Entry e=entries.get(i);labels[i+1]=e.title+" · "+e.members.size()+" серверов";if(e.id.equals(sourceFilter))checked=i+1;}
-            new AlertDialog.Builder(this).setTitle("Подписки").setSingleChoiceItems(labels,checked,(d,i)->{
+            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setSingleChoiceItems(labels,checked,(d,i)->{
                 sourceFilter=i==0?"":entries.get(i-1).id;categoryFilter="";categoriesFrom=null;categorySignature="";
                 getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
                 renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}d.dismiss();showScreen(1);
-            }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources()).show();
+            }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources())
+                .setPositiveButton("Обновить текущую",(d,w)->refreshCurrentSource()).create();
+            picker.show();picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked>0&&canRefreshSource());
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
     }
     private boolean importReady(){
@@ -2666,13 +2670,32 @@ public final class MainActivity extends Activity {
             if(displayed!=null)adapter.rebuild();
         }
     }
+    private boolean canRefreshSource(){
+        return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);
+    }
+    private void refreshCurrentSource(){
+        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+        try{
+            SubscriptionSources.Entry current=sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);
+            if(current==null){Toast.makeText(this,"Сначала выберите подписку",Toast.LENGTH_SHORT).show();return;}
+            confirmRefreshSource(current);
+        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источник подписки",Toast.LENGTH_SHORT).show();}
+    }
+    private void confirmRefreshSource(SubscriptionSources.Entry entry){
+        new AlertDialog.Builder(this).setTitle(entry.title)
+            .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
+                if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+                app.refreshSubscription(entry.id);
+            }).show();
+    }
     private void refreshSourcePicker(){
-        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
         try{
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             if(entries.isEmpty()){Toast.makeText(this,"Сначала сохраните источник подписки",Toast.LENGTH_SHORT).show();return;}
             String[] labels=new String[entries.size()];for(int i=0;i<entries.size();i++)labels[i]=entries.get(i).title;
-            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->new AlertDialog.Builder(this).setTitle(labels[i]).setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.").setNegativeButton("Отмена",null).setPositiveButton("Обновить",(confirm,w)->app.refreshSubscription(entries.get(i).id)).show()).setNegativeButton("Отмена",null).show();
+            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->confirmRefreshSource(entries.get(i))).setNegativeButton("Отмена",null).show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_SHORT).show();}
     }
     private void renderCategories(){
@@ -2767,16 +2790,20 @@ public final class MainActivity extends Activity {
         }
 
         void refreshVisibleRows() {
-            int first=servers.getFirstVisiblePosition();
+            // Visible children include the ListView header and group headers.
+            // Refresh by the actual bound profile/group, never by visual position.
             for(int child=0;child<servers.getChildCount();child++) {
-                int position=first+child-1;
                 View view=servers.getChildAt(child);
-                if(position>=0 && position<indices.size()) {
-                    if(view.getTag() instanceof Row) {
-                        Row row=(Row)view.getTag();
-                        if(row.boundIndex==indices.get(position) && row.boundIndex>=0) row.bind(row.boundIndex);
-                    } else if(view.getTag() instanceof GroupRow && headers.containsKey(position)) {
-                        ((GroupRow)view.getTag()).bind(headers.get(position));
+                if(view.getTag() instanceof Row) {
+                    Row row=(Row)view.getTag();
+                    int index=row.boundIndex;
+                    if(index<0||index>=displayed.size()||displayed.get(index)!=row.boundProfile)
+                        index=displayed.indexOf(row.boundProfile);
+                    if(index>=0)row.bind(index);
+                } else if(view.getTag() instanceof GroupRow) {
+                    GroupRow row=(GroupRow)view.getTag();
+                    for(ProfileList.NameGroup group:headers.values()){
+                        if(group.key.equals(row.boundKey)){row.bind(group);break;}
                     }
                 }
             }
@@ -2809,6 +2836,7 @@ public final class MainActivity extends Activity {
         final LinearLayout outer=box(false);
         final TextView label=text("",14,BLUE,true);
         final TextView countLabel=text("",12,MUTED,false);
+        String boundKey="";
         GroupRow() {
             outer.setTag(this);
             outer.setGravity(Gravity.CENTER_VERTICAL);
@@ -2820,6 +2848,7 @@ public final class MainActivity extends Activity {
             outer.setFocusable(false);
         }
         void bind(ProfileList.NameGroup group) {
+            boundKey=group.key;
             boolean folded=adapter.collapsed.contains(group.key)
                     && filter.getText().toString().trim().isEmpty();
             label.setText((folded?"▸  ":"▾  ")+group.name);
@@ -2838,6 +2867,7 @@ public final class MainActivity extends Activity {
         final Button remove=button("⋯",BLUE,PANEL);
         final CheckBox check=new CheckBox(MainActivity.this);
         int boundIndex=-1;
+        Profile boundProfile;
 
         Row() {
             outer.setTag(this);
@@ -2862,6 +2892,7 @@ public final class MainActivity extends Activity {
         void bind(int index) {
             boundIndex=index;
             Profile item=displayed.get(index);
+            boundProfile=item;
             // In selection mode tapping the row changes only its checkmark.
             // The per-server overflow remains available even while selecting rows.
             card.setOnClickListener(v->tapServer(item));

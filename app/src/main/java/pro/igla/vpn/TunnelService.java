@@ -8,6 +8,11 @@ import android.content.Intent;
 import android.net.VpnService;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -635,10 +640,8 @@ public final class TunnelService extends VpnService {
                 if(!network.equals(coreUnderlyingNetwork())||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
                     throw new IOException("ByeDPI: сеть изменилась");
             }
-            ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
-            int port=hop.openHop(request.strategy,network);
-            stage(State.STARTING,"ByeDPI · HTTPS без TUN");
-            hop.verifyOpenHop(request.hosts,port,network);
+            int port=openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING);
+            ByeDpiScanner hop=connectionByeDpi;
             if(stopping)throw new IOException("cancelled");
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
             String selectedEngine=remote!=null?remote.engine.name():
@@ -1113,19 +1116,52 @@ public final class TunnelService extends VpnService {
     private boolean wantsByeDpiHop(){
         return BuildConfig.SINGLE_APK_TUN&&getSharedPreferences("byedpi_lab",MODE_PRIVATE).getBoolean("combined",false);
     }
+    /** Reuse the verified snapshot first. On failure, select a bounded alternative before TUN. */
+    private int openVerifiedByeDpiHop(ByeDpiScanner.Strategy cached,List<String> hosts,String fingerprint,
+                                     android.net.Network network,State state)throws Exception{
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        boolean auto=ByeDpiCatalog.autoSelect(prefs);
+        List<ByeDpiScanner.Strategy> candidates=new ArrayList<>();
+        Set<List<String>> seen=new HashSet<>();
+        if(cached!=null){candidates.add(cached);seen.add(cached.args);}
+        if(auto){
+            List<ByeDpiScanner.Strategy> all=ByeDpiCatalog.merged(prefs,prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));
+            // Rotate the alternatives on this network, so a bounded retry can also use new catalogue entries.
+            if(all.size()>1)Collections.rotate(all,-Math.floorMod(fingerprint.hashCode(),all.size()));
+            for(ByeDpiScanner.Strategy option:all)if(seen.add(option.args)){candidates.add(option);if(candidates.size()>=6)break;}
+        }
+        long deadline=android.os.SystemClock.elapsedRealtime()+45000L;
+        for(ByeDpiScanner.Strategy option:candidates){
+            if(stopping||tun!=null||!network.equals(coreUnderlyingNetwork())||
+                !ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
+            if(android.os.SystemClock.elapsedRealtime()>=deadline)break;
+            ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
+            try{
+                stage(state,"ByeDPI · проверка стратегии: "+option.name);
+                if(stopping)throw new IOException("cancelled");
+                int port=hop.openHop(option,network);
+                hop.verifyOpenHop(hosts,port,network,deadline);
+                if(stopping||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
+                ByeDpiCatalog.remember(prefs,fingerprint,option,hosts);
+                return port;
+            }catch(IOException|RuntimeException failed){
+                closeByeDpiHop();
+                if(stopping||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: проверка остановлена");
+                if(cached!=null&&cached.args.equals(option.args))ByeDpiCatalog.forget(prefs,fingerprint);
+            }
+        }
+        throw new IOException("ByeDPI: нет подтверждённой стратегии, запустите полную проверку");
+    }
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
         if(!"vless".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS TCP с IPv4 без Vision");
         awaitOrdinary();
         String network=ScanNetwork.current(this);
-        String verified=network.isEmpty()?"":getSharedPreferences("byedpi_lab",MODE_PRIVATE).getString("verified_"+network,"");
-        if(verified.isEmpty())throw new XrayConfig.InvalidProfile("ByeDPI: сначала проверьте стратегии текущей сети или отключите входной прокси");
-        ByeDpiScanner.Strategy strategy=ByeDpiScanner.strategies(verified).get(0);
-        ByeDpiScanner hop=new ByeDpiScanner(this);
-        connectionByeDpi=hop;
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
+        ByeDpiScanner.Strategy strategy=ByeDpiCatalog.verified(prefs,network,hosts);
         try{
-            stage(state,"Запуск входного прокси ByeDPI");
-            int port=hop.openHop(strategy,coreUnderlyingNetwork());
+            int port=openVerifiedByeDpiHop(strategy,hosts,network,coreUnderlyingNetwork(),state);
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
             String entry=app.engines.compileVerified(candidate.engine,local,true);
             // Existing verified chaining API rejects non-TCP, domain endpoints and Vision.

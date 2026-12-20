@@ -111,3 +111,5 @@ Codex выполняет только разработку. Все поруче�
 - BYEDPI-04: standalone TCP-only TUN via local ByeDPI SOCKS, routed HTTPS verification, explicit UDP rejection, network/process lifecycle. Source implemented; build and device QA NOT RUN. See native-extras/README.md.
 
 - BYEDPI-05: persisted VPN/direct/block UDP policy (VPN default), hybrid Xray/sing-box outbound routing, preflight, no silent direct fallback, settings reset. Source implemented; build, voice and UDP leak/device QA NOT RUN.
+
+- BYEDPI-06: public trusted catalog, bounded HTTPS refresh/cache/manual edit, automatic per-network verified strategy reuse and bounded selection. Source implemented; Android build and runtime QA NOT RUN.

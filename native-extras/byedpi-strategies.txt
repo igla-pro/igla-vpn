@@ -1,0 +1,11 @@
+Split|--split 1
+Split SNI|--split 1+s
+TLS record|--tlsrec 1+s
+Disorder|--disorder 1
+Split 2|--split 2
+TLS record 1|--tlsrec 1
+Disorder SNI|--disorder 1+s
+OOB|--oob 1
+DisOOB|--disoob 1
+Split + OOB|--split 1 --oob 1
+Split + TLS record|--split 1 --tlsrec 1+s

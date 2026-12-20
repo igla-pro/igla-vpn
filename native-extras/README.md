@@ -57,8 +57,7 @@ disallowed while a VPN is active. The process stops after each candidate or
 on cancellation; the screen cancels on dismiss/pause. The fastest candidate
 passing all selected hosts is recorded for the current per-boot network
 fingerprint. A successful HTTPS response is not proof of global VPN or app
-traffic availability. No remote strategy downloader or full VPN integration
-is enabled yet.
+traffic availability. Later BYEDPI-03 through BYEDPI-06 describe integration and catalog updates.
 
 ## BYEDPI-03 — opt-in combined VPN entry
 
@@ -76,7 +75,7 @@ candidates, reconnect/rollback, cancellation and stop. Missing verified
 strategy, incompatible profile or absent binary produces an explicit
 failure, not direct fallback. Batch server checks are unchanged.
 
-This is experimental source integration, not a verified release. Standalone integration is described below. Wider transports and remote strategy updates remain pending.
+This is experimental source integration, not a verified release. Standalone integration is described below. Wider transports remain pending; BYEDPI-06 describes the catalog.
 
 ## AWG-02 — experimental single-peer AmneziaWG session
 
@@ -135,6 +134,31 @@ VPN outbound by default, or explicitly direct/reject. The UDP policy takes
 precedence over custom destination routing for non-DNS UDP; existing global
 network blocks and DNS handling remain. Direct UDP under system Lockdown
 is rejected. Other VPN modes and server scans are unchanged.
+
+## BYEDPI-06 — public strategy catalog and bounded selection
+
+The public igLA repository branch `feature/awg-byedpi` hosts
+`native-extras/byedpi-strategies.txt` in the existing name | arguments
+format. Fixed HTTPS origin, no redirects, strict UTF-8, 8 KiB/20 entries,
+the existing native-option allowlist and bounded network I/O. No executable
+code or shell commands are downloaded. Last valid catalog is kept on error.
+Manual entries take precedence and duplicate names/argument vectors are
+removed. Auto-update is enabled by default: at most one automatic attempt
+per 24 hours, on app resume or entering ByeDPI settings on the ordinary
+network. Manual refresh can bypass the interval. No background wakeups.
+The source is a maintainer-controlled candidate catalog, not proof of
+current DPI bypass; preserve its stable URL when releasing.
+
+Auto-selection is separately enabled by default. The last verified exact
+strategy and host set are reused only on the same per-boot ordinary-network
+fingerprint. If missing or local HTTPS fails before TUN, try at most six
+unique candidates within a nominal 45-second selection budget (a pending
+DNS/socket operation can finish after the deadline); first fully successful
+candidate is retained. Manual full ranking remains available. No recurrent
+background probes and no changes to unrelated VPN server scans. This does
+not automatically change a live tunnel, or retry solely because the remote
+VPN server is unavailable; next connection rechecks the strategy.
+Source only, runtime validation NOT RUN.
 
 ## Next implementation gates (not run)
 

@@ -187,12 +187,17 @@ final class ByeDpiScanner {
         }catch(IOException|RuntimeException failure){closeHop();throw failure;}
     }
     long verifyOpenHop(List<String> hosts,int port,Network network)throws IOException{
+        return verifyOpenHop(hosts,port,network,Long.MAX_VALUE);
+    }
+    long verifyOpenHop(List<String> hosts,int port,Network network,long deadline)throws IOException{
         long sum=0;
         for(String host:hosts){
             check(network);
+            if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
             InetAddress[] addresses=network.getAllByName(host);
             if(addresses.length==0)throw new UnknownHostException();
             sum+=probe(host,addresses[0],port,network);
+            if(SystemClock.elapsedRealtime()>=deadline)throw new SocketTimeoutException("ByeDPI: бюджет автоподбора");
         }
         return sum/hosts.size();
     }

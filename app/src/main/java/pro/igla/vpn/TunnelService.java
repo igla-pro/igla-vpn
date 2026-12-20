@@ -1174,7 +1174,7 @@ public final class TunnelService extends VpnService {
     }
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
-        if(!"vless".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS TCP с IPv4 без Vision");
+        if(!"vless".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS TCP, Vision экспериментально");
         awaitOrdinary();
         String network=ScanNetwork.current(this);
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -1184,8 +1184,8 @@ public final class TunnelService extends VpnService {
             int port=openVerifiedByeDpiHop(strategy,hosts,network,coreUnderlyingNetwork(),state);
             Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
             String entry=app.engines.compileVerified(candidate.engine,local,true);
-            // Existing verified chaining API rejects non-TCP, domain endpoints and Vision.
-            return ChainSettings.compile(compiled,entry,candidate.engine.usesHostTun());
+            // ByeDPI-specific experimental chain preserves the configured Vision flow.
+            return ChainSettings.compileByeDpi(compiled,entry,candidate.engine.usesHostTun());
         }catch(Exception | LinkageError failure){closeByeDpiHop();throw failure;}
     }
 

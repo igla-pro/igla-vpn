@@ -98,10 +98,20 @@ public class ShareProtocolTest {
     .put("inbounds",new JSONArray()).put(route,new JSONObject().put("rules",new JSONArray().put(new JSONObject().put("outboundTag","direct"))));
    JSONObject configured=new JSONObject(u.configure(base.toString(),xray));
    assertEquals("127.0.0.1",configured.getJSONArray("inbounds").getJSONObject(0).getString("listen"));
-   JSONArray rules=configured.getJSONObject(route).getJSONArray("rules");assertEquals(3,rules.length());
+   JSONArray rules=configured.getJSONObject(route).getJSONArray("rules");assertEquals(4,rules.length());
    assertEquals("proxy",rules.getJSONObject(0).getString(xray?"outboundTag":"outbound"));
    assertEquals("proxy",rules.getJSONObject(1).getString(xray?"outboundTag":"outbound"));
    assertEquals("direct",rules.getJSONObject(2).getString("outboundTag"));
+    assertEquals("proxy",rules.getJSONObject(3).getString(xray?"outboundTag":"outbound"));
+    String[] tags={ShareUpstream.TAG,ShareUpstream.UDP_TAG,ShareUpstream.GATEWAY_TAG};
+    int[] positions={0,1,3};
+    for(int i=0;i<tags.length;i++){
+     JSONObject rule=rules.getJSONObject(positions[i]);
+     assertEquals(tags[i],xray?rule.getJSONArray("inboundTag").getString(0):rule.getString("inbound"));
+     JSONObject inlet=configured.getJSONArray("inbounds").getJSONObject(i);
+     assertEquals(tags[i],inlet.getString("tag"));
+     assertEquals("127.0.0.1",inlet.getString("listen"));
+    }
    assertEquals("127.0.0.1",configured.getJSONArray("inbounds").getJSONObject(1).getString("listen"));
   }
  }

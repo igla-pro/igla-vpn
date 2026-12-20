@@ -773,8 +773,10 @@ public final class TunnelService extends VpnService {
             // The native AWG session owns its DNS and routes. Never silently
             // bypass a user-configured routing policy or chained proxy.
             SettingsRepository settings=new SettingsRepository(this);
-            if(!checkOnly&&(settings.routing().custom()||settings.dns().enabled||settings.chain().enabled)){
-                app.main.post(()->stopTunnel("AmneziaWG: отключите пользовательскую маршрутизацию, DNS и цепочку прокси"));return;
+            ConnectionSettings transport=settings.connection();
+            if(!checkOnly&&(settings.routing().custom()||settings.dns().enabled||settings.chain().enabled
+                    ||transport.ipMode!=ConnectionSettings.IpMode.DUAL||!transport.allowUdp)){
+                app.main.post(()->stopTunnel("AmneziaWG: отключите пользовательскую маршрутизацию, DNS, цепочку прокси и ограничения IP/UDP"));return;
             }
             if(systemAlwaysOn()||systemLockdown()){
                 app.main.post(()->stopTunnel("AmneziaWG: Always-on и Lockdown пока не поддерживаются"));return;

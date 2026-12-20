@@ -859,7 +859,7 @@ public final class MainActivity extends Activity {
         boolean canSave=url&&app.state==State.IDLE&&!app.checking;
         CheckBox clear=importClearOption();
         AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(url?"Добавить подписку":"Добавить сервера")
-            .setMessage(canSave?"Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. При очистке прежний список сохранится в резервной копии.":url?"Разовый импорт без сохранения ссылки. Отключите VPN для очистки списка.":"При очистке прежний список сохранится в резервной копии.")
+            .setMessage(canSave?"Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. При очистке прежний список сохранится в резервной копии.":url?"Разовый импорт без сохранения ссылки. Отключите VPN для очистки списка.":"При очистке прежний список сохранится в резервной копии."+(Profile.isAwgQuick(payload)||payload.startsWith("amneziawg://")?"\nКлюч AWG сохраняется в закрытом хранилище приложения вместе с сервером и включается в экспорт.":""))
             .setView(importOptionView(clear)).setNegativeButton("Отмена",null).setPositiveButton(canSave?"Сохранить":"Добавить",null);
         if(canSave)builder.setNeutralButton("Разовый импорт",null);
         AlertDialog dialog=builder.create();
@@ -1085,6 +1085,9 @@ public final class MainActivity extends Activity {
     private void chooseServer(int index) { chooseServer(index,false); }
     private void chooseServer(int index,boolean confirmedWithoutByeDpi) {
         if(index<0 || index>=app.profiles.size() || app.importing) return;
+        if(app.profiles.get(index).isAwg()&&(app.systemAlwaysOn||app.systemLockdown)){
+            Toast.makeText(this,"AmneziaWG: отключите Always-on в настройках Android",Toast.LENGTH_LONG).show();return;
+        }
         if(!confirmedWithoutByeDpi && ConnectionMode.read(this)==ConnectionMode.COMBINED
                 && !(app.state==State.ACTIVE&&app.active==index) && !supportsByeDpi(app.profiles.get(index))){
             Profile target=app.profiles.get(index);

@@ -30,6 +30,14 @@ final class ByeDpiScanner {
     private ProtectBridge liveBridge;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile Process process;
+    private final StringBuilder nativeOutput=new StringBuilder();
+    private String nativeDetails(){synchronized(nativeOutput){return nativeOutput.toString().trim();}}
+    private void captureNative(Process p){
+        Thread reader=new Thread(()->{try(InputStream in=p.getInputStream()){
+            byte[] bytes=new byte[1024];int count;
+            while((count=in.read(bytes))!=-1){synchronized(nativeOutput){nativeOutput.append(new String(bytes,0,count,StandardCharsets.UTF_8));if(nativeOutput.length()>8192)nativeOutput.delete(0,nativeOutput.length()-8192);}}
+        }catch(IOException ignored){}},"igla-byedpi-output");reader.setDaemon(true);reader.start();
+    }
     private volatile Socket probeSocket;
     private final java.util.concurrent.ScheduledExecutorService watchdog=
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"igla-byedpi-timeout");t.setDaemon(true);return t;});
@@ -234,12 +242,13 @@ final class ByeDpiScanner {
                 "--ip","127.0.0.1","--port",Integer.toString(port),"--no-domain","--no-udp",
                 "--max-conn","16","--protect-path",bridge.path.getAbsolutePath()));
         cmd.addAll(strategy.args);
-        process=new ProcessBuilder(cmd).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.to(new File("/dev/null"))).start();
+        synchronized(nativeOutput){nativeOutput.setLength(0);}
+        process=new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        captureNative(process);
         long until=SystemClock.elapsedRealtime()+2000;
         while(SystemClock.elapsedRealtime()<until){
             check(n);
-            if(!process.isAlive())throw new IOException("ByeDPI завершился: "+process.exitValue());
+            if(!process.isAlive())throw new IOException("ByeDPI завершился: "+process.exitValue()+" · native: "+nativeDetails());
             try(Socket test=new Socket()){
                 test.connect(new InetSocketAddress("127.0.0.1",port),150);
                 test.setSoTimeout(150);
@@ -248,7 +257,7 @@ final class ByeDpiScanner {
             }catch(IOException ignored){}
             try{Thread.sleep(40);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
         }
-        throw new IOException("Локальный SOCKS не отвечает");
+        throw new IOException("Локальный SOCKS не отвечает · port="+port+" · native: "+nativeDetails());
     }
     private void stopProcess(){
         Process p=process;process=null;
@@ -262,8 +271,13 @@ final class ByeDpiScanner {
     }
     private static void drain(InputStream in,int count)throws IOException{for(int i=0;i<count;i++)readByte(in);}
     private static String describe(Throwable failure){
-        String message=failure.getMessage();
-        return failure.getClass().getSimpleName()+(message==null||message.isEmpty()?"":": "+message.replaceAll("[\\r\\n]+"," "));
+        StringBuilder out=new StringBuilder();
+        for(Throwable cause=failure;cause!=null&&out.length()<4096;cause=cause.getCause()){
+            if(out.length()>0)out.append(" <- ");
+            out.append(cause.getClass().getSimpleName()).append(": ").append(String.valueOf(cause.getMessage()));
+            if(cause.getCause()==cause)break;
+        }
+        return out.toString();
     }
     private long probe(String host,InetAddress address,int port,Network n)throws IOException{
         check(n);
@@ -364,12 +378,14 @@ final class ByeDpiScanner {
         try(ProtectBridge bridge=new ProtectBridge(n)){
             int port=choosePort();
             try{
+                progress.accept(strategy.name+" · IPC listener OK · port="+port);
                 start(strategy,port,bridge,n);
+                progress.accept(strategy.name+" · native + SOCKS greeting OK");
                 for(String host:hosts){
                     long ms=diagnoseHost(strategy.name,host,resolved.get(host),port,n,bridge,progress);
                     if(ms>=0){hits++;totalMs+=ms;}
                 }
-            }finally{stopProcess();}
+            }finally{stopProcess();String output=nativeDetails();if(!output.isEmpty())progress.accept(strategy.name+" · native output: "+output);}
         }catch(IOException|RuntimeException failure){
             check(n);
             progress.accept(strategy.name+" · запуск/IPC: "+describe(failure));
@@ -382,7 +398,7 @@ final class ByeDpiScanner {
         Map<String,List<InetAddress>> resolved=new LinkedHashMap<>();
         for(String host:hosts){
             check(n);
-            try{resolved.put(host,diagnosticAddresses(n.getAllByName(host)));}
+            try{List<InetAddress> addresses=diagnosticAddresses(n.getAllByName(host));resolved.put(host,addresses);progress.accept("DNS · "+host+" · "+addresses);}
             catch(UnknownHostException failure){progress.accept("DNS · "+host+" · "+describe(failure));}
         }
         int direct=0;

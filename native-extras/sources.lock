@@ -1,0 +1,12 @@
+# Pinned upstream sources for the optional native-extras AAR.
+AWG_ANDROID_URL=https://github.com/amnezia-vpn/amneziawg-android.git
+AWG_ANDROID_TAG=v3.1.20260814
+AWG_ANDROID_COMMIT=5c16489e2cd9ed3a0a7a27c7445bba5238132f86
+AWG_GO_URL=https://github.com/amnezia-vpn/amneziawg-go.git
+AWG_GO_TAG=v3.1.20260814
+AWG_GO_COMMIT=1b86b2ae0e493e7ea93f8c1a0f0cb6735b1551f1
+BYEDPI_URL=https://github.com/hufrea/byedpi.git
+BYEDPI_TAG=v0.17.3
+BYEDPI_COMMIT=7efde1b1296eaaa187b70e951894dde17527489c
+NDK_VERSION=26.1.10909125
+ANDROID_API=26

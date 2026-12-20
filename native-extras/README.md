@@ -60,6 +60,26 @@ fingerprint. A successful HTTPS response is not proof of global VPN or app
 traffic availability. No remote strategy downloader or full VPN integration
 is enabled yet.
 
+## BYEDPI-03 — opt-in combined VPN entry
+
+The diagnostic screen can enable the verified strategy as the next VPN
+connection's local SOCKS entry. The exact argument snapshot is recorded
+only after a successful diagnostic and reused only on the same per-boot
+ordinary network. The option is off by default. When enabled, the service
+starts the native process before the existing HTTPS preflight, keeps it
+across the preflight-to-TUN transition, and protects and binds passed socket
+FDs using its existing VpnService and ordinary network. It reuses the
+existing two-hop Xray/sing-box configuration and post-TUN checks; only the
+already validated VLESS TCP IPv4/no-Vision subset is permitted. Existing
+chains conflict and are rejected. The service closes the proxy on failed
+candidates, reconnect/rollback, cancellation and stop. Missing verified
+strategy, incompatible profile or absent binary produces an explicit
+failure, not direct fallback. Batch server checks are unchanged.
+
+This is experimental source integration, not a verified release. Standalone
+global ByeDPI TUN routing (including DNS and UDP semantics), wider transports,
+remote strategy updates and AmneziaWG session integration remain pending.
+
 ## Next implementation gates (not run)
 
 1. Integrate the AmneziaWG native JNI API using the existing application's
@@ -67,8 +87,8 @@ is enabled yet.
    sockets; parse AWG profiles with strict field validation and preserve
    peer-negotiated parameters. Add handshake and routed traffic checks.
 2. Validate the new diagnostic runner and FD IPC on Android, including failure
-   and cancellation. Then integrate the tested proxy into the existing single
-   VPN service with VpnService.protect, TUN routing, full DNS/UDP policy, network
+   and cancellation. Validate the experimental combined entry under the existing single VPN
+   service, then add standalone TUN routing with full DNS/UDP policy, network
    changes, trusted strategy imports and explicit fallback. Avoid a second
    Android VpnService.
 3. Verify actual output ABI, 16 KiB ELF/APK compatibility, shutdown and
@@ -77,5 +97,5 @@ is enabled yet.
 4. Enable the feature only following QA and release approval.
 
 Status: source lock, build/packaging implementation, ranking and local HTTPS
-diagnostic runner/UI prepared. Native build, signing, APK and runtime tests
-NOT RUN; full VPN integration remains pending.
+diagnostic runner/UI and limited combined entry prepared. Native build,
+signing, APK and runtime tests NOT RUN; full VPN integration remains pending.

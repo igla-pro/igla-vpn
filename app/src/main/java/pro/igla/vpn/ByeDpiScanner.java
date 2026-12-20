@@ -20,12 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import javax.net.ssl.*;
 
-/** Foreground-only diagnostics. Does not change Android VPN routes or enable global traffic forwarding. */
+/** Foreground diagnostics and a service-owned optional TCP SOCKS entry. */
 final class ByeDpiScanner {
     static final String DEFAULT_STRATEGIES = "Без модификации|\nSplit|--split 1\nSplit SNI|--split 1+s\nTLS record|--tlsrec 1+s\nDisorder|--disorder 1";
     static final String DEFAULT_HOSTS = "www.youtube.com\n discord.com\n www.google.com";
     private static final int TIMEOUT=5000;
     private final Context context;
+    private final TunnelService vpnService;
+    private ProtectBridge liveBridge;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile Process process;
     private volatile Socket probeSocket;
@@ -36,7 +38,8 @@ final class ByeDpiScanner {
         return new File(c.getApplicationInfo().nativeLibraryDir,"libigla_byedpi.so");
     }
     static boolean available(Context c) { File f=binary(c);return f.isFile()&&f.canExecute(); }
-    ByeDpiScanner(Context c){context=c.getApplicationContext();}
+    ByeDpiScanner(Context c){context=c.getApplicationContext();vpnService=null;}
+    ByeDpiScanner(TunnelService service){context=service.getApplicationContext();vpnService=service;}
     boolean isCancelled(){return cancelled.get();}
     void cancel(){
         cancelled.set(true);
@@ -103,6 +106,10 @@ final class ByeDpiScanner {
     }
     private void check(Network expected)throws IOException{
         if(cancelled.get()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("Проверка остановлена");
+        if(vpnService!=null){
+            if(!expected.equals(vpnService.coreUnderlyingNetwork()))throw new IOException("Сеть изменилась");
+            return;
+        }
         if(!expected.equals(ordinary()))throw new IOException("Сеть изменилась");
         IglaApp app=(IglaApp)context;
         if(app.state!=IglaApp.State.IDLE)throw new IOException("VPN запущен");
@@ -144,6 +151,11 @@ final class ByeDpiScanner {
                     try{
                         if(value!='1'||fds==null||fds.length!=1)continue;
                         check(network);
+                        if(vpnService!=null){
+                            try(android.os.ParcelFileDescriptor copy=android.os.ParcelFileDescriptor.dup(fds[0])){
+                                if(!vpnService.protect(copy.getFd()))throw new IOException("VPN socket protection failed");
+                            }
+                        }
                         network.bindSocket(fds[0]);
                         peer.getOutputStream().write(1);
                         peer.getOutputStream().flush();
@@ -161,6 +173,23 @@ final class ByeDpiScanner {
             thread.interrupt();
             path.delete();dir.delete();
         }
+    }
+
+    /** Worker-thread owned; the service must retain the hop across preflight and live TUN. */
+    int openHop(Strategy strategy,Network network)throws IOException{
+        if(vpnService==null||!available(context))throw new IOException("ByeDPI недоступен");
+        check(network);
+        try{
+            liveBridge=new ProtectBridge(network);
+            int port=choosePort();
+            start(strategy,port,liveBridge,network);
+            return port;
+        }catch(IOException|RuntimeException failure){closeHop();throw failure;}
+    }
+    void closeHop(){
+        cancel();stopProcess();
+        ProtectBridge bridge=liveBridge;liveBridge=null;if(bridge!=null)bridge.close();
+        watchdog.shutdownNow();
     }
 
     private int choosePort()throws IOException{

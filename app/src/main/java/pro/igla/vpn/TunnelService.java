@@ -944,7 +944,36 @@ public final class TunnelService extends VpnService {
         android.util.Log.i("IglaConnect",countryNotice);
     }
 
+    private volatile ByeDpiScanner connectionByeDpi;
+    private void closeByeDpiHop(){
+        ByeDpiScanner old=connectionByeDpi;connectionByeDpi=null;
+        if(old!=null)old.closeHop();
+    }
+    private boolean wantsByeDpiHop(){
+        return BuildConfig.SINGLE_APK_TUN&&getSharedPreferences("byedpi_lab",MODE_PRIVATE).getBoolean("combined",false);
+    }
+    private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
+        if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
+        if(!"vless".equals(profile.protocol))throw new XrayConfig.InvalidProfile("ByeDPI: поддерживается VLESS TCP с IPv4 без Vision");
+        awaitOrdinary();
+        String network=ScanNetwork.current(this);
+        String verified=network.isEmpty()?"":getSharedPreferences("byedpi_lab",MODE_PRIVATE).getString("verified_"+network,"");
+        if(verified.isEmpty())throw new XrayConfig.InvalidProfile("ByeDPI: сначала проверьте стратегии текущей сети или отключите входной прокси");
+        ByeDpiScanner.Strategy strategy=ByeDpiScanner.strategies(verified).get(0);
+        ByeDpiScanner hop=new ByeDpiScanner(this);
+        connectionByeDpi=hop;
+        try{
+            stage(state,"Запуск входного прокси ByeDPI");
+            int port=hop.openHop(strategy,coreUnderlyingNetwork());
+            Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
+            String entry=app.engines.compileVerified(candidate.engine,local,true);
+            // Existing verified chaining API rejects non-TCP, domain endpoints and Vision.
+            return ChainSettings.compile(compiled,entry,candidate.engine.usesHostTun());
+        }catch(Exception | LinkageError failure){closeByeDpiHop();throw failure;}
+    }
+
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
+        closeByeDpiHop();
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
@@ -952,7 +981,8 @@ public final class TunnelService extends VpnService {
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
-            String base=chain.enabled?app.engines.compileVerified(c.engine,p,true):c.config;
+            boolean useByeDpi=wantsByeDpiHop();
+            String base=chain.enabled||useByeDpi?app.engines.compileVerified(c.engine,p,true):c.config;
             String hy2Notice=app.engines.hy2Notice(p);
             if(!hy2Notice.isEmpty())android.util.Log.i("IglaConnect",hy2Notice);
             String requestedOptions=connection.outboundOptionsSummary();
@@ -978,6 +1008,7 @@ public final class TunnelService extends VpnService {
                 if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
                 configured=ChainSettings.compile(configured,app.engines.compileVerified(c.engine,chainEntry,true),c.engine.usesHostTun());
             }
+            if(useByeDpi){configured=attachByeDpiHop(c,p,configured,state);effectiveTransportNotice=(effectiveTransportNotice.isEmpty()?"":effectiveTransportNotice+" · ")+"Вход: ByeDPI";effectiveTransportSummary+=" · ByeDPI";}
             c=new EngineManager.Candidate(c.engine,configured);
         }
         Checks.Result preflight=probeBeforeTun(c,state);
@@ -1149,6 +1180,7 @@ public final class TunnelService extends VpnService {
             connectCertRejected=false;
             try { return attempt(c,p,state,checkOnly); }
             catch(Exception | LinkageError e) {
+                closeByeDpiHop();
                 if(stopping) throw new IOException("cancelled");
                 certRejected|=connectCertRejected&&eligibleHy2(p)&&(checkOnly||!chain.enabled);
                 String reason=c.engine.name()+" · "+safeReason(e);
@@ -1439,7 +1471,7 @@ public final class TunnelService extends VpnService {
                 if(cleanupFailed || prior==null) throw new IOException("rollback unavailable");
                 if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
                 Verified restored=attempt(prior,original,State.SWITCHING,false);
-                current=prior;
+                current=restored.candidate;
                 app.main.post(()->{
                     if(obsoleteConnectionResult()) return;
                     app.select(previous);
@@ -1550,6 +1582,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
         invalidateAttached();
         setStickySystemSession(false);
         releaseApi35UnbindGuard();
@@ -1574,6 +1607,7 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> app.error("Ошибка остановки " + app.engines.name()));
             } finally {
                 core = null;
+                closeByeDpiHop();
                 try {
                     if (tun != null) tun.close();
                 } catch (IOException e) {

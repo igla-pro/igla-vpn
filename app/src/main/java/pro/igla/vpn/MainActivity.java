@@ -430,6 +430,13 @@ public final class MainActivity extends Activity {
         String previous=prefs.getString("winner_"+network,"");
         if(!previous.isEmpty())result.setText("Последняя полностью успешная стратегия этой сети: "+previous);
         content.addView(result);
+        CheckBox combined=new CheckBox(this);
+        combined.setText("Входной прокси ByeDPI для VPN (эксп. VLESS TCP, IPv4, без Vision)");
+        combined.setTextColor(INK);
+        combined.setChecked(prefs.getBoolean("combined",false));
+        combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(!prefs.getString("verified_"+network,"").isEmpty()||combined.isChecked()));
+        content.addView(combined);
+        combined.setOnCheckedChangeListener((button,checked)->prefs.edit().putBoolean("combined",checked).apply());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
             .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null).create();
         byeDpiDialog=dialog;
@@ -454,7 +461,7 @@ public final class MainActivity extends Activity {
             prefs.edit().putString("strategies",strategy.getText().toString()).putString("hosts",hosts.getText().toString()).apply();
             String scanNetwork=ScanNetwork.current(this);
             ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
-            strategy.setEnabled(false);hosts.setEnabled(false);
+            strategy.setEnabled(false);hosts.setEnabled(false);combined.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
             result.setText("Запуск…");
             Thread worker=new Thread(()->{
@@ -481,8 +488,16 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{
                     if(byeDpiScanner!=runner||!dialog.isShowing())return;
                     byeDpiScanner=null;
-                    if(!runner.isCancelled()&&bestName!=null&&ScanNetwork.matches(scanNetwork,ScanNetwork.current(this)))
-                        prefs.edit().putString("winner_"+scanNetwork,bestName).apply();
+                    if(!runner.isCancelled()&&ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))){
+                        if(bestName!=null){
+                            for(ByeDpiScanner.Strategy verified:strategies)if(verified.name.equals(bestName)){
+                                prefs.edit().putString("winner_"+scanNetwork,bestName)
+                                    .putString("verified_"+scanNetwork,verified.name+"|"+String.join(" ",verified.args)).apply();
+                                break;
+                            }
+                        }else prefs.edit().remove("winner_"+scanNetwork).remove("verified_"+scanNetwork).apply();
+                    }
+                    combined.setEnabled(BuildConfig.SINGLE_APK_TUN&&(!prefs.getString("verified_"+scanNetwork,"").isEmpty()||combined.isChecked()));
                     result.setText(runner.isCancelled()?"Проверка остановлена":reportText);
                     strategy.setEnabled(true);hosts.setEnabled(true);
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");

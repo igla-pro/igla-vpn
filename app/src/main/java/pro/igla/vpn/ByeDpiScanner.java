@@ -38,6 +38,7 @@ final class ByeDpiScanner {
             while((count=in.read(bytes))!=-1){synchronized(nativeOutput){nativeOutput.append(new String(bytes,0,count,StandardCharsets.UTF_8));if(nativeOutput.length()>8192)nativeOutput.delete(0,nativeOutput.length()-8192);}}
         }catch(IOException ignored){}},"igla-byedpi-output");reader.setDaemon(true);reader.start();
     }
+    private volatile ProtectBridge diagnosticBridge;
     private volatile Socket probeSocket;
     private final java.util.concurrent.ScheduledExecutorService watchdog=
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"igla-byedpi-timeout");t.setDaemon(true);return t;});
@@ -133,6 +134,7 @@ final class ByeDpiScanner {
         final Thread thread;
         volatile boolean closed;
         volatile String lastFailure;
+        volatile String trace="IPC: awaiting request";
         ProtectBridge(Network n)throws IOException{
             network=n;
             dir=new File(context.getCacheDir(),"bd-"+UUID.randomUUID().toString().substring(0,12));
@@ -155,19 +157,25 @@ final class ByeDpiScanner {
                 try(LocalSocket peer=accepted){
                     peer.setSoTimeout(800);
                     if(peer.getPeerCredentials().getUid()!=android.os.Process.myUid()){lastFailure="IPC: UID mismatch";continue;}
+                    trace="IPC: accepted, UID OK";
                     int value=peer.getInputStream().read();
                     FileDescriptor[] fds=peer.getAncillaryFileDescriptors();
+                    trace="IPC: byte="+value+" FD count="+(fds==null?0:fds.length);
                     try{
                         if(value!='1'||fds==null||fds.length!=1){lastFailure="IPC: invalid SCM_RIGHTS request";continue;}
                         check(network);
+                        trace+="; network OK";
                         if(vpnService!=null){
                             try(android.os.ParcelFileDescriptor copy=android.os.ParcelFileDescriptor.dup(fds[0])){
                                 if(!vpnService.protect(copy.getFd()))throw new IOException("VPN socket protection failed");
                             }
                         }
+                        trace+="; protect "+(vpnService==null?"not required":"OK");
                         network.bindSocket(fds[0]);
+                        trace+="; bind OK";
                         peer.getOutputStream().write(1);
                         peer.getOutputStream().flush();
+                        trace+="; ACK sent";
                     }finally{
                         if(fds!=null)for(FileDescriptor fd:fds)try{Os.close(fd);}catch(Exception ignored){}
                     }
@@ -238,6 +246,7 @@ final class ByeDpiScanner {
     }
     private void start(Strategy strategy,int port,ProtectBridge bridge,Network n)throws IOException{
         check(n);
+        diagnosticBridge=bridge;
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(binary(context).getAbsolutePath(),
                 "--ip","127.0.0.1","--port",Integer.toString(port),"--no-domain","--no-udp",
                 "--max-conn","16","--protect-path",bridge.path.getAbsolutePath()));
@@ -266,6 +275,7 @@ final class ByeDpiScanner {
             try{p.waitFor(2,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
         }
     }
+    private static String hex(byte[] bytes){StringBuilder b=new StringBuilder();for(byte v:bytes)b.append(String.format(Locale.ROOT,"%02x ",v&255));return b.toString().trim();}
     private static int readByte(InputStream in)throws IOException{
         int b=in.read();if(b<0)throw new EOFException();return b;
     }
@@ -283,6 +293,8 @@ final class ByeDpiScanner {
         check(n);
         long begin=SystemClock.elapsedRealtime();
         String stage=port==0?"TCP direct":"SOCKS listener";
+        ByteArrayOutputStream rx=new ByteArrayOutputStream();
+        String tx="";
         try(Socket socket=new Socket()){
             probeSocket=socket;
             java.util.concurrent.ScheduledFuture<?> deadline=watchdog.schedule(()->{
@@ -303,7 +315,11 @@ final class ByeDpiScanner {
             if(readByte(in)!=5||readByte(in)!=0)throw new IOException("SOCKS authentication");
             stage="SOCKS CONNECT";
             byte[] ip=address.getAddress();
-            out.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});out.write(ip);out.write(new byte[]{1,(byte)187});out.flush();
+            ByteArrayOutputStream request=new ByteArrayOutputStream();
+            request.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});request.write(ip);request.write(new byte[]{1,(byte)187});
+            byte[] packet=request.toByteArray();tx=hex(packet);out.write(packet);out.flush();
+            InputStream traced=new FilterInputStream(in){@Override public int read()throws IOException{int b=super.read();if(b>=0)rx.write(b);return b;}};
+            in=traced;
             int version=readByte(in),reply=readByte(in),reserved=readByte(in);
             if(version!=5||reserved!=0)throw new IOException("Invalid SOCKS response");
             if(reply!=0)throw new IOException("SOCKS REP="+reply);
@@ -332,7 +348,9 @@ final class ByeDpiScanner {
             }finally{deadline.cancel(false);}
         }catch(IOException|RuntimeException failure){
             check(n);
-            throw new IOException(stage+" / "+describe(failure),failure);
+            ProtectBridge bridge=diagnosticBridge;Process p=process;
+            String details=port==0?"":" · target="+address.getHostAddress()+" · TX="+tx+" · RX="+hex(rx.toByteArray())+" · process="+(p==null?"absent":p.isAlive()?"alive":"exit "+p.exitValue())+" · "+(bridge==null?"IPC absent":bridge.trace+"; failure="+bridge.lastFailure)+" · native="+nativeDetails();
+            throw new IOException(stage+" / "+describe(failure)+details,failure);
         }finally{probeSocket=null;}
     }
     List<ByeDpiStrategySelector.Result> run(List<Strategy> strategies,List<String> hosts,Consumer<String> progress)throws IOException{

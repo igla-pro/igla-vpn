@@ -1097,8 +1097,17 @@ public final class MainActivity extends Activity {
         }
         autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
     }
-    private void chooseServer(int index) {
+    private void chooseServer(int index) { chooseServer(index,false); }
+    private void chooseServer(int index,boolean confirmedWithoutByeDpi) {
         if(app.awgMode||index<0 || index>=app.profiles.size() || app.importing) return;
+        if(!confirmedWithoutByeDpi && ConnectionMode.read(this)==ConnectionMode.COMBINED
+                && !(app.state==State.ACTIVE&&app.active==index) && !supportsByeDpi(app.profiles.get(index))){
+            Profile target=app.profiles.get(index);
+            new AlertDialog.Builder(this).setTitle("ByeDPI не поддерживается")
+                .setMessage("Выбранный сервер будет работать как обычный VPN без ByeDPI. Хотите подключиться к этому серверу?")
+                .setNegativeButton("Отмена",null).setPositiveButton("Подключиться",(d,w)->chooseServer(app.profiles.indexOf(target),true)).show();
+            return;
+        }
         if(app.byeDpiMode){
             if(app.state!=State.ACTIVE||!canChangeMode())return;
             if(index==app.active){showScreen(0);disconnect();return;}
@@ -1120,7 +1129,7 @@ public final class MainActivity extends Activity {
             if(app.state==State.STARTING&&index==app.selected)return;
             Profile target=app.profiles.get(index);
             if(maybeOfferTransport(target,app.engines.mode(),false,()->{
-                int next=app.profiles.indexOf(target);if(next>=0)chooseServer(next);
+                int next=app.profiles.indexOf(target);if(next>=0)chooseServer(next,confirmedWithoutByeDpi);
             }))return;
             scanAfterStop=false;scanPending=false;scanResume=false;autoPending=false;checkOnly=false;pendingScanEngine=null;
             try{
@@ -2760,7 +2769,8 @@ public final class MainActivity extends Activity {
         categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
         java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);
         java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(adapter.names,all,app.groupOrder());
-        StringBuilder sig=new StringBuilder(categoryFilter).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
+        groups.removeIf(g->g.indices.size()<2);
+        StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
         categoryChip("Все", "",all.size());
         int visible=Math.min(12,groups.size());for(int i=0;i<visible;i++){ProfileList.NameGroup g=groups.get(i);categoryChip(g.name,g.key,g.indices.size());}
@@ -2923,7 +2933,7 @@ public final class MainActivity extends Activity {
 
     private final class Row {
         final LinearLayout outer = box(true), card = box(false);
-        final TextView incompatibleMark=text("× ByeDPI",12,MUTED,false);
+        final TextView incompatibleMark=text("× ByeDPI",12,0xffd32f2f,false);
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
@@ -2935,6 +2945,8 @@ public final class MainActivity extends Activity {
             outer.setTag(this);
             outer.setPadding(0, dp(4), 0, dp(4));
             outer.addView(card, -1, -2);
+            incompatibleMark.setGravity(Gravity.END);incompatibleMark.setPadding(0,0,dp(14),dp(3));
+            outer.addView(incompatibleMark,-1,-2);
             card.setPadding(dp(12), dp(12), dp(14), dp(12));
             check.setTag("server-selection-check");check.setFocusable(false);
             check.setButtonTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{MINT,MUTED}));
@@ -2943,11 +2955,12 @@ public final class MainActivity extends Activity {
             LinearLayout info = box(true);
             info.setPadding(0, 0, dp(8), 0);
             info.addView(title);
-            info.addView(subtitle);info.addView(incompatibleMark,-1,-2);
+            info.addView(subtitle);
             flex(card, info);
             card.addView(selection);
             remove.setTextSize(21); remove.setPadding(0,0,0,0);
             remove.setFocusable(false);
+            remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
         }
 

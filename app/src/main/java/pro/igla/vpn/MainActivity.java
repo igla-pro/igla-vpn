@@ -2826,6 +2826,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<names.size();i++) {
                 if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
+                        || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
             indices.clear(); headers.clear();
@@ -3012,7 +3013,7 @@ public final class MainActivity extends Activity {
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             boolean insecure=Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(item).mode);
             if(insecure)delay+=" · TLS без проверки";
-            subtitle.setText(getString(R.string.description, displayed.get(index).protocol.toUpperCase(Locale.ROOT),
+            subtitle.setText(getString(R.string.description, XrayConfig.connectionLabel(item),
                     active ? "  ·  активен" : "", delay));
             subtitle.setTextColor(insecure?PEACH:active?MINT:ms!=null&&ms<0?PEACH:MUTED);
             selection.setText(chosen ? "◉" : active ? "●" : "○");

@@ -1668,6 +1668,13 @@ public final class TunnelService extends VpnService {
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
         try{
             android.net.Network underlying=coreUnderlyingNetwork();
+            // Only live Xray connections need a pinned server address: use
+            // the same config for preflight and TUN, without changing scans.
+            if(!scan&&candidate.engine.usesHostTun()){
+                compiled=ChainSettings.pinXrayByeDpiEndpoint(compiled,underlying);
+                if(stopping||!underlying.equals(coreUnderlyingNetwork()))
+                    throw new IOException("ByeDPI: сеть изменилась");
+            }
             int port;
             String encoded=strategy==null?"":ByeDpiCatalog.encode(strategy);
             ByeDpiScanner hop=connectionByeDpi;
@@ -1790,6 +1797,7 @@ public final class TunnelService extends VpnService {
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo);
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
+        if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined);
         if(combined){
             liveConfig=byeUdp.applyCombined(liveConfig,c.engine.usesHostTun());
@@ -1812,6 +1820,7 @@ public final class TunnelService extends VpnService {
         }
         liveConfig=CallLogDiagnostics.configure(this,liveConfig,c.engine.usesHostTun());
         String beforeTun=combined?combinedHop.liveDiagnostic():"";
+        if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         int fd=c.engine.usesHostTun()?hostTun(combined):-1;
         String afterHostTun=combined&&c.engine.usesHostTun()?combinedHop.liveDiagnostic():"TUN created by core";
         core.start(liveConfig,fd);

@@ -247,6 +247,12 @@ final class ByeDpiScanner {
         }
         return sum/hosts.size();
     }
+    void requireUnderlyingNetwork(Network network)throws IOException{
+        ProtectBridge bridge=liveBridge;
+        if(bridge==null||bridge.closed||!bridge.network.equals(network)||!isHopRunning())
+            throw new IOException("ByeDPI: исходная сеть или прокси изменились");
+        check(network);
+    }
     boolean isHopRunning(){
         Process running=process;
         return !cancelled.get()&&running!=null&&running.isAlive();

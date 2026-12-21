@@ -61,6 +61,46 @@ final class ChainSettings {
         if(name.trim().isEmpty())name=host;
         return new Endpoint(host,port,ByeDpiPresets.normalizeSni(name));
     }
+    /**
+     * Resolve only the outer VPN server on the captured physical network.
+     * Xray's SOCKS detour otherwise sends a domain to the native ByeDPI
+     * process, which can resolve it through our own TUN after activation.
+     * Keep the original identity for TLS and application-level transports.
+     * Never modify the stored subscription/profile.
+     */
+    static String pinXrayByeDpiEndpoint(String config,android.net.Network network)
+            throws JSONException,java.io.IOException {
+        JSONObject root=new JSONObject(config);
+        JSONObject exit=root.getJSONArray("outbounds").getJSONObject(0);
+        JSONObject settings=exit.getJSONObject("settings");
+        String host=settings.getString("address");
+        if(ipv4(host)||host.indexOf(':')>=0)return config;
+        java.net.InetAddress[] addresses=network.getAllByName(host);
+        java.net.InetAddress selected=null;
+        for(java.net.InetAddress address:addresses){
+            if(address.isAnyLocalAddress()||address.isLoopbackAddress()||
+                    address.isLinkLocalAddress()||address.isMulticastAddress())continue;
+            if(selected==null)selected=address;
+            if(address instanceof java.net.Inet4Address){selected=address;break;}
+        }
+        if(selected==null)throw new java.net.UnknownHostException("ByeDPI: нет адреса VPN-сервера");
+        JSONObject stream=exit.getJSONObject("streamSettings");
+        String security=stream.optString("security");
+        JSONObject tls=stream.optJSONObject("reality".equals(security)?"realitySettings":"tlsSettings");
+        if(tls!=null&&tls.optString("serverName","").trim().isEmpty())
+            tls.put("serverName",host);
+        // Keep implicit HTTP authority independent of the dial address for
+        // plaintext transports. TLS transports retain their original SNI.
+        for(String key:new String[]{"wsSettings","httpupgradeSettings","xhttpSettings","grpcSettings"}){
+            JSONObject options=stream.optJSONObject(key);
+            if(options==null)continue;
+            String field="grpcSettings".equals(key)?"authority":"host";
+            if(options.optString(field,"").trim().isEmpty()&&tls==null)
+                options.put(field,host);
+        }
+        settings.put("address",selected.getHostAddress());
+        return root.toString();
+    }
     static boolean udpExit(Profile p){
         if(p.isAwg()||Arrays.asList("hy2","hysteria2","hysteria","tuic","wireguard","amneziawg").contains(p.protocol))return true;
         try{String q=URI.create(p.raw).getRawQuery();return q!=null&&q.toLowerCase(Locale.ROOT).matches("(?s).*(?:^|&)(?:type|network|transport)=(?:quic|kcp|mkcp|udp|h3)(?:&|$).*")||q!=null&&q.toLowerCase(Locale.ROOT).matches("(?s).*(?:^|&)alpn=[^&]*h3[^&]*.*");}catch(Exception ignored){return false;}

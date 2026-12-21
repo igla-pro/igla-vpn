@@ -54,4 +54,15 @@ public class ScanCheckpointTest {
   try{c.record("not-a-hash",GOOD,NOW);fail();}catch(IllegalArgumentException expected){}
   try{c.record(ID,new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,1,Double.NaN,""),NOW);fail();}catch(IllegalArgumentException expected){}
  }
+    @Test public void scopedCheckpointRetainsOutsideResultsWithoutCountingThem() throws Exception {
+        ScanCheckpoint old=new ScanCheckpoint("test",EngineManager.AUTO,2,3000,false);
+        String a=String.format("%064d",1), b=String.format("%064d",2);
+        old.record(a,ScanPolicy.speed(100,5,2,"VPN"),100);
+        old.record(b,ScanPolicy.speed(200,5,2,"VPN").withoutByeDpi(true),100);
+        ScanCheckpoint next=new ScanCheckpoint("test",EngineManager.AUTO,2,3000,false);
+        next.setScope(java.util.Collections.singleton(a));next.preserveOutside(old,101);
+        ScanCheckpoint restored=ScanCheckpoint.parse(next.serialize());
+        assertTrue(restored.includes(a));assertFalse(restored.includes(b));assertNull(restored.entry(a));
+        assertTrue(restored.entry(b).result.udpOnly());
+    }
 }

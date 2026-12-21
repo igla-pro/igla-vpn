@@ -791,24 +791,18 @@ public final class MainActivity extends Activity {
         homeStatus=detailLine(homeSection,"",13);homeStatus.setTextColor(MUTED);homeStatus.setTextIsSelectable(true);
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
-        LinearLayout serverHeading=box(false);
-        serverHeading.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout serverHeadingLeft=box(true);
-        serverHeadingLeft.addView(text("Сервера",26,INK,true));
+        LinearLayout serverHeading=box(true);
         providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
         providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
-        providerStatus.setMaxWidth(dp(146));providerStatus.setSingleLine(true);
+        providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
         providerStatus.setEllipsize(TextUtils.TruncateAt.END);
         providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
-        serverHeadingLeft.addView(providerStatus,-2,-2);
-        serverHeading.addView(serverHeadingLeft,-2,-2);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         categoryChips=box(false);
         chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));
-        LinearLayout.LayoutParams chipsParams=new LinearLayout.LayoutParams(0,-2,1);
-        chipsParams.leftMargin=dp(8);
-        serverHeading.addView(chipScroll,chipsParams);
+        serverHeading.addView(chipScroll,-1,-2);
+        serverHeading.addView(providerStatus,-1,-2);
         addCard(header,serverHeading);
         LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
         LinearLayout searchRow=box(false);
@@ -1669,8 +1663,10 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
-        wrap.addView(text(title,14,INK,true));
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(text(title,14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
         Button button=button("",INK,PANEL);
+        button.setSingleLine(true);button.setEllipsize(TextUtils.TruncateAt.END);
         button.setTag(current);
         button.setText(filterSummary(current,labels,values)+" ▾");
         button.setContentDescription(title+": "+filterSummary(current,labels,values));
@@ -1695,7 +1691,8 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Готово",(d,w)->setFilterChoice(button,title,ServerFilters.encode(selected,values),labels,values))
                 .show();
         });
-        wrap.addView(button,-1,dp(48));
+        row.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
+        wrap.addView(row,-1,-2);
         return button;
     }
     private void setFilterChoice(Button button,String title,String value,String[] labels,String[] values){
@@ -2404,12 +2401,19 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Закрыть",null).show();
     }
 
+    private java.util.Set<String> currentScanScope(){
+        java.util.Set<String> ids=new java.util.LinkedHashSet<>();
+        if(adapter!=null&&displayed!=null)for(int i:adapter.matchingIndices()){Profile p=displayed.get(i);if(!exportSelection.active()||exportSelection.contains(p))ids.add(ProfileList.identity(p));}
+        return ids;
+    }
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
+        java.util.Set<String> scope=currentScanScope();
+        if(scope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
         ScanCheckpoint saved=app.resumableScan();
-        if(saved!=null){
+        if(saved!=null&&scope.equals(saved.targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))){
             new AlertDialog.Builder(this).setTitle("Проверка серверов")
-                .setMessage("Сохранено "+app.checkpointCount()+" из "+app.profiles.size()+" результатов · "+app.scanPayloadLabel()+" · "+(saved.byeDpi?"VPN + ByeDPI (где возможно)":"VPN")
+                .setMessage("Сохранено "+app.checkpointCount()+" из "+saved.targets(app.profiles).size()+" результатов · "+app.scanPayloadLabel()+" · "+(saved.byeDpi?"VPN + ByeDPI (где возможно)":"VPN")
                     +(app.checkpointNetworkChanged()?"\nСеть изменилась: результаты будут проверены заново.":"")
                     +(app.state==State.ACTIVE?"\nАктивный VPN будет отключён.":""))
                 .setPositiveButton("Продолжить",(d,w)->startScanDraft(null,new ScanOptions(saved.minimum,saved.maxPing,saved.throughTun,saved.deleteBad,saved.timeouts),saved.engine,true,saved))
@@ -2522,6 +2526,8 @@ public final class MainActivity extends Activity {
 
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
+        app.pendingScanScope=currentScanScope();
+        if(app.pendingScanScope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
         app.hy2RetryTargets.clear();
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
@@ -2863,7 +2869,7 @@ public final class MainActivity extends Activity {
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
-        scan.setText(app.state == State.SCANNING ? "Стоп" : app.resumableScan()!=null?"Продолжить":"Проверить все");
+        scan.setText(app.state == State.SCANNING ? "Стоп" : app.resumableScan()!=null&&currentScanScope().equals(app.resumableScan().targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))?"Продолжить":"Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         load.setEnabled(true);load.setAlpha(1f);
@@ -3117,7 +3123,7 @@ public final class MainActivity extends Activity {
         final java.util.Map<Integer,ProfileList.NameGroup> headers=new java.util.HashMap<>();
         final java.util.Set<String> collapsed=new java.util.HashSet<>();
 
-        void rebuild() {
+        List<Integer> matchingIndices() {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
@@ -3127,6 +3133,11 @@ public final class MainActivity extends Activity {
                         || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
+            return visible;
+        }
+        void rebuild() {
+            String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+            List<Integer> visible=matchingIndices();
             indices.clear(); headers.clear();
             List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
             // Drop collapse state only when the group has disappeared from the
@@ -3206,6 +3217,19 @@ public final class MainActivity extends Activity {
         final Profile profile;final String group;
         ServerDrag(Profile p,String g){profile=p;group=g;}
     }
+    private void installLongDrag(View view,java.util.function.Supplier<ServerDrag> target,Runnable stationary){
+        final float[] origin=new float[2];final boolean[] armed={false};
+        int slop=android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        view.setOnLongClickListener(v->{armed[0]=true;v.getParent().requestDisallowInterceptTouchEvent(true);return true;});
+        view.setOnTouchListener((v,event)->{
+            switch(event.getActionMasked()){
+                case android.view.MotionEvent.ACTION_DOWN: origin[0]=event.getX();origin[1]=event.getY();armed[0]=false;break;
+                case android.view.MotionEvent.ACTION_MOVE: if(armed[0]&&Math.hypot(event.getX()-origin[0],event.getY()-origin[1])>slop&&startServerDrag(v,target.get())){armed[0]=false;v.setPressed(false);return true;}break;
+                case android.view.MotionEvent.ACTION_UP: if(armed[0]){armed[0]=false;v.getParent().requestDisallowInterceptTouchEvent(false);v.setPressed(false);stationary.run();return true;}break;
+                case android.view.MotionEvent.ACTION_CANCEL: armed[0]=false;v.getParent().requestDisallowInterceptTouchEvent(false);break;
+            }return false;
+        });
+    }
     private boolean startServerDrag(View handle,ServerDrag drag){
         if(!app.canReorder()||exportSelection.active())return false;
         return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
@@ -3226,7 +3250,6 @@ public final class MainActivity extends Activity {
         final LinearLayout outer=box(false);
         final TextView label=text("",14,BLUE,true);
         final TextView countLabel=text("",12,MUTED,false);
-        final TextView dragHandle=text("⠿",22,MUTED,false);
         String boundKey="";
         GroupRow() {
             outer.setTag(this);
@@ -3236,15 +3259,12 @@ public final class MainActivity extends Activity {
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             outer.addView(label,new LinearLayout.LayoutParams(0,-2,1));
             outer.addView(countLabel,new LinearLayout.LayoutParams(-2,-2));
-            dragHandle.setGravity(Gravity.CENTER);dragHandle.setContentDescription("Переместить группу");
-            outer.addView(dragHandle,dp(40),dp(40));
-            dragHandle.setOnLongClickListener(v->startServerDrag(v,new ServerDrag(null,boundKey)));
+            installLongDrag(outer,()->new ServerDrag(null,boundKey),()->{});
             outer.setOnDragListener((v,e)->handleServerDrop(e,null,boundKey));
             outer.setFocusable(false);
         }
         void bind(ProfileList.NameGroup group) {
             boundKey=group.key;
-            dragHandle.setVisibility(app.canReorder()&&!exportSelection.active()?View.VISIBLE:View.GONE);
             boolean folded=adapter.collapsed.contains(group.key)
                     && filter.getText().toString().trim().isEmpty();
             label.setText((folded?"▸  ":"▾  ")+group.name);
@@ -3263,7 +3283,6 @@ public final class MainActivity extends Activity {
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
-        final TextView dragHandle=text("⠿",22,MUTED,false);
         final CheckBox check=new CheckBox(MainActivity.this);
         int boundIndex=-1;
         Profile boundProfile;
@@ -3292,9 +3311,7 @@ public final class MainActivity extends Activity {
             remove.setFocusable(false);
             remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
-            dragHandle.setGravity(Gravity.CENTER);dragHandle.setContentDescription("Переместить сервер");
-            card.addView(dragHandle,dp(32),dp(42));
-            dragHandle.setOnLongClickListener(v->startServerDrag(v,new ServerDrag(boundProfile,null)));
+            installLongDrag(card,()->new ServerDrag(boundProfile,null),()->toggleExportSelection(boundProfile));
             card.setOnDragListener((v,e)->handleServerDrop(e,boundProfile,null));
         }
 
@@ -3302,11 +3319,9 @@ public final class MainActivity extends Activity {
             boundIndex=index;
             Profile item=displayed.get(index);
             boundProfile=item;
-            dragHandle.setVisibility(app.canReorder()&&!exportSelection.active()?View.VISIBLE:View.GONE);
             // In selection mode tapping the row changes only its checkmark.
             // The per-server overflow remains available even while selecting rows.
             card.setOnClickListener(v->tapServer(item));
-            card.setOnLongClickListener(v->{toggleExportSelection(item);return true;});
             card.setFocusable(false);
             remove.setContentDescription("Действия: "+name(index));
             remove.setOnClickListener(v->showProfileActions(item));
@@ -3325,20 +3340,22 @@ public final class MainActivity extends Activity {
             remove.setVisibility(View.VISIBLE);
             title.setText(name(index));
             boolean incompatible=ConnectionMode.read(MainActivity.this)==ConnectionMode.COMBINED&&!supportsByeDpi(item);
+            incompatibleMark.setText(ChainSettings.udpExit(item)?"UDP · без ByeDPI":"× ByeDPI");
             incompatibleMark.setVisibility(incompatible?View.VISIBLE:View.GONE);
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);
             boolean scanning=app.state==State.SCANNING;
             if(scanning&&measured==null)measured=app.scanResults.get(index);
-            card.setAlpha(scanning&&measured==null?.55f:1f);
+            card.setAlpha(scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay = ms == null || ms<0 ? "" : ms + " мс";
             String speed = "";
             if (measured != null) {
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
+                else if(measured.udpOnly())delay+=" · UDP без ByeDPI";
                 else if(measured.ms>=0&&app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
                 if(measured.verdict==ScanPolicy.Verdict.TIMEOUT)delay+=" · Тайм-аут";
-                else if(measured.noConnection()) delay+=" · Нет подключения";
+                else if(measured.noConnection()) delay+=" · Нет соединения";
                 else if(measured.verdict==ScanPolicy.Verdict.HIGH_PING) delay+=" · высокий пинг";
                 else if(measured.mbps>0 && measured.verdict==ScanPolicy.Verdict.SLOW) delay+=" · медленно";
                 else if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
@@ -3461,7 +3478,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2).putExtra("scan_byedpi",scanByeDpi));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2).putExtra("scan_byedpi",scanByeDpi).putExtra("scan_scoped",batch&&!resume));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());

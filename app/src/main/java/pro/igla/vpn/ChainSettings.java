@@ -61,6 +61,10 @@ final class ChainSettings {
         if(name.isEmpty()&&ByeDpiPresets.validSni(host))name=host;
         return new Endpoint(host,port,name);
     }
+    static boolean udpExit(Profile p){
+        if(p.isAwg()||Arrays.asList("hy2","hysteria2","hysteria","tuic","wireguard","amneziawg").contains(p.protocol))return true;
+        try{String q=URI.create(p.raw).getRawQuery();return q!=null&&q.toLowerCase(Locale.ROOT).matches("(?s).*(?:^|&)(?:type|network|transport)=(?:quic|kcp|mkcp|udp|h3)(?:&|$).*")||q!=null&&q.toLowerCase(Locale.ROOT).matches("(?s).*(?:^|&)alpn=[^&]*h3[^&]*.*");}catch(Exception ignored){return false;}
+    }
     /** Structural eligibility, before starting a local proxy. Never guess from the display name. */
     static String byeDpiUnsupported(String exitConfig,boolean xray)throws JSONException{
         JSONArray out=new JSONObject(exitConfig).getJSONArray("outbounds");
@@ -128,7 +132,7 @@ final class ChainSettings {
     }
     private static boolean allowedExit(JSONObject exit,boolean xray,boolean byeDpi){
         String protocol=exit.optString(xray?"protocol":"type");
-        return "vless".equals(protocol)||(byeDpi&&Arrays.asList("trojan","vmess").contains(protocol));
+        return "vless".equals(protocol)||(byeDpi&&Arrays.asList("trojan","vmess","shadowsocks").contains(protocol));
     }
     static boolean validPair(JSONObject exit,JSONObject entry,boolean xray){
         if(!"proxy".equals(exit.optString("tag"))||!ENTRY.equals(entry.optString("tag"))||

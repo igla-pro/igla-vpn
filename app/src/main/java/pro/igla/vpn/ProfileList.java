@@ -84,14 +84,17 @@ final class ProfileList {
             return groupName+" · "+groupPosition+"/"+groupSize+" · всего "+totalPosition+"/"+totalSize;
         }
     }
-    // Snapshot every profile, regardless of UI search, protocol or collapse.
+    // Scope is a snapshot of eligible identities; visual group collapse is irrelevant.
     static List<ScanItem> scanPlan(List<Profile> original,List<String> order) {
+        return scanPlan(original,order,null);
+    }
+    static List<ScanItem> scanPlan(List<Profile> original,List<String> order,Set<String> scope) {
         List<Integer> all=new ArrayList<>(original.size());
-        for(int i=0;i<original.size();i++) all.add(i);
+        for(int i=0;i<original.size();i++) if(scope==null||scope.contains(identity(original.get(i)))) all.add(i);
         List<ScanItem> plan=new ArrayList<>(original.size());
         for(NameGroup group:orderedGroups(names(original),all,order)) {
             for(int i=0;i<group.indices.size();i++)
-                plan.add(new ScanItem(group.indices.get(i),group.name,i+1,group.indices.size(),plan.size()+1,original.size()));
+                plan.add(new ScanItem(group.indices.get(i),group.name,i+1,group.indices.size(),plan.size()+1,all.size()));
         }
         return Collections.unmodifiableList(plan);
     }

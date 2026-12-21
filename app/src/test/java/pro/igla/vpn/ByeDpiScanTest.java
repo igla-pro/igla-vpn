@@ -16,8 +16,11 @@ public class ByeDpiScanTest {
         assertTrue(restored.entry(id).result.byeDpiUsed());
         assertFalse(restored.entry(normal).result.byeDpiUsed());
     }
-    @Test public void combinedFailureNeverPrunesAndSuccessfulMeasurementRetainsThreshold() {
-        ScanPolicy.Result unavailable=ScanPolicy.ping(-1,3000).safeCombined();
+    @Test public void combinedFailurePrunesOnlyCompletedOrConfirmedProbe() {
+        ScanPolicy.Result unavailable=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"core unavailable").safeCombined();
+        assertTrue(ScanPolicy.ping(-1,3000).safeCombined().noConnection());
+        assertTrue(ScanPolicy.ping(-1,3000).safeCombined().unsuitable());
+        assertTrue(new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"TLS reset",true).safeCombined().unsuitable());
         assertEquals(ScanPolicy.Verdict.UNKNOWN,unavailable.verdict);
         assertFalse(unavailable.unsuitable());
         assertFalse(ScanPolicy.timeout(150,"скорость").safeCombined().unsuitable());

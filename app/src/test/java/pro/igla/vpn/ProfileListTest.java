@@ -103,6 +103,13 @@ public class ProfileListTest {
         assertEquals(5,plan.size());
         assertSame(original.get(2),remaining.get(1));
     }
+    @Test public void scopedPlanNeverVisitsOtherSubscriptions(){
+        List<Profile> all=Subscription.decode("socks://192.0.2.1:1080#Group\nsocks://192.0.2.2:1080#Other\nsocks://192.0.2.3:1080#Group");
+        java.util.Set<String> scope=new java.util.HashSet<>(Arrays.asList(ProfileList.identity(all.get(0)),ProfileList.identity(all.get(2))));
+        List<ProfileList.ScanItem> plan=ProfileList.scanPlan(all,java.util.Collections.emptyList(),scope);
+        assertEquals(2,plan.size());assertEquals(0,plan.get(0).sourceIndex);assertEquals(2,plan.get(1).sourceIndex);assertEquals(2,plan.get(1).totalSize);
+        assertTrue(ProfileList.scanPlan(all,java.util.Collections.emptyList(),java.util.Collections.emptySet()).isEmpty());
+    }
     @Test public void deletionRemapsSelection() {
         assertEquals(1,ProfileList.afterDelete(2,0,2));
         assertEquals(0,ProfileList.afterDelete(0,0,2));

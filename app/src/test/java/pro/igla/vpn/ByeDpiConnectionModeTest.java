@@ -30,8 +30,10 @@ public class ByeDpiConnectionModeTest {
             assertNull(ChainSettings.byeDpiUnsupported(sing("trojan",transport),false));
     }
     @Test public void nonTcpCarriersAreNotEligible()throws Exception {
-        for(String protocol:new String[]{"hysteria","wireguard","shadowsocks"})
+        for(String protocol:new String[]{"hysteria","wireguard"})
             assertNotNull(ChainSettings.byeDpiUnsupported(xray(protocol,"tcp",""),true));
+        assertNull(ChainSettings.byeDpiUnsupported(xray("shadowsocks","tcp",""),true));
+        assertNull(ChainSettings.byeDpiUnsupported(sing("shadowsocks",""),false));
         assertNotNull(ChainSettings.byeDpiUnsupported(xray("vless","kcp",""),true));
         assertNotNull(ChainSettings.byeDpiUnsupported(sing("tuic",""),false));
         assertNotNull(ChainSettings.byeDpiUnsupported(sing("vless","quic"),false));

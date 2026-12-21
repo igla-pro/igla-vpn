@@ -342,12 +342,14 @@ public final class TunnelService extends VpnService {
                     offerHy2Scan=intent.getBooleanExtra("scan_hy2_offer",true)&&!hy2RetryScan;
                     app.hy2ScanFailures.clear();app.hy2ScanOfferReady=false;app.hy2ConnectOffer=null;
                     if(hy2RetryScan&&!app.hy2RetryAvailable())throw new IllegalStateException("Сеть или параметры проверки изменились");
-                    java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits,scanByeDpi);
+                    java.util.Set<String> scope=app.pendingScanScope;app.pendingScanScope=null;
+                    if(intent.getBooleanExtra("scan_scoped",false)&&scope==null)throw new IllegalStateException("Область проверки потеряна");
+                    java.util.Map<String,ScanPolicy.Result> completed=app.beginScan(minimum,maxPing,throughTun,deleteBad,intent.getBooleanExtra("scan_resume",false),limits,scanByeDpi,scope);
                     scanNetwork=app.checkpointNetwork();scanOwner=app.scanOwner();
-                    java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder());
+                    java.util.List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,app.groupOrder(),hy2RetryScan?retryTargets:scanOwner.scope());
                     if(hy2RetryScan){
                         plan=new java.util.ArrayList<>(plan);
-                        plan.removeIf(item->!retryTargets.contains(ProfileList.identity(original.get(item.sourceIndex))));
+
                         if(plan.isEmpty())throw new IllegalStateException("Нет серверов для повторной проверки");
                         app.retryProgress(plan.size());
                     }
@@ -948,7 +950,7 @@ public final class TunnelService extends VpnService {
                     +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"
                     +(traffic==null?"":traffic.probeTrace());
             }
-            if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return ScanPolicy.timeout(-1,"HTTPS");
+            if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(checked,core.connectionDiagnostic()));
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
                 rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,completedNetworkProbe(checked,core.connectionDiagnostic()));
@@ -1010,7 +1012,7 @@ public final class TunnelService extends VpnService {
             }
             if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
-            if(ScanPolicy.timedOut(ping))return ScanPolicy.timeout(-1,"HTTPS");
+            if(ScanPolicy.timedOut(ping))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(ping,core.connectionDiagnostic()));
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             if(ms<0 && !ping.errors.isEmpty()) {
                 ensureOrdinaryNetwork();
@@ -1068,6 +1070,7 @@ public final class TunnelService extends VpnService {
         scanHopReused=false;
         scanProbeTiming="";
         ScanPolicy.Result result=null;
+        String strategy="не запущена",endpointEvidence="";boolean incomplete=false;
         try{
             scanStage("VPN + ByeDPI · "+candidate.engine.name());
             String fingerprint=ScanNetwork.current(this);
@@ -1078,7 +1081,7 @@ public final class TunnelService extends VpnService {
                 return result;
             }
             for(ByeDpiScanner.Strategy option:pool){
-                if(stopping||cleanupFailed||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))break;
+                if(stopping||cleanupFailed||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){incomplete=true;break;}
                 String compiled;
                 try{
                     compiled=attachByeDpiHop(candidate,profile,candidate.config,State.SCANNING,option);
@@ -1086,21 +1089,24 @@ public final class TunnelService extends VpnService {
                     EngineManager.Candidate chained=new EngineManager.Candidate(candidate.engine,compiled);
                     result=scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
                     if(result.ms>=0)return result;
+                    incomplete|=!result.unsuitable();
                 }catch(Exception|LinkageError failure){
-                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+                    incomplete=true;result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
                 }
                 if(option!=null&&!stopping){
                     final String detail=option.name+" · "+candidate.engine.name()+" · VPN + ByeDPI не подтверждён";
                     app.main.post(()->app.error(detail));
                 }
+                ByeDpiScanner activeHop=connectionByeDpi;
+                if(activeHop!=null){strategy=activeHop.strategyDiagnostic();if(!stopping){try{endpointEvidence="\n"+activeHop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork());}catch(Exception ignored){endpointEvidence="\nSOCKS endpoint: диагностика недоступна";}}}
                 closeByeDpiHop();
             }
+            if(incomplete&&result!=null&&result.unsuitable())result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Не все стратегии проверены · "+result.note);
             return result==null?new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: проверка остановлена / сеть изменилась"):result;
         }finally{
             long total=android.os.SystemClock.elapsedRealtime()-started;
             ByeDpiScanner hop=connectionByeDpi;
-            String strategy=hop==null?"не запущена":hop.strategyDiagnostic();
-            String endpointEvidence="";
+            if(hop!=null)strategy=hop.strategyDiagnostic();
             if(!stopping&&hop!=null&&result!=null&&result.ms<0){
                 try{endpointEvidence="\n"+hop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork());}
                 catch(Exception ignored){endpointEvidence="\nSOCKS endpoint: диагностика недоступна";}
@@ -1182,7 +1188,7 @@ public final class TunnelService extends VpnService {
                     if(attempt.speedUnmeasured() && (speedUnknown==null || attempt.ms<speedUnknown.ms))
                         speedUnknown=attempt;
                     allUnsuitable &= attempt.unsuitable();
-                    if(result==null || (attempt.verdict==ScanPolicy.Verdict.GOOD
+                    if(result==null || (result.ms<0&&attempt.ms>=0) || (attempt.verdict==ScanPolicy.Verdict.GOOD
                             && (result.verdict!=ScanPolicy.Verdict.GOOD || attempt.mbps>result.mbps))) {
                         result=attempt;
                         if(attempt.verdict==ScanPolicy.Verdict.GOOD) app.engines.remember(original.get(index),candidate.engine);
@@ -1199,7 +1205,9 @@ public final class TunnelService extends VpnService {
                     result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,result.ms,result.mbps,
                         result.verdict==ScanPolicy.Verdict.UNKNOWN?result.note:"Не все ядра подтверждены",allUnsuitable);
                 if(combined&&result.byeDpiUsed())result=result.safeCombined();
+                else if(scanByeDpi&&!combined)result=result.withoutByeDpi(ChainSettings.udpExit(original.get(index)));
                 }
+                if(awg&&scanByeDpi)result=result.withoutByeDpi(true);
                 final boolean offerCert=certRejected&&!anyHttps;
                 if(offerCert)result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"HY2 · ошибка проверки сертификата TLS · ожидается решение",false);
                 if (stopping) break;
@@ -1212,7 +1220,7 @@ public final class TunnelService extends VpnService {
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED || measured.verdict==ScanPolicy.Verdict.TIMEOUT) {
                         android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
-                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет подключения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note)
+                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет соединения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note)
                             +(hy2Notice.isEmpty()?"":"\n"+hy2Notice));
                     }
                     if(offerCert)app.hy2ScanFailures.add(ProfileList.identity(original.get(index)));
@@ -1235,11 +1243,11 @@ public final class TunnelService extends VpnService {
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 app.hy2ScanOfferReady=offerHy2Scan&&!app.hy2ScanFailures.isEmpty();
-                if(hy2RetryScan){
+                {
                     java.util.List<Profile> retried=new java.util.ArrayList<>();
                     for(ProfileList.ScanItem item:plan)retried.add(original.get(item.sourceIndex));
                     app.scanFinished(retried,results,deleteBad);
-                }else app.scanFinished(original, results,deleteBad);
+                }
             });
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
@@ -1667,7 +1675,7 @@ public final class TunnelService extends VpnService {
                 throw failure;
             }
             if(requestedByeDpi&&!useByeDpi){
-                String reason=chain.enabled?"уже задана цепочка":unsupported;
+                String reason=chain.enabled?"уже задана цепочка":ChainSettings.udpExit(p)?"UDP-транспорт":unsupported;
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"VPN без ByeDPI: "+reason;
             }
             if(chain.enabled){

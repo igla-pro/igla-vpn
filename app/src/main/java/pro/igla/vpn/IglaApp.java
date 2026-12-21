@@ -78,6 +78,7 @@ public final class IglaApp extends Application {
 
     private final java.util.Set<String> verifiedIds=new java.util.HashSet<>();
     private ScanCheckpoint checkpoint;
+    java.util.Set<String> pendingScanScope;
     private boolean checkpointCompatible(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&checkpoint.networkMatches(ScanNetwork.current(this));}
     String checkpointNetwork(){return checkpoint==null?"":checkpoint.network();}
     boolean checkpointNetworkChanged(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&!checkpoint.networkMatches(ScanNetwork.current(this));}
@@ -107,9 +108,9 @@ public final class IglaApp extends Application {
         return result;
     }
     ScanCheckpoint resumableScan(){
-        return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&!profiles.isEmpty()&&(!checkpointCompatible()||checkpoint.count(profiles,System.currentTimeMillis())<profiles.size())?checkpoint:null;
+        return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&!profiles.isEmpty()&&(!checkpointCompatible()||checkpoint.count(checkpoint.targets(profiles),System.currentTimeMillis())<checkpoint.targets(profiles).size())?checkpoint:null;
     }
-    int checkpointCount(){return checkpointCompatible()?checkpoint.count(profiles,System.currentTimeMillis()):0;}
+    int checkpointCount(){return checkpointCompatible()?checkpoint.count(checkpoint.targets(profiles),System.currentTimeMillis()):0;}
     boolean checkpointScan(){return checkpoint!=null;}
     int checkpointRemoved(){return checkpoint==null?0:checkpoint.removed();}
     long checkpointBytes(){return checkpoint==null?0:checkpoint.payloadBytes();}
@@ -178,11 +179,14 @@ public final class IglaApp extends Application {
     private int scanProgressDone,scanProgressTotal;
     int scanProgressDone(){return scanProgressDone;}
     int scanProgressTotal(){return scanProgressTotal;}
-    int scanProgressGood(){return verifiedIds.size();}
+    int scanProgressGood(){return checkpoint==null?verifiedIds.size():(int)verifiedIds.stream().filter(checkpoint::includes).count();}
     void retryProgress(int count){scanProgressDone=0;scanProgressTotal=count;refresh();}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,ScanTimeouts.DEFAULT);}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts){return beginScan(minimum,maxPing,throughTun,deleteBad,resume,timeouts,false);}
     Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts,boolean byeDpi){
+        return beginScan(minimum,maxPing,throughTun,deleteBad,resume,timeouts,byeDpi,null);
+    }
+    Map<String,ScanPolicy.Result> beginScan(double minimum,long maxPing,boolean throughTun,boolean deleteBad,boolean resume,ScanTimeouts timeouts,boolean byeDpi,java.util.Set<String> scope){
         if(profiles.size()>ScanCheckpoint.MAX_RESULTS)throw new IllegalArgumentException("Слишком много серверов");
         String network=ScanNetwork.current(this);
         if(network.isEmpty())throw new IllegalStateException("Обычная сеть недоступна для проверки");
@@ -194,18 +198,21 @@ public final class IglaApp extends Application {
                 next=ScanCheckpoint.parse(checkpoint.serialize());
             }else {
                 next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
+                next.setScope(scope);
+                if(next.targets(profiles).isEmpty())throw new IllegalArgumentException("Нет серверов для проверки");
                 if(byeDpi)next.byeDpiPreset=ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,"");
                 ByeDpiPresets.selected(next.byeDpiPreset);
             }
             if(next.removed()>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
             long now=System.currentTimeMillis();next.bindNetwork(network);next.retain(profiles,now);
-            Map<String,ScanPolicy.Result> completed=next.completed(profiles,now);
+            if(!resume&&checkpointCompatible())next.preserveOutside(checkpoint,now);
+            Map<String,ScanPolicy.Result> completed=next.completed(next.targets(profiles),now);
             java.util.Set<String> good=new java.util.HashSet<>();
-            for(Map.Entry<String,ScanPolicy.Result> item:completed.entrySet())if(item.getValue().verdict==ScanPolicy.Verdict.GOOD)good.add(item.getKey());
+            for(Map.Entry<String,ScanPolicy.Result> item:next.completed(profiles,now).entrySet())if(item.getValue().verdict==ScanPolicy.Verdict.GOOD)good.add(item.getKey());
             if(!prefs.edit().putString(ScanCheckpoint.KEY,next.serialize()).putStringSet("verified_ids",good).commit())
                 throw new IllegalStateException("Не удалось сохранить прогресс");
             checkpoint=next;scanRemoved=next.removed();groupOrder();connectedSpeeds.clear();hydrateCheckpoint();
-            scanProgressTotal=profiles.size()+scanRemoved;
+            scanProgressTotal=next.targets(profiles).size()+scanRemoved;
             scanProgressDone=completed.size()+scanRemoved;
             refresh();
             return completed;
@@ -226,7 +233,7 @@ public final class IglaApp extends Application {
         int index=profiles.indexOf(profile);
         if(index<0) return;
         String id=ProfileList.identity(profile);
-        if(checkpoint==null||checkpoint.deleteBad!=deleteBad)throw new IllegalStateException("Нет контрольной точки");
+        if(checkpoint==null||!checkpoint.includes(id)||checkpoint.deleteBad!=deleteBad)throw new IllegalStateException("Нет контрольной точки");
         if(!checkpoint.networkMatches(ScanNetwork.current(this)))throw new IllegalStateException("Сеть изменилась; результат не сохранён");
         boolean prune=deleteBad&&result.unsuitable();
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
@@ -241,7 +248,7 @@ public final class IglaApp extends Application {
             // merge new imports into that backup, never replace it with the
             // already-filtered list. Missing/corrupt backup blocks deletion.
             List<Profile> backup=original;
-            if(checkpoint.removed()>0){
+            if(checkpoint.removed()>0||hasBackup()){
                 String raw=prefs.getString("scan_backup","");
                 if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
                 backup=ProfileList.append(Subscription.decode(raw),original);

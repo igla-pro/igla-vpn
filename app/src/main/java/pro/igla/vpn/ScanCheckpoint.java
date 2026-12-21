@@ -14,6 +14,14 @@ final class ScanCheckpoint {
  final long maxPing;
  final boolean throughTun,deleteBad,byeDpi;
  final ScanTimeouts timeouts;
+ private Set<String> scope; // null only for legacy/unscoped scans
+ void setScope(Collection<String> ids){scope=ids==null?null:new LinkedHashSet<>(ids);}
+ Set<String> scope(){return scope==null?null:Collections.unmodifiableSet(scope);}
+ boolean includes(String id){return scope==null||scope.contains(id);}
+ List<Profile> targets(List<Profile> profiles){return scope==null?profiles:ProfileList.verified(profiles,scope);}
+ void preserveOutside(ScanCheckpoint previous,long now){
+  for(Map.Entry<String,Entry> e:previous.entries.entrySet())if(!includes(e.getKey())&&e.getValue().recent(now)){entries.put(e.getKey(),e.getValue());accountBytes(e.getValue().result.downloadedBytes);}
+ }
  private int removed;
  private long payloadBytes;
  private final Map<String,Entry> entries=new LinkedHashMap<>();
@@ -54,7 +62,7 @@ final class ScanCheckpoint {
  Entry record(String id,ScanPolicy.Result r,long now){
   if(id==null||!id.matches("[0-9a-f]{64}")||now<=0||r==null||r.ms< -1||!Double.isFinite(r.mbps)||r.mbps< -1||
      (!entries.containsKey(id)&&entries.size()>=MAX_RESULTS))throw new IllegalArgumentException("Invalid measurement");
-  return entries.put(id,new Entry(now,new ScanPolicy.Result(r.verdict,r.ms,r.mbps,r.byeDpiUsed()?"VPN + ByeDPI · Сохранённый результат":"Сохранённый результат",r.measurementCompleted,r.downloadedBytes)));
+  return entries.put(id,new Entry(now,new ScanPolicy.Result(r.verdict,r.ms,r.mbps,r.byeDpiUsed()?"VPN + ByeDPI · Сохранённый результат":r.udpOnly()?"VPN · UDP без ByeDPI · Сохранённый результат":"Сохранённый результат",r.measurementCompleted,r.downloadedBytes)));
  }
  void restore(String id,Entry old){if(old==null)entries.remove(id);else entries.put(id,old);}
  void remove(String id){entries.remove(id);}
@@ -78,10 +86,12 @@ final class ScanCheckpoint {
   JSONArray rows=new JSONArray();
   for(Map.Entry<String,Entry> item:entries.entrySet()){
    Entry e=item.getValue();ScanPolicy.Result r=e.result;
-   rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes).put("byeDpi",r.byeDpiUsed()));
+   rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes).put("byeDpi",r.byeDpiUsed()).put("udpOnly",r.udpOnly()));
   }
-  String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("throughTun",throughTun).put("byeDpi",byeDpi).put("byeDpiPreset",byeDpiPreset).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
+  JSONObject root=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
+   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("throughTun",throughTun).put("byeDpi",byeDpi).put("byeDpiPreset",byeDpiPreset).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows);
+  if(scope!=null)root.put("scope",new JSONArray(scope));
+  String s=root.toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -90,6 +100,7 @@ final class ScanCheckpoint {
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
   ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3)),root.optBoolean("byeDpi",false));
+  if(root.has("scope")){JSONArray ids=root.getJSONArray("scope");if(ids.length()>MAX_RESULTS)throw new IllegalArgumentException("Invalid scope");Set<String> scope=new LinkedHashSet<>();for(int i=0;i<ids.length();i++){String id=ids.getString(i);if(!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid scope");scope.add(id);}c.setScope(scope);}
   c.byeDpiPreset=root.optString("byeDpiPreset","");
   ByeDpiPresets.selected(c.byeDpiPreset);
   c.network=root.optString("network","");
@@ -104,7 +115,7 @@ final class ScanCheckpoint {
   for(int i=0;i<rows.length();i++){
    JSONObject row=rows.getJSONObject(i);String id=row.getString("id");
    if(c.entries.containsKey(id))throw new IllegalArgumentException("Duplicate checkpoint ID");
-   c.record(id,new ScanPolicy.Result(ScanPolicy.Verdict.valueOf(row.getString("verdict")),row.getLong("ms"),row.getDouble("mbps"),row.optBoolean("byeDpi",false)?"VPN + ByeDPI":"",row.getBoolean("complete"),row.optLong("payloadBytes",0)),row.getLong("time"));
+   c.record(id,new ScanPolicy.Result(ScanPolicy.Verdict.valueOf(row.getString("verdict")),row.getLong("ms"),row.getDouble("mbps"),row.optBoolean("byeDpi",false)?"VPN + ByeDPI":row.optBoolean("udpOnly",false)?"VPN · UDP без ByeDPI":"",row.getBoolean("complete"),row.optLong("payloadBytes",0)),row.getLong("time"));
    liveBytes=Math.addExact(liveBytes,c.entry(id).result.downloadedBytes);
   }
   if(liveBytes>c.payloadBytes)throw new IllegalArgumentException("Invalid payload total");

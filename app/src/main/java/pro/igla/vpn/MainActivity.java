@@ -1029,40 +1029,44 @@ public final class MainActivity extends Activity {
             }
         };
         list.setAdapter(rows);
+        // Keep the actions outside the scrolling list and always in one row.
+        LinearLayout content=box(true);
+        content.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout actions=box(false);
+        actions.setPadding(dp(12),dp(4),dp(12),dp(8));
+        Button refresh=button("Обновить",MINT,PANEL);
+        Button cancel=button("Отмена",INK,PANEL);
+        LinearLayout.LayoutParams refreshParams=new LinearLayout.LayoutParams(0,dp(48),1);
+        refreshParams.rightMargin=dp(8);
+        actions.addView(refresh,refreshParams);
+        actions.addView(cancel,new LinearLayout.LayoutParams(0,dp(48),1));
+        content.addView(actions,-1,-2);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Пресет ByeDPI")
-            .setView(list).setNegativeButton("Отмена",null)
-            .setPositiveButton("Проверить ядро",(d,w)->checkByeDpiNativeCatalog())
-            .setNeutralButton("Обновить",(d,w)->ByeDpiCatalog.refreshExternal(this,result->{
+            .setView(content).create();
+        cancel.setOnClickListener(v->dialog.dismiss());
+        refresh.setOnClickListener(v->{
+            dialog.dismiss();
+            ByeDpiCatalog.refreshExternal(this,result->{
+                if(isDestroyed()||isFinishing())return;
                 Toast.makeText(this,result,Toast.LENGTH_LONG).show();
-                if(!isDestroyed())chooseByeDpiPreset(pref,changed);
-            })).create();
+                chooseByeDpiPreset(pref,changed);
+            });
+        });
         list.setOnItemClickListener((parent,v,i,id)->{
             if(!canChangeMode()||!rows.isEnabled(i))return;
             prefs.edit().putString(pref,i==0?"":entries.get(i-1).key()).apply();
             dialog.dismiss();changed.run();
         });
         dialog.show();
-        for(int i=0;i<entries.size();i++)if(entries.get(i).key().equals(current)){list.setSelection(i+1);break;}
-    }
-    private void checkByeDpiNativeCatalog(){
-        if(!canResetVpnSettings()||byeDpiScanner!=null||!ByeDpiScanner.available(this)){
-            Toast.makeText(this,"Для проверки ядра отключите VPN и завершите тесты",Toast.LENGTH_LONG).show();return;
+        android.graphics.Rect visible=new android.graphics.Rect();
+        getWindow().getDecorView().getWindowVisibleDisplayFrame(visible);
+        android.view.Window window=dialog.getWindow();
+        if(window!=null){
+            int width=Math.min(dp(560),Math.max(dp(160),visible.width()-dp(24)));
+            int height=Math.min(dp(620),Math.max(dp(120),visible.height()-dp(24)));
+            window.setLayout(width,height);
         }
-        ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
-        TextView progress=text("Проверка запуска всех встроенных пресетов…",14,INK,false);
-        progress.setPadding(dp(16),dp(12),dp(16),dp(12));progress.setTextIsSelectable(true);
-        ScrollView scroll=new ScrollView(this);scroll.addView(progress);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Параметры ядра ByeDPI")
-            .setView(scroll).setNegativeButton("Закрыть",null).create();
-        dialog.setOnDismissListener(d->{if(byeDpiScanner==runner){runner.cancel();byeDpiScanner=null;}});
-        dialog.show();
-        Thread worker=new Thread(()->{
-            String report;
-            try{report=runner.checkNativeCatalog(line->runOnUiThread(()->{if(dialog.isShowing())progress.setText(line);}));}
-            catch(Exception failed){report="Проверка остановлена · "+Checks.reason(failed);}
-            final String result=report;
-            runOnUiThread(()->{if(byeDpiScanner==runner)byeDpiScanner=null;if(dialog.isShowing()){progress.setText(result);app.error(result);}});
-        },"igla-native-preset-check");worker.setDaemon(true);worker.start();
+        for(int i=0;i<entries.size();i++)if(entries.get(i).key().equals(current)){list.setSelection(i+1);break;}
     }
     private void showConnectionMode(){
         if(!canChangeMode())return;

@@ -687,6 +687,7 @@ public final class TunnelService extends VpnService {
     }
 
     private static String byeDpiError(Throwable failure){
+        if(failure instanceof ByeDpiPresets.MissingSni)return ByeDpiPresets.MISSING_SNI;
         StringBuilder out=new StringBuilder();
         for(Throwable t=failure;t!=null&&out.length()<4096;t=t.getCause()){
             if(out.length()>0)out.append(" <- ");
@@ -916,7 +917,7 @@ public final class TunnelService extends VpnService {
 
     // Do not remove a profile when the local VPN infrastructure failed.
     private boolean completedNetworkProbe(Checks.Result result,String socketDiagnostic) {
-        if(!result.valid || stopping) return false;
+        if(!result.valid || stopping || ScanPolicy.tunDnsFailure(result.errors)) return false;
         String message=result.errors+"\n"+socketDiagnostic;
         return !message.contains("защита сокета VPN")
             && !message.contains("Android отклонил")
@@ -934,12 +935,18 @@ public final class TunnelService extends VpnService {
     private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits,long proxyMs) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
+        final boolean combined=connectionByeDpi!=null;
+        if(combined){
+            config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,true);
+            config=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE)).applyCombined(config,xray);
+            config=ConnectionSettings.compile(config,xray,connection);
+        }
         long ms = -1;
         PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
             String sessionConfig = diagnostics==null?config:diagnostics.configure(this,config,xray);
             core = candidate.engine.open(this, () -> {}, code -> {});
-            int fd=xray ? hostTun() : -1;
+            int fd=xray ? hostTun(combined) : -1;
             if (stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, -1, -1, "Отмена");
             long coreStarted=android.os.SystemClock.elapsedRealtime();
             core.start(sessionConfig, fd);
@@ -959,6 +966,7 @@ public final class TunnelService extends VpnService {
                     +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"
                     +(traffic==null?"":traffic.probeTrace());
             }
+            if(combined&&ScanPolicy.tunDnsFailure(checked.errors))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+checked.errors);
             if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(checked,core.connectionDiagnostic()));
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms<0?-1:proxyMs<0?checked.ms:proxyMs,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
@@ -1833,6 +1841,8 @@ public final class TunnelService extends VpnService {
             +"\nПрокси при активном TUN: "+proxyResult+"\n"+coreDiagnostic;
         android.util.Log.w("IglaConnect",diagnostic);
         if(!stopping)app.main.post(()->app.error(diagnostic));
+        if(ScanPolicy.tunDnsFailure(result.errors)&&proxyResult.startsWith("PASS"))
+            throw new ConnectionFailure(ScanPolicy.TUN_DNS_ERROR,false);
         return requireVerified(new Checks.Result(-1,result.errors,result.valid),"VPN + ByeDPI · TUN не пропускает HTTPS");
     }
 
@@ -2235,7 +2245,9 @@ public final class TunnelService extends VpnService {
                             stopTunnel("HY2 · ошибка проверки сертификата TLS","HY2 · требуется решение о сертификате");return;
                         }
                     }
-                    app.recordConnectionError(profile,unavailable?"Нет соединения":"Ошибка подключения");
+                    app.recordConnectionError(profile,reason.contains(ScanPolicy.TUN_DNS_ERROR)?ScanPolicy.TUN_DNS_ERROR:
+                        reason.contains(ByeDpiPresets.MISSING_SNI)?ByeDpiPresets.MISSING_SNI:
+                        unavailable?"Нет соединения":"Ошибка подключения");
                     if(unavailable) {
                         app.latency.put(index,-1L);
                         stopTunnel("Нет подключения","Нет подключения");

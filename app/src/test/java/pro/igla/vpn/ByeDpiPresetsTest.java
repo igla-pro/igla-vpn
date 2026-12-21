@@ -31,7 +31,20 @@ public class ByeDpiPresetsTest {
             assertFalse(ByeDpiPresets.nativeProbe(e).args.contains("{sni}"));
         }
     }
+    @Test public void normalizedSniAndMissingDomainRemainDistinct(){
+        ByeDpiScanner.Strategy template=ByeDpiPresets.external("-n {sni} -a1").get(0).strategy;
+        assertEquals("example.org",ByeDpiPresets.resolve(template," EXAMPLE.ORG. ").args.get(1));
+        assertEquals("xn--bcher-kva.de",ByeDpiPresets.normalizeSni("bücher.de"));
+        assertEquals("",ByeDpiPresets.normalizeSni("2001:db8::1"));
+        try{ByeDpiPresets.resolve(template,"192.0.2.1");fail();}
+        catch(ByeDpiPresets.MissingSni expected){
+            ScanPolicy.Result r=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,expected.getMessage()).safeCombined();
+            assertFalse(r.unsuitable());
+            assertEquals(ByeDpiPresets.MISSING_SNI,ScanPolicy.displayError(r));
+        }
+    }
     @Test public void repeatedLinesAreDeduplicated(){
         assertEquals(1,ByeDpiPresets.external("-d7 -a1\n-d7 -a1").size());
     }
 }
+

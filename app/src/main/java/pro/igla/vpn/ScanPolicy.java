@@ -49,7 +49,13 @@ final class ScanPolicy {
         boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
+    static final String TUN_DNS_ERROR="Ошибка DNS в TUN";
+    static boolean tunDnsFailure(String detail){
+        return detail!=null&&detail.contains("ошибка DNS")&&detail.contains("HTTPS по IP работает");
+    }
     static String displayError(Result r){
+        if(r.ms<0&&r.note.contains(ByeDpiPresets.MISSING_SNI))return ByeDpiPresets.MISSING_SNI;
+        if(r.ms<0&&(r.note.contains(TUN_DNS_ERROR)||tunDnsFailure(r.note)))return TUN_DNS_ERROR;
         switch(r.verdict){
             case GOOD:return "";
             case SLOW:return "Низкая скорость";

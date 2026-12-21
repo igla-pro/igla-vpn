@@ -130,9 +130,22 @@ final class ByeDpiPresets {
             if(!label.matches("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"))return false;
         return true;
     }
+    static final String MISSING_SNI="Этот пресет требует доменное имя SNI";
+    static String normalizeSni(String value){
+        if(value==null)return "";
+        String name=value.trim();
+        if(name.endsWith("."))name=name.substring(0,name.length()-1);
+        try{name=java.net.IDN.toASCII(name,java.net.IDN.USE_STD3_ASCII_RULES).toLowerCase(java.util.Locale.ROOT);}
+        catch(IllegalArgumentException invalid){return "";}
+        return validSni(name)?name:"";
+    }
+    static final class MissingSni extends IllegalArgumentException {
+        MissingSni(){super(MISSING_SNI);}
+    }
     static ByeDpiScanner.Strategy resolve(ByeDpiScanner.Strategy template,String sni){
         if(template==null||!template.args.contains("{sni}"))return template;
-        if(!validSni(sni))throw new IllegalArgumentException("Этот пресет требует доменное имя SNI");
+        sni=normalizeSni(sni);
+        if(sni.isEmpty())throw new MissingSni();
         List<String> args=new ArrayList<>();
         for(String arg:template.args)args.add("{sni}".equals(arg)?sni:arg);
         return new ByeDpiScanner.Strategy(template.name,args);

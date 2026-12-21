@@ -47,6 +47,33 @@ public class DnsManagerTest {
             }
         }
     }
+    @Test public void combinedDefaultDohHasTwoTunnelOnlyResolvers() throws Exception {
+        String base=XrayConfig.create(Profile.parse("socks://192.0.2.1:1080"));
+        JSONObject j=new JSONObject(DnsManager.compileLive(base,true,RoutingSettings.defaults(),DnsSettings.defaults(),null,true));
+        JSONArray servers=j.getJSONObject("dns").getJSONArray("servers");
+        assertEquals(2,servers.length());
+        for(int i=0;i<2;i++){
+            JSONObject resolver=servers.getJSONObject(i);
+            assertTrue(resolver.getString("address").startsWith("https://"));
+            assertFalse(resolver.getBoolean("finalQuery"));
+            JSONArray rules=j.getJSONObject("routing").getJSONArray("rules");
+            boolean routed=false;
+            for(int k=0;k<rules.length();k++){
+                JSONObject rule=rules.getJSONObject(k);
+                JSONArray tags=rule.optJSONArray("inboundTag");
+                if(tags!=null&&resolver.getString("tag").equals(tags.optString(0))) {
+                    assertEquals("proxy",rule.getString("outboundTag"));routed=true;
+                }
+            }
+            assertTrue(routed);
+        }
+        assertEquals(base,DnsManager.compileLive(base,true,RoutingSettings.defaults(),DnsSettings.defaults(),null,false));
+        String detail="Google · ошибка DNS\nTUN: HTTPS по IP работает, доменные HTTPS-запросы не прошли";
+        assertTrue(ScanPolicy.tunDnsFailure(detail));
+        ScanPolicy.Result r=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,detail).safeCombined();
+        assertFalse(r.unsuitable());
+        assertEquals(ScanPolicy.TUN_DNS_ERROR,ScanPolicy.displayError(r));
+    }
     @Test public void dotAndFakeNeverSilentlyDowngraded() {
         DnsSettings dot=new DnsSettings(true,false,false,"tls://1.1.1.1","https://1.0.0.1",DnsSettings.Strategy.AUTO,"");
         assertFalse(dot.supports(true)); assertTrue(dot.supports(false));
@@ -56,3 +83,4 @@ public class DnsManagerTest {
     @Test(expected=IllegalArgumentException.class) public void rejectResolverHostname() {new DnsSettings.Endpoint("https://dns.example/dns-query");}
     @Test(expected=IllegalArgumentException.class) public void rejectInsecureHttp() {new DnsSettings.Endpoint("http://1.1.1.1");}
 }
+

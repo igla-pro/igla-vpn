@@ -58,8 +58,8 @@ final class ChainSettings {
         JSONObject tls=stream==null?null:xray?stream.optJSONObject("realitySettings"):stream.optJSONObject("tls");
         if(tls==null&&xray&&stream!=null)tls=stream.optJSONObject("tlsSettings");
         String name=tls==null?"":tls.optString(xray?"serverName":"server_name","");
-        if(name.isEmpty()&&ByeDpiPresets.validSni(host))name=host;
-        return new Endpoint(host,port,name);
+        if(name.trim().isEmpty())name=host;
+        return new Endpoint(host,port,ByeDpiPresets.normalizeSni(name));
     }
     static boolean udpExit(Profile p){
         if(p.isAwg()||Arrays.asList("hy2","hysteria2","hysteria","tuic","wireguard","amneziawg").contains(p.protocol))return true;

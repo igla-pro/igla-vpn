@@ -2,7 +2,7 @@ package pro.igla.vpn;
 import org.json.*;
 import java.util.*;
 
-/** Live DNS only: scanner/preflight keep their existing known-good configs. */
+/** DNS for live TUN and combined TUN scans; proxy preflight remains unchanged. */
 final class DnsManager {
     static final String XRAY_TUN_DNS="192.0.2.53"; // synthetic address, never a real resolver
     private DnsManager() {}
@@ -29,10 +29,23 @@ final class DnsManager {
     }
     static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
                               GeoStore.Snapshot geo,boolean combined) throws JSONException,java.io.IOException {
-        if(combinedDefaultDoh(combined,xray,settings))
+        boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
+        if(defaultDoh)
             settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
                 DnsSettings.Strategy.AUTO,"");
-        return compile(base,xray,routing,settings,geo);
+        String compiled=compile(base,xray,routing,settings,geo);
+        if(!defaultDoh)return compiled;
+        // Both resolvers must travel through the authenticated VPN outbound.
+        // Never use an ordinary-network fallback for user DNS.
+        JSONObject root=new JSONObject(compiled);
+        JSONArray servers=root.getJSONObject("dns").getJSONArray("servers");
+        servers.getJSONObject(0).put("finalQuery",false);
+        servers.put(xserver(settings.domestic,"dns-remote-backup").put("finalQuery",false));
+        JSONArray previous=root.getJSONObject("routing").getJSONArray("rules");
+        JSONArray rules=new JSONArray().put(xroute("dns-remote-backup","proxy"));
+        for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
+        root.getJSONObject("routing").put("rules",rules);
+        return root.toString();
     }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings) throws JSONException {
         try{return compile(base,xray,routing,settings,null);}

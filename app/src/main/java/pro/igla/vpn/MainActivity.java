@@ -420,6 +420,53 @@ public final class MainActivity extends Activity {
     }
     private ByeDpiScanner byeDpiScanner;
     private AlertDialog byeDpiDialog;
+    private void showCountryByeDpi(RoutingSettings.Mode selected){
+        String code=CountryByeDpi.country(selected);
+        String fingerprint=ScanNetwork.current(this);
+        if(code.isEmpty()||!canResetVpnSettings()||fingerprint.isEmpty()||byeDpiScanner!=null||!ByeDpiScanner.available(this)){
+            Toast.makeText(this,"Выберите страну маршрутизации и отключите VPN",Toast.LENGTH_LONG).show();return;
+        }
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout body=box(true);body.setPadding(dp(20),dp(8),dp(20),dp(16));scroll.addView(body);
+        TextView hint=text("Проверка в текущей обычной сети, без VPN. Выбор страны задаёт список ресурсов, а не местоположение сети. Для VPN + ByeDPI используются подтверждённые стратегии сохранённой страны.",13,MUTED,false);
+        hint.setSingleLine(false);body.addView(hint);
+        CheckBox refresh=new CheckBox(this);refresh.setText("Обновить список Citizen Lab (HTTPS)");refresh.setChecked(true);body.addView(refresh);
+        TextView report=text(CountryByeDpi.report(CountryByeDpi.read(prefs,code,fingerprint)),14,INK,false);
+        report.setSingleLine(false);report.setTextIsSelectable(true);body.addView(report);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Стратегии ByeDPI · "+code)
+            .setView(scroll).setPositiveButton("Проверить 59",null).setNegativeButton("Закрыть",null).create();
+        final ByeDpiScanner[] owner={null};
+        dialog.setOnDismissListener(d->{if(owner[0]!=null)owner[0].cancel();});
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(owner[0]!=null){owner[0].cancel();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);return;}
+            if(!canResetVpnSettings()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){
+                report.setText("Сеть или состояние VPN изменились. Откройте проверку заново.");return;
+            }
+            ByeDpiScanner runner=new ByeDpiScanner(this);owner[0]=runner;byeDpiScanner=runner;
+            boolean update=refresh.isChecked();refresh.setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
+            new Thread(()->{
+                String message;
+                try{message=runner.runCountry(code,fingerprint,update,line->runOnUiThread(()->{
+                    if(dialog.isShowing()&&owner[0]==runner)report.setText(line);
+                }));}
+                catch(Exception failure){message=(runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+failure.getMessage())
+                    +"\n"+CountryByeDpi.report(CountryByeDpi.read(prefs,code,fingerprint));}
+                final String result=message;
+                runOnUiThread(()->{
+                    if(byeDpiScanner==runner)byeDpiScanner=null;
+                    owner[0]=null;
+                    if(dialog.isShowing()){
+                        report.setText(result);refresh.setEnabled(true);
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить 59");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                    }
+                });
+            },"igla-country-byedpi").start();
+        });
+    }
     private void showByeDpiLab(){
         if(!ByeDpiScanner.available(this)){
             Toast.makeText(this,"ByeDPI отсутствует в этой сборке",Toast.LENGTH_SHORT).show();return;
@@ -436,6 +483,7 @@ public final class MainActivity extends Activity {
         autoCatalog.setChecked(ByeDpiCatalog.auto(prefs));content.addView(autoCatalog);
         TextView catalogStatus=text(ByeDpiCatalog.status(prefs),12,MUTED,false);catalogStatus.setSingleLine(false);content.addView(catalogStatus);
         Button updateCatalog=button("Обновить каталог",BLUE,PANEL);content.addView(updateCatalog,-1,-2);
+        Button countryStrategies=button("Рабочие стратегии страны маршрутизации",BLUE,PANEL);content.addView(countryStrategies,-1,-2);
         CheckBox autoSelect=new CheckBox(this);autoSelect.setText("Автоподбор при ошибке подключения");autoSelect.setTextColor(INK);
         autoSelect.setChecked(ByeDpiCatalog.autoSelect(prefs));content.addView(autoSelect);
         TextView labels=text("Свои стратегии · название | параметры",14,INK,true);content.addView(labels);
@@ -479,6 +527,12 @@ public final class MainActivity extends Activity {
             if(byeDpiDialog==dialog)byeDpiDialog=null;
         });
         dialog.show();
+        countryStrategies.setOnClickListener(v->{
+            if(byeDpiScanner!=null)return;
+            RoutingSettings.Mode selected=new SettingsRepository(this).routing().mode;
+            if(CountryByeDpi.country(selected).isEmpty()){Toast.makeText(this,"Сначала выберите и сохраните страну маршрутизации",Toast.LENGTH_LONG).show();return;}
+            dialog.dismiss();showCountryByeDpi(selected);
+        });
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         java.util.function.Consumer<String> catalogResult=message->{if(dialog.isShowing())catalogStatus.setText(message);};
         autoCatalog.setOnCheckedChangeListener((b,on)->{
@@ -2115,6 +2169,10 @@ public final class MainActivity extends Activity {
         TextView countryHint=text("",13,MUTED,false);countryHint.setSingleLine(false);wrap.addView(countryHint);
         CheckBox directFallback=new CheckBox(this);directFallback.setText("Остальной трафик напрямую");wrap.addView(directFallback);
         directFallback.setChecked(CountryRouting.isBlockedOnly(initial.mode));
+        Button countryTest=button("Найти рабочие стратегии ByeDPI",BLUE,PANEL);
+        countryTest.setVisibility(!CountryByeDpi.country(modes.get(initialIndex)).isEmpty()&&ByeDpiScanner.available(this)?View.VISIBLE:View.GONE);
+        countryTest.setOnClickListener(v->showCountryByeDpi(modes.get(mode.getSelectedItemPosition())));
+        wrap.addView(countryTest,-1,-2);
         final int[] previous={initialIndex};
         final boolean[] selectionChanged={false};
         wrap.addView(text("DomainStrategy / разрешение имён",14,INK,false));
@@ -2146,6 +2204,7 @@ public final class MainActivity extends Activity {
                     }
                 }
                 updateHint.accept(selected);
+                countryTest.setVisibility(!CountryByeDpi.country(selected).isEmpty()&&ByeDpiScanner.available(MainActivity.this)?View.VISIBLE:View.GONE);
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });

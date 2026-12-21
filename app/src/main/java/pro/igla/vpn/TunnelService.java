@@ -1070,18 +1070,32 @@ public final class TunnelService extends VpnService {
         ScanPolicy.Result result=null;
         try{
             scanStage("VPN + ByeDPI · "+candidate.engine.name());
-            String compiled;
-            try{compiled=attachByeDpiHop(candidate,profile,candidate.config,State.SCANNING);}
-            catch(Exception|LinkageError failure){
-                result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+            String fingerprint=ScanNetwork.current(this);
+            List<ByeDpiScanner.Strategy> pool=countryByeDpiCandidates(State.SCANNING,fingerprint);
+            if(pool==null)pool=Collections.singletonList(null);
+            if(pool.isEmpty()){
+                result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: сначала найдите рабочие стратегии страны маршрутизации");
                 return result;
             }
-            setupMs=android.os.SystemClock.elapsedRealtime()-started;
-            // The verified local hop can serve subsequent cores, but each VPN
-            // candidate still gets an independent core and a fresh HTTPS request.
-            EngineManager.Candidate chained=new EngineManager.Candidate(candidate.engine,compiled);
-            result=scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
-            return result;
+            for(ByeDpiScanner.Strategy option:pool){
+                if(stopping||cleanupFailed||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))break;
+                String compiled;
+                try{
+                    compiled=attachByeDpiHop(candidate,profile,candidate.config,State.SCANNING,option);
+                    setupMs=android.os.SystemClock.elapsedRealtime()-started;
+                    EngineManager.Candidate chained=new EngineManager.Candidate(candidate.engine,compiled);
+                    result=scanByMode(chained,minimum,maxPing,throughTun,payload,limits).safeCombined();
+                    if(result.ms>=0)return result;
+                }catch(Exception|LinkageError failure){
+                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI · "+byeDpiError(failure));
+                }
+                if(option!=null&&!stopping){
+                    final String detail=option.name+" · "+candidate.engine.name()+" · VPN + ByeDPI не подтверждён";
+                    app.main.post(()->app.error(detail));
+                }
+                closeByeDpiHop();
+            }
+            return result==null?new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: проверка остановлена / сеть изменилась"):result;
         }finally{
             long total=android.os.SystemClock.elapsedRealtime()-started;
             ByeDpiScanner hop=connectionByeDpi;
@@ -1559,7 +1573,21 @@ public final class TunnelService extends VpnService {
         }
     }
 
+    // A null pool means the user selected a manual preset or no routing country.
+    // An empty country pool deliberately never falls back to untested presets.
+    private List<ByeDpiScanner.Strategy> countryByeDpiCandidates(State state,String fingerprint){
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
+        if(!key.isEmpty())return null;
+        RoutingSettings.Mode mode=state==State.SCANNING?new SettingsRepository(this).routing().mode:requestedRouting.mode;
+        String country=CountryByeDpi.country(mode);
+        if(country.isEmpty())return null;
+        return CountryByeDpi.confirmed(prefs,country,fingerprint);
+    }
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
+        return attachByeDpiHop(candidate,profile,compiled,state,null);
+    }
+    private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state,ByeDpiScanner.Strategy forced)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
         String unsupported=ChainSettings.byeDpiUnsupported(compiled,candidate.engine.usesHostTun());
         if(unsupported!=null)throw new XrayConfig.InvalidProfile("ByeDPI: "+unsupported);
@@ -1570,7 +1598,7 @@ public final class TunnelService extends VpnService {
         boolean scan=state==State.SCANNING;
         String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
         ChainSettings.Endpoint endpoint=ChainSettings.byeDpiEndpoint(compiled,candidate.engine.usesHostTun());
-        ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(ByeDpiPresets.selected(key),endpoint.sni);
+        ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(forced!=null?forced:ByeDpiPresets.selected(key),endpoint.sni);
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
         try{
             android.net.Network underlying=coreUnderlyingNetwork();
@@ -1605,6 +1633,7 @@ public final class TunnelService extends VpnService {
         effectiveTransportSummary=connection.outboundOptionsSummary();
         effectiveTransportNotice="";
         final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
+        Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly){
             // Recompile on rollback too: a prior verified config may already contain the chain.
@@ -1645,10 +1674,35 @@ public final class TunnelService extends VpnService {
                 if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
                 configured=ChainSettings.compile(configured,app.engines.compileVerified(c.engine,chainEntry,true),c.engine.usesHostTun());
             }
-            if(useByeDpi){configured=attachByeDpiHop(c,p,configured,state);effectiveTransportNotice=(effectiveTransportNotice.isEmpty()?"":effectiveTransportNotice+" · ")+"Вход: ByeDPI";effectiveTransportSummary+=" · ByeDPI";}
+            if(useByeDpi){
+                effectiveTransportNotice=(effectiveTransportNotice.isEmpty()?"":effectiveTransportNotice+" · ")+"Вход: ByeDPI";
+                effectiveTransportSummary+=" · ByeDPI";
+                String fingerprint=ScanNetwork.current(this);
+                List<ByeDpiScanner.Strategy> pool=countryByeDpiCandidates(state,fingerprint);
+                if(pool==null)configured=attachByeDpiHop(c,p,configured,state);
+                else{
+                    if(pool.isEmpty())throw new IOException("ByeDPI: сначала найдите рабочие стратегии страны маршрутизации");
+                    String raw=configured;
+                    Exception last=null;
+                    for(ByeDpiScanner.Strategy option:pool){
+                        if(stopping||cleanupFailed||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась / остановлено");
+                        try{
+                            String chained=attachByeDpiHop(c,p,raw,state,option);
+                            preflight=probeBeforeTun(new EngineManager.Candidate(c.engine,chained),state);
+                            configured=chained;
+                            break;
+                        }catch(Exception failed){
+                            last=failed;closeByeDpiHop();
+                            final String evidence=option.name+" · "+byeDpiError(failed);
+                            if(!stopping)app.main.post(()->app.error(evidence));
+                        }
+                    }
+                    if(preflight==null)throw new IOException("VPN + ByeDPI: ни одна подтверждённая стратегия не прошла проверку сервера",last);
+                }
+            }
             c=new EngineManager.Candidate(c.engine,configured);
         }
-        Checks.Result preflight=probeBeforeTun(c,state);
+        if(preflight==null)preflight=probeBeforeTun(c,state);
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         ensureOrdinaryNetwork();

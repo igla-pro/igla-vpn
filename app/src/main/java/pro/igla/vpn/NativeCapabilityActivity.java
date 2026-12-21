@@ -101,12 +101,12 @@ public class NativeCapabilityActivity extends Activity {
             catch(IOException e){status="Не удалось открыть файл отчёта";}
             final BufferedWriter writer=out;
             try{
-                new NativeCapabilityAudit().run(context,line->{
+                String result=new NativeCapabilityAudit().run(context,line->{
                     synchronized(LOCK){REPORT.append(line).append('\n');lines++;}
                     if(!STOP.get()&&(line.contains("PROGRESS")||line.contains("AUDIT_")))status=line;
                     if(writer!=null)try{writer.write(line);writer.newLine();writer.flush();}catch(IOException ignored){}
                 },STOP::get);
-                status=STOP.get()?"Остановлено · непроверенные NOT_RUN":"Аудит завершён · смотрите статусы";
+                status=result.contains("AUDIT_CANCELLED")?"Остановлено · непроверенные NOT_RUN":result.contains("AUDIT_INCOMPLETE")?"Аудит неполный · ядро или тест недоступны":"Аудит завершён · смотрите статусы";
             }catch(Throwable e){
                 synchronized(LOCK){REPORT.append("PROCESS_ERROR ").append(e.getClass().getSimpleName()).append('\n');lines++;}
                 status="Ошибка аудита · отчёт неполный";

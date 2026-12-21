@@ -26,15 +26,44 @@ public class NativeCapabilityAudit {
         try{
             log("igLA "+BuildConfig.VERSION_NAME+" Android API "+android.os.Build.VERSION.SDK_INT+" "+java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS));
             log("LOCAL ONLY · TRAFFIC_NOT_TESTED · no user profiles");
-            if(BuildConfig.DUAL_ENGINE)try{singBoxNativeParser();}catch(java.util.concurrent.CancellationException e){throw e;}catch(Throwable e){log("sing-box AUDIT_ERROR "+e);}
-            else log("sing-box NOT_AVAILABLE");
+            log("BUILD_FLAGS DUAL_ENGINE="+BuildConfig.DUAL_ENGINE+" SINGLE_APK_TUN="+BuildConfig.SINGLE_APK_TUN);
+            boolean singOk=false,xrayOk=false;
+            if(binding("sing-box","io.nekohasekai.libbox.Libbox")){
+                try{singBoxNativeParser();singOk=true;log("sing-box MATRIX_FINISHED");}
+                catch(java.util.concurrent.CancellationException e){throw e;}
+                catch(Throwable e){log("sing-box AUDIT_ERROR "+describe(e));}
+            }
             checkpoint();
-            if(BuildConfig.SINGLE_APK_TUN)try{xrayNativeStartup(context);}catch(java.util.concurrent.CancellationException e){throw e;}catch(Throwable e){log("Xray AUDIT_ERROR "+e);}
-            else log("Xray NOT_AVAILABLE");
-            log("AUDIT_FINISHED (see per-case results; not traffic verified)");
+            if(binding("Xray","io.nekohasekai.libv2ray.Libv2ray")){
+                try{xrayNativeStartup(context);xrayOk=true;log("Xray MATRIX_FINISHED");}
+                catch(java.util.concurrent.CancellationException e){throw e;}
+                catch(Throwable e){log("Xray AUDIT_ERROR "+describe(e));}
+            }
+            log(singOk&&xrayOk?"AUDIT_FINISHED (see per-case results; not traffic verified)":
+                "AUDIT_INCOMPLETE sing-box="+(singOk?"FINISHED":"NOT_COMPLETED")+" Xray="+(xrayOk?"FINISHED":"NOT_COMPLETED")+" (remaining cases NOT_RUN)");
             return b.toString();
         }catch(java.util.concurrent.CancellationException e){log("AUDIT_CANCELLED (remaining cases NOT_RUN)");return b.toString();}
         finally{REPORT.remove();SINK.remove();STOP.remove();}
+    }
+    private static String describe(Throwable e){
+        StringBuilder b=new StringBuilder();
+        for(int i=0;e!=null&&i<4;i++,e=e.getCause()){
+            if(i>0)b.append(" <- ");
+            b.append(e.getClass().getSimpleName());
+            String m=e.getMessage();
+            if(m!=null){m=m.replaceAll("[\\r\\n\\t]"," ");b.append(": ").append(m.substring(0,Math.min(400,m.length())));}
+        }
+        return b.toString();
+    }
+    private static boolean binding(String engine,String name){
+        try{
+            Class.forName(name,false,NativeCapabilityAudit.class.getClassLoader());
+            log(engine+" BINDING_PRESENT "+name);
+            return true;
+        }catch(Throwable e){
+            log(engine+" NOT_AVAILABLE "+describe(e));
+            return false;
+        }
     }
     private static final String TAG="IglaCapabilityQA";
     private static final String BASE="vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:443?security=tls&sni=example.org&type=tcp";

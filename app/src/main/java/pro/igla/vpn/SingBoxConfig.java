@@ -27,6 +27,7 @@ final class SingBoxConfig {
                 host=vm.getString("add"); port=vm.getInt("port"); auth=vm.getString("id");
                 for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay","socketTcpFastOpen","socketTcpMptcp","socketKeepAliveIdle","socketKeepAliveInterval","noiseLength","noiseDelay"})
                     if(!vm.optString(k).isEmpty()) q.put(k,vm.getString(k));
+                ParameterCompatibility.importNativeVmess(vm,q,false);
                 q.put("type",vm.optString("net","tcp"));
                 q.put("headerType",vm.optString("type","none"));
                 if(!vm.optString("tls").isEmpty()) q.put("security",vm.getString("tls"));
@@ -43,7 +44,7 @@ final class SingBoxConfig {
             require(port>0&&port<=65535,"Некорректный порт");
             TransportCompatibility.common(q);
             TransportCompatibility.quic(q,kind);
-            CapabilityRegistry.rejectPresent(q,"extra","seed","fm","pqv","spx","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","noiseLength","noiseDelay");
+            CapabilityRegistry.rejectPresent(q,"extra","seed","fm","pqv","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","noiseLength","noiseDelay");
             JSONObject out=new JSONObject().put("type",kind.equals("ss")?"shadowsocks":kind)
                 .put("tag","proxy").put("server",host).put("server_port",port);
             boolean domain=!host.matches("[0-9]+(?:\\.[0-9]+){3}")&&!host.contains(":");
@@ -160,6 +161,8 @@ final class SingBoxConfig {
                 .put("dns",new JSONObject().put("servers",dns).put("final","vpn-dns"))
                 .put("route",new JSONObject().put("auto_detect_interface",true).put("final","proxy")
                     .put("rules",new JSONArray().put(new JSONObject().put("inbound","tun").put("port",53).put("action","hijack-dns"))));
+            if(q.containsKey("spx"))q.put("singbox.tls.reality.spider_x",q.get("spx"));
+            ParameterCompatibility.apply(out,q,false);
             if(kind.equals("wireguard")) root.put("endpoints",new JSONArray().put(out)).put("outbounds",new JSONArray());
             else root.put("outbounds",new JSONArray().put(out));
             return root.toString();

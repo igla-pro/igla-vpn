@@ -84,6 +84,10 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         synchronized (diagnostic) { diagnostic.clear(); }
         try {
             initialize(service);
+            stage = "проверка конфигурации";
+            IglaApp app=(IglaApp)service.getApplication();
+            config=ParameterCompatibility.sanitizeSingBox(config,Libbox::checkConfig,
+                message->app.main.post(()->app.error(message)));
             JSONObject root=new JSONObject(config);
             JSONArray outbounds=root.getJSONArray("outbounds");
             JSONObject primary=null;
@@ -100,7 +104,6 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             }
             preflight = !expectTun;
             stage = "проверка конфигурации";
-            Libbox.checkConfig(config);
             if (platform == null) platform = new SingBoxPlatform(service);
             platform.prepareStart(!expectTun);
             stage = "создание CommandServer";

@@ -402,7 +402,7 @@ public final class IglaApp extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
-        if(android.os.Build.VERSION.SDK_INT>=28&&getProcessName().endsWith(":gateway_phone"))return;
+        if(android.os.Build.VERSION.SDK_INT>=28&&(getProcessName().endsWith(":gateway_phone")||getProcessName().endsWith(":xray_parameter_audit")))return;
         engines = new EngineManager(this);
         prefs = getSharedPreferences("servers", MODE_PRIVATE);
         try {

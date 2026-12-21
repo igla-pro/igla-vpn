@@ -29,7 +29,7 @@ public class NativeCapabilityAudit {
             log("BUILD_FLAGS DUAL_ENGINE="+BuildConfig.DUAL_ENGINE+" SINGLE_APK_TUN="+BuildConfig.SINGLE_APK_TUN);
             boolean singOk=false,xrayOk=false;
             if(binding("sing-box","io.nekohasekai.libbox.Libbox")){
-                try{singBoxNativeParser();singOk=true;log("sing-box MATRIX_FINISHED");LocalNativeTrafficAudit.run(context,false);}
+                try{singBoxNativeParser();singOk=true;log("sing-box MATRIX_FINISHED");log("sing-box LOCAL_TRAFFIC NOT_RUN (separate device validation)");}
                 catch(java.util.concurrent.CancellationException e){throw e;}
                 catch(Throwable e){log("sing-box AUDIT_ERROR "+describe(e));}
             }

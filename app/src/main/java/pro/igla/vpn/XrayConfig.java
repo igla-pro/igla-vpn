@@ -171,6 +171,7 @@ final class XrayConfig {
             for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "fragmentMaxSplit", "tlsFragment", "tlsRecordFragment", "tlsFragmentFallbackDelay", "socketTcpFastOpen","socketTcpMptcp","socketKeepAliveIdle","socketKeepAliveInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
+            ParameterCompatibility.importNativeVmess(vm,q,true);
             q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));
             q.put("headerType", Arrays.asList("kcp","mkcp").contains(q.get("type"))?vm.optString("type","none"):("http".equals(vm.optString("type")) ? "http" : "none"));
             if (!empty(vm.optString("tls"))) security = vm.getString("tls");
@@ -237,8 +238,10 @@ final class XrayConfig {
         SocketOptions.apply(stream,q,protocol,stream.optString("network"),true);
         if("wireguard".equals(protocol)&&(q.containsKey("fm")||DpiOptions.hasFragment(q)||DpiOptions.hasNoise(q)||q.containsKey("ech")))
             throw new InvalidProfile("WireGuard: параметры TLS/UDP-масок не поддерживаются");
-        return new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)
+        JSONObject result=new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)
                 .put("streamSettings",stream);
+        ParameterCompatibility.apply(result,q,true);
+        return result;
     }
 
     private static JSONObject wireguard(URI uri, Map<String, String> q) throws JSONException, InvalidProfile {

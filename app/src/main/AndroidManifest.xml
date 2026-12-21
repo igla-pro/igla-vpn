@@ -20,6 +20,8 @@
         <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku" android:multiprocess="false" android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
         <activity android:name=".GatewayLabActivity" android:exported="false"/>
         <activity android:name=".GatewaySharingActivity" android:exported="false"/>
+        <activity android:name=".XrayParameterRegistryActivity" android:exported="false"/>
+        <service android:name=".XrayParameterAuditService" android:process=":xray_parameter_audit" android:exported="false"/>
         <activity android:name=".NativeCapabilityActivity" android:process=":native_audit" android:exported="false"/>
         <activity android:name=".UdpCallTestActivity" android:exported="false"/>
         <activity android:name=".CallJournalActivity" android:exported="false"/>

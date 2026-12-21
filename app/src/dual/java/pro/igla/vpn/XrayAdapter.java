@@ -56,6 +56,7 @@ final class XrayAdapter implements VpnEngine {
         return new Session() {
             @Override public void start(String config, int tunFd) throws Exception {
                 if(BuildConfig.SINGLE_APK_TUN)XraySocketBridge.configureEndpointFallback(config);
+                try{XrayParameterRegistry.observe(context,config,Libv2ray.checkVersionX());}catch(Exception|LinkageError ignored){}
                 controller.startLoop(config, tunFd);
             }
             @Override public void stop() throws Exception {

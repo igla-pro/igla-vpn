@@ -38,6 +38,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     private String endpointHost;
     private int endpointPort;
     private boolean preflight;
+    private boolean expectsInterface;
     private final Set<String> diagnostic = new LinkedHashSet<>();
 
     SingBoxAdapter(VpnService service, Runnable stopped) {
@@ -107,6 +108,11 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             server.start();
             stage = "запуск конфигурации";
             server.startOrReloadService(config, new OverrideOptions());
+            expectsInterface = root.optJSONObject("route") != null && root.getJSONObject("route").optBoolean("auto_detect_interface");
+            if (expectsInterface) {
+                stage = "ожидание сетевого интерфейса";
+                platform.awaitDefaultInterface();
+            }
             if (platform.openedThisStart() != expectTun) throw new IllegalStateException("Unexpected libbox TUN state");
             running = true;
         } catch (Exception | LinkageError failure) {
@@ -127,6 +133,19 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     }
 
     @Override public boolean isRunning() { return running; }
+
+    @Override public String connectionDiagnostic() {
+        StringBuilder detail = new StringBuilder();
+        synchronized (diagnostic) {
+            for (String category : diagnostic) {
+                if (detail.length() > 0) detail.append("\n");
+                detail.append("libbox: ").append(category);
+            }
+        }
+        if (expectsInterface && platform != null && !platform.defaultInterfaceReady())
+            detail.append("\nlibbox: нет активного сетевого интерфейса");
+        return detail.toString();
+    }
 
     @Override public Checks.Result verify(BooleanSupplier cancelled) {
         String tcp = "";
@@ -234,7 +253,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         String category = Checks.classify(message);
         if (category == null) return;
         synchronized (diagnostic) {
-            if (diagnostic.size() < 8) diagnostic.add(category);
+            if (diagnostic.size() < 8 || Checks.localNetworkFailure(category)) diagnostic.add(category);
         }
     }
     @Override public int connectSSHAgent() { throw unsupported(); }

@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import io.nekohasekai.libbox.BridgeOptions;
 import io.nekohasekai.libbox.BridgeSession;
@@ -40,7 +42,13 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private final VpnService service;
     private final ConnectivityManager connectivity;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private volatile InterfaceUpdateListener listener;
+    private static final class Monitor {
+        final InterfaceUpdateListener listener;
+        final CountDownLatch announced = new CountDownLatch(1);
+        volatile boolean ready;
+        Monitor(InterfaceUpdateListener listener) { this.listener = listener; }
+    }
+    private volatile Monitor monitor;
     private final TunnelService owner;
     private boolean closed;
     private boolean opened;
@@ -101,13 +109,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         if (VpnService.prepare(service) != null)
             throw new IOException("VPN permission revoked");
         if(owner.systemLockdown())return owner.coreUnderlyingNetwork();
-        Network active = connectivity.getActiveNetwork();
-        NetworkCapabilities caps = active == null ? null : connectivity.getNetworkCapabilities(active);
-        if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
-            throw new IOException("preflight requires ordinary default network");
-        return active;
+        return owner.coreUnderlyingNetwork();
     }
 
     @Override public void autoDetectInterfaceControl(int fd) throws IOException {
@@ -132,14 +134,16 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     }
 
     @Override public synchronized void startDefaultInterfaceMonitor(InterfaceUpdateListener target) {
-        if (closed || listener != null) throw new IllegalStateException("Interface monitor unavailable");
-        listener = target;
+        if (closed || monitor != null) throw new IllegalStateException("Interface monitor unavailable");
+        Monitor generation = new Monitor(target);
+        monitor = generation;
         try {
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback, handler);
         } catch (RuntimeException failure) {
-            listener = null;
+            monitor = null;
+            generation.announced.countDown();
             throw failure;
         }
         handler.post(this::publishInterface);
@@ -150,24 +154,46 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     }
 
     private void stopMonitor() {
-        if (listener == null) return;
-        listener = null;
+        Monitor generation = monitor;
+        if (generation == null) return;
+        monitor = null;
+        generation.announced.countDown();
         connectivity.unregisterNetworkCallback(callback);
     }
 
+    private NetworkInterface selectedInterface() {
+        try { return describe(owner.coreUnderlyingNetwork()); }
+        catch (IOException unavailable) { return null; }
+    }
+
     private void publishInterface() {
-        InterfaceUpdateListener target = listener;
-        if (target == null) return;
-        NetworkInterface active = describe(connectivity.getActiveNetwork());
+        Monitor generation = monitor;
+        if (generation == null) return;
+        NetworkInterface active = selectedInterface();
+        if (monitor != generation) return;
         if (active == null) {
-            for (Network network : connectivity.getAllNetworks()) {
-                active = describe(network);
-                if (active != null) break;
-            }
+            generation.ready = false;
+            generation.listener.updateDefaultInterface("", -1, false, false);
         }
-        if (listener != target) return;
-        if (active == null) target.updateDefaultInterface("", -1, false, false);
-        else target.updateDefaultInterface(active.getName(), active.getIndex(), active.getMetered(), false);
+        else {
+            generation.listener.updateDefaultInterface(active.getName(), active.getIndex(), active.getMetered(), false);
+            generation.ready = true;
+            generation.announced.countDown();
+        }
+    }
+
+    // Wait outside the native start call and outside the main looper.
+    void awaitDefaultInterface() throws Exception {
+        Monitor generation = monitor;
+        if (generation != null && Looper.myLooper() != Looper.getMainLooper())
+            generation.announced.await(2500, TimeUnit.MILLISECONDS);
+        if (generation == null || monitor != generation || !generation.ready)
+            throw new IOException("no available network interface");
+    }
+
+    boolean defaultInterfaceReady() {
+        Monitor generation = monitor;
+        return generation != null && generation.ready;
     }
 
     private NetworkInterface describe(Network network) {
@@ -176,10 +202,11 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         LinkProperties links = connectivity.getLinkProperties(network);
         if (caps == null || links == null || links.getInterfaceName() == null
                 || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null;
         try {
             java.net.NetworkInterface device = java.net.NetworkInterface.getByName(links.getInterfaceName());
-            if (device == null) return null;
+            if (device == null || device.getIndex() <= 0 || !device.isUp() || device.isLoopback()) return null;
             NetworkInterface result = new NetworkInterface();
             result.setName(device.getName());
             result.setIndex(device.getIndex());
@@ -218,10 +245,8 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
 
     @Override public NetworkInterfaceIterator getInterfaces() {
         List<NetworkInterface> interfaces = new ArrayList<>();
-        for (Network network : connectivity.getAllNetworks()) {
-            NetworkInterface item = describe(network);
-            if (item != null) interfaces.add(item);
-        }
+        NetworkInterface item = selectedInterface();
+        if (item != null) interfaces.add(item);
         return new NetworkInterfaceIterator() {
             private int index;
             @Override public boolean hasNext() { return index < interfaces.size(); }

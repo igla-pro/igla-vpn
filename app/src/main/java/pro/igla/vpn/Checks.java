@@ -52,14 +52,7 @@ final class Checks {
     // Keep infrastructure failures distinct from ordinary connection failures.
     static boolean isNetworkFailure(String reason) {
         String m=String.valueOf(reason).toLowerCase(Locale.ROOT);
-        if(m.contains("защита сокета") || m.contains("разрешение") || m.contains("permission")
-                || m.contains("android отклонил") || m.contains("интерфейс")
-                || m.contains("vpn-сеть недоступна") || m.contains("ядро не готово")
-                || m.contains("библиотека vpn недоступна") || m.contains("ядро отклонило")
-                || m.contains("нет совместимого ядра") || m.contains("некорректный формат")
-                || m.contains("engine cleanup failed")
-                || m.matches("(?s).*(?:dns ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*"))
-            return false;
+        if(localNetworkFailure(m)) return false;
         return m.contains("тайм-аут") || m.contains("нет ответа") || m.contains("соединение закрыто")
                 || m.contains("соединение отклонено") || m.contains("сервер сбросил соединение")
                 || m.contains("ошибка dns") || m.contains("сеть недоступна")
@@ -68,9 +61,26 @@ final class Checks {
                 || m.contains("ошибка маршрутизации/исходящего соединения");
     }
 
+    static boolean localNetworkFailure(String reason) {
+        String m=String.valueOf(reason).toLowerCase(Locale.ROOT);
+        return m.contains("защита сокета") || m.contains("разрешение") || m.contains("permission")
+                || m.contains("android отклонил") || m.contains("интерфейс")
+                || m.contains("vpn-сеть недоступна") || m.contains("ядро не готово")
+                || m.contains("библиотека vpn недоступна") || m.contains("ядро отклонило")
+                || m.contains("нет совместимого ядра") || m.contains("некорректный формат")
+                || m.contains("engine cleanup failed") || m.contains("обычная сеть недоступна")
+                || m.contains("нет обычной сети") || m.contains("сеть изменилась")
+                || m.contains("локальная ошибка сети")
+                || m.contains("этот пресет требует доменное имя sni")
+                || m.matches("(?s).*(?:dns ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*");
+    }
+
     // Only fixed, allowlisted categories may leave native messages.
     static String classify(String message) {
         String m = String.valueOf(message).toLowerCase(Locale.ROOT);
+        if (m.contains("core underlying network unavailable") || m.contains("scan needs ordinary network"))
+            return "обычная сеть недоступна";
+        if (m.contains("scan network changed")) return "сеть изменилась";
         if (m.contains("preflight requires ordinary default network")) return "предварительная проверка: нет обычной сети или активен другой VPN";
         if (m.contains("vpn permission revoked")) return "разрешение VPN отозвано";
         if (m.contains("socket protection") || m.contains("protect socket") || m.contains("protect fd")) return "защита сокета VPN";

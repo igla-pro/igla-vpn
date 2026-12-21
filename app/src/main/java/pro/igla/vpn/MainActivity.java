@@ -2920,7 +2920,7 @@ public final class MainActivity extends Activity {
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
-        scan.setText(app.state == State.SCANNING ? "Стоп" : app.resumableScan()!=null&&currentScanScope().equals(app.resumableScan().targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))?"Продолжить":"Проверить все");
+        scan.setText(app.state == State.SCANNING ? "Стоп" : "Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         load.setEnabled(true);load.setAlpha(1f);

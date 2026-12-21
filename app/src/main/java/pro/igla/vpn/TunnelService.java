@@ -631,6 +631,7 @@ public final class TunnelService extends VpnService {
             n=unique;caps=n==null?null:cm.getNetworkCapabilities(n);
         }
         if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
             throw new IOException("scan needs ordinary network");
         if(scanning&&!scanNetwork.isEmpty()&&!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this)))
@@ -646,7 +647,8 @@ public final class TunnelService extends VpnService {
         android.net.Network n=ordinaryNetwork;
         android.net.NetworkCapabilities caps=n==null?null:cm.getNetworkCapabilities(n);
         if(stopping || caps==null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
             throw new IOException("core underlying network unavailable");
         return n;
     }
@@ -918,14 +920,14 @@ public final class TunnelService extends VpnService {
     // Do not remove a profile when the local VPN infrastructure failed.
     private boolean completedNetworkProbe(Checks.Result result,String socketDiagnostic) {
         if(!result.valid || stopping || ScanPolicy.tunDnsFailure(result.errors)) return false;
-        String message=result.errors+"\n"+socketDiagnostic;
-        return !message.contains("защита сокета VPN")
-            && !message.contains("Android отклонил")
-            && !message.contains("нет активного сетевого интерфейса")
-            && !message.contains("TUN: VPN-сеть недоступна")
-            && !message.contains("ядро не готово")
-            && !message.contains("библиотека VPN недоступна")
-            && !message.matches("(?s).*(?:DNS ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*");
+        return !Checks.localNetworkFailure(result.errors+"\n"+socketDiagnostic);
+    }
+
+    private ScanPolicy.Result localProbeFailure(Checks.Result result,String diagnostic) {
+        String details=result.errors+"\n"+diagnostic;
+        if(result.ms<0 && Checks.localNetworkFailure(details))
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+" · "+details);
+        return null;
     }
 
     private void scanStage(String detail) {
@@ -967,6 +969,8 @@ public final class TunnelService extends VpnService {
                     +(traffic==null?"":traffic.probeTrace());
             }
             if(combined&&ScanPolicy.tunDnsFailure(checked.errors))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+checked.errors);
+            ScanPolicy.Result localFailure=localProbeFailure(checked,core.connectionDiagnostic());
+            if(localFailure!=null)return localFailure;
             if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(checked,core.connectionDiagnostic()));
             ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms<0?-1:proxyMs<0?checked.ms:proxyMs,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
@@ -993,8 +997,10 @@ public final class TunnelService extends VpnService {
             throw new IOException("scan infrastructure failed", fatal);
         } catch (Exception e) {
             // Startup errors may be device/local rather than profile-specific.
+            String failure=Checks.reason(e);
+            if(Checks.localNetworkFailure(failure))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,ScanPolicy.LOCAL_NETWORK_ERROR+" · "+failure);
             if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"HTTPS");
-            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, failure);
         } finally {
             try{closeScanSession();}finally{finishHy2ScanCapture(diagnostics);}
         }
@@ -1029,6 +1035,8 @@ public final class TunnelService extends VpnService {
             }
             if(stopping) return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
             ms=ping.ms;
+            ScanPolicy.Result localFailure=localProbeFailure(ping,core.connectionDiagnostic());
+            if(localFailure!=null)return localFailure;
             if(ScanPolicy.timedOut(ping))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(ping,core.connectionDiagnostic()));
             ScanPolicy.Result rejected=ScanPolicy.ping(ms,maxPing);
             if(ms<0 && !ping.errors.isEmpty()) {
@@ -1053,8 +1061,10 @@ public final class TunnelService extends VpnService {
         } catch(LinkageError | SecurityException fatal) {
             throw new IOException("scan infrastructure failed",fatal);
         } catch(Exception e) {
+            String failure=Checks.reason(e);
+            if(Checks.localNetworkFailure(failure))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,ScanPolicy.LOCAL_NETWORK_ERROR+" · "+failure);
             if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"HTTPS");
-            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,Checks.reason(e));
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,failure);
         } finally {
             activeScanProxy=null;
             if(proxy!=null) proxy.close();
@@ -1122,6 +1132,20 @@ public final class TunnelService extends VpnService {
                 if(activeHop!=null){strategy=activeHop.strategyDiagnostic();if(!stopping){try{endpointEvidence="\n"+activeHop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork());}catch(Exception ignored){endpointEvidence="\nSOCKS endpoint: диагностика недоступна";}}}
                 closeByeDpiHop();
             }
+            if(!incomplete&&result!=null&&result.noConnection()&&!stopping&&scanOwner!=null
+                    &&!scanOwner.byeDpiPreset.isEmpty()&&ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){
+                // Diagnose the selected strategy, not an automatic VPN fallback.
+                // A working ordinary HTTPS path means the profile must be kept.
+                closeByeDpiHop();
+                ScanPolicy.Result ordinary=proxyScanAttempt(candidate,minimum,Long.MAX_VALUE,payload,limits,true);
+                if(ordinary.ms>=0){
+                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,
+                        ScanPolicy.STRATEGY_FAILED+" · VPN без ByeDPI доступен · "+result.note).withByeDpi();
+                }else if(Checks.localNetworkFailure(ordinary.note)||!ordinary.unsuitable()){
+                    result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,
+                        ScanPolicy.ORDINARY_UNVERIFIED+" · "+ordinary.note).withByeDpi();
+                }
+            }
             if(incomplete&&result!=null&&result.unsuitable())result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Не все стратегии проверены · "+result.note);
             return result==null?new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"ByeDPI: проверка остановлена / сеть изменилась"):result;
         }finally{
@@ -1175,7 +1199,7 @@ public final class TunnelService extends VpnService {
                 final ScanPayload payload=new ScanPayload();interrupted=payload;
                 ScanPolicy.Result result=null;
                 boolean uncertain=false, allUnsuitable=true, timedOut=false,httpsTimedOut=false,speedTimedOut=false;
-                ScanPolicy.Result speedUnknown=null;
+                ScanPolicy.Result speedUnknown=null, protectedUnknown=null;
                 boolean certRejected=false, anyHttps=false;
                 final boolean awg=original.get(index).isAwg();
                 long tcpMs=-1;
@@ -1207,7 +1231,13 @@ public final class TunnelService extends VpnService {
                         if(attempt.ms>=0)speedTimedOut=true;else httpsTimedOut=true;
                     }
                     // One bounded speed measurement per eligible core; a negative TUN connectivity result has one independent confirmation.
-                    if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) uncertain=true;
+                    if(attempt.verdict==ScanPolicy.Verdict.UNKNOWN) {
+                        uncertain=true;
+                        if(attempt.ms<0&&!attempt.unsuitable()&&
+                            (Checks.localNetworkFailure(attempt.note)||attempt.note.contains(ScanPolicy.STRATEGY_FAILED)
+                             ||attempt.note.contains(ScanPolicy.TUN_DNS_ERROR)||attempt.note.contains(ScanPolicy.ORDINARY_UNVERIFIED)))
+                            protectedUnknown=attempt;
+                    }
                     if(attempt.speedUnmeasured() && (speedUnknown==null || attempt.ms<speedUnknown.ms))
                         speedUnknown=attempt;
                     allUnsuitable &= attempt.unsuitable();
@@ -1218,7 +1248,9 @@ public final class TunnelService extends VpnService {
                     }
                     if(cleanupFailed) throw new IOException("engine cleanup failed");
                 }
-                if(timedOut&&(result==null||result.verdict!=ScanPolicy.Verdict.GOOD)) {
+                if(protectedUnknown!=null&&!anyHttps) {
+                    result=protectedUnknown;
+                } else if(timedOut&&(result==null||result.verdict!=ScanPolicy.Verdict.GOOD)) {
                     long measuredPing=speedUnknown!=null?speedUnknown.ms:result!=null?result.ms:-1;
                     result=ScanPolicy.timeout(measuredPing,httpsTimedOut&&speedTimedOut?"HTTPS и скорость":speedTimedOut?"скорость":"HTTPS");
                 } else if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра"+(selection.diagnostic.isEmpty()?"":" · "+selection.diagnostic));
@@ -1508,7 +1540,7 @@ public final class TunnelService extends VpnService {
             // are not evidence that a packet-modification strategy failed.
             boolean localOk=core.isRunning()&&(hop==null||(hop.isHopRunning()&&hopDetail.startsWith("SOCKS=OK")))&&
                 !hopDetail.matches("(?s).*failures=[1-9][0-9]*.*")&&
-                !coreDetail.matches("(?s).*(?:DNS ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*");
+                !Checks.localNetworkFailure(detail+"\n"+coreDetail);
             if(ms>=0&&localOk)status=ByeDpiComparison.Status.PASS;
             else if(ping.valid&&localOk&&trace.contains("destination-"))status=ByeDpiComparison.Status.FAIL;
         }catch(ComparisonAbort abort){throw abort;}
@@ -1843,7 +1875,7 @@ public final class TunnelService extends VpnService {
         if(!stopping)app.main.post(()->app.error(diagnostic));
         if(ScanPolicy.tunDnsFailure(result.errors)&&proxyResult.startsWith("PASS"))
             throw new ConnectionFailure(ScanPolicy.TUN_DNS_ERROR,false);
-        return requireVerified(new Checks.Result(-1,result.errors,result.valid),"VPN + ByeDPI · TUN не пропускает HTTPS");
+        return requireVerified(new Checks.Result(-1,result.errors+"\n"+coreDiagnostic,result.valid),"VPN + ByeDPI · TUN не пропускает HTTPS");
     }
 
     private Verified attemptLegacy(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {

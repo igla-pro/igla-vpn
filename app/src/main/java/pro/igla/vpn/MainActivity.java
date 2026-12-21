@@ -64,7 +64,7 @@ public final class MainActivity extends Activity {
     private final Runnable gatewayWaitTick=()->awaitGatewaySession();
     private LinearLayout homeSection;
     private IglaApp app;
-    private TextView status, heroName, badge, summary, report,gatewayTraffic;
+    private TextView status, heroName, summary, report,gatewayTraffic;
     private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
     private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, modeChoice, presetChoice;
@@ -737,10 +737,11 @@ public final class MainActivity extends Activity {
         card.setElevation(dp(palette.light?2:0));card.addView(landscape, -1, -1);
         LinearLayout labels = box(true);
         labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(12),dp(14),dp(16));
-        badge = text("", 12, BLUE, true);
-        badge.setLetterSpacing(.08f);
-        badge.setGravity(Gravity.CENTER);labels.addView(badge,-1,dp(32));
-        status = text("", compact ? 22 : 24, INK, true);
+        status = text("", compact ? 26 : 28, INK, true);
+        status.setTag("home-connection-status");
+        status.setSingleLine(false);
+        status.setLines(2);
+        status.setEllipsize(TextUtils.TruncateAt.END);
         status.setPadding(0,dp(4),0,dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
         power=new VpnPowerButton(this);
@@ -2865,9 +2866,7 @@ public final class MainActivity extends Activity {
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&canPowerConnect()&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
-        boolean awgActive=app.specialVpn()&&app.state==State.ACTIVE;
-        badge.setText(connected||awgActive ? (app.systemLockdown?"●  VPN · LOCKDOWN":app.systemAlwaysOn?"●  VPN · ALWAYS-ON":"●  VPN ВКЛЮЧЁН") : "○  "+getString(R.string.app_name)+"  /  " + BuildConfig.VERSION_NAME);
-        badge.setTextColor(connected||awgActive ? MINT : BLUE);
+
         ConnectionMode wanted=ConnectionMode.read(this);
         modeChoice.setText("Режим: "+wanted.label+"  ▾");
         presetChoice.setVisibility(wanted==ConnectionMode.VPN?View.GONE:View.VISIBLE);
@@ -2881,8 +2880,25 @@ public final class MainActivity extends Activity {
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);
         }else if(app.state!=State.ACTIVE){themeHandler.removeCallbacks(hideUdpNotice);hideUdpNotice.run();}
-        status.setText(idle ? ("Нет подключения".equals(app.detail)?"Нет подключения":"VPN отключён") : app.state == State.ACTIVE
-                ? (app.actualConnectionMode.isEmpty()?"VPN":app.actualConnectionMode)+" подключён" : app.detail);
+        // The hero displays a stable, two-line state; the detailed phase/error
+        // remains in homeStatus below, not squeezed into the power card.
+        String headline;
+        switch(app.state){
+            case ACTIVE:
+                String activeMode=app.specialVpn()?app.specialVpnLabel():
+                    app.actualConnectionMode.isEmpty()?"VPN":app.actualConnectionMode;
+                headline=activeMode+"\n"+(app.systemLockdown?"LOCKDOWN":app.systemAlwaysOn?"ALWAYS-ON":"Подключён");
+                break;
+            case PERMISSION: headline="Ожидание\nразрешения";break;
+            case STARTING: headline="Подключение\nVPN";break;
+            case SWITCHING: headline="Смена\nподключения";break;
+            case STOPPING: headline="Отключение\nVPN";break;
+            case SCANNING: headline="Проверка\nсерверов";break;
+            case IMPORTING: headline="Загрузка\nподписки";break;
+            default: headline="Нет подключения".equals(app.detail)?"Нет\nподключения":"VPN\nотключён";break;
+        }
+        status.setText(headline);
+        status.setContentDescription(headline.replace('\n',' '));
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active)+" · "+app.activeEngine : empty ? "Добавьте подписку или профиль" : name(app.selected));
         int current=pending?app.selected:connected?app.active:app.selected;

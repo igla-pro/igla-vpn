@@ -3,6 +3,8 @@ package pro.igla.vpn;
 import android.content.Context;
 import android.util.Log;
 import java.lang.reflect.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.json.*;
 
 
@@ -10,29 +12,68 @@ import org.json.*;
  * no external VPN, no production credentials. Run in an isolated QA process. */
 public class NativeCapabilityAudit {
     private static final ThreadLocal<StringBuilder> REPORT=new ThreadLocal<>();
-    private static void log(String line){Log.i(TAG,line);StringBuilder b=REPORT.get();if(b!=null)b.append(line).append('\n');}
+    static String snapshot(){StringBuilder b=REPORT.get();return b==null?"":b.toString();}
+    static void log(String line){Log.i(TAG,line);StringBuilder b=REPORT.get();if(b!=null)b.append(line).append('\n');}
     private static void assertTrue(String m,boolean v){if(!v)throw new AssertionError(m);}
     private static void assertFalse(String m,boolean v){assertTrue(m,!v);}
     private static void assertNotNull(String m,Object v){assertTrue(m,v!=null);}
     private static void assertEquals(String m,Object a,Object b){assertTrue(m,a.equals(b));}
-    public String run(Context context){
+    private static final AtomicBoolean RUNNING=new AtomicBoolean();
+    public String run(Context context){return run(context,line->{});}
+    public String run(Context context,Consumer<String> progress){
+        if(!RUNNING.compareAndSet(false,true))return "Проверка ядер уже выполняется.";
         StringBuilder b=new StringBuilder();REPORT.set(b);
         try{
-            if(BuildConfig.DUAL_ENGINE)try{singBoxNativeParser();}catch(Throwable e){log("sing-box AUDIT_ERROR "+e);}
-            if(BuildConfig.SINGLE_APK_TUN)try{xrayNativeStartup(context);}catch(Throwable e){log("Xray AUDIT_ERROR "+e);}
+            log("igLA "+BuildConfig.VERSION_NAME+" · extended client/outbound matrix");
+            log("Synthetic loopback fixtures only. No production profiles, TUN or traffic verification.");
+            if(BuildConfig.DUAL_ENGINE)try{singBoxNativeParser(progress);}catch(Throwable e){log("sing-box AUDIT_ERROR "+detail(e));}
+            else log("sing-box NOT_AVAILABLE_IN_BUILD");
+            if(BuildConfig.SINGLE_APK_TUN)try{xrayNativeStartup(context,progress);}catch(Throwable e){log("Xray AUDIT_ERROR "+detail(e));}
+            else log("Xray NOT_AVAILABLE_IN_BUILD");
+            log("AUDIT_FINISHED · check individual status and counters; accepted does not prove traffic.");
             return b.toString();
-        }finally{REPORT.remove();}
+        }finally{REPORT.remove();RUNNING.set(false);}
     }
     private static final String TAG="IglaCapabilityQA";
     private static final String BASE="vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:443?security=tls&sni=example.org&type=tcp";
-    private interface Validator { void check(String config) throws Exception; }
-    private static boolean report(String engine,String name,Validator v,JSONObject root) throws Exception {
-        try{v.check(root.toString());log(engine+" "+name+" NATIVE_ACCEPTED (not traffic verified)");return true;}
+    interface Validator { void check(String config) throws Exception; }
+    static final class NativeCleanupException extends IllegalStateException {
+        NativeCleanupException(Throwable cause){super("Native cleanup failed",cause);}
+    }
+    private static final class NativeStartFailed extends Exception {
+        NativeStartFailed(){super("Native controller did not start");}
+    }
+    static final class NativeResult {
+        final String status,reason;
+        NativeResult(String status,String reason){this.status=status;this.reason=reason;}
+        boolean accepted(){return "ACCEPTED".equals(status);}
+        boolean error(){return "ERROR".equals(status);}
+        @Override public String toString(){return status+(reason.isEmpty()?"":" ("+reason+")");}
+    }
+    static String detail(Throwable cause){
+        if(cause==null)return "unknown";
+        String message=cause.getMessage();
+        if(message==null||message.isEmpty())return cause.getClass().getSimpleName();
+        // Only synthetic fixture errors, not real subscription configurations.
+        message=message.replaceAll("[\\r\\n\\t]+"," ");
+        if(message.length()>220)message=message.substring(0,220)+"...";
+        return cause.getClass().getSimpleName()+": "+message;
+    }
+    static NativeResult check(Validator v,JSONObject root) throws NativeCleanupException {
+        try{v.check(root.toString());return new NativeResult("ACCEPTED","");}
+        catch(NativeCleanupException fatal){throw fatal;}
         catch(InvocationTargetException rejected){
             Throwable cause=rejected.getCause();
             if(cause instanceof Error)throw (Error)cause;
-            log(engine+" "+name+" NATIVE_REJECTED "+(cause==null?"unknown":cause.getClass().getSimpleName()));return false;
-        }
+            return new NativeResult("REJECTED",detail(cause));
+        }catch(NativeStartFailed rejected){return new NativeResult("REJECTED",detail(rejected));}
+        catch(Exception e){return new NativeResult("ERROR",detail(e));}
+    }
+    private static boolean report(String engine,String name,Validator v,JSONObject root) throws Exception {
+        NativeResult result=check(v,root);
+        log(engine+" "+name+" NATIVE_"+result+(result.accepted()?" (not traffic verified)":""));
+        if(result.error())throw new IllegalStateException("Native probe infrastructure error: "+result);
+        return result.accepted();
     }
     private static JSONObject outbound(JSONObject root) throws JSONException{return root.getJSONArray("outbounds").getJSONObject(0);}
     private static JSONObject copy(JSONObject root) throws JSONException{return new JSONObject(root.toString());}
@@ -72,7 +113,8 @@ public class NativeCapabilityAudit {
             }
         }
     }
-    public void singBoxNativeParser() throws Exception {
+    public void singBoxNativeParser() throws Exception {singBoxNativeParser(line->{});}
+    private void singBoxNativeParser(Consumer<String> progress) throws Exception {
         Class<?> api=Class.forName("io.nekohasekai.libbox.Libbox");
         log("sing-box binding="+api.getName());
         Method check=api.getMethod("checkConfig",String.class);
@@ -89,9 +131,12 @@ public class NativeCapabilityAudit {
             candidate=copy(base);outbound(candidate).getJSONObject("tls").put("record_fragment","invalid");
             report("sing-box","tls.record_fragment invalid type",validator,candidate);
         }
-        auditGenerated("sing-box",false,validator);
+        try{auditGenerated("sing-box",false,validator);}catch(NativeCleanupException fatal){throw fatal;}catch(Exception e){log("sing-box legacy matrix error "+detail(e));}
+        NativeOptionMatrix.uri("sing-box",false,validator,progress);
+        NativeOptionMatrix.raw("sing-box",false,validator,progress);
     }
-    public void xrayNativeStartup(Context context) throws Exception {
+    public void xrayNativeStartup(Context context) throws Exception {xrayNativeStartup(context,line->{});}
+    private void xrayNativeStartup(Context context,Consumer<String> progress) throws Exception {
         Context ctx=context.getApplicationContext();
         Class.forName("go.Seq").getMethod("setContext",Context.class).invoke(null,ctx);
         Class<?> lib=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
@@ -114,10 +159,10 @@ public class NativeCapabilityAudit {
             Method stop=controller.getClass().getMethod("stopLoop");
             try{
                 start.invoke(controller,config,-1);
-                assertEquals("Native controller did not start",Boolean.TRUE,controller.getClass().getMethod("getIsRunning").invoke(controller));
+                if(!Boolean.TRUE.equals(controller.getClass().getMethod("getIsRunning").invoke(controller)))throw new NativeStartFailed();
             }finally{
                 try{stop.invoke(controller);}
-                catch(InvocationTargetException cleanup){throw new IllegalStateException("Native cleanup failed",cleanup);}
+                catch(Exception cleanup){throw new NativeCleanupException(cleanup);}
             }
         };
         try(XrayScanProxy proxy=new XrayScanProxy()){
@@ -138,6 +183,8 @@ public class NativeCapabilityAudit {
                 report("Xray","fragment."+field+" invalid type",validator,candidate);
             }
         }
-        auditGenerated("Xray",true,validator);
+        try{auditGenerated("Xray",true,validator);}catch(NativeCleanupException fatal){throw fatal;}catch(Exception e){log("Xray legacy matrix error "+detail(e));}
+        NativeOptionMatrix.uri("Xray",true,validator,progress);
+        NativeOptionMatrix.raw("Xray",true,validator,progress);
     }
 }

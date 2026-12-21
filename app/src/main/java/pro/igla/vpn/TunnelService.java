@@ -1497,7 +1497,20 @@ public final class TunnelService extends VpnService {
             // Do not report ACTIVE while ordinary-network traffic is possible.
             routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
             traffic="Правила активны · прокси подтверждён";
-        } else traffic=verifyTraffic(state);
+        } else {
+            try {
+                traffic=verifyTraffic(state);
+            } catch (Exception failure) {
+                if(connectionByeDpi!=null){
+                    String diagnostic="ByeDPI · preflight PASS, TUN FAIL · engine="+engine
+                        +" · SOCKS process="+(connectionByeDpi.isHopRunning()?"alive":"stopped")
+                        +" · "+safeReason(failure);
+                    android.util.Log.w("IglaConnect",diagnostic);
+                    app.main.post(()->app.error(diagnostic));
+                }
+                throw failure;
+            }
+        }
         if(stopping || !core.isRunning()) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","OUTBOUND_VERIFIED engine="+engine);
         android.util.Log.i("IglaConnect","TUN_VERIFICATION_COMPLETE engine="+engine);

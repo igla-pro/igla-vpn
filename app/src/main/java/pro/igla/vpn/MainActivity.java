@@ -2944,7 +2944,7 @@ public final class MainActivity extends Activity {
         boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
                 &&ChainSettings.udpExit(displayed.get(modeProfile));
         modeInfo.setVisibility(wanted==ConnectionMode.ONLY||combinedUdp?View.VISIBLE:View.GONE);
-        modeInfo.setText(combinedUdp?"UDP через VPN":"TCP: ByeDPI (реальный IP). UDP: "+udp.label);
+        modeInfo.setText(combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label);
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);
@@ -3607,8 +3607,9 @@ public final class MainActivity extends Activity {
             boolean combinedMode=ConnectionMode.read(MainActivity.this)==ConnectionMode.COMBINED;
             boolean udpTransport=ChainSettings.udpExit(item);
             boolean incompatible=combinedMode&&!udpTransport&&!supportsByeDpi(item);
-            incompatibleMark.setText("× ByeDPI");
-            incompatibleMark.setVisibility(incompatible?View.VISIBLE:View.GONE);
+            incompatibleMark.setText(udpTransport?"только vpn":"× ByeDPI");
+            incompatibleMark.setTextColor(udpTransport?MUTED:0xffd32f2f);
+            incompatibleMark.setVisibility(incompatible||combinedMode&&udpTransport?View.VISIBLE:View.GONE);
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);
             boolean scanning=app.state==State.SCANNING;
@@ -3625,7 +3626,7 @@ public final class MainActivity extends Activity {
             if(problem==null)problem=ms!=null&&ms<0?"Нет соединения":"";
             if(problem.isEmpty()&&measured!=null&&measured.ms>=0){
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
-                else if(measured.udpOnly())delay+=" · UDP через VPN";
+                else if(measured.udpOnly()){if(!combinedMode||!udpTransport)delay+=" · только vpn";}
                 else if(app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
             }
             error.setText(problem);error.setVisibility(problem.isEmpty()?View.GONE:View.VISIBLE);

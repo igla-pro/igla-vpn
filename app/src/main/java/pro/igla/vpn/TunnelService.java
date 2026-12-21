@@ -838,7 +838,7 @@ public final class TunnelService extends VpnService {
                 if(checkOnly){stopTunnel(null,"AmneziaWG · сервер доступен · "+result.ms+" мс");return;}
                 app.awgMode=true;app.active=index;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
                 app.actualConnectionMode=ConnectionMode.VPN.label;
-                app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс"+(wantsByeDpiHop()?" · UDP через VPN":""));
+                app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс"+(wantsByeDpiHop()?" · только vpn":""));
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 watchAwgNetwork(network);
                 if(index>=0&&settings.autoMeasureSpeed())beginSpeed(false);
@@ -1756,7 +1756,7 @@ public final class TunnelService extends VpnService {
                 throw failure;
             }
             if(requestedByeDpi&&!useByeDpi){
-                String notice=udpTransport&&!chain.enabled?"UDP через VPN":"VPN без ByeDPI: "+(chain.enabled?"уже задана цепочка":unsupported);
+                String notice=udpTransport&&!chain.enabled?"только vpn":"VPN без ByeDPI: "+(chain.enabled?"уже задана цепочка":unsupported);
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+notice;
             }
             if(chain.enabled){

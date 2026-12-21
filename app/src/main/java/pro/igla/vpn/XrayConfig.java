@@ -49,6 +49,8 @@ final class XrayConfig {
                                 .put("port", 53).put("outboundTag", "vpn-dns"))));
             }
             return config.toString();
+        } catch (DpiOptions.RangeError field) {
+            throw new InvalidProfile(field.getMessage());
         } catch (JSONException | IllegalArgumentException e) {
             // JSON/URI errors may include an entire profile, including credentials.
             throw new InvalidProfile(profile.protocol.toUpperCase(Locale.ROOT) + " · проверьте формат ссылки, Base64 и порт");
@@ -225,10 +227,11 @@ final class XrayConfig {
             }
         }
         if("splithttp".equals(q.get("type")))q.put("type","xhttp");
-        if (q.containsKey("plugin") || q.containsKey("mport") || (q.containsKey("extra") && !"xhttp".equals(q.get("type")))
-                || (!"none".equals(q.getOrDefault("obfs", "none"))&&!("hysteria".equals(protocol)&&"salamander".equals(q.get("obfs"))))) {
-            throw new InvalidProfile("Дополнительные параметры транспорта не поддерживаются");
-        }
+        CapabilityRegistry.rejectPresent(q,"plugin","plugin-opts","mport");
+        if(q.containsKey("extra")&&!"xhttp".equals(q.get("type")))
+            throw new InvalidProfile("Параметр extra требует XHTTP");
+        if(!"none".equals(q.getOrDefault("obfs","none"))&&!("hysteria".equals(protocol)&&"salamander".equals(q.get("obfs"))))
+            throw new InvalidProfile("Параметр obfs не поддерживается для этого транспорта");
         TransportCompatibility.checkSecurityFields(q,q.getOrDefault("security",security),true);
         JSONObject stream=stream(q,q.getOrDefault("security",security));
         if("wireguard".equals(protocol)&&(q.containsKey("fm")||DpiOptions.hasFragment(q)||DpiOptions.hasNoise(q)||q.containsKey("ech")))

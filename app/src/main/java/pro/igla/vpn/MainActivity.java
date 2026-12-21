@@ -1630,12 +1630,49 @@ public final class MainActivity extends Activity {
         }
         if(!profile.isAwg()){appendProfileParameters(form,profile,EngineManager.XRAY);
         appendProfileParameters(form,profile,EngineManager.SING);}
+        if(!profile.isAwg()){
+            Button audit=button("Совместимость параметров",BLUE,PANEL);
+            audit.setOnClickListener(v->showCapabilityAudit(profile));
+            form.addView(audit,-1,dp(48));
+        }
         ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setView(scroll).setPositiveButton("Закрыть",null).create();
         if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private void showCapabilityAudit(Profile profile){
+        LinearLayout body=box(true);body.setPadding(dp(12),dp(8),dp(12),dp(8));
+        TextView status=text("Сравнение исходной и изменённых конфигураций…",14,MUTED,false);
+        body.addView(status);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Совместимость параметров")
+            .setView(scroll).setPositiveButton("Закрыть",null).create();
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        new Thread(()->{
+            java.util.Map<String,CapabilityRegistry.Audit> results=new java.util.LinkedHashMap<>();
+            for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING}){
+                if(app.engines.available(engine))
+                    results.put(engine,CapabilityRegistry.inspect(profile,p->app.engines.compileForDisplay(p,engine)));
+            }
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||!dialog.isShowing())return;
+                status.setText("Проверяется преобразование ссылки в JSON. Изменение JSON не подтверждает поддержку ядром или работу сети. Сервер не изменяется.");
+                for(java.util.Map.Entry<String,CapabilityRegistry.Audit> entry:results.entrySet()){
+                    CapabilityRegistry.Audit result=entry.getValue();
+                    java.util.List<ProfileParameters.Row> rows=new java.util.ArrayList<>();
+                    if(!result.error.isEmpty())rows.add(new ProfileParameters.Row("Генерация",result.error));
+                    for(java.util.Map.Entry<String,CapabilityRegistry.Status> field:result.fields.entrySet())
+                        rows.add(new ProfileParameters.Row(field.getKey(),field.getValue().label));
+                    if(result.truncated)rows.add(new ProfileParameters.Row("Лимит","Проверено не более "+CapabilityRegistry.LIMIT+" параметров"));
+                    if(rows.isEmpty())rows.add(new ProfileParameters.Row("URI","Нет дополнительных параметров"));
+                    parameterTable(body,entry.getKey(),rows);
+                }
+            });
+        },"igla-capability-audit").start();
     }
 
     private void copySensitiveProfileText(String snapshot) {

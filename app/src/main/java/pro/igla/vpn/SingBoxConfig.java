@@ -43,8 +43,7 @@ final class SingBoxConfig {
             require(port>0&&port<=65535,"Некорректный порт");
             TransportCompatibility.common(q);
             TransportCompatibility.quic(q,kind);
-            require(!q.containsKey("extra")&&!q.containsKey("seed")&&!q.containsKey("fm")
-                &&!q.containsKey("pqv")&&!q.containsKey("spx")&&!DpiOptions.hasFragment(q)&&!DpiOptions.hasNoise(q),"Дополнительные параметры не поддерживаются");
+            CapabilityRegistry.rejectPresent(q,"extra","seed","fm","pqv","spx","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay");
             JSONObject out=new JSONObject().put("type",kind.equals("ss")?"shadowsocks":kind)
                 .put("tag","proxy").put("server",host).put("server_port",port);
             boolean domain=!host.matches("[0-9]+(?:\\.[0-9]+){3}")&&!host.contains(":");

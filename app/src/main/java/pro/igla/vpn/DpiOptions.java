@@ -15,11 +15,14 @@ final class DpiOptions {
     static final String[] SERVER_FIELDS={"fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay","ech"};
     static boolean hasFragment(Map<String,String> q){return q.containsKey("fragmentPackets")||q.containsKey("fragmentLength")||q.containsKey("fragmentInterval");}
     static boolean hasNoise(Map<String,String> q){return q.containsKey("noiseLength")||q.containsKey("noiseDelay");}
+    static final class RangeError extends IllegalArgumentException {
+        RangeError(String message){super(message);}
+    }
     static String range(String value,int min,int max,String label){
         String v=value==null?"":value.trim();
-        if(!v.matches("[0-9]{1,9}(-[0-9]{1,9})?"))throw new IllegalArgumentException(label+": неверный диапазон");
+        if(!v.matches("[0-9]{1,9}(-[0-9]{1,9})?"))throw new RangeError(label+": неверный диапазон");
         String[] p=v.split("-");int a=Integer.parseInt(p[0]),b=p.length==1?a:Integer.parseInt(p[1]);
-        if(a<min||b>max||a>b)throw new IllegalArgumentException(label+": диапазон вне допустимых границ");
+        if(a<min||b>max||a>b)throw new RangeError(label+": диапазон вне допустимых границ");
         return a==b?String.valueOf(a):a+"-"+b;
     }
     static String packets(String p){

@@ -783,7 +783,7 @@ public final class MainActivity extends Activity {
         protocol.addView(engineChoice,engineParams);
         addCard(homeSection,protocol);
         LinearLayout measured=infoCard("Последняя проверка скорости и задержки");
-        homeMeasured=detailLine(measured,"Нет измерений",15);
+        homeMeasured=detailLine(measured,"Нет измерений",15);homeMeasured.setSingleLine(true);homeMeasured.setMaxLines(1);homeMeasured.setAutoSizeTextTypeUniformWithConfiguration(8,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         homeSpeed=button("Проверить скорость",MINT,SELECTED);homeSpeed.setTag("home-speed");
         homeSpeed.setOnClickListener(v->{
             if(app.state!=State.ACTIVE||app.active<0)return;
@@ -822,7 +822,7 @@ public final class MainActivity extends Activity {
         chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));
         serverHeading.addView(chipScroll,-1,-2);
         serverHeading.addView(providerStatus,-1,-2);
-        addCard(header,serverHeading);
+        LinearLayout.LayoutParams headingParams=new LinearLayout.LayoutParams(-1,-2);headingParams.topMargin=dp(8);headingParams.bottomMargin=dp(2);header.addView(serverHeading,headingParams);
         LinearLayout searchRow=box(false);
         protocolChoice=button("Тип: все ▾",BLUE,PANEL);
         protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
@@ -1713,7 +1713,7 @@ public final class MainActivity extends Activity {
         Button flow=filterMultiChoice(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
         Button bye=filterMultiChoice(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
         String[] sortLabels={"Ручная","TCP-пинг","HTTPS-пинг"};
-        Button sort=button("Сортировка: "+sortLabels[latencySort],INK,PANEL);
+        Button sort=button("Сортировка: "+sortLabels[latencySort],INK,0x00000000);sort.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         sort.setTag(latencySort);
         sort.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Сортировка внутри групп")
             .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
@@ -1730,7 +1730,8 @@ public final class MainActivity extends Activity {
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
         LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(text(title,14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
-        Button button=button("",INK,PANEL);
+        Button button=button("",INK,0x00000000);
+        button.setBackgroundColor(android.graphics.Color.TRANSPARENT);button.setPadding(dp(14),dp(10),dp(14),dp(10));
         button.setSingleLine(true);button.setEllipsize(TextUtils.TruncateAt.END);
         button.setTag(current);
         button.setText(filterSummary(current,labels,values)+" ▾");
@@ -1757,7 +1758,7 @@ public final class MainActivity extends Activity {
                 .show();
         });
         row.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
-        wrap.addView(row,-1,-2);
+        LinearLayout.LayoutParams filterRowParams=new LinearLayout.LayoutParams(-1,-2);filterRowParams.bottomMargin=dp(4);wrap.addView(row,filterRowParams);
         return button;
     }
     private void setFilterChoice(Button button,String title,String value,String[] labels,String[] values){
@@ -2947,7 +2948,7 @@ public final class MainActivity extends Activity {
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         long tcp=validIndex?app.tcpLatency(displayed.get(current)):-1;
-        homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+"  ·  HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
+        homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+" · HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+" · "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
         if(app.byeDpiMode){
             heroName.setText(app.byeDpiMode?ConnectionMode.ONLY.label:app.specialVpnLabel());
             homeServer.setText(app.byeDpiMode?(udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси"):"Профиль AWG-quick");
@@ -3324,7 +3325,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean startServerDrag(View handle,ServerDrag drag){
-        if(latencySort!=0||!app.canReorder()||exportSelection.active())return false;
+        if(latencySort!=0||!app.canReorder()||drag==null||(drag.profile!=null&&!exportSelection.active())||(drag.profile==null&&exportSelection.active()))return false;
         return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
                 new View.DragShadowBuilder(handle),drag,0);
     }
@@ -3407,7 +3408,7 @@ public final class MainActivity extends Activity {
             remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
             card.setOnLongClickListener(v->{toggleExportSelection(boundProfile);return true;});
-            remove.setOnLongClickListener(v->startServerDrag(card,new ServerDrag(boundProfile,null)));
+            remove.setOnLongClickListener(v->exportSelection.active()&&startServerDrag(card,new ServerDrag(boundProfile,null)));
             outer.setOnDragListener((v,e)->dragTarget(e));
         }
 
@@ -3450,8 +3451,8 @@ public final class MainActivity extends Activity {
             // The per-server overflow remains available even while selecting rows.
             card.setOnClickListener(v->tapServer(item));
             card.setFocusable(false);
-            remove.setContentDescription("Действия: "+name(index));
-            remove.setOnClickListener(v->showProfileActions(item));
+            remove.setContentDescription((exportSelection.active()?"Переместить: ":"Действия: ")+name(index));
+            remove.setOnClickListener(v->{if(exportSelection.active())startServerDrag(card,new ServerDrag(item,null));else showProfileActions(item);});
             remove.setEnabled(canOpenProfileActions());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;

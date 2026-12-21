@@ -1280,7 +1280,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"AmneziaWG: отключите Always-on в настройках Android",Toast.LENGTH_LONG).show();return;
         }
         if(!confirmedWithoutByeDpi && ConnectionMode.read(this)==ConnectionMode.COMBINED
-                && !(app.state==State.ACTIVE&&app.active==index) && !supportsByeDpi(app.profiles.get(index))){
+                && !(app.state==State.ACTIVE&&app.active==index) && !ChainSettings.udpExit(app.profiles.get(index)) && !supportsByeDpi(app.profiles.get(index))){
             Profile target=app.profiles.get(index);
             new AlertDialog.Builder(this).setTitle("ByeDPI не поддерживается")
                 .setMessage("Выбранный сервер будет работать как обычный VPN без ByeDPI. Хотите подключиться к этому серверу?")
@@ -2940,8 +2940,11 @@ public final class MainActivity extends Activity {
         presetChoice.setEnabled(canChangeMode());
         modeChoice.setEnabled(canChangeMode());modeChoice.setAlpha(modeChoice.isEnabled()?1:.55f);
         ByeDpiUdpPolicy udp=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this));
-        modeInfo.setVisibility(wanted==ConnectionMode.ONLY?View.VISIBLE:View.GONE);
-        modeInfo.setText("TCP: ByeDPI (реальный IP). UDP: "+udp.label);
+        int modeProfile=connected?app.active:app.selected;
+        boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
+                &&ChainSettings.udpExit(displayed.get(modeProfile));
+        modeInfo.setVisibility(wanted==ConnectionMode.ONLY||combinedUdp?View.VISIBLE:View.GONE);
+        modeInfo.setText(combinedUdp?"UDP через VPN":"TCP: ByeDPI (реальный IP). UDP: "+udp.label);
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);
@@ -3601,8 +3604,10 @@ public final class MainActivity extends Activity {
             selection.setVisibility(selecting?View.GONE:View.VISIBLE);
             remove.setVisibility(View.VISIBLE);
             title.setText(name(index));
-            boolean incompatible=ConnectionMode.read(MainActivity.this)==ConnectionMode.COMBINED&&!supportsByeDpi(item);
-            incompatibleMark.setText(ChainSettings.udpExit(item)?"UDP · без ByeDPI":"× ByeDPI");
+            boolean combinedMode=ConnectionMode.read(MainActivity.this)==ConnectionMode.COMBINED;
+            boolean udpTransport=ChainSettings.udpExit(item);
+            boolean incompatible=combinedMode&&!udpTransport&&!supportsByeDpi(item);
+            incompatibleMark.setText("× ByeDPI");
             incompatibleMark.setVisibility(incompatible?View.VISIBLE:View.GONE);
             Long ms = app.latency.get(index);
             ScanPolicy.Result measured=app.freshScanResult(index);
@@ -3620,7 +3625,7 @@ public final class MainActivity extends Activity {
             if(problem==null)problem=ms!=null&&ms<0?"Нет соединения":"";
             if(problem.isEmpty()&&measured!=null&&measured.ms>=0){
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
-                else if(measured.udpOnly())delay+=" · UDP без ByeDPI";
+                else if(measured.udpOnly())delay+=" · UDP через VPN";
                 else if(app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
             }
             error.setText(problem);error.setVisibility(problem.isEmpty()?View.GONE:View.VISIBLE);

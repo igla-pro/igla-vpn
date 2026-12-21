@@ -838,7 +838,7 @@ public final class TunnelService extends VpnService {
                 if(checkOnly){stopTunnel(null,"AmneziaWG · сервер доступен · "+result.ms+" мс");return;}
                 app.awgMode=true;app.active=index;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
                 app.actualConnectionMode=ConnectionMode.VPN.label;
-                app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс");
+                app.report="";app.update(State.ACTIVE,"AmneziaWG · "+result.ms+" мс"+(wantsByeDpiHop()?" · UDP через VPN":""));
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 watchAwgNetwork(network);
                 if(index>=0&&settings.autoMeasureSpeed())beginSpeed(false);
@@ -1213,7 +1213,7 @@ public final class TunnelService extends VpnService {
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
                 tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
-                boolean combined=scanByeDpi&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
+                boolean combined=scanByeDpi&&!ChainSettings.udpExit(original.get(index))&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
                 if(!combined)closeByeDpiHop();
                 for (EngineManager.Candidate candidate: selection.candidates) {
                     if(combined&&!ConnectionMode.compatible(candidate))continue;
@@ -1729,7 +1729,8 @@ public final class TunnelService extends VpnService {
             // A rollback candidate may already contain the ByeDPI chain.
             String rawBase=requestedByeDpi?app.engines.compileVerified(c.engine,p,true):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
-            boolean useByeDpi=requestedByeDpi&&!chain.enabled&&unsupported==null;
+            boolean udpTransport=ChainSettings.udpExit(p);
+            boolean useByeDpi=requestedByeDpi&&!udpTransport&&!chain.enabled&&unsupported==null;
             if(useByeDpi&&byeUdp==ByeDpiUdpPolicy.DIRECT&&systemLockdown())
                 throw new XrayConfig.InvalidProfile("ByeDPI: прямой UDP запрещён в Lockdown");
             String base=chain.enabled?app.engines.compileVerified(c.engine,p,true):rawBase;
@@ -1755,8 +1756,8 @@ public final class TunnelService extends VpnService {
                 throw failure;
             }
             if(requestedByeDpi&&!useByeDpi){
-                String reason=chain.enabled?"уже задана цепочка":ChainSettings.udpExit(p)?"UDP-транспорт":unsupported;
-                effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"VPN без ByeDPI: "+reason;
+                String notice=udpTransport&&!chain.enabled?"UDP через VPN":"VPN без ByeDPI: "+(chain.enabled?"уже задана цепочка":unsupported);
+                effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+notice;
             }
             if(chain.enabled){
                 if(chainEntry==null)throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
@@ -2016,7 +2017,7 @@ public final class TunnelService extends VpnService {
         publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
-        boolean requireByeDpi=wantsByeDpiHop()&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
+        boolean requireByeDpi=wantsByeDpiHop()&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
             routing.supports(c.engine.usesHostTun())&&dns.supports(c.engine.usesHostTun())&&ConnectionMode.compatible(c));
         for(EngineManager.Candidate c:selection.candidates) {
             if(requireByeDpi&&!ConnectionMode.compatible(c))continue;

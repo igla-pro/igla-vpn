@@ -33,8 +33,8 @@ final class ScanPolicy {
             if(byeDpiUsed())return this;
             return new Result(verdict,ms,mbps,"VPN + ByeDPI · "+note,measurementCompleted,downloadedBytes);
         }
-        boolean udpOnly(){return note.startsWith("VPN · UDP без ByeDPI");}
-        Result withoutByeDpi(boolean udp){return new Result(verdict,ms,mbps,(udp?"VPN · UDP без ByeDPI · ":"VPN · без ByeDPI · ")+note,measurementCompleted,downloadedBytes);}
+        boolean udpOnly(){return note.startsWith("VPN · UDP через VPN")||note.startsWith("VPN · UDP без ByeDPI");}
+        Result withoutByeDpi(boolean udp){return new Result(verdict,ms,mbps,(udp?"VPN · UDP через VPN · ":"VPN · без ByeDPI · ")+note,measurementCompleted,downloadedBytes);}
         // A completed failed chain is unsuitable in the requested mode, not proof of ordinary VPN failure.
         Result safeCombined(){
             if(ms<0&&(verdict==Verdict.FAILED||measurementCompleted))return new Result(Verdict.FAILED,-1,-1,note,true,downloadedBytes).withByeDpi();

@@ -87,6 +87,25 @@ public final class MainActivity extends Activity {
     private String protocolFilter="";
     private String securityFilter="",transportFilter="",flowFilter="",byeDpiFilter="";
     private ListView servers;
+    private FrameLayout serverDragHost;
+    private ImageView dragPreview;
+    private android.graphics.Bitmap dragBitmap;
+    private Profile draggedProfile,dropProfile;
+    private List<Profile> dragList;
+    private boolean dragGesture,dragMoved,dragSingletonGroups,dropAfter;
+    private int dragPointer=-1,dragLeft,dragWidth,dragHeight;
+    private float dragStartY,dragY,dragGrabY;
+    private final Runnable dragFrame=new Runnable(){@Override public void run(){
+        if(draggedProfile==null||!dragMoved)return;
+        if(!canContinueServerDrag()){finishProfileDrag(false);return;}
+        int h=servers.getHeight(),edge=Math.min(dp(64),h/3);
+        if(edge>0){
+            float amount=dragY<edge?-(edge-dragY)/edge:dragY>h-edge?(dragY-(h-edge))/edge:0;
+            int step=Math.round(Math.max(-1f,Math.min(1f,amount))*dp(14));
+            if(step!=0&&servers.canScrollVertically(Integer.signum(step)))servers.scrollListBy(step);
+        }
+        updateProfileDrop();serverDragHost.postOnAnimation(this);
+    }};
     private final ServerSelection exportSelection=new ServerSelection();
     private LinearLayout selectionBar;
     private TextView selectionCount;
@@ -298,7 +317,10 @@ public final class MainActivity extends Activity {
         selectionBar.addView(cancelSelection,dp(44),dp(44));
         selectionBar.setVisibility(View.GONE);
         serverPane.addView(selectionBar,-1,-2);
-        serverPane.addView(servers,new LinearLayout.LayoutParams(-1,0,1));
+        serverDragHost=new FrameLayout(this);
+        serverDragHost.setClipChildren(true);
+        serverDragHost.addView(servers,new FrameLayout.LayoutParams(-1,-1));
+        serverPane.addView(serverDragHost,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout dock = box(true);
         dock.setPadding(0, dp(10), 0, 0);
@@ -1714,9 +1736,9 @@ public final class MainActivity extends Activity {
         Button bye=filterMultiChoice(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
         String[] sortLabels={"Ручная","TCP-пинг","HTTPS-пинг"};
         Button sort=button("Сортировка: "+sortLabels[latencySort],INK,0x00000000);sort.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        sort.setTag(latencySort);
+        sort.setTag(latencySort);sort.setTextColor(latencySort==0?INK:BLUE);
         sort.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Сортировка внутри групп")
-            .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
+            .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setTextColor(w==0?INK:BLUE);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
         wrap.addView(sort);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
@@ -1735,6 +1757,7 @@ public final class MainActivity extends Activity {
         button.setSingleLine(true);button.setEllipsize(TextUtils.TruncateAt.END);
         button.setTag(current);
         button.setText(filterSummary(current,labels,values)+" ▾");
+        button.setTextColor(ServerFilters.values(current).isEmpty()?INK:BLUE);
         button.setContentDescription(title+": "+filterSummary(current,labels,values));
         button.setOnClickListener(v->{
             java.util.Set<String> selected=ServerFilters.values(filterValue(button));
@@ -1765,6 +1788,7 @@ public final class MainActivity extends Activity {
         button.setTag(value);
         String summary=filterSummary(value,labels,values);
         button.setText(summary+" ▾");
+        button.setTextColor(ServerFilters.values(value).isEmpty()?INK:BLUE);
         button.setContentDescription(title+": "+summary);
     }
     private static String filterSummary(String current,String[] labels,String[] values){
@@ -2623,6 +2647,7 @@ public final class MainActivity extends Activity {
     }
     private void clearExportSelection(){
         if(!exportSelection.active())return;
+        finishProfileDrag(false);
         exportSelection.clear();
         updateSelectionBar();
         if(adapter!=null)adapter.notifyDataSetChanged();
@@ -2811,6 +2836,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        finishProfileDrag(false);dragGesture=false;
         if(byeDpiDialog!=null)byeDpiDialog.dismiss();
         resumed = false;
         if(brandLogo!=null)brandLogo.setRunning(false);
@@ -2857,6 +2883,7 @@ public final class MainActivity extends Activity {
     private String name(int index) { return adapter.names.get(index); }
 
     private void render() {
+        if(draggedProfile!=null&&!canContinueServerDrag())finishProfileDrag(false);
         if(scanAfterStop && resumed && app.state==State.IDLE) {
             scanAfterStop=false;
             if(!app.profiles.isEmpty()) { requestVpn(); return; }
@@ -3227,6 +3254,7 @@ public final class MainActivity extends Activity {
             return visible;
         }
         void rebuild() {
+            if(draggedProfile!=null)finishProfileDrag(false);
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=matchingIndices();
             indices.clear(); headers.clear();
@@ -3305,6 +3333,121 @@ public final class MainActivity extends Activity {
             row.bind(indices.get(position));
             return row.outer;
         }
+    }
+
+    private boolean canContinueServerDrag(){
+        return screen==1&&exportSelection.active()&&latencySort==0&&app.canReorder()
+                &&dragList==app.profiles&&app.profiles.contains(draggedProfile);
+    }
+    private Row visibleServerRow(View child){
+        Object tag=child.getTag();return tag instanceof Row?(Row)tag:null;
+    }
+    private boolean startProfileGesture(MotionEvent event){
+        if(screen!=1||!exportSelection.active()||servers==null||!servers.isShown())return false;
+        int[] listPos=new int[2],handlePos=new int[2];
+        servers.getLocationOnScreen(listPos);
+        float x=event.getRawX(),y=event.getRawY();
+        if(x<listPos[0]||x>=listPos[0]+servers.getWidth()||y<listPos[1]||y>=listPos[1]+servers.getHeight())return false;
+        for(int i=0;i<servers.getChildCount();i++){
+            Row row=visibleServerRow(servers.getChildAt(i));
+            if(row==null||row.boundProfile==null||!row.remove.isShown())continue;
+            row.remove.getLocationOnScreen(handlePos);
+            if(x<handlePos[0]||x>=handlePos[0]+row.remove.getWidth()
+                    ||y<handlePos[1]||y>=handlePos[1]+row.remove.getHeight())continue;
+            if(latencySort!=0||!app.canReorder()){
+                Toast.makeText(this,latencySort!=0?"Выберите ручную сортировку":"Перемещение доступно после остановки VPN и проверок",Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            if(row.card.getWidth()<=0||row.card.getHeight()<=0)return false;
+            draggedProfile=row.boundProfile;dragList=app.profiles;
+            dragSingletonGroups=app.groupOrder().size()==app.profiles.size();
+            dragPointer=event.getPointerId(0);dragStartY=event.getRawY();
+            int[] host=new int[2],cardPos=new int[2];
+            serverDragHost.getLocationOnScreen(host);row.card.getLocationOnScreen(cardPos);
+            dragLeft=cardPos[0]-host[0];dragWidth=row.card.getWidth();dragHeight=row.card.getHeight();
+            dragGrabY=event.getRawY()-cardPos[1];dragY=event.getRawY()-host[1];
+            dragBitmap=android.graphics.Bitmap.createBitmap(dragWidth,dragHeight,android.graphics.Bitmap.Config.ARGB_8888);
+            row.card.draw(new android.graphics.Canvas(dragBitmap));
+            return true;
+        }
+        return false;
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        int action=event.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN){
+            finishProfileDrag(false);
+            dragGesture=startProfileGesture(event);
+            if(dragGesture)return true;
+        }
+        if(!dragGesture)return super.dispatchTouchEvent(event);
+        if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){
+            finishProfileDrag(false);
+            if(action==MotionEvent.ACTION_CANCEL)dragGesture=false;
+            return true;
+        }
+        if(action==MotionEvent.ACTION_MOVE&&draggedProfile!=null){
+            if(!canContinueServerDrag()||event.findPointerIndex(dragPointer)<0){finishProfileDrag(false);return true;}
+            int[] host=new int[2];serverDragHost.getLocationOnScreen(host);
+            dragY=event.getRawY()-host[1];
+            if(!dragMoved&&Math.abs(event.getRawY()-dragStartY)>ViewConfiguration.get(this).getScaledTouchSlop()){
+                dragMoved=true;
+                dragPreview=new ImageView(this);
+                dragPreview.setImageBitmap(dragBitmap);dragPreview.setScaleType(ImageView.ScaleType.FIT_XY);
+                dragPreview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                dragPreview.setElevation(dp(8));dragPreview.setAlpha(.96f);
+                FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(dragWidth,dragHeight,Gravity.TOP|Gravity.LEFT);
+                p.leftMargin=dragLeft;serverDragHost.addView(dragPreview,p);
+                serverDragHost.postOnAnimation(dragFrame);
+            }
+            if(dragMoved)updateProfileDrop();
+        }
+        if(action==MotionEvent.ACTION_UP){
+            if(draggedProfile!=null&&dragMoved){
+                int[] host=new int[2];serverDragHost.getLocationOnScreen(host);dragY=event.getRawY()-host[1];updateProfileDrop();
+            }
+            finishProfileDrag(dragMoved&&dragY>=0&&dragY<=servers.getHeight());
+            dragGesture=false;
+        }
+        return true;
+    }
+    private void updateProfileDrop(){
+        if(dragPreview==null||!dragMoved||draggedProfile==null)return;
+        dragPreview.setTranslationY(Math.max(0,Math.min(Math.max(0,servers.getHeight()-dragHeight),dragY-dragGrabY)));
+        Profile next=null;boolean after=false;
+        float y=Math.max(0,Math.min(servers.getHeight()-1,dragY));
+        float nearest=Float.MAX_VALUE;
+        String from=ProfileList.groupKey(ProfileList.displayName(draggedProfile));
+        for(int i=0;i<servers.getChildCount();i++){
+            Row row=visibleServerRow(servers.getChildAt(i));if(row==null||row.boundProfile==null)continue;
+            View child=row.outer;
+            if(child.getBottom()<=0||child.getTop()>=servers.getHeight())continue;
+            float distance=y<child.getTop()?child.getTop()-y:y>child.getBottom()?y-child.getBottom():0;
+            if(distance>=nearest)continue;
+            nearest=distance;
+            Profile candidate=row.boundProfile;
+            String to=ProfileList.groupKey(ProfileList.displayName(candidate));
+            next=candidate==draggedProfile||(!from.equals(to)&&!dragSingletonGroups)?null:candidate;
+            if(next!=null)after=from.equals(to)?dragList.indexOf(draggedProfile)<dragList.indexOf(next):app.groupOrder().indexOf(from)<app.groupOrder().indexOf(to);
+        }
+        // Do not jump to a remote row when hovering over a group header or empty area.
+        if(nearest>dp(24))next=null;
+        dropProfile=next;dropAfter=after;
+        for(int i=0;i<servers.getChildCount();i++){
+            Row row=visibleServerRow(servers.getChildAt(i));if(row!=null)row.applyProfileDrag(true);
+        }
+    }
+    private void finishProfileDrag(boolean commit){
+        if(draggedProfile==null)return;
+        Profile from=draggedProfile,to=dropProfile;
+        boolean move=commit&&dragMoved&&to!=null&&canContinueServerDrag();
+        draggedProfile=dropProfile=null;dragList=null;dragMoved=false;dragPointer=-1;
+        serverDragHost.removeCallbacks(dragFrame);
+        if(dragPreview!=null){dragPreview.setImageDrawable(null);serverDragHost.removeView(dragPreview);dragPreview=null;}
+        dragBitmap=null;
+        for(int i=0;i<servers.getChildCount();i++){
+            Row row=visibleServerRow(servers.getChildAt(i));if(row!=null)row.applyProfileDrag(false);
+        }
+        if(move&&app.moveServer(from,to)){categoriesFrom=null;categorySignature="";renderCategories();}
     }
 
     private static final class ServerDrag {
@@ -3408,51 +3551,42 @@ public final class MainActivity extends Activity {
             remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
             card.setOnLongClickListener(v->{toggleExportSelection(boundProfile);return true;});
-            remove.setOnLongClickListener(v->exportSelection.active()&&startServerDrag(card,new ServerDrag(boundProfile,null)));
-            outer.setOnDragListener((v,e)->dragTarget(e));
+            // The activity owns the handle gesture so it survives ListView recycling.
         }
 
         private int gapBefore,gapAfter;
-        private long lastDragScroll;
-        private void gap(int before,int after){
-            if(gapBefore==before&&gapAfter==after)return;
+        private android.animation.ValueAnimator gapAnimation;
+        private float restingAlpha=1f;
+        private void gap(int before,int after,boolean animate){
+            if(gapBefore==before&&gapAfter==after&&animate)return;
+            if(gapAnimation!=null){gapAnimation.cancel();gapAnimation=null;}
             gapBefore=before;gapAfter=after;
-            android.transition.TransitionManager.beginDelayedTransition(outer,new android.transition.ChangeBounds().setDuration(120));
-            outer.setPadding(0,dp(4+before),0,dp(4+after));
+            int top=dp(4+before),bottom=dp(4+after);
+            int oldTop=outer.getPaddingTop(),oldBottom=outer.getPaddingBottom();
+            if(!animate||(oldTop==top&&oldBottom==bottom)){outer.setPadding(0,top,0,bottom);return;}
+            gapAnimation=android.animation.ValueAnimator.ofFloat(0f,1f);
+            gapAnimation.setDuration(120);
+            gapAnimation.addUpdateListener(a->{float f=(Float)a.getAnimatedValue();outer.setPadding(0,Math.round(oldTop+(top-oldTop)*f),0,Math.round(oldBottom+(bottom-oldBottom)*f));});
+            gapAnimation.start();
         }
-        private boolean dragTarget(android.view.DragEvent event){
-            if(!(event.getLocalState() instanceof ServerDrag))return false;
-            ServerDrag drag=(ServerDrag)event.getLocalState();
-            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_EXITED||event.getAction()==android.view.DragEvent.ACTION_DRAG_ENDED){gap(0,0);return true;}
-            if(drag.profile==null||drag.profile==boundProfile||boundProfile==null)return false;
-            String from=ProfileList.groupKey(ProfileList.displayName(drag.profile)),to=ProfileList.groupKey(ProfileList.displayName(boundProfile));
-            if(!from.equals(to)&&app.groupOrder().size()!=app.profiles.size())return false;
-            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_ENTERED){
-                boolean down=from.equals(to)?app.profiles.indexOf(drag.profile)<app.profiles.indexOf(boundProfile):app.groupOrder().indexOf(from)<app.groupOrder().indexOf(to);
-                gap(down?0:18,down?18:0);
-            }
-            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_LOCATION){
-                int[] rowPos=new int[2],listPos=new int[2];outer.getLocationOnScreen(rowPos);servers.getLocationOnScreen(listPos);
-                float y=rowPos[1]+event.getY()-listPos[1];
-                long now=android.os.SystemClock.uptimeMillis();
-                if(now-lastDragScroll>120&&(y<dp(48)||y>servers.getHeight()-dp(48))){
-                    lastDragScroll=now;servers.smoothScrollBy(y<dp(48)?-dp(52):dp(52),120);
-                }
-            }
-            if(event.getAction()==android.view.DragEvent.ACTION_DROP)gap(0,0);
-            return handleServerDrop(event,boundProfile,null);
+        private void applyProfileDrag(boolean animate){
+            boolean active=dragMoved&&draggedProfile!=null;
+            boolean target=active&&boundProfile==dropProfile;
+            gap(target&&!dropAfter?18:0,target&&dropAfter?18:0,animate);
+            card.setAlpha(active&&boundProfile==draggedProfile?.18f:restingAlpha);
         }
         void bind(int index) {
-            gap(0,0);
             boundIndex=index;
             Profile item=displayed.get(index);
+            boolean sameRow=boundProfile==item;
+            if(!sameRow)gap(0,0,false);
             boundProfile=item;
             // In selection mode tapping the row changes only its checkmark.
-            // The per-server overflow remains available even while selecting rows.
+            // The per-server overflow becomes a drag handle only while selecting.
             card.setOnClickListener(v->tapServer(item));
             card.setFocusable(false);
             remove.setContentDescription((exportSelection.active()?"Переместить: ":"Действия: ")+name(index));
-            remove.setOnClickListener(v->{if(exportSelection.active())startServerDrag(card,new ServerDrag(item,null));else showProfileActions(item);});
+            remove.setOnClickListener(v->{if(!exportSelection.active())showProfileActions(item);});
             remove.setEnabled(canOpenProfileActions());
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
@@ -3474,7 +3608,8 @@ public final class MainActivity extends Activity {
             ScanPolicy.Result measured=app.freshScanResult(index);
             boolean scanning=app.state==State.SCANNING;
             if(scanning&&measured==null)measured=app.scanResults.get(index);
-            card.setAlpha(scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f);
+            restingAlpha=scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
+            applyProfileDrag(sameRow&&dragMoved);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay="";
             String speed="";

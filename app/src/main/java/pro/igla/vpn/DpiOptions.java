@@ -40,8 +40,10 @@ final class DpiOptions {
     }
     private static void keys(JSONObject obj,String... allowed) throws XrayConfig.InvalidProfile {
         Set<String> set=new HashSet<>(Arrays.asList(allowed));
-        for(Iterator<String> it=obj.keys();it.hasNext();)if(!set.contains(it.next()))
-            throw new XrayConfig.InvalidProfile("Неподдерживаемое расширение транспорта");
+        for(Iterator<String> it=obj.keys();it.hasNext();){
+            String key=it.next();
+            if(!set.contains(key))throw new XrayConfig.InvalidProfile("Неподдерживаемое расширение транспорта · "+(key.matches("[A-Za-z][A-Za-z0-9_]{0,31}")?key:"неизвестное поле"));
+        }
     }
     private static JSONObject object(String raw) throws JSONException,XrayConfig.InvalidProfile {
         if(raw.length()>16384)throw new XrayConfig.InvalidProfile("Слишком большой параметр транспорта");
@@ -77,7 +79,13 @@ final class DpiOptions {
                     JSONObject entry=list.getJSONObject(i);keys(entry,"type","settings");
                     String type=entry.getString("type");JSONObject settings=entry.getJSONObject("settings");
                     if("tcp".equals(category)&&"fragment".equals(type)){
-                        keys(settings,"packets","length","delay");
+                        keys(settings,"packets","length","delay","interval");
+                        if(settings.has("interval")){
+                            String interval=range(settings.getString("interval"),0,1000,"Fragment: interval");
+                            if(settings.has("delay")&&!interval.equals(range(settings.getString("delay"),0,1000,"Fragment: delay")))
+                                throw new XrayConfig.InvalidProfile("Fragment: конфликт interval и delay");
+                            settings.put("delay",interval);
+                        }
                         String p=settings.optString("packets","tlshello");
                         if(p.isEmpty())p="all";
                         if(p.equals("tlshello")&&!Arrays.asList("tls","reality").contains(sec))

@@ -169,6 +169,14 @@ final class EngineManager {
         String base=engine.compile(TransportCompatibility.verifiedHysteria2(p),tunnel);
         return hy2Trust(p).apply(base,engine.usesHostTun());
     }
+    Candidate hy2InsecureCandidate(Profile p){
+        if(!Hy2TlsPolicy.permitsTrustOffer(p)||!Hy2TlsPolicy.DEFAULT.equals(hy2Trust(p).mode))return null;
+        for(VpnEngine e:engines)if(SING.equals(e.name())&&e.protocols().contains(p.protocol)){
+            try{return new Candidate(e,Hy2TlsPolicy.of(Hy2TlsPolicy.INSECURE,"").apply(compileVerified(e,p,true),e.usesHostTun()));}
+            catch(XrayConfig.InvalidProfile invalid){return null;}
+        }
+        return null;
+    }
     boolean supportsProbe() { for(VpnEngine e:engines) if(e.supportsProbe()) return true; return false; }
     // Legacy fast auto-pick is only a preliminary Xray outbound probe. Real
     // connect always uses the complete ordered list and verifies its session.

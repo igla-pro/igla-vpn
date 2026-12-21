@@ -83,6 +83,7 @@ public final class IglaApp extends Application {
     }
     boolean hy2RetryAvailable(){return checkpointCompatible()&&checkpoint!=null;}
     ScanCheckpoint hy2RetryCheckpoint(){return hy2RetryAvailable()?checkpoint:null;}
+    boolean modeRestartPending, connectionFailed;
     String pendingHandoffTarget; // main-thread-only latest requested profile identity
     volatile GatewayAttachedSession attachedSession;
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
@@ -240,6 +241,9 @@ public final class IglaApp extends Application {
         scanMeasured(original,sourceIndex,result,deleteBad,(sourceIndex+1)+"/"+original.size());
     }
     void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad,String progress) {
+        scanMeasured(original,sourceIndex,result,deleteBad,progress,false);
+    }
+    void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad,String progress,boolean saveInsecure) {
         connectionErrors.remove(ProfileList.identity(original.get(sourceIndex)));
         if(state!=State.SCANNING || sourceIndex<0 || sourceIndex>=original.size()) return;
         Profile profile=original.get(sourceIndex);
@@ -254,6 +258,10 @@ public final class IglaApp extends Application {
         List<Profile> next=profiles;
         int chosen=selected;
         SharedPreferences.Editor edit=prefs.edit();
+        if(saveInsecure){
+            if(result.ms<0||!Hy2TlsPolicy.permitsTrustOffer(profile)||!Hy2TlsPolicy.DEFAULT.equals(engines.hy2Trust(profile).mode))throw new IllegalStateException("HY2: TLS-политика изменилась");
+            edit.putString(Hy2TlsPolicy.key(profile),Hy2TlsPolicy.of(Hy2TlsPolicy.INSECURE,"").encode());
+        }
         if(prune){
             next=new java.util.ArrayList<>(profiles);next.remove(index);
             chosen=ProfileList.afterDelete(selected,index,next.size());
@@ -791,13 +799,14 @@ public final class IglaApp extends Application {
     }
 
     void update(State next, String text) {
+        if(next==State.PERMISSION||next==State.STARTING||next==State.SWITCHING||next==State.ACTIVE)connectionFailed=false;
         if(next==State.PERMISSION||next==State.STARTING||next==State.SWITCHING||next==State.IMPORTING){
             hy2ConnectOffer=null;hy2ScanOfferReady=false;
         }
         if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; awgLatency=-1; }
+            if (next == State.IDLE) { modeRestartPending=false; pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; awgLatency=-1; }
         }
         state = next;
         detail = text;
@@ -811,6 +820,7 @@ public final class IglaApp extends Application {
     }
 
     void fail(String safeText) {
+        connectionFailed=state==State.PERMISSION||state==State.STARTING||state==State.SWITCHING||state==State.STOPPING;
         hy2RetryTargets.clear();
         error(safeText);
         update(State.IDLE, safeText);

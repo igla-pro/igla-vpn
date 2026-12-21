@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
     private boolean scanThroughTun=false;
     private ScanTimeouts scanTimeouts=ScanTimeouts.DEFAULT;
     private boolean scanDeleteBad=true;
-    private boolean scanOfferHy2=true;
+    private boolean scanAutoHy2Insecure=false;
     private boolean scanByeDpi;
     private boolean showingHy2Offer;
     private String pendingScanEngine;
@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         scanThroughTun=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanThroughTun",false):saved.getBoolean("scanThroughTun");
         scanDeleteBad=saved==null?getPreferences(MODE_PRIVATE).getBoolean("scanPruneV2",true):saved.getBoolean("scanDeleteBad",true);
         scanByeDpi=saved!=null&&saved.getBoolean("scanByeDpi");
-        scanOfferHy2=getPreferences(MODE_PRIVATE).getBoolean("scanOfferHy2",true);
+        scanAutoHy2Insecure=getPreferences(MODE_PRIVATE).getBoolean("scanAutoHy2Insecure",false);
         pendingScanEngine=saved==null?null:saved.getString("pendingScanEngine");
         protocolFilter=saved==null?"":saved.getString("protocolFilter","");
         if(saved!=null){securityFilter=saved.getString("securityFilter","");transportFilter=saved.getString("transportFilter","");flowFilter=saved.getString("flowFilter","");byeDpiFilter=saved.getString("byeDpiFilter","");}
@@ -746,12 +746,12 @@ public final class MainActivity extends Activity {
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setPadding(0,dp(4),0,dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
-        homeStatus=detailLine(labels,"",12);homeStatus.setGravity(Gravity.CENTER);homeStatus.setTextColor(MUTED);homeStatus.setSingleLine(false);
+        homeStatus=detailLine(labels,"",12);homeStatus.setGravity(Gravity.CENTER);homeStatus.setTextColor(MUTED);homeStatus.setSingleLine(false);homeStatus.setMaxLines(5);homeStatus.setTypeface(android.graphics.Typeface.DEFAULT);
         power=new VpnPowerButton(this);
         power.setTag("vpn-power");power.setContentDescription("Подключить VPN");
         power.setOnClickListener(v->{
             if(app.systemAlwaysOn){openVpnSettings();return;}
-            if(app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING){disconnect();return;}
+            if(app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING||app.state==State.STOPPING){disconnect();return;}
             if(app.state==State.IDLE&&canPowerConnect()&&canChoose()&&!app.checking){checkOnly=false;autoPending=false;scanPending=false;requestVpn();}
             else if(app.profiles.isEmpty())Toast.makeText(this,"Добавьте сервер из буфера",Toast.LENGTH_SHORT).show();
         });
@@ -766,7 +766,7 @@ public final class MainActivity extends Activity {
         addCard(homeSection,modeChoice);
         presetChoice=button("ByeDPI: Авто ▾",MINT,SELECTED);
         presetChoice.setOnClickListener(v->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{
-            if(app.state==State.ACTIVE)reconnectMode();else render();
+            if(modeReconnectPending())reconnectMode();else render();
         }));
         addCard(homeSection,presetChoice);
         modeInfo=text("",12,MUTED,false);modeInfo.setSingleLine(false);
@@ -989,9 +989,14 @@ public final class MainActivity extends Activity {
     }
     private boolean canChangeMode(){
         return !app.systemAlwaysOn&&!app.systemLockdown&&!app.importing&&!app.checking
-            &&!GatewaySharingService.blocksVpn(this)&&(app.state==State.IDLE||app.state==State.ACTIVE);
+            &&!GatewaySharingService.blocksVpn(this)&&(app.state==State.IDLE||modeReconnectPending());
+    }
+    private boolean modeReconnectPending(){
+        return app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING
+            ||(app.state==State.STOPPING&&(app.modeRestartPending||app.pendingHandoffTarget!=null));
     }
     private void reconnectMode(){
+        if(app.state==State.STOPPING){app.refresh();return;}
         try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.RECONNECT_MODE));}
         catch(RuntimeException failure){app.error("Не удалось переподключить VPN");app.refresh();}
     }
@@ -1081,19 +1086,19 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Режим подключения").setSingleChoiceItems(labels,current.ordinal(),(d,i)->{
             if(!canChangeMode()||modes[i]==current){d.dismiss();return;}
             if(i!=0&&!available){d.dismiss();Toast.makeText(this,"ByeDPI отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
-            if(app.state==State.ACTIVE&&modes[i]==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN
+            if(modeReconnectPending()&&modes[i]==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN
                     &&(app.selected<0||app.selected>=app.profiles.size()||!ByeDpiUdpPolicy.supports(app.profiles.get(app.selected)))){
                 d.dismiss();Toast.makeText(this,"Выберите совместимый сервер для UDP",Toast.LENGTH_LONG).show();return;
             }
-            if(app.state==State.ACTIVE&&modes[i]!=ConnectionMode.ONLY&&app.profiles.isEmpty()){
+            if(modeReconnectPending()&&modes[i]!=ConnectionMode.ONLY&&app.profiles.isEmpty()){
                 d.dismiss();Toast.makeText(this,"Сначала добавьте VPN-сервер",Toast.LENGTH_SHORT).show();return;
             }
             modes[i].save(this);d.dismiss();
-            if(app.state==State.ACTIVE)reconnectMode();else render();
+            if(modeReconnectPending())reconnectMode();else render();
         }).setNegativeButton("Отмена",null).show();
     }
     private boolean canChooseEngine(){
-        return !app.awgMode&&(canChoose()||(app.byeDpiMode&&app.state==State.ACTIVE&&canChangeMode()))&&!app.checking&&(app.state==State.ACTIVE||!app.speedChecking);
+        return !app.awgMode&&canChangeMode();
     }
 
     private void showEngineChoice(){
@@ -1110,13 +1115,8 @@ public final class MainActivity extends Activity {
                     if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
                 }
                 d.dismiss();
-                if(app.state==State.ACTIVE){
-                    if(app.byeDpiMode){app.engines.mode(mode);reconnectMode();return;}
-                    int active=app.active;
-                    if(active<0||active>=app.profiles.size())return;
-                    app.select(active);
-                    startSelected(mode);
-                }else{app.engines.mode(mode);app.refresh();}
+                app.engines.mode(mode);
+                if(modeReconnectPending())reconnectMode();else app.refresh();
             }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
         }).setNegativeButton("Отмена",null).show();
     }
@@ -1266,8 +1266,8 @@ public final class MainActivity extends Activity {
             return;
         }
         if(app.byeDpiMode){
-            if(app.state!=State.ACTIVE||!canChangeMode())return;
-            if(index==app.active){showScreen(0);disconnect();return;}
+            if(!modeReconnectPending()||!canChangeMode())return;
+            if(app.state==State.ACTIVE&&index==app.active){showScreen(0);disconnect();return;}
             if(ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(app.profiles.get(index))){
                 Toast.makeText(this,"Сервер не поддерживает UDP",Toast.LENGTH_SHORT).show();return;
             }
@@ -1281,7 +1281,7 @@ public final class MainActivity extends Activity {
             app.select(index);showScreen(0);return;
         }
         if(app.state==State.SCANNING||app.state==State.STARTING||app.state==State.SWITCHING
-                ||(app.state==State.STOPPING&&app.pendingHandoffTarget!=null)){
+                ||(app.state==State.STOPPING&&(app.modeRestartPending||app.pendingHandoffTarget!=null))){
             if(GatewaySharingService.blocksVpn(this)||(app.state==State.SCANNING&&app.systemAlwaysOn))return;
             if(app.state==State.STARTING&&index==app.selected)return;
             Profile target=app.profiles.get(index);
@@ -1318,7 +1318,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canOpenProfileActions(){
-        return !app.importing&&(canChoose()||app.state==State.SCANNING);
+        return !app.importing;
     }
     private void showProfileActions(Profile profile) {
         if(!canOpenProfileActions()||!app.profiles.contains(profile))return;
@@ -1936,9 +1936,7 @@ public final class MainActivity extends Activity {
             ()->new ChainSettings(enable.isChecked(),ids.get(entry.getSelectedItemPosition())));
     }
     android.app.Dialog showSettings(int selected) {
-        if(app.state!=State.IDLE || app.importing || app.checking) {
-            Toast.makeText(this,"Отключите VPN и завершите проверки перед изменением настроек",Toast.LENGTH_SHORT).show();return null;
-        }
+        if(app.importing){Toast.makeText(this,"Дождитесь импорта",Toast.LENGTH_SHORT).show();return null;}
         SettingsRepository repo=new SettingsRepository(this);
         SettingsPage<GeneralOptions> general=enginePage();
         java.util.List<SettingsPage<?>> pages=new java.util.ArrayList<>();
@@ -2054,14 +2052,14 @@ public final class MainActivity extends Activity {
         root.addView(footer,-1,-2);
         cancel.setOnClickListener(v->d.dismiss());
         apply.setOnClickListener(v->{
-            if(app.state!=State.IDLE || app.importing || app.checking) {
-                Toast.makeText(this,"Отключите VPN и завершите проверки перед сохранением",Toast.LENGTH_SHORT).show();
+            if(!canChangeMode()){
+                Toast.makeText(this,"Настройки доступны для просмотра. Завершите текущую проверку или остановите системный VPN перед сохранением.",Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
                 save.run();
                 d.dismiss();
-                app.refresh();
+                if(modeReconnectPending())reconnectMode();else app.refresh();
                 Toast.makeText(this,"Настройки сохранены",Toast.LENGTH_SHORT).show();
             } catch(Exception e) {
                 Toast.makeText(this,"Настройки не сохранены: "+e.getMessage(),Toast.LENGTH_LONG).show();
@@ -2522,8 +2520,9 @@ public final class MainActivity extends Activity {
             "Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,""))+" ▾")));
         form.addView(scanPreset);
         CheckBox hy2Offer=new CheckBox(this);
-        hy2Offer.setText("Предлагать повторную проверку HY2 при ошибке сертификата");
-        hy2Offer.setChecked(scanOfferHy2);form.addView(hy2Offer);
+        hy2Offer.setText("Разрешить HY2 без проверки сертификата");
+        hy2Offer.setChecked(scanAutoHy2Insecure);form.addView(hy2Offer);
+        form.addView(text("Только при ошибке сертификата: повторная HTTPS-проверка через sing-box. Успешный результат сохранит отключённую проверку TLS для этого сервера. Это допускает атаку посредника (MITM).",12,MUTED,false));
         TextView estimate=text("",13,MUTED,false);
         form.addView(estimate,-1,-2);
         Runnable budget=()->{
@@ -2548,8 +2547,8 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(ignored->{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 scanByeDpi=byeDpi.isChecked();
-                scanOfferHy2=hy2Offer.isChecked();
-                getPreferences(MODE_PRIVATE).edit().putBoolean("scanOfferHy2",scanOfferHy2).apply();
+                scanAutoHy2Insecure=hy2Offer.isChecked();
+                getPreferences(MODE_PRIVATE).edit().putBoolean("scanAutoHy2Insecure",scanAutoHy2Insecure).apply();
                 applyScanDialog(dialog,page,engine,modes,saved,true);
             });
         });
@@ -2612,8 +2611,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(a,b)->app.restoreBackup()).show();
     }
 
-    private boolean canExport() { return !app.importing && !app.profiles.isEmpty()
-            && (canChoose() || app.state==State.SCANNING); }
+    private boolean canExport() { return !app.importing && !app.profiles.isEmpty(); }
 
     private void updateSelectionBar(){
         if(selectionBar==null)return;
@@ -2900,9 +2898,9 @@ public final class MainActivity extends Activity {
         share.setEnabled(!app.specialVpn()&&BuildConfig.SINGLE_APK_TUN&&app.state==State.ACTIVE);
         share.setAlpha(share.isEnabled()?1:.5f);
         landscape.setActive(connected||app.state==State.ACTIVE);
-        boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING;
+        boolean powerStop=app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING||app.state==State.STOPPING;
         PowerMotionPolicy.Phase phase=PowerMotionPolicy.phase(app.state.name());
-        power.setPhase(phase);
+        power.setPhase(phase);power.setConnectionFailed(idle&&app.connectionFailed);
         power.setContentDescription(app.systemAlwaysOn?"Системные настройки VPN":phase==PowerMotionPolicy.Phase.CONNECTING?(powerStop?"Подключение VPN, отменить":"Ожидание разрешения VPN"):phase==PowerMotionPolicy.Phase.DISCONNECTING?"Отключение VPN":powerStop?"Отключить VPN":"Подключить VPN");
         power.setEnabled(app.systemAlwaysOn||powerStop||idle&&canPowerConnect()&&canChoose()&&!app.checking);
         power.setAlpha(power.isEnabled()?1f:.55f);
@@ -2973,7 +2971,7 @@ public final class MainActivity extends Activity {
         int extraFilters=(securityFilter.isEmpty()?0:1)+(transportFilter.isEmpty()?0:1)+(flowFilter.isEmpty()?0:1)+(byeDpiFilter.isEmpty()?0:1);
         protocolChoice.setText("Тип: "+protocolName+(extraFilters>0?" +"+extraFilters:"")+" ▾");
         protocolChoice.setContentDescription("Тип протокола: "+protocolName);
-        protocolChoice.setEnabled(canChoose()||(app.byeDpiMode&&app.state==State.ACTIVE));
+        protocolChoice.setEnabled(true);
         engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
         engineChoice.setEnabled(canChooseEngine());
         engineChoice.setAlpha(engineChoice.isEnabled()?1f:.55f);
@@ -3408,11 +3406,43 @@ public final class MainActivity extends Activity {
             remove.setFocusable(false);
             remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
-            installLongDrag(card,()->new ServerDrag(boundProfile,null),()->toggleExportSelection(boundProfile));
-            card.setOnDragListener((v,e)->handleServerDrop(e,boundProfile,null));
+            card.setOnLongClickListener(v->{toggleExportSelection(boundProfile);return true;});
+            remove.setOnLongClickListener(v->startServerDrag(card,new ServerDrag(boundProfile,null)));
+            outer.setOnDragListener((v,e)->dragTarget(e));
         }
 
+        private int gapBefore,gapAfter;
+        private long lastDragScroll;
+        private void gap(int before,int after){
+            if(gapBefore==before&&gapAfter==after)return;
+            gapBefore=before;gapAfter=after;
+            android.transition.TransitionManager.beginDelayedTransition(outer,new android.transition.ChangeBounds().setDuration(120));
+            outer.setPadding(0,dp(4+before),0,dp(4+after));
+        }
+        private boolean dragTarget(android.view.DragEvent event){
+            if(!(event.getLocalState() instanceof ServerDrag))return false;
+            ServerDrag drag=(ServerDrag)event.getLocalState();
+            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_EXITED||event.getAction()==android.view.DragEvent.ACTION_DRAG_ENDED){gap(0,0);return true;}
+            if(drag.profile==null||drag.profile==boundProfile||boundProfile==null)return false;
+            String from=ProfileList.groupKey(ProfileList.displayName(drag.profile)),to=ProfileList.groupKey(ProfileList.displayName(boundProfile));
+            if(!from.equals(to)&&app.groupOrder().size()!=app.profiles.size())return false;
+            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_ENTERED){
+                boolean down=from.equals(to)?app.profiles.indexOf(drag.profile)<app.profiles.indexOf(boundProfile):app.groupOrder().indexOf(from)<app.groupOrder().indexOf(to);
+                gap(down?0:18,down?18:0);
+            }
+            if(event.getAction()==android.view.DragEvent.ACTION_DRAG_LOCATION){
+                int[] rowPos=new int[2],listPos=new int[2];outer.getLocationOnScreen(rowPos);servers.getLocationOnScreen(listPos);
+                float y=rowPos[1]+event.getY()-listPos[1];
+                long now=android.os.SystemClock.uptimeMillis();
+                if(now-lastDragScroll>120&&(y<dp(48)||y>servers.getHeight()-dp(48))){
+                    lastDragScroll=now;servers.smoothScrollBy(y<dp(48)?-dp(52):dp(52),120);
+                }
+            }
+            if(event.getAction()==android.view.DragEvent.ACTION_DROP)gap(0,0);
+            return handleServerDrop(event,boundProfile,null);
+        }
         void bind(int index) {
+            gap(0,0);
             boundIndex=index;
             Profile item=displayed.get(index);
             boundProfile=item;
@@ -3575,7 +3605,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, TunnelService.class)
                     .setAction(batch ? TunnelService.SCAN : checkOnly ? TunnelService.CHECK : auto ? TunnelService.AUTO_CONNECT : TunnelService.CONNECT)
-                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_offer",scanOfferHy2).putExtra("scan_byedpi",scanByeDpi).putExtra("scan_scoped",batch&&!resume));
+                    .putExtra("minimum",scanMinimum).putExtra("maximum_ping",scanMaxPing).putExtra("scan_tun",scanThroughTun).putExtra("scan_delete_bad",scanDeleteBad).putExtra("scan_resume",resume).putExtra("scan_https_seconds",scanTimeouts.https).putExtra("scan_speed_seconds",scanTimeouts.speed).putExtra("scan_hy2_auto_insecure",scanAutoHy2Insecure).putExtra("scan_byedpi",scanByeDpi).putExtra("scan_scoped",batch&&!resume));
             checkOnly = false;
         } catch (RuntimeException e) {
             app.fail("Не удалось запустить VPN · " + e.getClass().getSimpleName());
@@ -3587,7 +3617,7 @@ public final class MainActivity extends Activity {
         catch(RuntimeException unavailable){new AlertDialog.Builder(this).setMessage("Откройте системные настройки Android → Сеть → VPN → igLA VPN.").setPositiveButton("Закрыть",null).show();}
     }
     private void disconnect() {
-        app.pendingHandoffTarget=null;
+        app.pendingHandoffTarget=null;app.modeRestartPending=false;
         if(app.systemAlwaysOn){scanAfterStop=false;scanPending=false;app.cancelListEdit();openVpnSettings();return;}
         if(GatewaySharingService.attachedActive&&GatewaySharingService.busy){
             try{startService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.STOP).putExtra("disconnectVpn",true));}catch(RuntimeException e){app.error("Не удалось остановить раздачу");app.refresh();}return;

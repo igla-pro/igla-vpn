@@ -47,7 +47,7 @@ final class Hy2TlsPolicy {
     }
     String notice(Profile profile){
         switch(mode){
-            case INSECURE:return "HY2: проверка сертификата отключена вручную только для этого сервера (sing-box)";
+            case INSECURE:return "HY2: проверка сертификата отключена с разрешения пользователя только для этого сервера (sing-box)";
             case XRAY_PIN:return "HY2: используется вручную закреплённый SHA-256 сертификата (Xray)";
             case SING_PIN:return "HY2: используется вручную закреплённый SHA-256 публичного ключа (sing-box)";
             default:return TransportCompatibility.requestsInsecureHysteria2(profile)?TransportCompatibility.VERIFIED_HY2_NOTICE:"";
@@ -78,7 +78,10 @@ final class Hy2TlsPolicy {
                 if(!"hysteria2".equals(proxy.optString("type")))throw new XrayConfig.InvalidProfile("TLS: разрешено только для HY2");
                 JSONObject tls=proxy.getJSONObject("tls");
                 if(!tls.optBoolean("enabled")||tls.has("reality"))throw new XrayConfig.InvalidProfile("HY2 требует TLS");
-                if(INSECURE.equals(mode))tls.put("insecure",true);
+                if(INSECURE.equals(mode)){
+                    if(tls.has("certificate_public_key_sha256"))throw new XrayConfig.InvalidProfile("HY2: нельзя отключить проверку при закреплённом ключе");
+                    tls.put("insecure",true);
+                }
                 else tls.put("insecure",false).put("certificate_public_key_sha256",new JSONArray().put(pin));
             }
             return root.toString();

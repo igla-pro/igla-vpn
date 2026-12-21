@@ -23,7 +23,7 @@ import java.util.Locale;
 import static pro.igla.vpn.IglaApp.State;
 
 public final class MainActivity extends Activity {
-    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5, AWG_VPN = 6, BYEDPI_VPN = 7;
+    private static final int VPN = 1, NOTIFICATIONS = 2, EXPORT = 3, IMPORT_FILE = 4, IMPORT_QR = 5, AWG_VPN = 6, BYEDPI_VPN = 7, BYEDPI_COMPARE_VPN = 8;
     private int BG,PANEL,INK,MUTED,MINT,BLUE,PEACH,EDGE,SELECTED;
     private IglaUi palette;
     private final android.os.Handler themeHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -1163,12 +1163,14 @@ public final class MainActivity extends Activity {
             actions.add("Настройки транспорта сервера");actions.add("Удалить");
             if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
             actions.add("Адаптация маскировки");
+            if(canCompareByeDpi(profile))actions.add("Сравнить стратегии ByeDPI");
         }
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(actions.toArray(new String[0]),(d,w)->{
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
                     if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
+                    if("Сравнить стратегии ByeDPI".equals(actions.get(w))){showByeDpiComparison(profile);return;}
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
                         case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")
@@ -1182,6 +1184,52 @@ public final class MainActivity extends Activity {
                         case 6:showHy2Trust(profile);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
+    }
+
+    private boolean canCompareByeDpi(Profile profile){
+        if(!canResetVpnSettings()||app.systemAlwaysOn||app.systemLockdown||!BuildConfig.SINGLE_APK_TUN
+            ||!ByeDpiScanner.available(this)||profile.isAwg()||!app.profiles.contains(profile))return false;
+        String mode=app.engines.dual()?EngineManager.AUTO:app.engines.mode();
+        return app.engines.candidates(profile,mode).stream().anyMatch(ConnectionMode::compatible);
+    }
+    private void showByeDpiComparison(Profile profile){
+        if(!canCompareByeDpi(profile))return;
+        java.util.List<String> modes=new java.util.ArrayList<>();
+        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING})
+            if(app.engines.available(mode)&&app.engines.candidates(profile,mode).stream().anyMatch(ConnectionMode::compatible))modes.add(mode);
+        if(modes.size()==2)modes.add(EngineManager.AUTO);
+        if(modes.isEmpty())return;
+        String[] choices=modes.toArray(new String[0]);
+        int initial=Math.max(0,modes.indexOf(app.engines.mode()));
+        final int[] choice={initial};
+        new AlertDialog.Builder(this).setTitle("Сравнить стратегии · "+ProfileList.displayName(profile))
+            .setSingleChoiceItems(choices,initial,(dialog,which)->choice[0]=which)
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Далее",(dialog,which)->{
+                if(!canCompareByeDpi(profile))return;
+                new AlertDialog.Builder(this).setTitle("Сравнительная проверка · "+choices[choice[0]])
+                    .setMessage("Обычный VPN, ByeDPI без модификации, текущая (или первая из списка) и альтернативная стратегия.\n\nHTTPS через локальный прокси, без создания TUN. Те же параметры транспорта профиля, без сторонних цепочек. Результаты массовых проверок и текущая стратегия не изменятся. Сравнение можно остановить.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Начать",(d,w)->requestByeDpiComparison(profile,choices[choice[0]])).show();
+            }).show();
+    }
+    private void requestByeDpiComparison(Profile profile,String mode){
+        if(!canCompareByeDpi(profile))return;
+        app.cancelChecks();
+        app.pendingByeDpiComparisonReport=null;
+        app.pendingByeDpiComparison=new ByeDpiComparison.Request(profile,mode);
+        app.update(State.PERMISSION,"Сравнение ByeDPI · разрешение VPN");
+        try{
+            Intent consent=VpnService.prepare(this);
+            if(consent==null)startByeDpiComparisonService();
+            else startActivityForResult(consent,BYEDPI_COMPARE_VPN);
+        }catch(RuntimeException e){app.fail("Сравнение ByeDPI: не удалось запросить разрешение");}
+    }
+    private void startByeDpiComparisonService(){
+        if(app.state!=State.PERMISSION||app.pendingByeDpiComparison==null)return;
+        app.update(State.STARTING,"Сравнение ByeDPI · подготовка");
+        try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.BYEDPI_COMPARE));}
+        catch(RuntimeException e){app.fail("Сравнение ByeDPI: не удалось запустить сервис");}
     }
 
     private void cancelTransportOffer(Profile profile){
@@ -2664,6 +2712,12 @@ public final class MainActivity extends Activity {
             if(scanStateChanged)adapter.notifyDataSetChanged();
             adapter.refreshVisibleRows();
         }
+        if(resumed&&idle&&app.pendingByeDpiComparisonReport!=null){
+            String comparison=app.pendingByeDpiComparisonReport;
+            app.pendingByeDpiComparisonReport=null;
+            new AlertDialog.Builder(this).setTitle("Сравнение ByeDPI").setMessage(comparison)
+                .setPositiveButton("Закрыть",null).setNeutralButton("Журнал",(d,w)->showJournal()).show();
+        }
         // The home button and server rows share the VPN lifecycle.
         maybeOfferHy2();
     }
@@ -3109,6 +3163,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==BYEDPI_COMPARE_VPN){
+            if(app.state==State.PERMISSION&&app.pendingByeDpiComparison!=null){
+                if(result==RESULT_OK)startByeDpiComparisonService();
+                else app.fail("Сравнение ByeDPI: разрешение VPN не получено");
+            }
+            return;
+        }
         if(request==BYEDPI_VPN){
             if(result==RESULT_OK&&app.byeDpiMode&&app.state==State.PERMISSION)startStandaloneByeDpiService();
             else if(app.byeDpiMode&&app.state==State.PERMISSION)app.fail("ByeDPI: разрешение VPN не получено");

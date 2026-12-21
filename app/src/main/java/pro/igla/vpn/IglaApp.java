@@ -34,6 +34,8 @@ public final class IglaApp extends Application {
     String actualConnectionMode="";
     boolean byeDpiUdpNoticePending;
     ByeDpiStandalone.Request pendingByeDpi;
+    ByeDpiComparison.Request pendingByeDpiComparison;
+    String pendingByeDpiComparisonReport; // main-thread only, consumed after diagnostic service cleanup
     boolean specialVpn(){return awgMode||byeDpiMode;}
     String specialVpnLabel(){return byeDpiMode?"ByeDPI":"AmneziaWG";}
     AwgProfile pendingAwg; // memory only, never Intent extras or preferences
@@ -723,7 +725,7 @@ public final class IglaApp extends Application {
         if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; awgLatency=-1; }
+            if (next == State.IDLE) { pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; awgLatency=-1; }
         }
         state = next;
         detail = text;

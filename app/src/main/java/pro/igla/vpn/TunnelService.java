@@ -22,6 +22,7 @@ import static pro.igla.vpn.IglaApp.State;
 
 public final class TunnelService extends VpnService {
     static final String BYEDPI_CONNECT = "pro.igla.vpn.BYEDPI_CONNECT";
+    static final String BYEDPI_COMPARE = "pro.igla.vpn.BYEDPI_COMPARE";
     static final String AWG_CONNECT = "pro.igla.vpn.AWG_CONNECT";
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String RECONNECT_MODE="pro.igla.vpn.RECONNECT_MODE";
@@ -164,6 +165,19 @@ public final class TunnelService extends VpnService {
                     &&!GatewaySharingService.blocksVpn(this)){
                 restartMode=true;stopTunnel(null);
             }else app.refresh();
+            return START_NOT_STICKY;
+        }
+        if(BYEDPI_COMPARE.equals(action)){
+            if(started||stopping)return START_NOT_STICKY;
+            ByeDpiComparison.Request request=app.pendingByeDpiComparison;app.pendingByeDpiComparison=null;
+            started=true;
+            startForeground(NOTIFICATION,notification("Сравнение стратегий ByeDPI"));
+            if(request==null||app.state!=State.STARTING||!app.profiles.contains(request.profile)||
+                    request.profile.isAwg()||prepare(this)!=null||systemAlwaysOn()||systemLockdown()||
+                    GatewaySharingService.blocksVpn(this)||!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this)){
+                stopTunnel("Сравнение ByeDPI: VPN / профиль / ядро недоступны");return START_NOT_STICKY;
+            }
+            worker.execute(()->compareByeDpi(request));
             return START_NOT_STICKY;
         }
         if(BYEDPI_CONNECT.equals(action)){
@@ -1362,6 +1376,162 @@ public final class TunnelService extends VpnService {
         }
         throw new IOException("ByeDPI: нет подтверждённой стратегии · "+failures);
     }
+    // Isolated experiment: use the same authenticated proxy transport as the
+    // preflight, fresh core and native hop for each case. Never establish TUN,
+    // update the winner, remember an engine, modify a profile or scan results.
+    private static final class ComparisonAbort extends IOException {
+        ComparisonAbort(String reason){super(reason);}
+    }
+    private void comparisonGuard(android.net.Network network,String fingerprint)throws Exception{
+        if(stopping||cleanupFailed||prepare(this)!=null||tun!=null)
+            throw new ComparisonAbort("Сравнение остановлено / разрешение VPN недоступно");
+        try{
+            if(network==null||!network.equals(coreUnderlyingNetwork())||
+                !ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))
+                throw new ComparisonAbort("Исходная сеть изменилась");
+        }catch(IOException unavailable){throw new ComparisonAbort("Исходная сеть недоступна или изменилась");}
+    }
+    private ByeDpiComparison.Outcome comparisonProbe(EngineManager.Candidate candidate,ByeDpiScanner.Strategy strategy,
+            android.net.Network network,String fingerprint,String label)throws Exception{
+        comparisonGuard(network,fingerprint);
+        stage(State.STARTING,"Сравнение ByeDPI · "+candidate.engine.name()+" · "+label);
+        XrayScanProxy proxy=null;
+        PreflightDiagnostics diagnostics=new PreflightDiagnostics();
+        ByeDpiScanner hop=null;
+        String config=candidate.config,phase="подготовка",detail="",trace="",hopDetail="",coreDetail="",logs="";
+        long ms=-1;
+        ByeDpiComparison.Status status=ByeDpiComparison.Status.ERROR;
+        try{
+            if(strategy!=null){
+                phase="запуск SOCKS ByeDPI";
+                if(stopping)throw new IOException("cancelled");
+                hop=new ByeDpiScanner(this);connectionByeDpi=hop;
+                int port=hop.openHop(strategy,network);
+                // Do not run a direct HTTPS test: the selected VPN endpoint,
+                // not a public site's standalone TLS, is the subject.
+                phase="компиляция цепочки";
+                Profile local=Profile.parse("socks://127.0.0.1:"+port+"#ByeDPI");
+                String entry=app.engines.compileVerified(candidate.engine,local,true);
+                config=ChainSettings.compileByeDpi(config,entry,candidate.engine.usesHostTun());
+            }
+            comparisonGuard(network,fingerprint);
+            phase="локальный HTTPS-прокси";
+            proxy=new XrayScanProxy(this);activeScanProxy=proxy;
+            String standalone=proxy.configureStandalone(config,candidate.engine.usesHostTun());
+            phase="запуск ядра";
+            core=candidate.engine.open(this,()->{},code->{});
+            core.startProxyScan(diagnostics.configure(this,standalone,candidate.engine.usesHostTun()));
+            if(!core.isRunning()||tun!=null)throw new IOException("unexpected proxy scan state");
+            comparisonGuard(network,fingerprint);
+            phase="сквозной HTTPS";
+            Checks.Result ping=proxy.quickVerify(()->stopping,ByeDpiComparison.HTTPS_BUDGET_MS);
+            trace=proxy.preflightTrace();
+            ms=ping.ms;
+            detail=ping.errors;
+            coreDetail=core.connectionDiagnostic();
+            if(hop!=null&&!stopping)hopDetail=hop.liveDiagnostic();
+            // A completed CONNECT is only local; the remote TLS and HTTP
+            // response are still required for PASS. Local setup/IPC errors
+            // are not evidence that a packet-modification strategy failed.
+            boolean localOk=core.isRunning()&&(hop==null||(hop.isHopRunning()&&hopDetail.startsWith("SOCKS=OK")))&&
+                !hopDetail.matches("(?s).*failures=[1-9][0-9]*.*")&&
+                !coreDetail.matches("(?s).*(?:DNS ok=[0-9]+ fail=|protect fail=|bind/network fail=)[1-9][0-9]*.*");
+            if(ms>=0&&localOk)status=ByeDpiComparison.Status.PASS;
+            else if(ping.valid&&localOk&&trace.contains("destination-"))status=ByeDpiComparison.Status.FAIL;
+        }catch(ComparisonAbort abort){throw abort;}
+        catch(Exception|LinkageError failure){
+            detail=phase+" · "+safeReason(failure);
+            if(hop!=null&&!stopping)hopDetail=hop.liveDiagnostic();
+        }finally{
+            if(proxy!=null)proxy.close();
+            if(activeScanProxy==proxy)activeScanProxy=null;
+            try{
+                logs=diagnostics.summary();
+                closeScanSession();
+            }finally{
+                diagnostics.close();
+                closeByeDpiHop();
+            }
+        }
+        comparisonGuard(network,fingerprint);
+        String evidence=PreflightDiagnostics.configSummary(config,candidate.engine.usesHostTun())+
+            (detail.isEmpty()?"":"\n"+detail)+(trace.isEmpty()?"":"\n"+trace)+
+            (hopDetail.isEmpty()?"":"\n"+hopDetail)+(coreDetail.isEmpty()?"":"\n"+coreDetail)+"\n"+logs;
+        return new ByeDpiComparison.Outcome(status,ms,evidence);
+    }
+    private void appendComparison(StringBuilder summary,String engine,String label,ByeDpiComparison.Outcome result){
+        String line=label+" · "+result.summary();
+        summary.append(line).append("\n");
+        String evidence="Сравнение ByeDPI · "+engine+" · "+line+"\n"+result.detail;
+        android.util.Log.i("IglaByeDPI",evidence);
+        app.main.post(()->app.error(evidence));
+    }
+    private void compareByeDpi(ByeDpiComparison.Request request){
+        StringBuilder summary=new StringBuilder("Сервер: ").append(ProfileList.displayName(request.profile))
+            .append("\nHTTPS через прокси, без TUN · 12 с на вариант.\n");
+        String completion="Сравнение ByeDPI завершено · результаты в журнале";
+        try{
+            awaitOrdinary();
+            android.net.Network network=coreUnderlyingNetwork();
+            String fingerprint=ScanNetwork.current(this);
+            comparisonGuard(network,fingerprint);
+            android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+            List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
+            ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,fingerprint,hosts);
+            List<ByeDpiScanner.Strategy> catalog=ByeDpiCatalog.merged(prefs,prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));
+            ByeDpiComparison.Plan plan=ByeDpiComparison.plan(cached,catalog);
+            EngineManager.ScanSelection selection=app.engines.connectSelection(request.profile,request.engineMode);
+            ConnectionSettings options=new SettingsRepository(this).connection();
+            boolean attempted=false;
+            for(EngineManager.Candidate option:selection.candidates){
+                comparisonGuard(network,fingerprint);
+                if(!ConnectionMode.compatible(option))continue;
+                attempted=true;
+                String engine=option.engine.name();
+                summary.append("\n").append(engine).append("\n");
+                EngineManager.Candidate candidate;
+                try{
+                    ConnectionSettings.Adapted adapted=app.engines.compileOutboundWithConsent(request.profile,option.engine,option.config,options);
+                    candidate=new EngineManager.Candidate(option.engine,adapted.config);
+                    if(!ConnectionMode.compatible(candidate))throw new XrayConfig.InvalidProfile("Настройки транспорта несовместимы с ByeDPI");
+                    summary.append("Транспорт: ").append(options.outboundOptionsSummary());
+                    if(adapted.omitted!=0)summary.append(" · без ").append(ConnectionSettings.optionalNames(adapted.omitted));
+                    summary.append("\n");
+                }catch(Exception invalid){
+                    summary.append("Ошибка конфигурации · ").append(safeReason(invalid)).append("\n");continue;
+                }
+                ByeDpiComparison.Outcome direct=comparisonProbe(candidate,null,network,fingerprint,"Обычный VPN");
+                appendComparison(summary,engine,"Обычный VPN",direct);
+                ByeDpiComparison.Outcome control=comparisonProbe(candidate,ByeDpiComparison.CONTROL,network,fingerprint,"Без модификации");
+                appendComparison(summary,engine,"ByeDPI без модификации",control);
+                String currentLabel=plan.currentLabel()+" · "+ByeDpiComparison.label(plan.current);
+                ByeDpiComparison.Outcome current=plan.current==null?ByeDpiComparison.Outcome.skipped():
+                    plan.current.args.isEmpty()?new ByeDpiComparison.Outcome(control.status,control.ms,"Текущая стратегия совпадает с контрольной; использован её результат."):
+                    comparisonProbe(candidate,plan.current,network,fingerprint,currentLabel);
+                appendComparison(summary,engine,currentLabel,current);
+                String alternateLabel="Альтернатива · "+ByeDpiComparison.label(plan.alternative);
+                ByeDpiComparison.Outcome alternate=plan.alternative==null?ByeDpiComparison.Outcome.skipped():
+                    comparisonProbe(candidate,plan.alternative,network,fingerprint,alternateLabel);
+                appendComparison(summary,engine,alternateLabel,alternate);
+                comparisonGuard(network,fingerprint);
+                summary.append("Вывод: ").append(ByeDpiComparison.conclusion(direct,control,current,alternate)).append("\n");
+            }
+            if(!attempted)summary.append("Нет совместимого ядра. ").append(selection.diagnostic).append("\n");
+        }catch(Exception|LinkageError failure){
+            completion="Сравнение ByeDPI прервано";
+            summary.append("\nПрервано: ").append(failure instanceof ComparisonAbort?failure.getMessage():safeReason(failure));
+        }finally{closeByeDpiHop();}
+        if(!stopping){
+            final String report=summary.toString(),done=completion;
+            app.main.post(()->{
+                if(stopping)return;
+                app.error(report);
+                app.pendingByeDpiComparisonReport=report;
+                stopTunnel(null,done);
+            });
+        }
+    }
+
     private String attachByeDpiHop(EngineManager.Candidate candidate,Profile profile,String compiled,State state)throws Exception{
         if(chain.enabled)throw new XrayConfig.InvalidProfile("ByeDPI нельзя совмещать с другой цепочкой");
         String unsupported=ChainSettings.byeDpiUnsupported(compiled,candidate.engine.usesHostTun());

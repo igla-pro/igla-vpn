@@ -1535,12 +1535,12 @@ public final class MainActivity extends Activity {
     private void showProtocolChoice() {
         LinearLayout wrap=box(true);
         wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        Spinner protocol=filterSpinner(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","AmneziaWG","TUIC","SSH"},
+        Button protocol=filterMultiChoice(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","AmneziaWG","TUIC","SSH"},
                 new String[]{"","vless","vmess","ss","trojan","hysteria2","socks","wireguard","amneziawg","tuic","ssh"},protocolFilter);
-        Spinner security=filterSpinner(wrap,"Безопасность",new String[]{"Все","TLS","REALITY","Без TLS / REALITY"},new String[]{"","TLS","REALITY","none"},securityFilter);
-        Spinner transport=filterSpinner(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
-        Spinner flow=filterSpinner(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
-        Spinner bye=filterSpinner(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
+        Button security=filterMultiChoice(wrap,"Безопасность",new String[]{"Все","TLS","REALITY","Без TLS / REALITY"},new String[]{"","TLS","REALITY","none"},securityFilter);
+        Button transport=filterMultiChoice(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
+        Button flow=filterMultiChoice(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
+        Button bye=filterMultiChoice(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
             .setNegativeButton("Отмена",null)
@@ -1550,22 +1550,56 @@ public final class MainActivity extends Activity {
                 flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);adapter.rebuild();render();
             }).show();
     }
-    private Spinner filterSpinner(LinearLayout wrap,String title,String[] labels,String[] values,String current){
+    private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
         wrap.addView(text(title,14,INK,true));
-        Spinner spinner=new Spinner(this);
-        ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);
-        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(choices);spinner.setTag(values);
-        spinner.setSelection(Math.max(0,java.util.Arrays.asList(values).indexOf(current)));
-        wrap.addView(spinner,-1,dp(48));return spinner;
+        Button button=button("",INK,PANEL);
+        button.setTag(current);
+        button.setText(filterSummary(current,labels,values)+" ▾");
+        button.setContentDescription(title+": "+filterSummary(current,labels,values));
+        button.setOnClickListener(v->{
+            java.util.Set<String> selected=ServerFilters.values(filterValue(button));
+            boolean[] checked=new boolean[values.length];
+            checked[0]=selected.isEmpty();
+            for(int i=1;i<checked.length;i++)checked[i]=selected.contains(values[i]);
+            new AlertDialog.Builder(this).setTitle(title)
+                .setMultiChoiceItems(labels,checked,(dialog,index,on)->{
+                    ListView list=((AlertDialog)dialog).getListView();
+                    if(index==0&&on){
+                        selected.clear();
+                        for(int i=1;i<checked.length;i++)list.setItemChecked(i,false);
+                    }else if(index>0){
+                        if(on)selected.add(values[index]);else selected.remove(values[index]);
+                    }
+                    list.setItemChecked(0,selected.isEmpty());
+                })
+                .setNegativeButton("Отмена",null)
+                .setNeutralButton("Все",(d,w)->setFilterChoice(button,title,"",labels,values))
+                .setPositiveButton("Готово",(d,w)->setFilterChoice(button,title,ServerFilters.encode(selected,values),labels,values))
+                .show();
+        });
+        wrap.addView(button,-1,dp(48));
+        return button;
     }
-    private String filterValue(Spinner spinner){return ((String[])spinner.getTag())[spinner.getSelectedItemPosition()];}
+    private void setFilterChoice(Button button,String title,String value,String[] labels,String[] values){
+        button.setTag(value);
+        String summary=filterSummary(value,labels,values);
+        button.setText(summary+" ▾");
+        button.setContentDescription(title+": "+summary);
+    }
+    private static String filterSummary(String current,String[] labels,String[] values){
+        java.util.Set<String> selected=ServerFilters.values(current);
+        if(selected.isEmpty())return labels[0];
+        java.util.List<String> names=new java.util.ArrayList<>();
+        for(int i=1;i<values.length;i++)if(selected.contains(values[i]))names.add(labels[i]);
+        return names.size()>2?"Выбрано: "+names.size():String.join(", ",names);
+    }
+    private String filterValue(Button button){return (String)button.getTag();}
     private boolean matchesAdvancedFilters(Profile profile){
         java.util.List<String> tokens=java.util.Arrays.asList(XrayConfig.connectionLabel(profile).split(" · "));
-        if(!securityFilter.isEmpty()&&("none".equals(securityFilter)?tokens.contains("TLS")||tokens.contains("REALITY"):!tokens.contains(securityFilter)))return false;
-        if(!transportFilter.isEmpty()&&!tokens.contains(transportFilter))return false;
-        if(!flowFilter.isEmpty()&&("none".equals(flowFilter)?tokens.contains("Vision"):!tokens.contains(flowFilter)))return false;
-        return byeDpiFilter.isEmpty()||supportsByeDpi(profile)=="yes".equals(byeDpiFilter);
+        if(!ServerFilters.security(securityFilter,tokens))return false;
+        if(!ServerFilters.any(transportFilter,tokens::contains))return false;
+        if(!ServerFilters.flow(flowFilter,tokens))return false;
+        return byeDpiFilter.isEmpty()||ServerFilters.byeDpi(byeDpiFilter,supportsByeDpi(profile));
     }
 
     private void showImport() {
@@ -2714,7 +2748,8 @@ public final class MainActivity extends Activity {
         // Guard actions independently while the service is busy.
         if(!servers.isEnabled()) servers.setEnabled(true);
         filter.setVisibility(View.VISIBLE);
-        String protocolName=protocolFilter.isEmpty()?"все":protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
+        java.util.Set<String> selectedProtocols=ServerFilters.values(protocolFilter);
+        String protocolName=selectedProtocols.isEmpty()?"все":selectedProtocols.size()>1?"выбрано "+selectedProtocols.size():protocolFilter.equals("ss")?"Shadowsocks":protocolFilter.toUpperCase(Locale.ROOT);
         int extraFilters=(securityFilter.isEmpty()?0:1)+(transportFilter.isEmpty()?0:1)+(flowFilter.isEmpty()?0:1)+(byeDpiFilter.isEmpty()?0:1);
         protocolChoice.setText("Тип: "+protocolName+(extraFilters>0?" +"+extraFilters:"")+" ▾");
         protocolChoice.setContentDescription("Тип протокола: "+protocolName);
@@ -2963,7 +2998,8 @@ public final class MainActivity extends Activity {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
-                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ProfileList.matchesProtocol(displayed.get(i),protocolFilter)&&matchesAdvancedFilters(displayed.get(i))
+                final int index=i;
+                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);

@@ -3045,7 +3045,8 @@ public final class MainActivity extends Activity {
             } else if(ms!=null && ms<0) delay+=" · Нет подключения";
             Double connectedSpeed=app.connectedSpeeds.get(index);
             if(connectedSpeed!=null) speed="↓ "+TunTraffic.speedLabel(connectedSpeed);
-            else if(measured!=null&&measured.mbps>0) speed="↓ "+TunTraffic.speedLabel(measured.mbps);
+            else if(measured!=null&&measured.mbps>0)
+                speed=(active&&ConnectionMode.COMBINED.label.equals(app.actualConnectionMode)?"Тест: ↓ ":"↓ ")+TunTraffic.speedLabel(measured.mbps);
             String metricText=(ms==null||ms<0?"":ms+" мс")+(speed.isEmpty()?"":"  "+speed);
             metrics.setText(metricText.trim());metrics.setVisibility(metricText.trim().isEmpty()?View.GONE:View.VISIBLE);
             if(ms!=null&&ms>=0)delay=delay.substring((ms+" мс").length());

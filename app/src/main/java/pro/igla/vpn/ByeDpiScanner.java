@@ -27,7 +27,8 @@ final class ByeDpiScanner {
     private static final int TIMEOUT=5000;
     private final Context context;
     private final TunnelService vpnService;
-    private ProtectBridge liveBridge;
+    private volatile ProtectBridge liveBridge;
+    private volatile int livePort;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile Process process;
     private final StringBuilder nativeOutput=new StringBuilder();
@@ -135,6 +136,9 @@ final class ByeDpiScanner {
         volatile boolean closed;
         volatile String lastFailure;
         volatile String trace="IPC: awaiting request";
+        final java.util.concurrent.atomic.AtomicLong requests=new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong acknowledgements=new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong failures=new java.util.concurrent.atomic.AtomicLong();
         ProtectBridge(Network n)throws IOException{
             network=n;
             dir=new File(context.getCacheDir(),"bd-"+UUID.randomUUID().toString().substring(0,12));
@@ -154,6 +158,8 @@ final class ByeDpiScanner {
             while(!closed){
                 LocalSocket accepted;
                 try{accepted=server.accept();}catch(IOException|RuntimeException failure){if(!closed)lastFailure="IPC accept: "+describe(failure);return;}
+                requests.incrementAndGet();
+                boolean acked=false;
                 try(LocalSocket peer=accepted){
                     peer.setSoTimeout(800);
                     if(peer.getPeerCredentials().getUid()!=android.os.Process.myUid()){lastFailure="IPC: UID mismatch";continue;}
@@ -175,11 +181,14 @@ final class ByeDpiScanner {
                         trace+="; bind OK";
                         peer.getOutputStream().write(1);
                         peer.getOutputStream().flush();
+                        acknowledgements.incrementAndGet();
+                        acked=true;
                         trace+="; ACK sent";
                     }finally{
                         if(fds!=null)for(FileDescriptor fd:fds)try{Os.close(fd);}catch(Exception ignored){}
                     }
                 }catch(IOException|RuntimeException e){if(closed)return;lastFailure="IPC protect/bind: "+describe(e);}
+                finally {if(!acked&&!closed)failures.incrementAndGet();}
             }
         }
         @Override public void close(){
@@ -200,6 +209,7 @@ final class ByeDpiScanner {
             liveBridge=new ProtectBridge(network);
             int port=choosePort();
             start(strategy,port,liveBridge,network);
+            livePort=port;
             return port;
         }catch(IOException|RuntimeException failure){closeHop();throw failure;}
     }
@@ -231,6 +241,23 @@ final class ByeDpiScanner {
         Process running=process;
         return !cancelled.get()&&running!=null&&running.isAlive();
     }
+    /** No remote request: inspect the live SOCKS handshake and IPC counters. */
+    String liveDiagnostic(){
+        ProtectBridge bridge=liveBridge;
+        String socks="stopped";
+        if(isHopRunning()&&livePort>0){
+            try(Socket socket=new Socket()){
+                socket.connect(new InetSocketAddress("127.0.0.1",livePort),700);
+                socket.setSoTimeout(700);
+                socket.getOutputStream().write(new byte[]{5,1,0});
+                socks=socket.getInputStream().read()==5&&socket.getInputStream().read()==0?"OK":"invalid reply";
+            }catch(IOException failure){socks=failure.getClass().getSimpleName();}
+        }
+        return "SOCKS="+socks+(bridge==null?" · IPC unavailable":
+            " · IPC requests="+bridge.requests.get()+" ACK="+bridge.acknowledgements.get()+
+            " failures="+bridge.failures.get()+" · bridge="+(bridge.thread.isAlive()?"alive":"stopped")+
+            " · "+bridge.trace);
+    }
     void watchHopExit(Runnable callback){
         Process watched=process;
         if(watched==null)throw new IllegalStateException("ByeDPI not running");
@@ -241,7 +268,7 @@ final class ByeDpiScanner {
         watcher.setDaemon(true);watcher.start();
     }
     void closeHop(){
-        cancel();stopProcess();
+        livePort=0;cancel();stopProcess();
         ProtectBridge bridge=liveBridge;liveBridge=null;if(bridge!=null)bridge.close();
         watchdog.shutdownNow();
     }
@@ -254,7 +281,7 @@ final class ByeDpiScanner {
         diagnosticBridge=bridge;
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(binary(context).getAbsolutePath(),
                 "--ip","127.0.0.1","--port",Integer.toString(port),"--no-udp",
-                "--max-conn","16","--protect-path",bridge.path.getAbsolutePath()));
+                "--max-conn",vpnService==null?"16":"64","--protect-path",bridge.path.getAbsolutePath()));
         cmd.addAll(strategy.args);
         synchronized(nativeOutput){nativeOutput.setLength(0);}
         process=new ProcessBuilder(cmd).redirectErrorStream(true).start();

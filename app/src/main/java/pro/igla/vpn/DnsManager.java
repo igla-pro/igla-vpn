@@ -22,6 +22,18 @@ final class DnsManager {
         if(e.type.equals("udp"))j.put("port",e.port);
         return j;
     }
+    /** The chained TCP carrier must not depend on remote UDP DNS. Use the
+     * existing tunnel-routed DoH adapter only when no custom DNS was selected. */
+    static boolean combinedDefaultDoh(boolean combined,boolean xray,DnsSettings settings) {
+        return combined&&xray&&!settings.enabled;
+    }
+    static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
+                              GeoStore.Snapshot geo,boolean combined) throws JSONException,java.io.IOException {
+        if(combinedDefaultDoh(combined,xray,settings))
+            settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
+                DnsSettings.Strategy.AUTO,"");
+        return compile(base,xray,routing,settings,geo);
+    }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings) throws JSONException {
         try{return compile(base,xray,routing,settings,null);}
         catch(java.io.IOException e){throw new IllegalArgumentException(e.getMessage(),e);}

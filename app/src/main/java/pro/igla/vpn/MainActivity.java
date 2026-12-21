@@ -685,6 +685,7 @@ public final class MainActivity extends Activity {
             settingsEntry(root,"Балансировка","Автоматический выбор сервера",()->showSettings(5));
             settingsEntry(root,"Цепочки","Последовательное подключение двух прокси",()->showSettings(6));
         }
+        settingsEntry(root,"Проверка возможностей ядер","Локальные тесты Xray и sing-box",()->startActivity(new Intent(this,NativeCapabilityActivity.class)));
         settingsEntry(root,"UDP / звонки","STUN, новые UDP-сессии, сравнение ядер",()->startActivity(new Intent(this,UdpCallTestActivity.class)));
         settingsEntry(root,"Раздача VPN","Wi-Fi / USB · диагностика и защита",()->openGatewayOptions());
         settingsEntry(root,"Оформление",IglaUi.modeLabel(this),this::showThemeMenu);

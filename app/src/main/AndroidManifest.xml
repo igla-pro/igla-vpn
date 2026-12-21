@@ -20,6 +20,7 @@
         <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku" android:multiprocess="false" android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
         <activity android:name=".GatewayLabActivity" android:exported="false"/>
         <activity android:name=".GatewaySharingActivity" android:exported="false"/>
+        <activity android:name=".NativeCapabilityActivity" android:process=":native_audit" android:exported="false"/>
         <activity android:name=".UdpCallTestActivity" android:exported="false"/>
         <activity android:name=".CallJournalActivity" android:exported="false"/>
         <service android:name=".GatewayPhoneVpnService" android:process=":gateway_phone" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse">

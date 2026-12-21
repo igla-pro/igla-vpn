@@ -25,27 +25,27 @@ public class NativeCapabilityAudit {
         StringBuilder b=new StringBuilder();REPORT.set(b);SINK.set(sink);STOP.set(cancel);
         try{
             log("igLA "+BuildConfig.VERSION_NAME+" Android API "+android.os.Build.VERSION.SDK_INT+" "+java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS));
-            log("LOCAL ONLY · TRAFFIC_NOT_TESTED · no user profiles");
+            log("LOCAL_ONLY · per-case CONFIG/TRAFFIC status · no user profiles");
             log("BUILD_FLAGS DUAL_ENGINE="+BuildConfig.DUAL_ENGINE+" SINGLE_APK_TUN="+BuildConfig.SINGLE_APK_TUN);
             boolean singOk=false,xrayOk=false;
             if(binding("sing-box","io.nekohasekai.libbox.Libbox")){
-                try{singBoxNativeParser();singOk=true;log("sing-box MATRIX_FINISHED");}
+                try{singBoxNativeParser();singOk=true;log("sing-box MATRIX_FINISHED");LocalNativeTrafficAudit.run(context,false);}
                 catch(java.util.concurrent.CancellationException e){throw e;}
                 catch(Throwable e){log("sing-box AUDIT_ERROR "+describe(e));}
             }
             checkpoint();
             if(binding("Xray","io.nekohasekai.libv2ray.Libv2ray")){
-                try{xrayNativeStartup(context);xrayOk=true;log("Xray MATRIX_FINISHED");}
+                try{xrayNativeStartup(context);xrayOk=true;log("Xray MATRIX_FINISHED");LocalNativeTrafficAudit.run(context,true);}
                 catch(java.util.concurrent.CancellationException e){throw e;}
                 catch(Throwable e){log("Xray AUDIT_ERROR "+describe(e));}
             }
-            log(singOk&&xrayOk?"AUDIT_FINISHED (see per-case results; not traffic verified)":
+            log(singOk&&xrayOk?"AUDIT_FINISHED (configuration and local payload cases; remote traffic NOT_RUN; see individual statuses)":
                 "AUDIT_INCOMPLETE sing-box="+(singOk?"FINISHED":"NOT_COMPLETED")+" Xray="+(xrayOk?"FINISHED":"NOT_COMPLETED")+" (remaining cases NOT_RUN)");
             return b.toString();
         }catch(java.util.concurrent.CancellationException e){log("AUDIT_CANCELLED (remaining cases NOT_RUN)");return b.toString();}
         finally{REPORT.remove();SINK.remove();STOP.remove();}
     }
-    private static String describe(Throwable e){
+    static String describe(Throwable e){
         StringBuilder b=new StringBuilder();
         for(int i=0;e!=null&&i<4;i++,e=e.getCause()){
             if(i>0)b.append(" <- ");

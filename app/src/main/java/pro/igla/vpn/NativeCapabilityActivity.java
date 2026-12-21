@@ -85,7 +85,7 @@ public class NativeCapabilityActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);
         int pad=(int)(16*getResources().getDisplayMetrics().density); root.setPadding(pad,pad,pad,pad);
         TextView intro=new TextView(this);
-        intro.setText("Расширенный аудит Xray / sing-box. Проверяются конфигурации и отдельные поля; трафик не проверяется. Отключите VPN перед запуском. Тест может занять много времени.");
+        intro.setText("Расширенный аудит Xray / sing-box: параметры и локальная передача данных TCP/UDP. Без TUN, внешних серверов и пользовательских профилей. Успех передачи не доказывает эффект каждого параметра. Отключите VPN перед запуском.");
         root.addView(intro);
         Button matrix=new Button(this);matrix.setText("Матрица 348 полей (.93)");root.addView(matrix);matrix.setOnClickListener(v->showEvidence());
         start=new Button(this);start.setText("Запустить полный аудит");root.addView(start);

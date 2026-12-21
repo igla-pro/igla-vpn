@@ -137,6 +137,7 @@ final class ByeDpiScanner {
         volatile boolean closed;
         volatile String lastFailure;
         volatile String trace="IPC: awaiting request";
+        final ConnectionLatencyStats timings=new ConnectionLatencyStats();
         final java.util.concurrent.atomic.AtomicLong requests=new java.util.concurrent.atomic.AtomicLong();
         final java.util.concurrent.atomic.AtomicLong acknowledgements=new java.util.concurrent.atomic.AtomicLong();
         final java.util.concurrent.atomic.AtomicLong failures=new java.util.concurrent.atomic.AtomicLong();
@@ -160,6 +161,7 @@ final class ByeDpiScanner {
                 LocalSocket accepted;
                 try{accepted=server.accept();}catch(IOException|RuntimeException failure){if(!closed)lastFailure="IPC accept: "+describe(failure);return;}
                 requests.incrementAndGet();
+                long ipcStart=System.nanoTime();
                 boolean acked=false;
                 try(LocalSocket peer=accepted){
                     peer.setSoTimeout(800);
@@ -172,16 +174,21 @@ final class ByeDpiScanner {
                         if(value!='1'||fds==null||fds.length!=1){lastFailure="IPC: invalid SCM_RIGHTS request";continue;}
                         check(network);
                         trace+="; network OK";
+                        long protectStart=System.nanoTime();
                         if(vpnService!=null){
                             try(android.os.ParcelFileDescriptor copy=android.os.ParcelFileDescriptor.dup(fds[0])){
                                 if(!vpnService.protect(copy.getFd()))throw new IOException("VPN socket protection failed");
                             }
                         }
                         trace+="; protect "+(vpnService==null?"not required":"OK");
+                        long protectNs=System.nanoTime()-protectStart;
+                        long bindStart=System.nanoTime();
                         network.bindSocket(fds[0]);
+                        long bindNs=System.nanoTime()-bindStart;
                         trace+="; bind OK";
                         peer.getOutputStream().write(1);
                         peer.getOutputStream().flush();
+                        timings.record(protectNs,bindNs,System.nanoTime()-ipcStart);
                         acknowledgements.incrementAndGet();
                         acked=true;
                         trace+="; ACK sent";
@@ -253,17 +260,25 @@ final class ByeDpiScanner {
         }
         return strategy.name+" · "+(shown.isEmpty()?"без модификаций":String.join(" ",shown));
     }
+    ConnectionLatencyStats.Snapshot latencySnapshot(){
+        ProtectBridge bridge=liveBridge;return bridge==null?new ConnectionLatencyStats().snapshot():bridge.timings.snapshot();
+    }
     String endpointDiagnostic(ChainSettings.Endpoint endpoint,Network network){
+        return endpointDiagnostic(endpoint,network,false);
+    }
+    String endpointDiagnostic(ChainSettings.Endpoint endpoint,Network network,boolean detailed){
         long started=SystemClock.elapsedRealtime();
         if(livePort<=0||endpoint.port<1||endpoint.port>65535)return "SOCKS endpoint: не запущен";
         try(Socket socket=new Socket()){
             return ProbeDeadline.run(()->{
                 check(network);
                 socket.connect(new InetSocketAddress("127.0.0.1",livePort),900);
+                long local=SystemClock.elapsedRealtime()-started;
                 socket.setSoTimeout(900);
                 InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
                 out.write(new byte[]{5,1,0});out.flush();
                 if(readByte(in)!=5||readByte(in)!=0)throw new IOException("SOCKS authentication");
+                long auth=SystemClock.elapsedRealtime()-started-local;
                 String host=endpoint.host;
                 if(host.startsWith("[")&&host.endsWith("]"))host=host.substring(1,host.length()-1);
                 ByteArrayOutputStream request=new ByteArrayOutputStream();
@@ -276,6 +291,7 @@ final class ByeDpiScanner {
                     request.write(new byte[]{5,1,0,3,(byte)name.length});request.write(name);
                 }
                 request.write(new byte[]{(byte)(endpoint.port>>8),(byte)endpoint.port});
+                long connectStart=SystemClock.elapsedRealtime();
                 out.write(request.toByteArray());out.flush();
                 if(readByte(in)!=5)throw new IOException("Invalid SOCKS response");
                 int rep=readByte(in);
@@ -284,7 +300,9 @@ final class ByeDpiScanner {
                 int atyp=readByte(in);
                 if(atyp==1)drain(in,4);else if(atyp==4)drain(in,16);else if(atyp==3)drain(in,readByte(in));else throw new IOException("SOCKS reply");
                 drain(in,2);
-                return "SOCKS endpoint: CONNECT OK · TCP, не VPN/TLS · "+(SystemClock.elapsedRealtime()-started)+" мс";
+                long connect=SystemClock.elapsedRealtime()-connectStart;
+                return "SOCKS endpoint: CONNECT OK · TCP, не VPN/TLS · "+(SystemClock.elapsedRealtime()-started)+" мс"
+                    +(detailed?"\nLoopback TCP "+local+" мс · SOCKS greeting "+auth+" мс · CONNECT к VPN-серверу "+connect+" мс (DNS/IPC/TCP суммарно)":"");
             },1200,()->cancelled.get(),()->{try{socket.close();}catch(IOException ignored){}});
         }catch(Exception failure){return "SOCKS endpoint: "+Checks.reason(failure)+" · "+(SystemClock.elapsedRealtime()-started)+" мс";}
     }

@@ -121,6 +121,52 @@ final class TunTraffic {
         return new Checks.Result(-1,domain.errors+"\n"+note,domain.valid);
     }
 
+    // Separate optional probe: two requests with keep-alive on the same VPN
+    // network. Connection identity is checked rather than assuming reuse.
+    // This never supplies the connection gate or the displayed ping.
+    String latencyPair() throws Exception {
+        Network n=awaitVpn();
+        check(n);
+        String url="https://www.gstatic.com/generate_204";
+        java.util.concurrent.atomic.AtomicReference<okhttp3.Connection> previous=new java.util.concurrent.atomic.AtomicReference<>();
+        StringBuilder report=new StringBuilder();
+        okhttp3.ConnectionPool pool=new okhttp3.ConnectionPool();
+        okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
+            .socketFactory(n.getSocketFactory()).dns(host->java.util.Arrays.asList(n.getAllByName(host)))
+            .proxy(Proxy.NO_PROXY).connectionPool(pool).retryOnConnectionFailure(false)
+            .followRedirects(false).followSslRedirects(false)
+            .connectTimeout(2500,java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(2500,java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(3000,java.util.concurrent.TimeUnit.MILLISECONDS)
+            .eventListenerFactory(call->new okhttp3.EventListener(){
+                long start,tcp,tls,dns,dnsMs=-1,tcpMs=-1,tlsMs=-1;boolean reused;
+                long ms(long from){return (System.nanoTime()-from)/1000000;}
+                @Override public void callStart(okhttp3.Call c){start=System.nanoTime();}
+                @Override public void dnsStart(okhttp3.Call c,String host){dns=System.nanoTime();}
+                @Override public void dnsEnd(okhttp3.Call c,String host,java.util.List<java.net.InetAddress> addresses){dnsMs=ms(dns);}
+                @Override public void connectStart(okhttp3.Call c,java.net.InetSocketAddress a,Proxy p){tcp=System.nanoTime();}
+                @Override public void secureConnectStart(okhttp3.Call c){tcpMs=ms(tcp);tls=System.nanoTime();}
+                @Override public void secureConnectEnd(okhttp3.Call c,okhttp3.Handshake h){tlsMs=ms(tls);}
+                @Override public void connectionAcquired(okhttp3.Call c,okhttp3.Connection connection){reused=previous.getAndSet(connection)==connection;}
+                @Override public void callEnd(okhttp3.Call c){report.append("HTTPS ").append(ms(start)).append(" мс · DNS ").append(phase(dnsMs)).append(" · TCP (TUN) ").append(phase(tcpMs)).append(" · TLS сайта ").append(phase(tlsMs)).append(" · соединение: ").append(reused?"повторное":"новое").append("\n");}
+            }).build();
+        try{
+            for(int i=0;i<2;i++){
+                check(n);
+                okhttp3.Call call=client.newCall(new okhttp3.Request.Builder().url(url).header("Cache-Control","no-cache").build());
+                try(okhttp3.Response response=call.execute()){
+                    if(response.code()!=204)throw new IOException("invalid status");
+                }
+                check(n);
+            }
+            return report.toString();
+        }catch(IOException failure){
+            if(cancelled.getAsBoolean())throw failure;
+            return report.append("Продолжение: ").append(Checks.reason(failure)).toString();
+        }finally{pool.evictAll();}
+    }
+    private static String phase(long ms){return ms<0?"—":ms+" мс";}
+
     double download(int bytes) throws Exception {
         if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE)
             return pro.igla.tunspeed.TunDownload.download(context,bytes,cancelled,new String[]{"https://198.51.100.42/100MB.bin"},qaTls());

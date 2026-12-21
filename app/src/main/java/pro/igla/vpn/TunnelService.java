@@ -530,6 +530,8 @@ public final class TunnelService extends VpnService {
         if(routed.ms<0 && BuildConfig.SINGLE_APK_TUN && activeAdapter.usesHostTun())
             routed=new Checks.Result(-1,"Исходящее соединение работает; отказ TUN/DNS\n"+routed.errors+"\n"+core.connectionDiagnostic(),routed.valid);
         Checks.Result result = requireVerified(routed, "TUN не пропускает HTTPS");
+        final String evidence="Диагностика задержки · обычный VPN · "+activeAdapter.name()+" · TUN "+result.ms+" мс\n"+traffic.probeTrace();
+        if(!stopping)app.main.post(()->app.error(evidence));
         return "TUN · " + result.ms + " мс";
     }
 
@@ -1330,7 +1332,7 @@ public final class TunnelService extends VpnService {
                 if(!passed)connectCertRejected|=diagnostics.hy2CertificateRejected();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);
-                if(!passed&&!stopping)app.main.post(()->app.error(evidence));
+                if(!stopping)app.main.post(()->app.error(evidence));
             }
         }
     }
@@ -1711,6 +1713,7 @@ public final class TunnelService extends VpnService {
             c=new EngineManager.Candidate(c.engine,configured);
         }
         if(preflight==null)preflight=probeBeforeTun(c,state);
+        final long preflightMs=preflight.ms;
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         ensureOrdinaryNetwork();
@@ -1767,6 +1770,8 @@ public final class TunnelService extends VpnService {
             if(!combinedHop.isHopRunning())throw new IOException("ByeDPI: локальный прокси остановлен");
             traffic="TUN подтверждён"+(routing.custom()?" · по правилам":"");
             preflight=tunResult; // display real TUN latency, not preflight latency
+            final String evidence="Диагностика задержки · "+engine+" · предварительный HTTPS "+preflightMs+" мс · TUN HTTPS "+tunResult.ms+" мс (отображается TUN)";
+            if(!stopping)app.main.post(()->app.error(evidence));
         }else if(routing.custom() || dns.enabled) {
             // A direct-routed public test URL must never count as VPN verification.
             Checks.Result live=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
@@ -1787,13 +1792,18 @@ public final class TunnelService extends VpnService {
         stage(state,"VPN + ByeDPI · проверка HTTPS через TUN…");
         TunTraffic tester=new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted());
         String before=hop.liveDiagnostic();
+        ConnectionLatencyStats.Snapshot ipcBefore=hop.latencySnapshot();
         Checks.Result result;
         try{result=routedRequest(tester::verify,35000);}
         catch(Exception failure){
             if(stopping)throw failure;
             result=new Checks.Result(-1,safeReason(failure),false);
         }
-        if(result.ms>=0)return result;
+        if(result.ms>=0){
+            String evidence="Диагностика задержки · VPN + ByeDPI · "+engine+"\n"+hop.strategyDiagnostic()+"\n"+tester.probeTrace()+hop.latencySnapshot().since(ipcBefore);
+            if(!stopping)app.main.post(()->app.error(evidence));
+            return result;
+        }
         if(stopping)throw new IOException("cancelled");
         String coreDiagnostic=core.connectionDiagnostic();
         String after=hop.liveDiagnostic();
@@ -2322,6 +2332,37 @@ public final class TunnelService extends VpnService {
         cancelHealth();
         watchUnderlyingLoss();
         scheduleHealth();
+        if(BuildConfig.SINGLE_APK_TUN){final long latencyToken=sessionGeneration;app.main.postDelayed(()->scheduleConnectionLatency(latencyToken,verified.candidate,hop,15),1500);}
+    }
+
+    private void scheduleConnectionLatency(long token,EngineManager.Candidate candidate,ByeDpiScanner hop,int attempts){
+        if(stopping||sessionGeneration!=token||app.state!=State.ACTIVE||BuildConfig.QA_PROXY_FIXTURE)return;
+        if(measuringSpeed||app.speedChecking){
+            if(attempts>0) app.main.postDelayed(()->scheduleConnectionLatency(token,candidate,hop,attempts-1),1000);
+            return;
+        }
+        final boolean custom=routing.custom()||dns.enabled;
+        Thread diagnostic=new Thread(()->{
+            java.util.function.BooleanSupplier cancelled=()->stopping||sessionGeneration!=token||app.state!=State.ACTIVE;
+            StringBuilder report=new StringBuilder("Активный VPN · диагностика задержки · "+candidate.engine.name()+" · "+(hop==null?"VPN":"VPN + ByeDPI"));
+            try{
+                if(cancelled.getAsBoolean())return;
+                if(hop!=null){
+                    ConnectionLatencyStats.Snapshot before=hop.latencySnapshot();
+                    report.append("\n").append(hop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork(),true));
+                    report.append("\n").append(hop.latencySnapshot().since(before));
+                }
+                if(cancelled.getAsBoolean())return;
+                if(!custom)report.append("\nДва запроса через TUN (Gstatic):\n").append(new TunTraffic(this,cancelled).latencyPair());
+                else report.append("\nПовторный TUN-запрос пропущен: пользовательские правила / DNS.");
+            }catch(Exception|LinkageError failure){report.append("\nДиагностика: ").append(safeReason(failure));}
+            if(!cancelled.getAsBoolean()){
+                String evidence=report.toString();
+                android.util.Log.i("IglaConnect",evidence);
+                app.main.post(()->{if(!cancelled.getAsBoolean())app.error(evidence);});
+            }
+        },"igla-connection-latency");
+        diagnostic.setDaemon(true);diagnostic.start();
     }
 
     private synchronized void startSharing(String label,int port,boolean udp){

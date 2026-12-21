@@ -1540,8 +1540,8 @@ public final class MainActivity extends Activity {
         TextView hint=text("Пустое поле — использовать исходные настройки транспорта. Параметры конкретного сервера сохраняются в его ссылке. Fragment/Noise требуют Xray; TLS fragment/record fragment требуют sing-box. ECH требует TLS.",14,MUTED,false);
         hint.setSingleLine(false);panel.addView(hint,-1,-2);
         java.util.Map<String,String> existing=DpiOptions.serverValues(profile);
-        String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECHConfigList (Base64)","Xray Fragment · maxSplit","sing-box TLS fragment","sing-box TLS record fragment","sing-box TLS fallback delay"};
-        String[] placeholders={"tlshello / all / диапазон","","","","","","2-4","true / false","true / false","500ms"};
+        String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECHConfigList (Base64)","Xray Fragment · maxSplit","sing-box TLS fragment","sing-box TLS record fragment","sing-box TLS fallback delay","TCP Fast Open","TCP Multipath","TCP Keep Alive · idle (с)","TCP Keep Alive · interval (с)"};
+        String[] placeholders={"tlshello / all / диапазон","","","","","","2-4","true / false","true / false","500ms","true / false","true / false","60","30"};
         java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
         for(int i=0;i<DpiOptions.SERVER_FIELDS.length;i++){
             String key=DpiOptions.SERVER_FIELDS[i];

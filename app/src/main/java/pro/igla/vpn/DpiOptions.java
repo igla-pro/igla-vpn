@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 final class DpiOptions {
     private DpiOptions(){}
     static final String PACKETS="tlshello", LENGTH="100-200", INTERVAL="0", NOISE_LENGTH="32-64", NOISE_DELAY="0";
-    static final String[] SERVER_FIELDS={"fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay","ech","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay"};
+    static final String[] SERVER_FIELDS={"fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay","ech","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay","socketTcpFastOpen","socketTcpMptcp","socketKeepAliveIdle","socketKeepAliveInterval"};
     static boolean hasFragment(Map<String,String> q){return q.containsKey("fragmentPackets")||q.containsKey("fragmentLength")||q.containsKey("fragmentInterval")||q.containsKey("fragmentMaxSplit");}
     static boolean hasNoise(Map<String,String> q){return q.containsKey("noiseLength")||q.containsKey("noiseDelay");}
     static final class RangeError extends IllegalArgumentException {

@@ -25,7 +25,7 @@ final class SingBoxConfig {
             if(kind.equals("vmess")) {
                 vm=new JSONObject(b64(uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0]));
                 host=vm.getString("add"); port=vm.getInt("port"); auth=vm.getString("id");
-                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay","noiseLength","noiseDelay"})
+                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay","socketTcpFastOpen","socketTcpMptcp","socketKeepAliveIdle","socketKeepAliveInterval","noiseLength","noiseDelay"})
                     if(!vm.optString(k).isEmpty()) q.put(k,vm.getString(k));
                 q.put("type",vm.optString("net","tcp"));
                 q.put("headerType",vm.optString("type","none"));
@@ -150,6 +150,7 @@ final class SingBoxConfig {
                 }
                 default: throw new XrayConfig.InvalidProfile("sing-box: протокол не поддерживается");
             }
+            SocketOptions.apply(out,q,kind,network,false);
             JSONArray dns=new JSONArray().put(new JSONObject().put("type","https").put("tag","vpn-dns")
                 .put("server","1.1.1.1").put("detour","proxy"));
             // Bootstrap only for resolving the actual VPN endpoint. User DNS stays routed.

@@ -93,6 +93,7 @@ public class NativeCapabilityAudit {
             {"tls.fragment",BASE+"&tlsFragment=true&tlsFragmentFallbackDelay=500ms"},
             {"tls.record_fragment",BASE+"&tlsRecordFragment=true"},
             {"finalmask.maxSplit",BASE+"&fragmentPackets=tlshello&fragmentMaxSplit=2-4"},
+            {"socket.tcpOptions",BASE+"&socketTcpFastOpen=true&socketTcpMptcp=true&socketKeepAliveIdle=60&socketKeepAliveInterval=30"},
             {"tls.pin",BASE+"&pcs=0000000000000000000000000000000000000000000000000000000000000000"},
             {"ws",head+"type=ws&security=tls&sni=example.org&path=%2Fws"},
             {"httpupgrade",head+"type=httpupgrade&security=tls&sni=example.org&path=%2Fqa"},

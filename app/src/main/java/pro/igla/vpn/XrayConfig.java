@@ -168,7 +168,7 @@ final class XrayConfig {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
                     .put("id", required(vm.getString("id"))).put("security", empty(vm.optString("scy")) ? "auto" : vm.getString("scy"));
-            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "fragmentMaxSplit", "tlsFragment", "tlsRecordFragment", "tlsFragmentFallbackDelay", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
+            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "fragmentMaxSplit", "tlsFragment", "tlsRecordFragment", "tlsFragmentFallbackDelay", "socketTcpFastOpen","socketTcpMptcp","socketKeepAliveIdle","socketKeepAliveInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
             q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));
@@ -234,6 +234,7 @@ final class XrayConfig {
             throw new InvalidProfile("Параметр obfs не поддерживается для этого транспорта");
         TransportCompatibility.checkSecurityFields(q,q.getOrDefault("security",security),true);
         JSONObject stream=stream(q,q.getOrDefault("security",security));
+        SocketOptions.apply(stream,q,protocol,stream.optString("network"),true);
         if("wireguard".equals(protocol)&&(q.containsKey("fm")||DpiOptions.hasFragment(q)||DpiOptions.hasNoise(q)||q.containsKey("ech")))
             throw new InvalidProfile("WireGuard: параметры TLS/UDP-масок не поддерживаются");
         return new JSONObject().put("protocol", protocol).put("tag", "proxy").put("settings", settings)

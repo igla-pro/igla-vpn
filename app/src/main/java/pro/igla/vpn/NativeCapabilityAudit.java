@@ -10,38 +10,61 @@ import org.json.*;
  * no external VPN, no production credentials. Run in an isolated QA process. */
 public class NativeCapabilityAudit {
     private static final ThreadLocal<StringBuilder> REPORT=new ThreadLocal<>();
-    private static void log(String line){Log.i(TAG,line);StringBuilder b=REPORT.get();if(b!=null)b.append(line).append('\n');}
+    private static final ThreadLocal<java.util.function.Consumer<String>> SINK=new ThreadLocal<>();
+    private static final ThreadLocal<java.util.function.BooleanSupplier> STOP=new ThreadLocal<>();
+    static void checkpoint(){java.util.function.BooleanSupplier s=STOP.get();if(s!=null&&s.getAsBoolean())throw new java.util.concurrent.CancellationException();}
+    static void log(String line){Log.i(TAG,line);StringBuilder b=REPORT.get();if(b!=null)b.append(line).append('\n');java.util.function.Consumer<String> s=SINK.get();if(s!=null)s.accept(line);}
     private static void assertTrue(String m,boolean v){if(!v)throw new AssertionError(m);}
     private static void assertFalse(String m,boolean v){assertTrue(m,!v);}
     private static void assertNotNull(String m,Object v){assertTrue(m,v!=null);}
     private static void assertEquals(String m,Object a,Object b){assertTrue(m,a.equals(b));}
     public String run(Context context){
-        StringBuilder b=new StringBuilder();REPORT.set(b);
+        return run(context,line->{},()->false); 
+    }
+    public String run(Context context,java.util.function.Consumer<String> sink,java.util.function.BooleanSupplier cancel){
+        StringBuilder b=new StringBuilder();REPORT.set(b);SINK.set(sink);STOP.set(cancel);
         try{
-            if(BuildConfig.DUAL_ENGINE)try{singBoxNativeParser();}catch(Throwable e){log("sing-box AUDIT_ERROR "+e);}
-            if(BuildConfig.SINGLE_APK_TUN)try{xrayNativeStartup(context);}catch(Throwable e){log("Xray AUDIT_ERROR "+e);}
+            log("igLA "+BuildConfig.VERSION_NAME+" Android API "+android.os.Build.VERSION.SDK_INT+" "+java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS));
+            log("LOCAL ONLY · TRAFFIC_NOT_TESTED · no user profiles");
+            if(BuildConfig.DUAL_ENGINE)try{singBoxNativeParser();}catch(java.util.concurrent.CancellationException e){throw e;}catch(Throwable e){log("sing-box AUDIT_ERROR "+e);}
+            else log("sing-box NOT_AVAILABLE");
+            checkpoint();
+            if(BuildConfig.SINGLE_APK_TUN)try{xrayNativeStartup(context);}catch(java.util.concurrent.CancellationException e){throw e;}catch(Throwable e){log("Xray AUDIT_ERROR "+e);}
+            else log("Xray NOT_AVAILABLE");
+            log("AUDIT_FINISHED (see per-case results; not traffic verified)");
             return b.toString();
-        }finally{REPORT.remove();}
+        }catch(java.util.concurrent.CancellationException e){log("AUDIT_CANCELLED (remaining cases NOT_RUN)");return b.toString();}
+        finally{REPORT.remove();SINK.remove();STOP.remove();}
     }
     private static final String TAG="IglaCapabilityQA";
     private static final String BASE="vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:443?security=tls&sni=example.org&type=tcp";
-    private interface Validator { void check(String config) throws Exception; }
-    private static boolean report(String engine,String name,Validator v,JSONObject root) throws Exception {
-        try{v.check(root.toString());log(engine+" "+name+" NATIVE_ACCEPTED (not traffic verified)");return true;}
+    interface Validator { void check(String config) throws Exception; }
+    static boolean report(String engine,String name,Validator v,JSONObject root) throws Exception {
+        checkpoint();try{v.check(root.toString());log(engine+" "+name+" NATIVE_ACCEPTED (not traffic verified)");return true;}
         catch(InvocationTargetException rejected){
             Throwable cause=rejected.getCause();
             if(cause instanceof Error)throw (Error)cause;
             log(engine+" "+name+" NATIVE_REJECTED "+(cause==null?"unknown":cause.getClass().getSimpleName()));return false;
         }
     }
-    private static JSONObject outbound(JSONObject root) throws JSONException{return root.getJSONArray("outbounds").getJSONObject(0);}
-    private static JSONObject copy(JSONObject root) throws JSONException{return new JSONObject(root.toString());}
+    static JSONObject outbound(JSONObject root) throws JSONException{return root.getJSONArray("outbounds").getJSONObject(0);}
+    static JSONObject copy(JSONObject root) throws JSONException{return new JSONObject(root.toString());}
     private static void auditGenerated(String engine,boolean xray,Validator validator) throws Exception {
         String key=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[]{
             1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32});
         String head="vless://bf000d23-0752-40b4-affe-68f7707a9661@127.0.0.1:443?";
         String reality=head+"security=reality&sni=example.org&type=tcp&pbk="+key+"&sid=01&flow=xtls-rprx-vision";
         String[][] fixtures={
+            {"baseline.vless",BASE},
+            {"vmess","vmess://"+java.util.Base64.getEncoder().encodeToString(("{\"v\":\"2\",\"add\":\"127.0.0.1\",\"port\":\"443\",\"id\":\"bf000d23-0752-40b4-affe-68f7707a9661\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"tcp\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8))},
+            {"trojan","trojan://fixture@127.0.0.1:443?security=tls&sni=example.org"},
+            {"ss","ss://aes-128-gcm:fixture@127.0.0.1:443"},
+            {"socks","socks://fixture:fixture@127.0.0.1:443"},
+            {"tls.utls",BASE+"&fp=chrome"},
+            {"tls.pin",BASE+"&pcs=0000000000000000000000000000000000000000000000000000000000000000"},
+            {"ws",head+"type=ws&security=tls&sni=example.org&path=%2Fws"},
+            {"httpupgrade",head+"type=httpupgrade&security=tls&sni=example.org&path=%2Fqa"},
+            {"h2",head+"type=http&security=tls&sni=example.org&path=%2Fqa"},
             {"reality",reality},
             {"reality.spx",reality+"&spx=%2F"},
             {"reality.alpn",reality+"&alpn=h2"},
@@ -52,6 +75,9 @@ public class NativeCapabilityAudit {
             {"grpc.authority",head+"type=grpc&security=tls&sni=example.org&serviceName=qa&authority=example.org"},
             {"grpc.multi",head+"type=grpc&security=tls&sni=example.org&serviceName=qa&mode=multi"},
             {"xhttp",head+"type=xhttp&security=tls&sni=example.org&path=%2Fqa&mode=auto"},
+            {"xhttp.packet",head+"type=xhttp&security=tls&sni=example.org&path=%2Fqa&mode=packet-up"},
+            {"xhttp.stream",head+"type=xhttp&security=tls&sni=example.org&path=%2Fqa&mode=stream-up"},
+            {"mkcp.noise",head+"type=kcp&security=none&noiseLength=16-32&noiseDelay=1-2"},
             {"mkcp.seed",head+"type=kcp&security=none&seed=qa&mtu=1350"},
             {"hy2.salamander","hy2://fixture@127.0.0.1:443?sni=example.org&obfs=salamander&obfs-password=fixture"},
             {"hy2.hopping","hy2://fixture@127.0.0.1:443?sni=example.org&mport=443-444&hopInterval=10s"},
@@ -59,6 +85,8 @@ public class NativeCapabilityAudit {
             {"tuic","tuic://bf000d23-0752-40b4-affe-68f7707a9661:fixture@127.0.0.1:443?sni=example.org&congestion_control=bbr&udp_relay_mode=native"}
         };
         for(String[] fixture:fixtures){
+            checkpoint();
+            try{
             Profile profile=Profile.parse(fixture[1]);
             CapabilityRegistry.Compiler compiler=xray?XrayConfig::createProbe:SingBoxConfig::create;
             CapabilityRegistry.Audit audit=CapabilityRegistry.inspect(profile,compiler);
@@ -68,8 +96,10 @@ public class NativeCapabilityAudit {
             try{config=compiler.compile(profile);}
             catch(XrayConfig.InvalidProfile rejected){log(engine+" "+fixture[0]+" WRAPPER_REJECTED");continue;}
             try(XrayScanProxy inlet=new XrayScanProxy()){
-                report(engine,fixture[0],validator,new JSONObject(inlet.configureStandalone(config,xray)));
+                JSONObject nativeConfig=new JSONObject(inlet.configureStandalone(config,xray));
+                if(report(engine,fixture[0],validator,nativeConfig)) ExtendedCapabilityMatrix.generated(engine,fixture[0],validator,nativeConfig);
             }
+            }catch(java.util.concurrent.CancellationException e){throw e;}catch(IllegalStateException cleanup){throw cleanup;}catch(Exception e){log(engine+" "+fixture[0]+" FIXTURE_ERROR "+e.getClass().getSimpleName());}
         }
     }
     public void singBoxNativeParser() throws Exception {
@@ -89,6 +119,7 @@ public class NativeCapabilityAudit {
             candidate=copy(base);outbound(candidate).getJSONObject("tls").put("record_fragment","invalid");
             report("sing-box","tls.record_fragment invalid type",validator,candidate);
         }
+        ExtendedCapabilityMatrix.run("sing-box",false,validator);
         auditGenerated("sing-box",false,validator);
     }
     public void xrayNativeStartup(Context context) throws Exception {
@@ -114,7 +145,7 @@ public class NativeCapabilityAudit {
             Method stop=controller.getClass().getMethod("stopLoop");
             try{
                 start.invoke(controller,config,-1);
-                assertEquals("Native controller did not start",Boolean.TRUE,controller.getClass().getMethod("getIsRunning").invoke(controller));
+                if(!Boolean.TRUE.equals(controller.getClass().getMethod("getIsRunning").invoke(controller)))throw new InvocationTargetException(new IllegalArgumentException("Native controller did not start"));
             }finally{
                 try{stop.invoke(controller);}
                 catch(InvocationTargetException cleanup){throw new IllegalStateException("Native cleanup failed",cleanup);}
@@ -138,6 +169,7 @@ public class NativeCapabilityAudit {
                 report("Xray","fragment."+field+" invalid type",validator,candidate);
             }
         }
+        ExtendedCapabilityMatrix.run("Xray",true,validator);
         auditGenerated("Xray",true,validator);
     }
 }

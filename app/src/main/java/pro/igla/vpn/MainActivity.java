@@ -741,11 +741,12 @@ public final class MainActivity extends Activity {
         labels.setGravity(Gravity.CENTER_HORIZONTAL);labels.setPadding(dp(14),dp(12),dp(14),dp(16));
         status = text("", compact ? 26 : 28, INK, true);
         status.setTag("home-connection-status");
-        status.setSingleLine(false);
-        status.setLines(2);
+        status.setSingleLine(true);
+        status.setMaxLines(1);
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setPadding(0,dp(4),0,dp(4));
         status.setGravity(Gravity.CENTER);labels.addView(status,-1,-2);
+        homeStatus=detailLine(labels,"",12);homeStatus.setGravity(Gravity.CENTER);homeStatus.setTextColor(MUTED);homeStatus.setSingleLine(false);
         power=new VpnPowerButton(this);
         power.setTag("vpn-power");power.setContentDescription("Подключить VPN");
         power.setOnClickListener(v->{
@@ -757,7 +758,7 @@ public final class MainActivity extends Activity {
         int powerSize=dp(Math.min(compact?176:196,Math.max(128,getResources().getConfiguration().screenWidthDp-86)));
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(powerSize,powerSize);pp.gravity=Gravity.CENTER_HORIZONTAL;pp.setMargins(0,dp(4),0,dp(4));labels.addView(power,pp);
         heroName = text("",13,MUTED,false);heroName.setGravity(Gravity.CENTER);
-        labels.addView(heroName,-1,-2);
+        labels.addView(heroName,-1,-2);heroName.setVisibility(View.GONE);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
         modeChoice=button("Режим: VPN ▾",MINT,SELECTED);
@@ -806,7 +807,7 @@ public final class MainActivity extends Activity {
         homeGatewayTotal=detailLine(sharingCard,"Трафик раздачи: —",13);
         gatewayGraph=new GatewayTrafficGraph(this);sharingCard.addView(gatewayGraph,-1,dp(48));gatewayGraph.setVisibility(View.GONE);
         LinearLayout.LayoutParams shareParams=new LinearLayout.LayoutParams(-1,-2);shareParams.setMargins(0,dp(10),0,dp(4));homeSection.addView(sharingCard,shareParams);
-        homeStatus=detailLine(homeSection,"",13);homeStatus.setTextColor(MUTED);homeStatus.setTextIsSelectable(true);
+
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
         LinearLayout serverHeading=box(true);
@@ -2936,7 +2937,7 @@ public final class MainActivity extends Activity {
             case IMPORTING: headline="Загрузка\nподписки";break;
             default: headline="Нет подключения".equals(app.detail)?"Нет\nподключения":"VPN\nотключён";break;
         }
-        status.setText(headline);
+        status.setText(headline.replace('\n',' '));
         status.setContentDescription(headline.replace('\n',' '));
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active)+" · "+app.activeEngine : empty ? "Добавьте подписку или профиль" : name(app.selected));
@@ -2958,7 +2959,7 @@ public final class MainActivity extends Activity {
         homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.byeDpiMode?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
-        homeStatus.setText(app.report.isEmpty()?app.detail:app.report);
+        homeStatus.setText(app.state==State.STARTING||app.state==State.SWITCHING||app.state==State.STOPPING?app.detail:app.report.isEmpty()?app.detail:app.report);
         scan.setText(app.state == State.SCANNING ? "Стоп" : "Проверить все");
         scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);

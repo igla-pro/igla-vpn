@@ -59,6 +59,10 @@ final class VpnPowerButton extends Button {
         int y=Math.round(PowerMotionPolicy.iconTop(getHeight()/2f,side));
         glyph.setBounds(x,y,x+side,y+side);
         glyph.draw(canvas);
+        Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);ring.setStyle(Paint.Style.STROKE);ring.setStrokeWidth(dp(3));ring.setStrokeCap(Paint.Cap.ROUND);
+        float inset=dp(HALO_INSET_DP-4),r=Math.min(getWidth(),getHeight())/2f-inset;
+        if(r>0){float cx=getWidth()/2f,cy=getHeight()/2f;ring.setColor(phase==Phase.ON?0xff62c99b:0xff8795a6);canvas.drawCircle(cx,cy,r,ring);
+        if(PowerMotionPolicy.pending(phase)){ring.setColor(0xff72d5b2);float angle=(android.os.SystemClock.uptimeMillis()%1500L)*360f/1500f;canvas.drawArc(cx-r,cy-r,cx+r,cy+r,angle,110,false,ring);if(isShown())postInvalidateOnAnimation();}}
     }
 
     void setPhase(Phase next) {

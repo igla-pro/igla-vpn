@@ -42,8 +42,11 @@ final class DnsManager {
         servers.getJSONObject(0).put("finalQuery",false);
         servers.put(xserver(settings.domestic,"dns-remote-backup").put("finalQuery",false));
         JSONArray previous=root.getJSONObject("routing").getJSONArray("rules");
-        JSONArray rules=new JSONArray().put(xroute("dns-remote-backup","proxy"));
-        for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
+        JSONArray rules=new JSONArray();
+        for(int i=0;i<previous.length();i++){
+            rules.put(previous.get(i));
+            if(i==1)rules.put(xroute("dns-remote-backup","proxy"));
+        }
         root.getJSONObject("routing").put("rules",rules);
         return root.toString();
     }

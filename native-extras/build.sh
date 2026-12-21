@@ -55,7 +55,12 @@ checkout() {
 }
 checkout "$AWG_ANDROID_URL" "$AWG_ANDROID_TAG" "$AWG_ANDROID_COMMIT" "$work/awg"
 checkout "$AWG_GO_URL" "$AWG_GO_TAG" "$AWG_GO_COMMIT" "$work/awg-go"
-checkout "$BYEDPI_URL" "$BYEDPI_TAG" "$BYEDPI_COMMIT" "$work/bye"
+# Fetch the exact main commit, not a moving branch or release tag.
+git init -q "$work/bye"
+git -C "$work/bye" remote add origin "$BYEDPI_URL"
+git -C "$work/bye" fetch --depth 1 origin "$BYEDPI_COMMIT"
+git -C "$work/bye" checkout -q --detach FETCH_HEAD
+test "$(git -C "$work/bye" rev-parse HEAD)" = "$BYEDPI_COMMIT"
 
 # The official Android tunnel build supplies the JNI bridge. We do not merge
 # its Java VpnService, UI or the wg / wg-quick executable tools into igLA.

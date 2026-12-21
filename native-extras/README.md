@@ -9,7 +9,7 @@ This is an internal integration stage, **not an enabled VPN engine or an APK rel
   `org.amnezia.awg.GoBackend`; they are not invoked by the existing engines.
   The Go engine is MIT; the upstream Android integration
   is Apache-2.0. Review transitive licenses and required notices before release.
-- ByeDPI: original upstream MIT C project v0.17.3, not the GPL Android app.
+- ByeDPI: original upstream MIT C project, main commit 97bdf6b, not the GPL Android app.
   The Android PIE executable is packaged as `libigla_byedpi.so` (not a
   loadLibrary/JNI library). It is a local SOCKS proxy and does not provide
   a VPN, IP concealment, encryption, or guaranteed DPI bypass by itself.
@@ -179,3 +179,15 @@ Status: source lock, build/packaging implementation, ranking and local HTTPS
 diagnostic runner/UI, limited combined entry, experimental standalone TCP mode and AWG session
 prepared. Native build, signing, APK and runtime tests NOT RUN; remaining
 full integration and compatibility gates remain pending.
+
+## ByeDPI main update (0.9.9.82)
+
+The single packaged ByeDPI executable is built from upstream main at the exact
+commit in sources.lock. The selective rebuild script accepts the previous
+signature-verified APK and writes an extras AAR with byte-identical AWG and
+new ByeDPI. Xray and sing-box remain in the existing protected AAR.
+The host QA starts all 59 bundled presets and checks the SOCKS handshake,
+SCM_RIGHTS request, ACK and closed-without-ACK behavior. No remote hosts are
+contacted. This is not Android device or real DPI compatibility verification.
+
+`bash native-extras/rebuild-byedpi.sh /path/to/previous-signed.apk /path/to/new-extras.aar`

@@ -3,7 +3,7 @@ package pro.igla.vpn;
 import java.util.*;
 import android.content.SharedPreferences;
 
-/** Data-only catalog from ByeByeDPI, validated against pinned ciadpi 0.17.3.
+/** Data-only catalog from ByeByeDPI, validated against pinned ciadpi main (97bdf6b).
  * Never accepts process, socket, path or arbitrary file options. */
 final class ByeDpiPresets {
     static final String CONNECTION="connection_preset", SCAN="scan_preset";
@@ -93,13 +93,11 @@ final class ByeDpiPresets {
         if(list.isEmpty())throw new IllegalArgumentException("Пустой каталог");
         return list;
     }
-    static ByeDpiScanner.Strategy parseCompact(String name,String raw){return parseCompact(name,raw,false);}
-    // Only the bundled, maintainer-reviewed list may be submitted to the
-    // local startup test with the known unsupported auto trigger.
+    // Local startup test uses the same grammar as connection and scan.
     static ByeDpiScanner.Strategy nativeProbe(Entry entry){
-        return resolve(parseCompact(entry.name,entry.raw,true),"example.org");
+        return resolve(parseCompact(entry.name,entry.raw),"example.org");
     }
-    private static ByeDpiScanner.Strategy parseCompact(String name,String raw,boolean probe){
+    static ByeDpiScanner.Strategy parseCompact(String name,String raw){
         List<String> args=new ArrayList<>();
         String[] tokens=raw.split(" ");
         for(int i=0;i<tokens.length;i++){
@@ -115,13 +113,12 @@ final class ByeDpiPresets {
             boolean valid;
             if("sdorqfO".indexOf(flag)>=0)valid=value.matches("-?[0-9]{1,3}(:[0-9]{1,2}:[0-9]{1,2})?(\\+[shn][emrs]?)?");
             else if("atm".indexOf(flag)>=0)valid=value.matches("[0-9]{1,3}")&&Integer.parseInt(value)<=255&&(!value.equals("0")||flag=='a');
-            else if(flag=='A')valid=value.matches(probe?"[trasnc](,[trasnc])*":"[trasn](,[trasn])*");
+            else if(flag=='A')valid=value.matches("[trsnc](,[trsnc])*");
             else if(flag=='M')valid=value.matches("[rhd](,[rhd])*");
             else if(flag=='Q')valid=value.matches("[ro](,[ro])*");
             else if(flag=='e')valid=value.matches("[0-9]");
             else valid=false;
-            if(!valid)throw new IllegalArgumentException(flag=='A'&&Arrays.asList(value.split(",")).contains("c")
-                ?"ciadpi 0.17.3: триггер c отсутствует":"Параметр вне проверенной грамматики: "+token);
+            if(!valid)throw new IllegalArgumentException("Параметр вне проверенной грамматики: "+token);
             args.add(token);
         }
         if(args.isEmpty()||args.size()>64)throw new IllegalArgumentException("Некорректная стратегия");

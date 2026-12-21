@@ -6,13 +6,16 @@ public class ByeDpiPresetsTest {
     @Test public void bundledCatalogHasAllUniquePresets(){
         java.util.List<ByeDpiPresets.Entry> entries=ByeDpiPresets.external(ByeDpiPresets.BUNDLED);
         assertEquals(59,entries.size());
-        assertTrue(entries.stream().anyMatch(e->e.strategy!=null));
-        assertTrue(entries.stream().anyMatch(e->e.strategy==null));
-        for(ByeDpiPresets.Entry entry:entries)if(entry.strategy!=null)
+        for(ByeDpiPresets.Entry entry:entries){
+            assertNotNull(entry.name+": "+entry.reason,entry.strategy);
             assertEquals(entry.strategy.args,ByeDpiPresets.selected(entry.key()).args);
+        }
     }
     @Test public void unsupportedOptionsAreNotSilentlyRemoved(){
-        assertNull(ByeDpiPresets.external("-d1 -At,r,s,c -a1").get(0).strategy);
+        assertEquals(java.util.Arrays.asList("-d1","-At,r,s,c","-a1"),
+                ByeDpiPresets.external("-d1 -At,r,s,c -a1").get(0).strategy.args);
+        assertNull(ByeDpiPresets.external("-d1 -Aa -a1").get(0).strategy);
+        assertNull(ByeDpiPresets.external("-d1 -Az -a1").get(0).strategy);
         ByeDpiScanner.Strategy template=ByeDpiPresets.external("-n {sni} -a1").get(0).strategy;
         assertNotNull(template);
         assertEquals(java.util.Arrays.asList("-n","example.org","-a1"),ByeDpiPresets.resolve(template,"example.org").args);

@@ -160,7 +160,8 @@ final class ByeDpiScanner {
             while(!closed){
                 LocalSocket accepted;
                 try{accepted=server.accept();}catch(IOException|RuntimeException failure){if(!closed)lastFailure="IPC accept: "+describe(failure);return;}
-                requests.incrementAndGet();
+                long requestId=requests.incrementAndGet();
+                android.util.Log.d("IglaByeDpi","IPC request="+requestId+" network="+network);
                 long ipcStart=System.nanoTime();
                 boolean acked=false;
                 try(LocalSocket peer=accepted){
@@ -196,7 +197,8 @@ final class ByeDpiScanner {
                         if(fds!=null)for(FileDescriptor fd:fds)try{Os.close(fd);}catch(Exception ignored){}
                     }
                 }catch(IOException|RuntimeException e){if(closed)return;lastFailure="IPC protect/bind: "+describe(e);}
-                finally {if(!acked&&!closed)failures.incrementAndGet();}
+                finally {if(!acked&&!closed)failures.incrementAndGet();
+                    android.util.Log.d("IglaByeDpi","IPC request="+requestId+" ack="+acked+" trace="+trace+(acked?"":" error="+lastFailure));}
             }
         }
         @Override public void close(){
@@ -312,10 +314,11 @@ final class ByeDpiScanner {
         if(isHopRunning()&&livePort>0){
             try(Socket socket=new Socket()){
                 socket.connect(new InetSocketAddress("127.0.0.1",livePort),700);
+                socks="TCP OK; greeting pending";
                 socket.setSoTimeout(700);
                 socket.getOutputStream().write(new byte[]{5,1,0});
                 socks=socket.getInputStream().read()==5&&socket.getInputStream().read()==0?"OK":"invalid reply";
-            }catch(IOException failure){socks=failure.getClass().getSimpleName();}
+            }catch(IOException failure){socks=socks+"; "+failure.getClass().getSimpleName();}
         }
         return "SOCKS="+socks+(bridge==null?" · IPC unavailable":
             " · IPC requests="+bridge.requests.get()+" ACK="+bridge.acknowledgements.get()+

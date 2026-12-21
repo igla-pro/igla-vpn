@@ -685,6 +685,7 @@ public final class TunnelService extends VpnService {
         if(dns.enabled||DnsManager.combinedDefaultDoh(combined,true,dns)) builder.addDnsServer(DnsManager.XRAY_TUN_DNS);
         else builder.addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
         if(!BuildConfig.SINGLE_APK_TUN) builder.addDisallowedApplication(getPackageName());
+        if(combined) builder.setUnderlyingNetworks(new android.net.Network[]{coreUnderlyingNetwork()});
         return engineTun(builder,true);
     }
 
@@ -1810,14 +1811,16 @@ public final class TunnelService extends VpnService {
             }
         }
         liveConfig=CallLogDiagnostics.configure(this,liveConfig,c.engine.usesHostTun());
+        String beforeTun=combined?combinedHop.liveDiagnostic():"";
         int fd=c.engine.usesHostTun()?hostTun(combined):-1;
+        String afterHostTun=combined&&c.engine.usesHostTun()?combinedHop.liveDiagnostic():"TUN created by core";
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
         String traffic;
         if(combined){
             // A local proxy success is not evidence that Android user traffic
             // can traverse TUN. Keep the proxy as a differential diagnostic.
-            Checks.Result tunResult=verifyCombinedTraffic(state,engine,combinedHop);
+            Checks.Result tunResult=verifyCombinedTraffic(state,engine,combinedHop,beforeTun,afterHostTun);
             if(routing.custom()||dns.enabled){
                 Checks.Result live=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
                 requireVerified(live,"VPN + ByeDPI · проверка выбранного прокси");
@@ -1842,7 +1845,7 @@ public final class TunnelService extends VpnService {
         return new Verified(c,preflight,traffic,effectiveTransportNotice);
     }
 
-    private Checks.Result verifyCombinedTraffic(State state,String engine,ByeDpiScanner hop)throws Exception{
+    private Checks.Result verifyCombinedTraffic(State state,String engine,ByeDpiScanner hop,String beforeTun,String afterHostTun)throws Exception{
         stage(state,"VPN + ByeDPI · проверка HTTPS через TUN…");
         TunTraffic tester=new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted());
         String before=hop.liveDiagnostic();
@@ -1869,7 +1872,8 @@ public final class TunnelService extends VpnService {
         }catch(Exception failure){proxyResult="FAIL · "+safeReason(failure);}
         String diagnostic="VPN + ByeDPI · "+engine+" · preflight PASS / TUN FAIL"
             +"\nTUN HTTPS: "+result.errors+"\n"+tester.probeTrace()
-            +"\nByeDPI до TUN HTTPS: "+before+"\nByeDPI после TUN HTTPS: "+after
+            +"\nByeDPI до создания TUN: "+beforeTun+"\nByeDPI после создания host TUN: "+afterHostTun
+            +"\nByeDPI после запуска ядра, до HTTPS: "+before+"\nByeDPI после HTTPS: "+after
             +"\nПрокси при активном TUN: "+proxyResult+"\n"+coreDiagnostic;
         android.util.Log.w("IglaConnect",diagnostic);
         if(!stopping)app.main.post(()->app.error(diagnostic));

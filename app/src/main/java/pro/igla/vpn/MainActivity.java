@@ -49,6 +49,7 @@ public final class MainActivity extends Activity {
     private int screen;
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
+    private int latencySort=0;
     private String sourceFilter="",categorySignature="",categoryFilter="";
     private String renderedSourceRevision,renderedSourceFilter;
     private java.util.Set<String> sourceMembers=null;
@@ -63,7 +64,7 @@ public final class MainActivity extends Activity {
     private final Runnable gatewayWaitTick=()->awaitGatewaySession();
     private LinearLayout homeSection;
     private IglaApp app;
-    private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
+    private TextView status, heroName, badge, summary, report,gatewayTraffic;
     private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
     private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, modeChoice, presetChoice;
@@ -691,6 +692,20 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Gateway Lab / Shizuku","Расширенная диагностика",()->startActivity(new Intent(this,GatewayLabActivity.class)));
         if(ByeDpiScanner.available(this))settingsEntry(root,"ByeDPI","Стратегии HTTPS и маршрутизация UDP",this::showByeDpiLab);
         if(AwgSession.available(this))settingsEntry(root,"AmneziaWG","Импорт AWG-quick в список серверов",this::showAmnezia);
+        settingsEntry(root,"Диагностика задержки","Ручная проверка активного VPN",()->{
+            if(app.state!=State.ACTIVE||app.active<0){Toast.makeText(this,"Подключите VPN",Toast.LENGTH_SHORT).show();return;}
+            startService(new Intent(this,TunnelService.class).setAction(TunnelService.LATENCY_DIAGNOSTIC));
+            Toast.makeText(this,"Результат появится в журнале",Toast.LENGTH_SHORT).show();
+        });
+        settingsEntry(root,"TCP-пинг","Тайм-аут измерения",()->{
+            int[] values={1000,2000,3000,5000};
+            android.content.SharedPreferences prefs=getSharedPreferences("latency",MODE_PRIVATE);
+            int current=prefs.getInt("tcp_timeout_ms",3000),selected=2;
+            for(int i=0;i<values.length;i++)if(values[i]==current)selected=i;
+            new AlertDialog.Builder(this).setTitle("Тайм-аут TCP").setSingleChoiceItems(new String[]{"1 с","2 с","3 с","5 с"},selected,(d,w)->{
+                prefs.edit().putInt("tcp_timeout_ms",values[w]).apply();d.dismiss();
+            }).setNegativeButton("Отмена",null).show();
+        });
         settingsEntry(root,"Журнал","Ошибки и диагностика",this::showJournal);
         settingsEntry(root,"Вернуть по умолчанию","Общие настройки VPN, без удаления серверов",this::confirmResetVpnSettings);
         settingsEntry(root,getString(R.string.brand_website),getString(R.string.app_name),this::openBrandWebsite);
@@ -804,7 +819,6 @@ public final class MainActivity extends Activity {
         serverHeading.addView(chipScroll,-1,-2);
         serverHeading.addView(providerStatus,-1,-2);
         addCard(header,serverHeading);
-        LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
         LinearLayout searchRow=box(false);
         protocolChoice=button("Тип: все ▾",BLUE,PANEL);
         protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
@@ -1653,13 +1667,19 @@ public final class MainActivity extends Activity {
         Button transport=filterMultiChoice(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
         Button flow=filterMultiChoice(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
         Button bye=filterMultiChoice(wrap,"ByeDPI",new String[]{"Все","Совместимые","Несовместимые"},new String[]{"","yes","no"},byeDpiFilter);
+        String[] sortLabels={"Ручная","TCP-пинг","HTTPS-пинг"};
+        Button sort=button("Сортировка: "+sortLabels[latencySort],INK,PANEL);
+        sort.setTag(latencySort);
+        sort.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Сортировка внутри групп")
+            .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
+        wrap.addView(sort);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
             .setNegativeButton("Отмена",null)
-            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";adapter.rebuild();render();})
+            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;adapter.rebuild();render();})
             .setPositiveButton("Применить",(d,w)->{
                 protocolFilter=filterValue(protocol);securityFilter=filterValue(security);transportFilter=filterValue(transport);
-                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);adapter.rebuild();render();
+                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();adapter.rebuild();render();
             }).show();
     }
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
@@ -2574,11 +2594,21 @@ public final class MainActivity extends Activity {
         else chooseServer(app.profiles.indexOf(item));
     }
     private void deleteSelected(){
-        if(!canChoose())return;
-        List<Profile> targets=exportSelection.snapshot(app.profiles);
-        if(targets.isEmpty())return;
-        new AlertDialog.Builder(this).setTitle("Удалить выбранные серверы?")
-            .setMessage("Серверов: "+targets.size()+". Резервная копия будет сохранена."
+        if(!canChoose()||adapter==null||displayed==null)return;
+        List<Profile> chosen=new ArrayList<>(),others=new ArrayList<>();
+        for(int i:adapter.matchingIndices()){
+            Profile profile=displayed.get(i);
+            (exportSelection.contains(profile)?chosen:others).add(profile);
+        }
+        new AlertDialog.Builder(this).setTitle("Удалить серверы")
+            .setItems(new String[]{"Удалить выбранные ("+chosen.size()+")","Удалить остальные ("+others.size()+")"},
+                (d,w)->confirmScopedDelete(w==0?chosen:others,w==0))
+            .setNegativeButton("Отмена",null).show();
+    }
+    private void confirmScopedDelete(List<Profile> targets,boolean chosen){
+        if(targets.isEmpty()||!canChoose())return;
+        new AlertDialog.Builder(this).setTitle(chosen?"Удалить выбранные серверы?":"Удалить остальные серверы?")
+            .setMessage("Серверов: "+targets.size()+". Только текущая подписка и фильтры. Резервная копия будет сохранена."
                 +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{
                 if(!canChoose())return;
@@ -2858,12 +2888,13 @@ public final class MainActivity extends Activity {
         homeProtocol.setText(validIndex?XrayConfig.connectionLabel(displayed.get(current))+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
-        homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
+        long tcp=validIndex?app.tcpLatency(displayed.get(current)):-1;
+        homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+"  ·  HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
         if(app.byeDpiMode){
             heroName.setText(app.byeDpiMode?ConnectionMode.ONLY.label:app.specialVpnLabel());
             homeServer.setText(app.byeDpiMode?(udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси"):"Профиль AWG-quick");
             homeProtocol.setText(app.specialVpnLabel()+(app.byeDpiMode&&!app.activeEngine.isEmpty()?" · "+app.activeEngine:""));
-            homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?app.awgLatency+" мс":"Задержка —");
+            homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?"HTTPS: "+app.awgLatency+" мс":"HTTPS: —");
         }
         homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.byeDpiMode?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
@@ -2929,7 +2960,8 @@ public final class MainActivity extends Activity {
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
         if(screen==1){
-            if(scanStateChanged)adapter.notifyDataSetChanged();
+            if(latencySort!=0&&app.state!=State.SCANNING)adapter.rebuild();
+            else if(scanStateChanged)adapter.notifyDataSetChanged();
             adapter.refreshVisibleRows();
         }
         if(resumed&&idle&&app.pendingByeDpiComparisonReport!=null){
@@ -3075,7 +3107,7 @@ public final class MainActivity extends Activity {
         groups.removeIf(g->g.indices.size()<2);
         StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
-        categoryChip("Все", "",all.size());
+        categoryChip("Все сервера", "",all.size());
         int visible=Math.min(12,groups.size());for(int i=0;i<visible;i++){ProfileList.NameGroup g=groups.get(i);categoryChip(g.name,g.key,g.indices.size());}
         if(groups.size()>visible){Button more=button("Все категории  ›",BLUE,PANEL);more.setOnClickListener(v->{String[] labels=new String[groups.size()];for(int i=0;i<groups.size();i++)labels[i]=groups.get(i).name+" · "+groups.get(i).indices.size();new AlertDialog.Builder(this).setTitle("Категории").setItems(labels,(d,i)->selectCategory(groups.get(i).key)).setNegativeButton("Отмена",null).show();});categoryChips.addView(more);}
         if(!categoryFilter.isEmpty()&&groups.stream().skip(visible).anyMatch(g->g.key.equals(categoryFilter)))for(ProfileList.NameGroup g:groups)if(g.key.equals(categoryFilter)){categoryChip(g.name,g.key,g.indices.size());break;}
@@ -3146,6 +3178,10 @@ public final class MainActivity extends Activity {
             for(String name:names) existing.add(ProfileList.groupKey(name));
             collapsed.retainAll(existing);
             for(ProfileList.NameGroup group:groups) {
+                if(latencySort!=0)group.indices.sort(java.util.Comparator.comparingLong(i->{
+                    Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);
+                    return value==null||value<0?Long.MAX_VALUE:value;
+                }));
                 if(group.indices.size()>1) {
                     headers.put(indices.size(),group);
                     indices.add(-1);
@@ -3154,7 +3190,6 @@ public final class MainActivity extends Activity {
                 }
                 indices.addAll(group.indices);
             }
-            count.setText(getString(R.string.count,visible.size()));
             notifyDataSetChanged();
         }
 
@@ -3231,7 +3266,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean startServerDrag(View handle,ServerDrag drag){
-        if(!app.canReorder()||exportSelection.active())return false;
+        if(latencySort!=0||!app.canReorder()||exportSelection.active())return false;
         return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
                 new View.DragShadowBuilder(handle),drag,0);
     }
@@ -3280,6 +3315,7 @@ public final class MainActivity extends Activity {
         final LinearLayout outer = box(true), card = box(false);
         final TextView incompatibleMark=text("× ByeDPI",12,0xffd32f2f,false);
         final TextView metrics=text("",12,MUTED,false);
+        final TextView error=text("",12,0xffd32f2f,false);
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
@@ -3305,6 +3341,7 @@ public final class MainActivity extends Activity {
             info.addView(heading,-1,-2);
             info.addView(subtitle);
             info.addView(metrics);
+            metrics.setSingleLine(false);error.setSingleLine(false);error.setEllipsize(null);info.addView(error);
             flex(card, info);
             card.addView(selection);
             remove.setTextSize(21); remove.setPadding(0,0,0,0);
@@ -3348,26 +3385,26 @@ public final class MainActivity extends Activity {
             if(scanning&&measured==null)measured=app.scanResults.get(index);
             card.setAlpha(scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
-            String delay = ms == null || ms<0 ? "" : ms + " мс";
-            String speed = "";
-            if (measured != null) {
+            String delay="";
+            String speed="";
+            String problem=app.connectionError(item);
+            if(problem==null&&measured!=null){
+                problem=ScanPolicy.displayError(measured);
+            }
+            if(problem==null)problem=ms!=null&&ms<0?"Нет соединения":"";
+            if(problem.isEmpty()&&measured!=null&&measured.ms>=0){
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
                 else if(measured.udpOnly())delay+=" · UDP без ByeDPI";
-                else if(measured.ms>=0&&app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
-                if(measured.verdict==ScanPolicy.Verdict.TIMEOUT)delay+=" · Тайм-аут";
-                else if(measured.noConnection()) delay+=" · Нет соединения";
-                else if(measured.verdict==ScanPolicy.Verdict.HIGH_PING) delay+=" · высокий пинг";
-                else if(measured.mbps>0 && measured.verdict==ScanPolicy.Verdict.SLOW) delay+=" · медленно";
-                else if(measured.verdict==ScanPolicy.Verdict.UNKNOWN)
-                    delay+=measured.note.startsWith("Нет совместимого ядра")?" · несовместимая конфигурация":measured.ms>=0?" · скорость не измерена":" · не подтверждён";
-            } else if(ms!=null && ms<0) delay+=" · Нет подключения";
+                else if(app.scanOwner()!=null&&app.scanOwner().byeDpi)delay+=" · VPN";
+            }
+            error.setText(problem);error.setVisibility(problem.isEmpty()?View.GONE:View.VISIBLE);
             Double connectedSpeed=app.connectedSpeeds.get(index);
             if(connectedSpeed!=null) speed="↓ "+TunTraffic.speedLabel(connectedSpeed);
             else if(measured!=null&&measured.mbps>0)
                 speed=(active&&ConnectionMode.COMBINED.label.equals(app.actualConnectionMode)?"Тест: ↓ ":"↓ ")+TunTraffic.speedLabel(measured.mbps);
-            String metricText=(ms==null||ms<0?"":ms+" мс")+(speed.isEmpty()?"":"  "+speed);
+            long tcp=app.tcpLatency(item);
+            String metricText=(tcp<0?"":"TCP "+tcp+" мс  ")+(ms==null||ms<0?"":"HTTPS "+ms+" мс")+(speed.isEmpty()?"":"  "+speed);
             metrics.setText(metricText.trim());metrics.setVisibility(metricText.trim().isEmpty()?View.GONE:View.VISIBLE);
-            if(ms!=null&&ms>=0)delay=delay.substring((ms+" мс").length());
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             boolean insecure=Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(item).mode);
             if(insecure)delay+=" · TLS без проверки";

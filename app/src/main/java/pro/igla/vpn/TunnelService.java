@@ -32,6 +32,7 @@ public final class TunnelService extends VpnService {
     static final String REFRESH_GATEWAY="pro.igla.vpn.REFRESH_GATEWAY";
     private volatile Profile gatewayVerifiedProfile;
     private volatile String gatewayVerifiedEngine;
+    static final String LATENCY_DIAGNOSTIC = "pro.igla.vpn.LATENCY_DIAGNOSTIC";
     static final String SPEED = "pro.igla.vpn.SPEED";
     static final String CANCEL_SPEED = "pro.igla.vpn.CANCEL_SPEED";
     static final String CHECK = "pro.igla.vpn.CHECK";
@@ -160,6 +161,12 @@ public final class TunnelService extends VpnService {
         updateSystemPolicy();
         String action=intent==null?null:intent.getAction();
         if(DISCONNECT.equals(action))restartMode=false;
+        if(LATENCY_DIAGNOSTIC.equals(action)){
+            if(started&&!stopping&&app.state==State.ACTIVE&&current!=null)
+                scheduleConnectionLatency(sessionGeneration,current,connectionByeDpi,15);
+            else if(!started)stopSelf();
+            return START_NOT_STICKY;
+        }
         if(RECONNECT_MODE.equals(action)){
             if(started&&!stopping&&app.state==State.ACTIVE&&!systemAlwaysOn()&&!systemLockdown()
                     &&!GatewaySharingService.blocksVpn(this)){
@@ -531,7 +538,7 @@ public final class TunnelService extends VpnService {
             routed=new Checks.Result(-1,"Исходящее соединение работает; отказ TUN/DNS\n"+routed.errors+"\n"+core.connectionDiagnostic(),routed.valid);
         Checks.Result result = requireVerified(routed, "TUN не пропускает HTTPS");
         final String evidence="Диагностика задержки · обычный VPN · "+activeAdapter.name()+" · TUN "+result.ms+" мс\n"+traffic.probeTrace();
-        if(!stopping)app.main.post(()->app.error(evidence));
+        android.util.Log.i("IglaConnect",evidence);
         return "TUN · " + result.ms + " мс";
     }
 
@@ -924,7 +931,7 @@ public final class TunnelService extends VpnService {
         stage(State.SCANNING,scanProgress+" · "+detail);
     }
 
-    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits) throws Exception {
+    private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits,long proxyMs) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         long ms = -1;
@@ -953,14 +960,14 @@ public final class TunnelService extends VpnService {
                     +(traffic==null?"":traffic.probeTrace());
             }
             if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(checked,core.connectionDiagnostic()));
-            ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms,maxPing);
+            ScanPolicy.Result rejected=ScanPolicy.ping(checked.ms<0?-1:proxyMs<0?checked.ms:proxyMs,maxPing);
             if(checked.ms<0 && !checked.errors.isEmpty())
                 rejected=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,checked.errors,completedNetworkProbe(checked,core.connectionDiagnostic()));
             if(rejected!=null) {
                 android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+checked.ms+" max_ms="+maxPing+" skip_speed=true verdict="+rejected.verdict);
                 return rejected;
             }
-            ms = checked.ms;
+            ms = proxyMs<0?checked.ms:proxyMs;
             android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed=false");
             scanStage("Задержка "+ms+" мс · измерение скорости через TUN");
             try {
@@ -989,7 +996,7 @@ public final class TunnelService extends VpnService {
         if(diagnostics!=null)try{scanCertRejected|=diagnostics.hy2CertificateRejected();}finally{diagnostics.close();}
     }
 
-    private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits) throws Exception {
+    private ScanPolicy.Result proxyScanAttempt(EngineManager.Candidate candidate,double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits,boolean pingOnly) throws Exception {
         XrayScanProxy proxy=null;
         long ms=-1;
         PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
@@ -1024,6 +1031,7 @@ public final class TunnelService extends VpnService {
             }
             android.util.Log.i("IglaScan","mode=proxy engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed="+(rejected!=null));
             if(rejected!=null) return rejected;
+            if(pingOnly)return new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,ms,-1,"HTTPS");
             scanStage("Задержка "+ms+" мс · скорость через локальный прокси");
             try {
                 double speed=proxy.downloadBatch(TunTraffic.AUTO_BYTES,()->stopping,payload,limits.speed*1000L);
@@ -1047,8 +1055,11 @@ public final class TunnelService extends VpnService {
     }
 
     private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun,ScanPayload payload,ScanTimeouts limits) throws Exception {
-        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing,payload,limits);
-        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing,payload,limits);
+        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing,payload,limits,false);
+        if(!BuildConfig.SINGLE_APK_TUN)return scanAttempt(candidate,minimum,maxPing,payload,limits,-1);
+        ScanPolicy.Result ping=proxyScanAttempt(candidate,minimum,maxPing,payload,limits,true);
+        if(ping.verdict!=ScanPolicy.Verdict.GOOD||stopping||cleanupFailed)return ping;
+        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing,payload,limits,ping.ms);
         if(stopping||cleanupFailed||!ScanPolicy.needsTunConfirmation(first))return first;
         // All HTTPS targets can fail during Android network/core transition.
         // A fresh session (never a direct request) must independently confirm
@@ -1057,7 +1068,7 @@ public final class TunnelService extends VpnService {
         awaitOrdinary();
         Thread.sleep(600);
         if(stopping)return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
-        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing,payload,limits);
+        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing,payload,limits,ping.ms);
         ScanPolicy.Result confirmed=ScanPolicy.confirmTunFailure(first,second);
         android.util.Log.i("IglaScan","TUN_NEGATIVE_RECHECK_RESULT engine="+candidate.engine.name()+
             " verdict="+confirmed.verdict+" ping_ms="+confirmed.ms+" prune="+confirmed.unsuitable());
@@ -1159,6 +1170,7 @@ public final class TunnelService extends VpnService {
                 ScanPolicy.Result speedUnknown=null;
                 boolean certRejected=false, anyHttps=false;
                 final boolean awg=original.get(index).isAwg();
+                long tcpMs=-1;
                 final String hy2Notice=awg?"":app.engines.hy2Notice(original.get(index));
                 if(awg){
                     closeByeDpiHop();
@@ -1166,6 +1178,7 @@ public final class TunnelService extends VpnService {
                 }else{
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
+                tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
                 boolean combined=scanByeDpi&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
                 if(!combined)closeByeDpiHop();
@@ -1216,6 +1229,7 @@ public final class TunnelService extends VpnService {
                 awaitOrdinary(); // do not publish or prune after a network change
                 results.add(result);
                 final ScanPolicy.Result measured=result;
+                final long endpointMs=tcpMs;
                 java.util.concurrent.Callable<Boolean> publish=() -> {
                     if (stopping || app.state != State.SCANNING) return false;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
@@ -1227,6 +1241,7 @@ public final class TunnelService extends VpnService {
                     }
                     if(offerCert)app.hy2ScanFailures.add(ProfileList.identity(original.get(index)));
                     long bytes=payload.seal();
+                    app.recordTcp(original.get(index),endpointMs);
                     app.scanMeasured(original,index,measured.withBytes(bytes),deleteBad,item.progress());
                     android.util.Log.i("IglaScan","SCAN_PAYLOAD_COMMIT index="+index+" bytes="+bytes+" total="+app.checkpointBytes());
                     return !stopping&&app.state==State.SCANNING;
@@ -1332,7 +1347,7 @@ public final class TunnelService extends VpnService {
                 if(!passed)connectCertRejected|=diagnostics.hy2CertificateRejected();
                 diagnostics.close();
                 android.util.Log.i("IglaConnect",evidence);
-                if(!stopping)app.main.post(()->app.error(evidence));
+                if(!passed&&!stopping)app.main.post(()->app.error(evidence));
             }
         }
     }
@@ -1645,7 +1660,7 @@ public final class TunnelService extends VpnService {
         final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
-        if(!checkOnly){
+        if(!checkOnly||wantsByeDpiHop()){
             // Recompile on rollback too: a prior verified config may already contain the chain.
             boolean requestedByeDpi=wantsByeDpiHop();
             // A rollback candidate may already contain the ByeDPI chain.
@@ -1769,9 +1784,8 @@ public final class TunnelService extends VpnService {
             }
             if(!combinedHop.isHopRunning())throw new IOException("ByeDPI: локальный прокси остановлен");
             traffic="TUN подтверждён"+(routing.custom()?" · по правилам":"");
-            preflight=tunResult; // display real TUN latency, not preflight latency
-            final String evidence="Диагностика задержки · "+engine+" · предварительный HTTPS "+preflightMs+" мс · TUN HTTPS "+tunResult.ms+" мс (отображается TUN)";
-            if(!stopping)app.main.post(()->app.error(evidence));
+            final String evidence="Диагностика задержки · "+engine+" · предварительный HTTPS "+preflightMs+" мс · TUN HTTPS "+tunResult.ms+" мс (отображается предварительный HTTPS)";
+            android.util.Log.i("IglaConnect",evidence);
         }else if(routing.custom() || dns.enabled) {
             // A direct-routed public test URL must never count as VPN verification.
             Checks.Result live=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
@@ -1801,7 +1815,7 @@ public final class TunnelService extends VpnService {
         }
         if(result.ms>=0){
             String evidence="Диагностика задержки · VPN + ByeDPI · "+engine+"\n"+hop.strategyDiagnostic()+"\n"+tester.probeTrace()+hop.latencySnapshot().since(ipcBefore);
-            if(!stopping)app.main.post(()->app.error(evidence));
+            android.util.Log.i("IglaConnect",evidence);
             return result;
         }
         if(stopping)throw new IOException("cancelled");
@@ -1912,13 +1926,27 @@ public final class TunnelService extends VpnService {
     private Verified connectCandidates(Profile p,State state,boolean checkOnly) throws Exception {
         return connectCandidates(p,state,checkOnly,app.engines.mode());
     }
+    private long measureTcp(Profile p,EngineManager.Candidate candidate){
+        if(ChainSettings.udpExit(p)||candidate==null||stopping)return -1;
+        try{
+            android.net.Network network=coreUnderlyingNetwork();
+            long ms=TcpPing.measure(network,ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),
+                getSharedPreferences("latency",MODE_PRIVATE).getInt("tcp_timeout_ms",TcpPing.DEFAULT_TIMEOUT_MS));
+            return !stopping&&network.equals(coreUnderlyingNetwork())?ms:-1;
+        }catch(Exception ignored){return -1;}
+    }
+    private void publishTcp(Profile p,long ms){
+        if(!stopping)app.main.post(()->{if(!stopping&&app.profiles.contains(p)){app.recordTcp(p,ms);app.refresh();}});
+    }
+
     private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode);
+        publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
-        boolean requireByeDpi=!checkOnly&&wantsByeDpiHop()&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
+        boolean requireByeDpi=wantsByeDpiHop()&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
             routing.supports(c.engine.usesHostTun())&&dns.supports(c.engine.usesHostTun())&&ConnectionMode.compatible(c));
         for(EngineManager.Candidate c:selection.candidates) {
             if(requireByeDpi&&!ConnectionMode.compatible(c))continue;
@@ -2166,6 +2194,7 @@ public final class TunnelService extends VpnService {
                 app.main.post(()->{
                     if(obsoleteConnectionResult()) return;
                     app.latency.put(index,confirmed.result.ms);
+                    app.recordConnectionError(profile,"");
                     stopTunnel(null,"Сервер доступен · "+confirmed.candidate.engine.name()+" · "+confirmed.result.ms+" мс");
                 });
                 return;
@@ -2206,6 +2235,7 @@ public final class TunnelService extends VpnService {
                             stopTunnel("HY2 · ошибка проверки сертификата TLS","HY2 · требуется решение о сертификате");return;
                         }
                     }
+                    app.recordConnectionError(profile,unavailable?"Нет соединения":"Ошибка подключения");
                     if(unavailable) {
                         app.latency.put(index,-1L);
                         stopTunnel("Нет подключения","Нет подключения");
@@ -2315,6 +2345,7 @@ public final class TunnelService extends VpnService {
         updateApi35UnbindGuard();
         if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);
         app.latency.put(index,verified.result.ms);
+        app.recordConnectionError(profile,"");
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":"")+(verified.transportNotice.isEmpty()?"":" · "+verified.transportNotice)+(countryNotice.isEmpty()?"":" · "+countryNotice));
@@ -2332,7 +2363,6 @@ public final class TunnelService extends VpnService {
         cancelHealth();
         watchUnderlyingLoss();
         scheduleHealth();
-        if(BuildConfig.SINGLE_APK_TUN){final long latencyToken=sessionGeneration;app.main.postDelayed(()->scheduleConnectionLatency(latencyToken,verified.candidate,hop,15),1500);}
     }
 
     private void scheduleConnectionLatency(long token,EngineManager.Candidate candidate,ByeDpiScanner hop,int attempts){

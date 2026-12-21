@@ -52,6 +52,18 @@ public final class IglaApp extends Application {
     private List<Profile> pendingDelete;
     private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
+    private final Map<String,String> connectionErrors=new HashMap<>();
+    void recordTcp(Profile p,long ms){
+        getSharedPreferences("endpoint_tcp",MODE_PRIVATE).edit().putLong(ProfileList.identity(p),ms).apply();
+    }
+    long tcpLatency(Profile p){
+        return getSharedPreferences("endpoint_tcp",MODE_PRIVATE).getLong(ProfileList.identity(p),-1);
+    }
+    void recordConnectionError(Profile p,String error){
+        connectionErrors.put(ProfileList.identity(p),error);
+    }
+    String connectionError(Profile p){return connectionErrors.get(ProfileList.identity(p));}
+
     final Map<Integer, Double> connectedSpeeds = new HashMap<>();
     final Map<Integer, ScanPolicy.Result> scanResults = new HashMap<>();
     String pendingExport; // process-memory only, never stored in a Bundle
@@ -228,6 +240,7 @@ public final class IglaApp extends Application {
         scanMeasured(original,sourceIndex,result,deleteBad,(sourceIndex+1)+"/"+original.size());
     }
     void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad,String progress) {
+        connectionErrors.remove(ProfileList.identity(original.get(sourceIndex)));
         if(state!=State.SCANNING || sourceIndex<0 || sourceIndex>=original.size()) return;
         Profile profile=original.get(sourceIndex);
         int index=profiles.indexOf(profile);

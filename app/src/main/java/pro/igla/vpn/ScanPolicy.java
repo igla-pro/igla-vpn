@@ -49,6 +49,19 @@ final class ScanPolicy {
         boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
+    static String displayError(Result r){
+        switch(r.verdict){
+            case GOOD:return "";
+            case SLOW:return "Низкая скорость";
+            case HIGH_PING:return "Высокий HTTPS-пинг";
+            case FAILED:return "Нет соединения";
+            case TIMEOUT:return r.ms<0?"Тайм-аут HTTPS":"Тайм-аут измерения скорости";
+            default:
+                if(r.noConnection())return "Нет соединения";
+                if(r.ms>=0)return "Скорость не измерена";
+                return r.note.contains("Нет совместимого ядра")?"Несовместимая конфигурация":"Связь не подтверждена";
+        }
+    }
     static Result timeout(long ms,String phase){return new Result(Verdict.TIMEOUT,ms,-1,"Тайм-аут · "+phase,false);}
     static boolean timedOut(Throwable e){return e instanceof java.net.SocketTimeoutException||"тайм-аут".equals(Checks.reason(e));}
     static boolean timedOut(Checks.Result r){return r.ms<0&&r.errors.contains("тайм-аут");}

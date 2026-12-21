@@ -49,7 +49,7 @@ public final class IglaApp extends Application {
     boolean systemAlwaysOn,systemLockdown;
     boolean speedChecking;
     boolean importing;
-    private Profile pendingDelete;
+    private List<Profile> pendingDelete;
     private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
     final Map<Integer, Double> connectedSpeeds = new HashMap<>();
@@ -164,12 +164,14 @@ public final class IglaApp extends Application {
         if(groupOrderSource!=profiles) {
             groupOrder=ProfileList.reconcileGroupOrder(groupOrder,ProfileList.names(profiles));
             groupOrderSource=profiles;
+            prefs.edit().putString("group_order",new org.json.JSONArray(groupOrder).toString()).apply();
         }
         return groupOrder;
     }
     private void resetGroupOrder() {
         groupOrder=Collections.emptyList();
         groupOrderSource=null;
+        prefs.edit().remove("group_order").apply();
     }
     private int scanRemoved;
     // Main-thread progress for the current pass. The denominator does not shrink when profiles are pruned.
@@ -190,7 +192,11 @@ public final class IglaApp extends Application {
                 if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi))
                     throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
                 next=ScanCheckpoint.parse(checkpoint.serialize());
-            }else next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
+            }else {
+                next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
+                if(byeDpi)next.byeDpiPreset=ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,"");
+                ByeDpiPresets.selected(next.byeDpiPreset);
+            }
             if(next.removed()>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
             long now=System.currentTimeMillis();next.bindNetwork(network);next.retain(profiles,now);
             Map<String,ScanPolicy.Result> completed=next.completed(profiles,now);
@@ -379,6 +385,12 @@ public final class IglaApp extends Application {
         if(android.os.Build.VERSION.SDK_INT>=28&&getProcessName().endsWith(":gateway_phone"))return;
         engines = new EngineManager(this);
         prefs = getSharedPreferences("servers", MODE_PRIVATE);
+        try {
+            org.json.JSONArray stored=new org.json.JSONArray(prefs.getString("group_order","[]"));
+            List<String> order=new java.util.ArrayList<>();
+            for(int i=0;i<stored.length();i++)order.add(stored.getString(i));
+            groupOrder=order;
+        }catch(org.json.JSONException ignored){}
         verifiedIds.addAll(prefs.getStringSet("verified_ids",Collections.emptySet()));
         String saved = prefs.getString("profiles", "");
         if (!saved.isEmpty()) {
@@ -650,9 +662,17 @@ public final class IglaApp extends Application {
     boolean queueListEdit(Profile target,boolean clear) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
         if(!clear && !profiles.contains(target)) return false;
-        pendingDelete=target;
+        pendingDelete=clear?Collections.emptyList():Collections.singletonList(target);
         pendingClear=clear;
         if(state==State.IDLE) { applyListEdit(); refresh(); }
+        return true;
+    }
+
+    boolean queueSelectedDelete(List<Profile> targets) {
+        if(importing || (state!=State.IDLE && state!=State.ACTIVE) || targets.isEmpty()
+                || !profiles.containsAll(targets)) return false;
+        pendingDelete=new java.util.ArrayList<>(targets);pendingClear=false;
+        if(state==State.IDLE){applyListEdit();refresh();}
         return true;
     }
 
@@ -661,21 +681,20 @@ public final class IglaApp extends Application {
     private void applyListEdit() {
         if(!pendingClear && pendingDelete==null) return;
         boolean clear=pendingClear;
-        Profile target=pendingDelete;
+        List<Profile> targets=pendingDelete;
         cancelListEdit();
-        int index=profiles.indexOf(target);
-        if(!clear && index<0) return;
+        if(!clear && (targets==null||!profiles.containsAll(targets))) return;
         List<Profile> previous=profiles;
         List<Profile> next=new java.util.ArrayList<>(previous);
-        if(clear) next.clear(); else next.remove(index);
+        if(clear) next.clear(); else next.removeAll(targets);
         if(next.size()==previous.size()) return;
-        int chosen=clear?0:ProfileList.afterDelete(selected,index,next.size());
+        int chosen=remappedSelection(previous,next,selected);
         SharedPreferences.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(clear){
             verifiedNext.clear();
             for(String key:prefs.getAll().keySet())if(key.startsWith("hy2_tls_v1_"))edit.remove(key);
-        }else{
+        }else for(Profile target:targets){
             verifiedNext.remove(ProfileList.identity(target));
             if(Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));
         }
@@ -692,7 +711,7 @@ public final class IglaApp extends Application {
                 if(clear){checkpointNext=null;edit.remove(ScanCheckpoint.KEY);}
                 else{
                     checkpointNext=ScanCheckpoint.parse(checkpoint.serialize());
-                    checkpointNext.remove(ProfileList.identity(target));
+                    for(Profile target:targets)checkpointNext.remove(ProfileList.identity(target));
                     edit.putString(ScanCheckpoint.KEY,checkpointNext.serialize());
                 }
             }
@@ -703,19 +722,52 @@ public final class IglaApp extends Application {
         if(clear) resetGroupOrder(); else groupOrder();
         selected=chosen;
         connectedSpeeds.clear();
-        if(clear) { latency.clear(); scanResults.clear(); }
-        else {
-            Map<Integer,Long> keptLatency=new HashMap<>();
-            for(Map.Entry<Integer,Long> item:latency.entrySet())
-                if(item.getKey()!=index) keptLatency.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
-            latency.clear(); latency.putAll(keptLatency);
-            Map<Integer,ScanPolicy.Result> keptResults=new HashMap<>();
-            for(Map.Entry<Integer,ScanPolicy.Result> item:scanResults.entrySet())
-                if(item.getKey()!=index) keptResults.put(item.getKey()>index?item.getKey()-1:item.getKey(),item.getValue());
-            scanResults.clear(); scanResults.putAll(keptResults);
-        }
+        remapMeasurements(previous,next,latency);
+        remapMeasurements(previous,next,scanResults);
         cancelChecks();
-        detail=clear?"Список очищен · резервная копия сохранена":"Сервер удалён · осталось "+profiles.size();
+        detail=clear?"Список очищен · резервная копия сохранена":"Удалено: "+(previous.size()-next.size())+" · осталось "+profiles.size();
+    }
+
+    private static int remappedSelection(List<Profile> previous,List<Profile> next,int selected){
+        if(next.isEmpty())return 0;
+        int found=selected>=0&&selected<previous.size()?next.indexOf(previous.get(selected)):-1;
+        return found>=0?found:Math.min(Math.max(0,selected),next.size()-1);
+    }
+    private static <T> void remapMeasurements(List<Profile> previous,List<Profile> next,Map<Integer,T> values){
+        Map<Profile,Integer> positions=new java.util.IdentityHashMap<>();
+        for(int i=0;i<next.size();i++)positions.put(next.get(i),i);
+        Map<Integer,T> kept=new HashMap<>();
+        for(Map.Entry<Integer,T> e:values.entrySet()){
+            int old=e.getKey();if(old<0||old>=previous.size())continue;
+            Integer index=positions.get(previous.get(old));if(index!=null)kept.put(index,e.getValue());
+        }
+        values.clear();values.putAll(kept);
+    }
+    boolean canReorder(){return state==State.IDLE&&!importing&&!checking&&!speedChecking;}
+    boolean moveServer(Profile from,Profile to){
+        if(!canReorder()||from==to||!profiles.contains(from)||!profiles.contains(to))return false;
+        String a=ProfileList.groupKey(ProfileList.displayName(from)),b=ProfileList.groupKey(ProfileList.displayName(to));
+        if(!a.equals(b)){
+            if(groupOrder().size()!=profiles.size())return false;
+            return moveGroup(a,b);
+        }
+        List<Profile> old=profiles,next=new java.util.ArrayList<>(old);
+        int target=next.indexOf(to);next.remove(from);next.add(target,from);
+        int chosen=remappedSelection(old,next,selected);
+        if(!prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).commit())return false;
+        profiles=next;selected=chosen;
+        remapMeasurements(old,next,latency);remapMeasurements(old,next,scanResults);
+        remapMeasurements(old,next,connectedSpeeds);refresh();return true;
+    }
+    boolean moveGroup(String from,String to){
+        if(!canReorder()||from.equals(to))return false;
+        List<String> order=new java.util.ArrayList<>(groupOrder());
+        int index=order.indexOf(to);if(index<0||!order.remove(from))return false;
+        order.add(index,from);
+        if(!prefs.edit().putString("group_order",new org.json.JSONArray(order).toString()).commit())return false;
+        groupOrder=order;groupOrderSource=null;
+        // New list reference forces both visible list and category ordering to refresh.
+        profiles=new java.util.ArrayList<>(profiles);refresh();return true;
     }
 
     void update(State next, String text) {
@@ -762,4 +814,5 @@ public final class IglaApp extends Application {
         return e.getClass().getSimpleName();
     }
 }
+
 

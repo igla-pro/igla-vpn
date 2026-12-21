@@ -66,6 +66,41 @@ final class ByeDpiCatalog {
         catch(IllegalArgumentException e){count="Встроенный список";}
         return count+(success>0?" · "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(success)):" · каталог ещё не загружен");
     }
+    static void refreshExternal(Context context,Consumer<String> callback){
+        Context c=context.getApplicationContext();
+        if(ScanNetwork.current(c).isEmpty()){report(callback,"Для обновления нужна обычная сеть без VPN");return;}
+        Thread worker=new Thread(()->{
+            String result;
+            try{
+                ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
+                Network n=cm.getActiveNetwork();
+                String fingerprint=ScanNetwork.current(c);
+                if(n==null||fingerprint.isEmpty())throw new IOException();
+                HttpURLConnection conn=(HttpURLConnection)n.openConnection(new URL(ByeDpiPresets.SOURCE),java.net.Proxy.NO_PROXY);
+                conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(7000);conn.setReadTimeout(7000);
+                conn.setUseCaches(false);
+                String raw;
+                try{
+                    if(conn.getResponseCode()!=200||conn.getContentLengthLong()>32768)throw new IOException();
+                    ByteArrayOutputStream out=new ByteArrayOutputStream();
+                    try(InputStream in=conn.getInputStream()){
+                        byte[] buffer=new byte[1024];int len;long end=android.os.SystemClock.elapsedRealtime()+12000L;
+                        while((len=in.read(buffer))!=-1){
+                            if(out.size()+len>32768||android.os.SystemClock.elapsedRealtime()>end)throw new IOException();
+                            out.write(buffer,0,len);
+                        }
+                    }
+                    raw=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString();
+                }finally{conn.disconnect();}
+                List<ByeDpiPresets.Entry> list=ByeDpiPresets.external(raw);
+                if(!n.equals(cm.getActiveNetwork())||!ScanNetwork.matches(fingerprint,ScanNetwork.current(c)))throw new IOException();
+                if(!prefs(c).edit().putString("external_presets",raw).commit())throw new IOException();
+                result="Обновлено: "+list.size()+" пресетов ByeByeDPI";
+            }catch(Exception failed){result="Каталог ByeByeDPI недоступен · сохранён прежний список";}
+            report(callback,result);
+        },"igla-external-presets");worker.setDaemon(true);worker.start();
+    }
     private static void report(Consumer<String> callback,String message){
         if(callback!=null)new Handler(Looper.getMainLooper()).post(()->callback.accept(message));
     }
@@ -121,3 +156,4 @@ final class ByeDpiCatalog {
         },"igla-byedpi-catalog");worker.setDaemon(true);worker.start();
     }
 }
+

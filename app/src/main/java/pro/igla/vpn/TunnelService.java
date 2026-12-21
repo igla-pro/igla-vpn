@@ -716,7 +716,9 @@ public final class TunnelService extends VpnService {
                     throw new IOException("ByeDPI: сеть изменилась");
             }
             phase="native / SOCKS / IPC / HTTPS";
-            int port=openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING);
+            ByeDpiScanner.Strategy manual=ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""));
+            int port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING)
+                :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true);
             ByeDpiScanner hop=connectionByeDpi;
             if(stopping)throw new IOException("cancelled");
             phase="core configuration";
@@ -1335,6 +1337,18 @@ public final class TunnelService extends VpnService {
     private boolean wantsByeDpiHop(){
         return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this)==ConnectionMode.COMBINED;
     }
+    private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone)throws Exception{
+        if(stopping||network==null||!network.equals(coreUnderlyingNetwork()))throw new IOException("ByeDPI: сеть изменилась");
+        ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
+        try{
+            if(state==State.SCANNING)scanStage("ByeDPI · "+strategy.name);
+            else stage(state,"ByeDPI · "+strategy.name);
+            int port=hop.openHop(strategy,network);
+            if(standalone)hop.verifyOpenHop(hosts,port,network,android.os.SystemClock.elapsedRealtime()+45000L);
+            return port;
+        }catch(Exception|LinkageError e){closeByeDpiHop();throw e;}
+    }
+
     /** Reuse the verified snapshot first. On failure, select a bounded alternative before TUN. */
     private int openVerifiedByeDpiHop(ByeDpiScanner.Strategy cached,List<String> hosts,String fingerprint,
                                      android.net.Network network,State state)throws Exception{
@@ -1540,11 +1554,13 @@ public final class TunnelService extends VpnService {
         String network=ScanNetwork.current(this);
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
-        ByeDpiScanner.Strategy strategy=ByeDpiCatalog.verified(prefs,network,hosts);
+        boolean scan=state==State.SCANNING;
+        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
+        ByeDpiScanner.Strategy manual=ByeDpiPresets.selected(key);
+        ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
         try{
             android.net.Network underlying=coreUnderlyingNetwork();
             int port;
-            boolean scan=state==State.SCANNING;
             String encoded=strategy==null?"":ByeDpiCatalog.encode(strategy);
             ByeDpiScanner hop=connectionByeDpi;
             if(scan&&ScanByeDpiReuse.canReuse(scanHopPort,!stopping&&hop!=null&&hop.isHopRunning(),
@@ -1554,9 +1570,9 @@ public final class TunnelService extends VpnService {
             }else{
                 closeByeDpiHop();
                 if(stopping)throw new IOException("cancelled");
-                port=openVerifiedByeDpiHop(strategy,hosts,network,underlying,state);
+                port=manual==null?openVerifiedByeDpiHop(strategy,hosts,network,underlying,state):openManualByeDpiHop(manual,hosts,underlying,state,false);
                 if(scan){
-                    ByeDpiScanner.Strategy winner=ByeDpiCatalog.verified(prefs,network,hosts);
+                    ByeDpiScanner.Strategy winner=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
                     scanHopPort=port;scanHopNetwork=underlying;scanHopFingerprint=network;
                     scanHopStrategy=winner==null?"":ByeDpiCatalog.encode(winner);
                 }

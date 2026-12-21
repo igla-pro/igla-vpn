@@ -9,6 +9,7 @@ final class ScanCheckpoint {
  static final int MAX_RESULTS=20000,MAX_JSON=8*1024*1024;
  final String revision,engine;
  private String network="";
+ String byeDpiPreset="";
  final double minimum;
  final long maxPing;
  final boolean throughTun,deleteBad,byeDpi;
@@ -80,7 +81,7 @@ final class ScanCheckpoint {
    rows.put(new JSONObject().put("id",item.getKey()).put("time",e.time).put("verdict",r.verdict.name()).put("ms",r.ms).put("mbps",r.mbps).put("complete",r.measurementCompleted).put("payloadBytes",r.downloadedBytes).put("byeDpi",r.byeDpiUsed()));
   }
   String s=new JSONObject().put("schema",1).put("revision",revision).put("engine",engine).put("minimum",minimum)
-   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("throughTun",throughTun).put("byeDpi",byeDpi).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
+   .put("maxPing",maxPing).put("scanHttps",timeouts.https).put("scanSpeed",timeouts.speed).put("throughTun",throughTun).put("byeDpi",byeDpi).put("byeDpiPreset",byeDpiPreset).put("network",network).put("deleteBad",deleteBad).put("removed",removed).put("payloadBytes",payloadBytes).put("results",rows).toString();
   if(s.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");return s;
  }
  static ScanCheckpoint parse(String raw)throws JSONException{
@@ -89,6 +90,8 @@ final class ScanCheckpoint {
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
   ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3)),root.optBoolean("byeDpi",false));
+  c.byeDpiPreset=root.optString("byeDpiPreset","");
+  ByeDpiPresets.selected(c.byeDpiPreset);
   c.network=root.optString("network","");
   if(!c.network.isEmpty()&&!c.network.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid network identity");
   c.removed=root.optInt("removed",0);
@@ -108,3 +111,4 @@ final class ScanCheckpoint {
   return c;
  }
 }
+

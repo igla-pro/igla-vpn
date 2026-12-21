@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
     private TextView status, heroName, badge, count, summary, report,gatewayTraffic;
     private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, modeChoice;
+    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, modeChoice, presetChoice;
     private TextView modeInfo, udpNotice;
     private final Runnable hideUdpNotice=()->{if(udpNotice!=null)udpNotice.setVisibility(View.GONE);};
     private final java.util.IdentityHashMap<Profile,Boolean> byeDpiCompatibility=new java.util.IdentityHashMap<>();
@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
     private final ServerSelection exportSelection=new ServerSelection();
     private LinearLayout selectionBar;
     private TextView selectionCount;
-    private Button selectionExport;
+    private Button selectionExport,selectionDelete;
     private ServerList adapter;
     private IglaBrandBackdrop landscape;
     private EditText filter;
@@ -285,6 +285,10 @@ public final class MainActivity extends Activity {
         selectionExport.setContentDescription("Экспортировать выбранные серверы");
         selectionExport.setOnClickListener(v->exportSelected());
         selectionBar.addView(selectionExport,-2,dp(44));
+        selectionDelete=button("Удалить",0xffd32f2f,PANEL);
+        selectionDelete.setContentDescription("Удалить выбранные серверы");
+        selectionDelete.setOnClickListener(v->deleteSelected());
+        selectionBar.addView(selectionDelete,-2,dp(44));
         Button cancelSelection=button("×",INK,SELECTED);
         cancelSelection.setTextSize(23);cancelSelection.setPadding(0,0,0,0);
         cancelSelection.setTag("cancel-server-selection");
@@ -556,7 +560,7 @@ public final class MainActivity extends Activity {
         String network=ScanNetwork.current(this);
         return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY))&&canResetVpnSettings()
             &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
-            &&(ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
+            &&(!prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()||ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
     }
     private void startStandaloneByeDpiPermission(){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -687,6 +691,11 @@ public final class MainActivity extends Activity {
         modeChoice=button("Режим: VPN ▾",MINT,SELECTED);
         modeChoice.setTag("connection-mode");modeChoice.setOnClickListener(v->showConnectionMode());
         addCard(homeSection,modeChoice);
+        presetChoice=button("ByeDPI: Авто ▾",MINT,SELECTED);
+        presetChoice.setOnClickListener(v->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{
+            if(app.state==State.ACTIVE)reconnectMode();else render();
+        }));
+        addCard(homeSection,presetChoice);
         modeInfo=text("",12,MUTED,false);modeInfo.setSingleLine(false);
         modeInfo.setPadding(dp(8),0,dp(8),dp(5));homeSection.addView(modeInfo,-1,-2);modeInfo.setVisibility(View.GONE);
         LinearLayout chosen=infoCard("Сервер");homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
@@ -904,6 +913,30 @@ public final class MainActivity extends Activity {
     private void reconnectMode(){
         try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.RECONNECT_MODE));}
         catch(RuntimeException failure){app.error("Не удалось переподключить VPN");app.refresh();}
+    }
+    private void chooseByeDpiPreset(String pref,Runnable changed){
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        List<ByeDpiPresets.Entry> entries=ByeDpiPresets.entries(prefs);
+        String current=prefs.getString(pref,"");
+        List<String> labels=new ArrayList<>();labels.add("Авто");
+        int checked=current.isEmpty()?0:-1;
+        for(ByeDpiPresets.Entry entry:entries){
+            labels.add(entry.label());
+            if(entry.key().equals(current))checked=labels.size()-1;
+        }
+        new AlertDialog.Builder(this).setTitle("Пресет ByeDPI")
+            .setSingleChoiceItems(labels.toArray(new String[0]),checked,(d,i)->{
+                if(i>0&&entries.get(i-1).strategy==null){
+                    Toast.makeText(this,entries.get(i-1).reason,Toast.LENGTH_LONG).show();return;
+                }
+                if(!canChangeMode())return;
+                prefs.edit().putString(pref,i==0?"":entries.get(i-1).key()).apply();
+                d.dismiss();changed.run();
+            }).setNegativeButton("Отмена",null)
+            .setNeutralButton("Обновить",(d,w)->ByeDpiCatalog.refreshExternal(this,result->{
+                Toast.makeText(this,result,Toast.LENGTH_LONG).show();
+                if(!isDestroyed())chooseByeDpiPreset(pref,changed);
+            })).show();
     }
     private void showConnectionMode(){
         if(!canChangeMode())return;
@@ -2256,6 +2289,12 @@ public final class MainActivity extends Activity {
         byeDpi.setEnabled(byeAvailable);
         byeDpi.setChecked(byeAvailable&&ConnectionMode.read(this)==ConnectionMode.COMBINED);
         form.addView(byeDpi);
+        Button scanPreset=button("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,""))+" ▾",MINT,PANEL);
+        scanPreset.setEnabled(byeDpi.isChecked());
+        byeDpi.setOnCheckedChangeListener((v,on)->scanPreset.setEnabled(on));
+        scanPreset.setOnClickListener(v->chooseByeDpiPreset(ByeDpiPresets.SCAN,()->scanPreset.setText(
+            "Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,""))+" ▾")));
+        form.addView(scanPreset);
         CheckBox hy2Offer=new CheckBox(this);
         hy2Offer.setText("Предлагать повторную проверку HY2 при ошибке сертификата");
         hy2Offer.setChecked(scanOfferHy2);form.addView(hy2Offer);
@@ -2353,6 +2392,7 @@ public final class MainActivity extends Activity {
         selectionBar.setVisibility(exportSelection.active()?View.VISIBLE:View.GONE);
         selectionCount.setText("Выбрано: "+exportSelection.count());
         selectionExport.setEnabled(exportSelection.active()&&canExport());
+        selectionDelete.setEnabled(exportSelection.active()&&canChoose());
     }
     private void clearExportSelection(){
         if(!exportSelection.active())return;
@@ -2369,6 +2409,19 @@ public final class MainActivity extends Activity {
     private void tapServer(Profile item){
         if(exportSelection.active())toggleExportSelection(item);
         else chooseServer(app.profiles.indexOf(item));
+    }
+    private void deleteSelected(){
+        if(!canChoose())return;
+        List<Profile> targets=exportSelection.snapshot(app.profiles);
+        if(targets.isEmpty())return;
+        new AlertDialog.Builder(this).setTitle("Удалить выбранные серверы?")
+            .setMessage("Серверов: "+targets.size()+". Резервная копия будет сохранена."
+                +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{
+                if(!canChoose())return;
+                boolean active=app.state==State.ACTIVE;
+                if(app.queueSelectedDelete(targets)){clearExportSelection();if(active)disconnect();}
+            }).show();
     }
     private void exportSelected(){
         if(!canExport())return;
@@ -2620,6 +2673,9 @@ public final class MainActivity extends Activity {
         badge.setTextColor(connected||awgActive ? MINT : BLUE);
         ConnectionMode wanted=ConnectionMode.read(this);
         modeChoice.setText("Режим: "+wanted.label+"  ▾");
+        presetChoice.setVisibility(wanted==ConnectionMode.VPN?View.GONE:View.VISIBLE);
+        presetChoice.setText("ByeDPI: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""))+" ▾");
+        presetChoice.setEnabled(canChangeMode());
         modeChoice.setEnabled(canChangeMode());modeChoice.setAlpha(modeChoice.isEnabled()?1:.55f);
         ByeDpiUdpPolicy udp=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this));
         modeInfo.setVisibility(wanted==ConnectionMode.ONLY?View.VISIBLE:View.GONE);
@@ -2987,10 +3043,31 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final class ServerDrag {
+        final Profile profile;final String group;
+        ServerDrag(Profile p,String g){profile=p;group=g;}
+    }
+    private boolean startServerDrag(View handle,ServerDrag drag){
+        if(!app.canReorder()||exportSelection.active())return false;
+        return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
+                new View.DragShadowBuilder(handle),drag,0);
+    }
+    private boolean handleServerDrop(android.view.DragEvent event,Profile target,String group){
+        if(!(event.getLocalState() instanceof ServerDrag))return false;
+        ServerDrag drag=(ServerDrag)event.getLocalState();
+        if((drag.profile==null)!=(target==null))return false;
+        if(event.getAction()==android.view.DragEvent.ACTION_DROP){
+            boolean moved=target==null?app.moveGroup(drag.group,group):app.moveServer(drag.profile,target);
+            if(moved){categoriesFrom=null;categorySignature="";renderCategories();}
+            return moved;
+        }
+        return true;
+    }
     private final class GroupRow {
         final LinearLayout outer=box(false);
         final TextView label=text("",14,BLUE,true);
         final TextView countLabel=text("",12,MUTED,false);
+        final TextView dragHandle=text("⠿",22,MUTED,false);
         String boundKey="";
         GroupRow() {
             outer.setTag(this);
@@ -3000,10 +3077,15 @@ public final class MainActivity extends Activity {
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             outer.addView(label,new LinearLayout.LayoutParams(0,-2,1));
             outer.addView(countLabel,new LinearLayout.LayoutParams(-2,-2));
+            dragHandle.setGravity(Gravity.CENTER);dragHandle.setContentDescription("Переместить группу");
+            outer.addView(dragHandle,dp(40),dp(40));
+            dragHandle.setOnLongClickListener(v->startServerDrag(v,new ServerDrag(null,boundKey)));
+            outer.setOnDragListener((v,e)->handleServerDrop(e,null,boundKey));
             outer.setFocusable(false);
         }
         void bind(ProfileList.NameGroup group) {
             boundKey=group.key;
+            dragHandle.setVisibility(app.canReorder()&&!exportSelection.active()?View.VISIBLE:View.GONE);
             boolean folded=adapter.collapsed.contains(group.key)
                     && filter.getText().toString().trim().isEmpty();
             label.setText((folded?"▸  ":"▾  ")+group.name);
@@ -3022,6 +3104,7 @@ public final class MainActivity extends Activity {
         final TextView title = text("", 16, INK, true),
                 subtitle = text("", 12, MUTED, false), selection = text("", 19, MINT, true);
         final Button remove=button("⋯",BLUE,PANEL);
+        final TextView dragHandle=text("⠿",22,MUTED,false);
         final CheckBox check=new CheckBox(MainActivity.this);
         int boundIndex=-1;
         Profile boundProfile;
@@ -3050,12 +3133,17 @@ public final class MainActivity extends Activity {
             remove.setFocusable(false);
             remove.setBackground(new android.graphics.drawable.InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(PANEL,14,0),null),dp(4)));
             card.addView(remove,dp(40),dp(42));
+            dragHandle.setGravity(Gravity.CENTER);dragHandle.setContentDescription("Переместить сервер");
+            card.addView(dragHandle,dp(32),dp(42));
+            dragHandle.setOnLongClickListener(v->startServerDrag(v,new ServerDrag(boundProfile,null)));
+            card.setOnDragListener((v,e)->handleServerDrop(e,boundProfile,null));
         }
 
         void bind(int index) {
             boundIndex=index;
             Profile item=displayed.get(index);
             boundProfile=item;
+            dragHandle.setVisibility(app.canReorder()&&!exportSelection.active()?View.VISIBLE:View.GONE);
             // In selection mode tapping the row changes only its checkmark.
             // The per-server overflow remains available even while selecting rows.
             card.setOnClickListener(v->tapServer(item));

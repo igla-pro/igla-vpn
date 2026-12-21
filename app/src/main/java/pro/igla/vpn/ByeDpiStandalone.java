@@ -31,7 +31,7 @@ final class ByeDpiStandalone {
         if(network.isEmpty())throw new IllegalArgumentException("ByeDPI: обычная сеть недоступна");
         List<String> domains=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,network,domains);
-        if(cached==null&&!ByeDpiCatalog.autoSelect(prefs))
+        if(cached==null&&prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()&&!ByeDpiCatalog.autoSelect(prefs))
             throw new IllegalArgumentException("ByeDPI: сначала проверьте стратегии");
         ByeDpiUdpPolicy policy=ByeDpiUdpPolicy.read(prefs);
         return new Request(cached,domains,network,policy,policy==ByeDpiUdpPolicy.VPN?selected:null,engineMode);
@@ -113,4 +113,5 @@ final class ByeDpiStandalone {
             throw new IOException("ByeDPI: сеть VPN изменилась");
     }
 }
+
 

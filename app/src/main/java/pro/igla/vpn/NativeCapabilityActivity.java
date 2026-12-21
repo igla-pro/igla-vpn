@@ -44,6 +44,40 @@ public class NativeCapabilityActivity extends Activity {
             ui.postDelayed(this,400);
         }
     };
+    private void showEvidence(){
+        final java.util.List<String[]> rows=new java.util.ArrayList<>();
+        try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("native-capabilities-09992.tsv"),StandardCharsets.UTF_8))){
+            reader.readLine();String line;
+            while((line=reader.readLine())!=null){String[] cols=line.split("\\t",-1);if(cols.length==6)rows.add(cols);}
+        }catch(IOException e){Toast.makeText(this,"Матрица недоступна",Toast.LENGTH_LONG).show();return;}
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);
+        TextView description=new TextView(this);
+        description.setText("Результаты TECNO LI6 / Android 15, версия .92. Совпадение пути в генераторе — не доказательство импорта для того же протокола. Трафик не проверен.");
+        panel.addView(description);
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Ядро, группа, поле или статус");panel.addView(search);
+        TextView output=new TextView(this);output.setTextSize(12);output.setTextIsSelectable(true);
+        ScrollView scroller=new ScrollView(this);scroller.addView(output);panel.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
+        Runnable refreshRows=()->{
+            String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            StringBuilder result=new StringBuilder();int count=0;
+            for(String[] row:rows){
+                if(!String.join(" ",row).toLowerCase(java.util.Locale.ROOT).contains(query))continue;
+                count++;
+                result.append(row[0]).append(" · ").append(row[1]).append("\n").append(row[2]).append("\n").append(row[3]).append(" · строка ").append(row[4]).append("\n");
+                result.append("Генератор .92 (совпадение пути): ").append(row[5]).append("\nTRAFFIC_NOT_TESTED\n\n");
+            }
+            output.setText(count+"/"+rows.size()+"\n\n"+result);
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){refreshRows.run();}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        refreshRows.run();
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Матрица возможностей .92").setView(panel).setPositiveButton("Закрыть",null).create();
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);
+    }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         reportFile=new File(getNoBackupFilesDir(),"native-capability-last.txt");
@@ -53,6 +87,7 @@ public class NativeCapabilityActivity extends Activity {
         TextView intro=new TextView(this);
         intro.setText("Расширенный аудит Xray / sing-box. Проверяются конфигурации и отдельные поля; трафик не проверяется. Отключите VPN перед запуском. Тест может занять много времени.");
         root.addView(intro);
+        Button matrix=new Button(this);matrix.setText("Матрица 348 полей (.92)");root.addView(matrix);matrix.setOnClickListener(v->showEvidence());
         start=new Button(this);start.setText("Запустить полный аудит");root.addView(start);
         stop=new Button(this);stop.setText("Стоп после текущей проверки");root.addView(stop);
         bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setIndeterminate(true); root.addView(bar);

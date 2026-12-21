@@ -25,7 +25,7 @@ final class SingBoxConfig {
             if(kind.equals("vmess")) {
                 vm=new JSONObject(b64(uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0]));
                 host=vm.getString("add"); port=vm.getInt("port"); auth=vm.getString("id");
-                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay"})
+                for(String k:new String[]{"host","path","sni","alpn","fp","serviceName","authority","mode","ech","fm","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay","noiseLength","noiseDelay"})
                     if(!vm.optString(k).isEmpty()) q.put(k,vm.getString(k));
                 q.put("type",vm.optString("net","tcp"));
                 q.put("headerType",vm.optString("type","none"));
@@ -43,12 +43,15 @@ final class SingBoxConfig {
             require(port>0&&port<=65535,"Некорректный порт");
             TransportCompatibility.common(q);
             TransportCompatibility.quic(q,kind);
-            CapabilityRegistry.rejectPresent(q,"extra","seed","fm","pqv","spx","fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay");
+            CapabilityRegistry.rejectPresent(q,"extra","seed","fm","pqv","spx","fragmentPackets","fragmentLength","fragmentInterval","fragmentMaxSplit","noiseLength","noiseDelay");
             JSONObject out=new JSONObject().put("type",kind.equals("ss")?"shadowsocks":kind)
                 .put("tag","proxy").put("server",host).put("server_port",port);
             boolean domain=!host.matches("[0-9]+(?:\\.[0-9]+){3}")&&!host.contains(":");
             if(domain) out.put("domain_resolver","bootstrap");
             String network=q.getOrDefault("type","tcp").toLowerCase(Locale.ROOT);
+            if(hasTlsFragment(q))require(Arrays.asList("vless","vmess","trojan").contains(kind)
+                &&Arrays.asList("tcp","raw","ws","websocket","grpc","http","h2","httpupgrade").contains(network),
+                "TLS fragment: требуется TLS поверх TCP");
             switch(kind) {
                 case "ss": {
                     String[] pair=pair(required(auth).contains(":")?auth:b64(auth));
@@ -229,10 +232,16 @@ final class SingBoxConfig {
         }
         out.put("transport",t);
     }
+    private static boolean hasTlsFragment(Map<String,String> q){return q.containsKey("tlsFragment")||q.containsKey("tlsRecordFragment")||q.containsKey("tlsFragmentFallbackDelay");}
+    private static boolean fragmentBoolean(String value) throws XrayConfig.InvalidProfile {
+        require("true".equalsIgnoreCase(value)||"false".equalsIgnoreCase(value)||"1".equals(value)||"0".equals(value),"TLS fragment: true/false");
+        return "true".equalsIgnoreCase(value)||"1".equals(value);
+    }
     private static void tls(JSONObject out,Map<String,String> q,boolean defaultTls) throws JSONException,XrayConfig.InvalidProfile {
         String security=q.getOrDefault("security",defaultTls?"tls":"none").toLowerCase(Locale.ROOT);
         TransportCompatibility.checkSecurityFields(q,security,false);
         require(!q.containsKey("ech")||security.equals("tls"),"ECH требует TLS");
+        require(!hasTlsFragment(q)||security.equals("tls"),"TLS fragment: требуется TLS");
         if(security.equals("none")||security.isEmpty()) {
             require(!defaultTls,"Протокол требует TLS"); return;
         }
@@ -241,6 +250,14 @@ final class SingBoxConfig {
         require(!"1".equals(q.get("insecure"))&&!"true".equalsIgnoreCase(q.get("insecure"))
             &&!"1".equals(q.get("allowInsecure"))&&!"true".equalsIgnoreCase(q.get("allowInsecure")),"Проверка TLS обязательна");
         JSONObject tls=new JSONObject().put("enabled",true).put("insecure",false);
+        if(q.containsKey("tlsFragment"))tls.put("fragment",fragmentBoolean(q.get("tlsFragment")));
+        if(q.containsKey("tlsRecordFragment"))tls.put("record_fragment",fragmentBoolean(q.get("tlsRecordFragment")));
+        if(q.containsKey("tlsFragmentFallbackDelay")){
+            String delay=q.get("tlsFragmentFallbackDelay");
+            require(tls.optBoolean("fragment"),"TLS fragment fallback delay: включите tlsFragment");
+            require(delay.matches("[0-9]{1,4}ms")&&Integer.parseInt(delay.substring(0,delay.length()-2))<=5000,"TLS fragment fallback delay: 0–5000ms");
+            tls.put("fragment_fallback_delay",delay);
+        }
         String name=q.getOrDefault("sni",q.get("host"));
         if(name!=null&&!name.isEmpty()) tls.put("server_name",name);
         if(q.containsKey("alpn")) tls.put("alpn",csv(q.get("alpn")));

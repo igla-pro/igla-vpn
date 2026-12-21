@@ -168,7 +168,7 @@ final class XrayConfig {
             JSONObject vm = vmess(uri);
             settings = endpoint(vm.getString("add"), vm.getInt("port"))
                     .put("id", required(vm.getString("id"))).put("security", empty(vm.optString("scy")) ? "auto" : vm.getString("scy"));
-            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
+            for (String field : new String[]{"host", "path", "sni", "alpn", "fp", "type", "serviceName", "authority", "fm", "ech", "fragmentPackets", "fragmentLength", "fragmentInterval", "fragmentMaxSplit", "tlsFragment", "tlsRecordFragment", "tlsFragmentFallbackDelay", "noiseLength", "noiseDelay", "extra", "mode", "seed", "mtu", "tti"}) {
                 if (!empty(vm.optString(field))) q.put(field, vm.getString(field));
             }
             q.put("type", empty(vm.optString("net")) ? "tcp" : vm.getString("net"));
@@ -227,7 +227,7 @@ final class XrayConfig {
             }
         }
         if("splithttp".equals(q.get("type")))q.put("type","xhttp");
-        CapabilityRegistry.rejectPresent(q,"plugin","plugin-opts","mport");
+        CapabilityRegistry.rejectPresent(q,"plugin","plugin-opts","mport","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay");
         if(q.containsKey("extra")&&!"xhttp".equals(q.get("type")))
             throw new InvalidProfile("Параметр extra требует XHTTP");
         if(!"none".equals(q.getOrDefault("obfs","none"))&&!("hysteria".equals(protocol)&&"salamander".equals(q.get("obfs"))))

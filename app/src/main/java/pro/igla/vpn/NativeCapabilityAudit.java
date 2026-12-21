@@ -73,7 +73,7 @@ public class NativeCapabilityAudit {
         catch(InvocationTargetException rejected){
             Throwable cause=rejected.getCause();
             if(cause instanceof Error)throw (Error)cause;
-            log(engine+" "+name+" NATIVE_REJECTED "+(cause==null?"unknown":cause.getClass().getSimpleName()));return false;
+            log(engine+" "+name+" NATIVE_REJECTED "+describe(cause==null?rejected:cause));return false;
         }
     }
     static JSONObject outbound(JSONObject root) throws JSONException{return root.getJSONArray("outbounds").getJSONObject(0);}
@@ -90,6 +90,9 @@ public class NativeCapabilityAudit {
             {"ss","ss://aes-128-gcm:fixture@127.0.0.1:443"},
             {"socks","socks://fixture:fixture@127.0.0.1:443"},
             {"tls.utls",BASE+"&fp=chrome"},
+            {"tls.fragment",BASE+"&tlsFragment=true&tlsFragmentFallbackDelay=500ms"},
+            {"tls.record_fragment",BASE+"&tlsRecordFragment=true"},
+            {"finalmask.maxSplit",BASE+"&fragmentPackets=tlshello&fragmentMaxSplit=2-4"},
             {"tls.pin",BASE+"&pcs=0000000000000000000000000000000000000000000000000000000000000000"},
             {"ws",head+"type=ws&security=tls&sni=example.org&path=%2Fws"},
             {"httpupgrade",head+"type=httpupgrade&security=tls&sni=example.org&path=%2Fqa"},

@@ -68,10 +68,17 @@ final class ExtendedCapabilityMatrix {
         Object value=get(good,path);
         JSONObject wrong=copy(good);
         // An incompatible JSON type. Some fields accept several types: acceptance does not prove ignoring.
-        Object invalid=value instanceof JSONObject||value instanceof JSONArray?"__igla_wrong_type__":
+        Object invalid=value instanceof JSONObject||value instanceof JSONArray?Boolean.TRUE:
             new JSONObject().put("__igla_wrong_type__",true);
         set(wrong,path,invalid);
         boolean wrongAccepted=report(engine,label+" INVALID_TYPE_CONTROL",validator,wrong);
+        if(wrongAccepted){
+            JSONObject second=copy(good);
+            Object alternative=value instanceof String?Boolean.TRUE:value instanceof Boolean?new JSONArray():value instanceof JSONArray?new JSONObject().put("__igla_wrong_type__",true):"__igla_wrong_type__";
+            set(second,path,alternative);
+            boolean secondAccepted=report(engine,label+" SECOND_INVALID_TYPE_CONTROL",validator,second);
+            log(engine+" "+label+" CONTROL_DETAIL first=ACCEPTED second="+(secondAccepted?"ACCEPTED":"REJECTED"));
+        }
         log(engine+" "+label+" "+(wrongAccepted?"ACCEPTED_EFFECT_UNKNOWN (may be ignored or permissive)":
             "TYPE_VALIDATED")+" TRAFFIC_NOT_TESTED");
     }

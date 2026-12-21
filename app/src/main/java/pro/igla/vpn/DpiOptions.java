@@ -12,8 +12,8 @@ import java.nio.charset.StandardCharsets;
 final class DpiOptions {
     private DpiOptions(){}
     static final String PACKETS="tlshello", LENGTH="100-200", INTERVAL="0", NOISE_LENGTH="32-64", NOISE_DELAY="0";
-    static final String[] SERVER_FIELDS={"fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay","ech"};
-    static boolean hasFragment(Map<String,String> q){return q.containsKey("fragmentPackets")||q.containsKey("fragmentLength")||q.containsKey("fragmentInterval");}
+    static final String[] SERVER_FIELDS={"fragmentPackets","fragmentLength","fragmentInterval","noiseLength","noiseDelay","ech","fragmentMaxSplit","tlsFragment","tlsRecordFragment","tlsFragmentFallbackDelay"};
+    static boolean hasFragment(Map<String,String> q){return q.containsKey("fragmentPackets")||q.containsKey("fragmentLength")||q.containsKey("fragmentInterval")||q.containsKey("fragmentMaxSplit");}
     static boolean hasNoise(Map<String,String> q){return q.containsKey("noiseLength")||q.containsKey("noiseDelay");}
     static final class RangeError extends IllegalArgumentException {
         RangeError(String message){super(message);}
@@ -82,7 +82,7 @@ final class DpiOptions {
                     JSONObject entry=list.getJSONObject(i);keys(entry,"type","settings");
                     String type=entry.getString("type");JSONObject settings=entry.getJSONObject("settings");
                     if("tcp".equals(category)&&"fragment".equals(type)){
-                        keys(settings,"packets","length","delay","interval");
+                        keys(settings,"packets","length","delay","interval","maxSplit");
                         if(settings.has("interval")){
                             String interval=range(settings.getString("interval"),0,1000,"Fragment: interval");
                             if(settings.has("delay")&&!interval.equals(range(settings.getString("delay"),0,1000,"Fragment: delay")))
@@ -93,7 +93,9 @@ final class DpiOptions {
                         if(p.isEmpty())p="all";
                         if(p.equals("tlshello")&&!Arrays.asList("tls","reality").contains(sec))
                             throw new XrayConfig.InvalidProfile("Fragment: требуется TLS/REALITY");
+                        String split=settings.has("maxSplit")?range(settings.getString("maxSplit"),1,64,"Fragment: maxSplit"):null;
                         settings=frag(p,settings.getString("length"),settings.optString("delay","0"));
+                        if(split!=null)settings.put("maxSplit",split);
                     }else if("udp".equals(category)&&"noise".equals(type)){
                         keys(settings,"noise");JSONArray items=settings.getJSONArray("noise");
                         if(items.length()<1||items.length()>4)throw new XrayConfig.InvalidProfile("Noise: число датаграмм");
@@ -121,7 +123,9 @@ final class DpiOptions {
         if(hasFragment(q)){
             if(!tcp(net)||!Arrays.asList("tls","reality").contains(sec)||"xhttp".equals(net))
                 throw new XrayConfig.InvalidProfile("Fragment: требуется TCP TLS/REALITY");
-            mask(stream,"tcp","fragment",frag(q.getOrDefault("fragmentPackets",PACKETS),q.getOrDefault("fragmentLength",LENGTH),q.getOrDefault("fragmentInterval",INTERVAL)));
+            JSONObject settings=frag(q.getOrDefault("fragmentPackets",PACKETS),q.getOrDefault("fragmentLength",LENGTH),q.getOrDefault("fragmentInterval",INTERVAL));
+            if(q.containsKey("fragmentMaxSplit"))settings.put("maxSplit",range(q.get("fragmentMaxSplit"),1,64,"Fragment: maxSplit"));
+            mask(stream,"tcp","fragment",settings);
         }
         if(hasNoise(q)){
             if(!udp(net))throw new XrayConfig.InvalidProfile("Noise: требуется UDP-транспорт");

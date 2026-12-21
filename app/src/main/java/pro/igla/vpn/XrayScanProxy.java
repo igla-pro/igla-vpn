@@ -212,35 +212,46 @@ final class XrayScanProxy implements AutoCloseable {
      * No DNS/direct fallback in Java. A failure is not proof the core is dead. */
     Checks.Result quickVerify(BooleanSupplier cancelled) { return quickVerify(cancelled,6000); }
     Checks.Result quickVerify(BooleanSupplier cancelled,long budgetMs) {
+        probeTrace="";
+        try{return ProbeDeadline.run(()->quickVerifyWithin(cancelled,budgetMs),budgetMs,cancelled,this::cancel);}
+        catch(Exception failure){
+            if(cancelled.getAsBoolean())return new Checks.Result(-1,"Отмена",false);
+            String reason=Checks.reason(failure);
+            probeTrace+="HTTPS · внешний предел / "+probePhase+" · "+reason+"\n";
+            return new Checks.Result(-1,reason,true);
+        }
+    }
+    private Checks.Result quickVerifyWithin(BooleanSupplier cancelled,long budgetMs) {
         long deadline=android.os.SystemClock.elapsedRealtime()+budgetMs;
         final long perTarget=Math.max(1,budgetMs/3);
         probeTrace="";
+        BooleanSupplier stopped=()->cancelled.getAsBoolean()||Thread.currentThread().isInterrupted();
         return Checks.run(url->{
             final String target=url.contains("cloudflare")?"Cloudflare":url.contains("gstatic")?"Gstatic":"Google";
             probePhase="local-connect";
             probeConnectMs=-1;probeTlsMs=-1;probeHeadersMs=-1;
             long left=deadline-android.os.SystemClock.elapsedRealtime();
             if(left<=0) throw new SocketTimeoutException("probe timeout");
-            if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+            if(stopped.getAsBoolean()) throw new IOException("cancelled");
             Request request=new Request.Builder().url(qaFixture?"https://198.51.100.42/check":url).header("Cache-Control","no-cache")
                     .header("Accept-Encoding","identity").header("Connection","close").build();
             Call call=(qaFixture?speedClient:client).newCall(request);
             call.timeout().timeout(Math.min(perTarget,left),TimeUnit.MILLISECONDS);
-            attach(call,cancelled);
+            attach(call,stopped);
             long start=System.nanoTime();
             try(Response response=call.execute()) {
                 ResponseBody body=response.body();
                 if((qaFixture?response.code()!=200:!Checks.validProbeStatus(url,response.code())) ||
                         (response.code()!=204 && (body==null || body.byteStream().read()<0)))
                     throw new IOException("invalid status or empty response");
-                if(cancelled.getAsBoolean()) throw new IOException("cancelled");
+                if(stopped.getAsBoolean()) throw new IOException("cancelled");
                 probeTrace+=target+" · "+probePhase+" · HTTP "+response.code()+probeTimes(start)+"\n";
                 return Math.max(1,(System.nanoTime()-start)/1_000_000L);
             } catch(IOException failure){
                 probeTrace+=target+" · "+probePhase+" · "+Checks.reason(failure)+probeTimes(start)+"\n";
                 throw failure;
             } finally { detach(call); }
-        },cancelled);
+        },stopped);
     }
 
     static boolean validRange(int size,String range,long length,String encoding) {
@@ -266,6 +277,10 @@ final class XrayScanProxy implements AutoCloseable {
         return download(size,cancelled,budgetMs,batch,n->{});
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
+        return ProbeDeadline.run(()->downloadWithin(size,()->cancelled.getAsBoolean()||Thread.currentThread().isInterrupted(),budgetMs,batch,payload),
+                budgetMs,cancelled,this::cancel);
+    }
+    private double downloadWithin(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budgetMs);
         IOException last=new IOException("speed endpoint unavailable");
@@ -330,3 +345,4 @@ final class XrayScanProxy implements AutoCloseable {
         } finally { detach(call); }
     }
 }
+

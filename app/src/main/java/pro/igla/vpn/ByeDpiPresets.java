@@ -93,25 +93,52 @@ final class ByeDpiPresets {
         if(list.isEmpty())throw new IllegalArgumentException("Пустой каталог");
         return list;
     }
-    static ByeDpiScanner.Strategy parseCompact(String name,String raw){
+    static ByeDpiScanner.Strategy parseCompact(String name,String raw){return parseCompact(name,raw,false);}
+    // Only the bundled, maintainer-reviewed list may be submitted to the
+    // local startup test with the known unsupported auto trigger.
+    static ByeDpiScanner.Strategy nativeProbe(Entry entry){
+        return resolve(parseCompact(entry.name,entry.raw,true),"example.org");
+    }
+    private static ByeDpiScanner.Strategy parseCompact(String name,String raw,boolean probe){
         List<String> args=new ArrayList<>();
-        for(String token:raw.split(" ")){
+        String[] tokens=raw.split(" ");
+        for(int i=0;i<tokens.length;i++){
+            String token=tokens[i];
+            if(token.equals("-n")||token.startsWith("-n")&&token.length()>2){
+                String value=token.length()>2?token.substring(2):++i<tokens.length?tokens[i]:"";
+                if(!"{sni}".equals(value)&&!validSni(value))throw new IllegalArgumentException("Некорректный fake SNI");
+                args.add("-n");args.add(value);continue;
+            }
             if(token.equals("-S")){args.add(token);continue;}
             if(token.length()<3||token.charAt(0)!='-')throw new IllegalArgumentException("Неподдерживаемый параметр: "+token);
             char flag=token.charAt(1);String value=token.substring(2);
             boolean valid;
-            if("sdorqfO".indexOf(flag)>=0)valid=value.matches("-?[0-9]{1,3}(:[0-9]{1,2}:[0-9]{1,2})?(\\+[shn][em]?)?");
+            if("sdorqfO".indexOf(flag)>=0)valid=value.matches("-?[0-9]{1,3}(:[0-9]{1,2}:[0-9]{1,2})?(\\+[shn][emrs]?)?");
             else if("atm".indexOf(flag)>=0)valid=value.matches("[0-9]{1,3}")&&Integer.parseInt(value)<=255&&(!value.equals("0")||flag=='a');
-            else if(flag=='A')valid=value.matches("[trasn](,[trasn])*");
+            else if(flag=='A')valid=value.matches(probe?"[trasnc](,[trasnc])*":"[trasn](,[trasn])*");
             else if(flag=='M')valid=value.matches("[rhd](,[rhd])*");
             else if(flag=='Q')valid=value.matches("[ro](,[ro])*");
             else if(flag=='e')valid=value.matches("[0-9]");
             else valid=false;
-            if(!valid)throw new IllegalArgumentException("Не поддерживается ciadpi 0.17.3: "+token);
+            if(!valid)throw new IllegalArgumentException(flag=='A'&&Arrays.asList(value.split(",")).contains("c")
+                ?"ciadpi 0.17.3: триггер c отсутствует":"Параметр вне проверенной грамматики: "+token);
             args.add(token);
         }
         if(args.isEmpty()||args.size()>64)throw new IllegalArgumentException("Некорректная стратегия");
         return new ByeDpiScanner.Strategy(name,args);
+    }
+    static boolean validSni(String value){
+        if(value==null||value.length()>253||!value.contains(".")||value.matches("[0-9.]+"))return false;
+        for(String label:value.split("\\.",-1))
+            if(!label.matches("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"))return false;
+        return true;
+    }
+    static ByeDpiScanner.Strategy resolve(ByeDpiScanner.Strategy template,String sni){
+        if(template==null||!template.args.contains("{sni}"))return template;
+        if(!validSni(sni))throw new IllegalArgumentException("Этот пресет требует доменное имя SNI");
+        List<String> args=new ArrayList<>();
+        for(String arg:template.args)args.add("{sni}".equals(arg)?sni:arg);
+        return new ByeDpiScanner.Strategy(template.name,args);
     }
     static List<Entry> entries(SharedPreferences prefs){
         List<Entry> out=new ArrayList<>();

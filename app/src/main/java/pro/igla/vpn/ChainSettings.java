@@ -45,6 +45,22 @@ final class ChainSettings {
     static String compileByeDpi(String exitConfig,String entryConfig,boolean xray) throws JSONException,XrayConfig.InvalidProfile {
         return compile(exitConfig,entryConfig,xray,true);
     }
+    static final class Endpoint {
+        final String host,sni;final int port;
+        Endpoint(String host,int port,String sni){this.host=host;this.port=port;this.sni=sni;}
+    }
+    static Endpoint byeDpiEndpoint(String config,boolean xray)throws JSONException{
+        JSONObject exit=new JSONObject(config).getJSONArray("outbounds").getJSONObject(0);
+        JSONObject settings=xray?exit.getJSONObject("settings"):exit;
+        String host=settings.getString(xray?"address":"server");
+        int port=settings.getInt(xray?"port":"server_port");
+        JSONObject stream=xray?exit.optJSONObject("streamSettings"):exit;
+        JSONObject tls=stream==null?null:xray?stream.optJSONObject("realitySettings"):stream.optJSONObject("tls");
+        if(tls==null&&xray&&stream!=null)tls=stream.optJSONObject("tlsSettings");
+        String name=tls==null?"":tls.optString(xray?"serverName":"server_name","");
+        if(name.isEmpty()&&ByeDpiPresets.validSni(host))name=host;
+        return new Endpoint(host,port,name);
+    }
     /** Structural eligibility, before starting a local proxy. Never guess from the display name. */
     static String byeDpiUnsupported(String exitConfig,boolean xray)throws JSONException{
         JSONArray out=new JSONObject(exitConfig).getJSONArray("outbounds");
@@ -123,4 +139,5 @@ final class ChainSettings {
         return sock!=null&&ENTRY.equals(sock.optString("dialerProxy"));
     }
 }
+
 

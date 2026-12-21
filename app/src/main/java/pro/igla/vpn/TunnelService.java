@@ -716,7 +716,9 @@ public final class TunnelService extends VpnService {
                     throw new IOException("ByeDPI: сеть изменилась");
             }
             phase="native / SOCKS / IPC / HTTPS";
-            ByeDpiScanner.Strategy manual=ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""));
+            ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
+                ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                request.hosts.isEmpty()?"":request.hosts.get(0));
             int port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING)
                 :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true);
             ByeDpiScanner hop=connectionByeDpi;
@@ -1082,9 +1084,16 @@ public final class TunnelService extends VpnService {
             return result;
         }finally{
             long total=android.os.SystemClock.elapsedRealtime()-started;
+            ByeDpiScanner hop=connectionByeDpi;
+            String strategy=hop==null?"не запущена":hop.strategyDiagnostic();
+            String endpointEvidence="";
+            if(!stopping&&hop!=null&&result!=null&&result.ms<0){
+                try{endpointEvidence="\n"+hop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork());}
+                catch(Exception ignored){endpointEvidence="\nSOCKS endpoint: диагностика недоступна";}
+            }
             String detail="VPN + ByeDPI · "+scanProgress+" · "+candidate.engine.name()+" · "+(throughTun?"TUN":"прокси")
                 +"\nByeDPI: "+(scanHopReused?"повторное использование":"запуск / проверка стратегии")
-                +" · "+(setupMs>=0?setupMs:total)+" мс"
+                +" · "+(setupMs>=0?setupMs:total)+" мс\nСтратегия: "+strategy+endpointEvidence
                 +"\nHTTPS: "+(result!=null&&result.ms>=0?result.ms+" мс":"нет замера")
                 +" · вся проверка (включая скорость): "+total+" мс"
                 +(scanProbeTiming.isEmpty()?"":"\n"+scanProbeTiming);
@@ -1420,7 +1429,9 @@ public final class TunnelService extends VpnService {
                 phase="запуск SOCKS ByeDPI";
                 if(stopping)throw new IOException("cancelled");
                 hop=new ByeDpiScanner(this);connectionByeDpi=hop;
-                int port=hop.openHop(strategy,network);
+                ByeDpiScanner.Strategy actual=ByeDpiPresets.resolve(strategy,
+                    ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()).sni);
+                int port=hop.openHop(actual,network);
                 // Do not run a direct HTTPS test: the selected VPN endpoint,
                 // not a public site's standalone TLS, is the subject.
                 phase="компиляция цепочки";
@@ -1443,7 +1454,8 @@ public final class TunnelService extends VpnService {
             ms=ping.ms;
             detail=ping.errors;
             coreDetail=core.connectionDiagnostic();
-            if(hop!=null&&!stopping)hopDetail=hop.liveDiagnostic();
+            if(hop!=null&&!stopping)hopDetail=hop.liveDiagnostic()+" · "+hop.strategyDiagnostic()
+                +(ping.ms<0?"\n"+hop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),network):"");
             // A completed CONNECT is only local; the remote TLS and HTTP
             // response are still required for PASS. Local setup/IPC errors
             // are not evidence that a packet-modification strategy failed.
@@ -1493,7 +1505,8 @@ public final class TunnelService extends VpnService {
             List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
             ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,fingerprint,hosts);
             List<ByeDpiScanner.Strategy> catalog=ByeDpiCatalog.merged(prefs,prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));
-            ByeDpiComparison.Plan plan=ByeDpiComparison.plan(cached,catalog);
+            ByeDpiScanner.Strategy selected=ByeDpiPresets.selected(prefs.getString(ByeDpiPresets.CONNECTION,""));
+            ByeDpiComparison.Plan plan=ByeDpiComparison.plan(selected!=null?selected:cached,catalog);
             EngineManager.ScanSelection selection=app.engines.connectSelection(request.profile,request.engineMode);
             ConnectionSettings options=new SettingsRepository(this).connection();
             boolean attempted=false;
@@ -1556,14 +1569,15 @@ public final class TunnelService extends VpnService {
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         boolean scan=state==State.SCANNING;
         String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
-        ByeDpiScanner.Strategy manual=ByeDpiPresets.selected(key);
+        ChainSettings.Endpoint endpoint=ChainSettings.byeDpiEndpoint(compiled,candidate.engine.usesHostTun());
+        ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(ByeDpiPresets.selected(key),endpoint.sni);
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
         try{
             android.net.Network underlying=coreUnderlyingNetwork();
             int port;
             String encoded=strategy==null?"":ByeDpiCatalog.encode(strategy);
             ByeDpiScanner hop=connectionByeDpi;
-            if(scan&&ScanByeDpiReuse.canReuse(scanHopPort,!stopping&&hop!=null&&hop.isHopRunning(),
+            if(scan&&manual==null&&ScanByeDpiReuse.canReuse(scanHopPort,!stopping&&hop!=null&&hop.isHopRunning(),
                     scanHopNetwork,underlying,scanHopFingerprint,network,scanHopStrategy,encoded)){
                 scanHopReused=true;
                 port=scanHopPort;

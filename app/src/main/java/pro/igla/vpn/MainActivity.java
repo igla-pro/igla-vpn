@@ -737,10 +737,25 @@ public final class MainActivity extends Activity {
         homeStatus=detailLine(homeSection,"",13);homeStatus.setTextColor(MUTED);homeStatus.setTextIsSelectable(true);
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
-        header.addView(text("Сервера",26,INK,true));
+        LinearLayout serverHeading=box(false);
+        serverHeading.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout serverHeadingLeft=box(true);
+        serverHeadingLeft.addView(text("Сервера",26,INK,true));
         providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
-        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);header.addView(providerStatus,-1,-2);
-        HorizontalScrollView chipScroll=new HorizontalScrollView(this);chipScroll.setHorizontalScrollBarEnabled(false);categoryChips=box(false);chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));addCard(header,chipScroll);
+        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
+        providerStatus.setMaxWidth(dp(146));providerStatus.setSingleLine(true);
+        providerStatus.setEllipsize(TextUtils.TruncateAt.END);
+        providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
+        serverHeadingLeft.addView(providerStatus,-2,-2);
+        serverHeading.addView(serverHeadingLeft,-2,-2);
+        HorizontalScrollView chipScroll=new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        categoryChips=box(false);
+        chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams chipsParams=new LinearLayout.LayoutParams(0,-2,1);
+        chipsParams.leftMargin=dp(8);
+        serverHeading.addView(chipScroll,chipsParams);
+        addCard(header,serverHeading);
         LinearLayout bar=box(false);bar.setPadding(0,dp(4),0,dp(4));count=text("",16,INK,true);flex(bar,count);header.addView(bar);
         LinearLayout searchRow=box(false);
         protocolChoice=button("Тип: все ▾",BLUE,PANEL);
@@ -916,27 +931,76 @@ public final class MainActivity extends Activity {
     }
     private void chooseByeDpiPreset(String pref,Runnable changed){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
-        List<ByeDpiPresets.Entry> entries=ByeDpiPresets.entries(prefs);
-        String current=prefs.getString(pref,"");
-        List<String> labels=new ArrayList<>();labels.add("Авто");
-        int checked=current.isEmpty()?0:-1;
-        for(ByeDpiPresets.Entry entry:entries){
-            labels.add(entry.label());
-            if(entry.key().equals(current))checked=labels.size()-1;
+        List<ByeDpiPresets.Entry> entries;
+        try{entries=ByeDpiPresets.entries(prefs);}
+        catch(IllegalArgumentException invalid){
+            Toast.makeText(this,"Каталог пресетов: "+invalid.getMessage(),Toast.LENGTH_LONG).show();return;
         }
-        new AlertDialog.Builder(this).setTitle("Пресет ByeDPI")
-            .setSingleChoiceItems(labels.toArray(new String[0]),checked,(d,i)->{
-                if(i>0&&entries.get(i-1).strategy==null){
-                    Toast.makeText(this,entries.get(i-1).reason,Toast.LENGTH_LONG).show();return;
+        String current=prefs.getString(pref,"");
+        ListView list=new ListView(this);
+        list.setDivider(null);list.setDividerHeight(0);list.setPadding(dp(12),dp(4),dp(12),dp(4));
+        list.setClipToPadding(false);
+        BaseAdapter rows=new BaseAdapter(){
+            public int getCount(){return entries.size()+1;}
+            public Object getItem(int i){return i==0?null:entries.get(i-1);}
+            public long getItemId(int i){return i;}
+            @Override public boolean areAllItemsEnabled(){return false;}
+            @Override public boolean isEnabled(int i){return i==0||entries.get(i-1).strategy!=null;}
+            public View getView(int i,View convert,ViewGroup parent){
+                ByeDpiPresets.Entry entry=i==0?null:entries.get(i-1);
+                boolean checked=entry==null?current.isEmpty():entry.key().equals(current);
+                LinearLayout outer=box(true),card=box(true);
+                outer.setPadding(0,dp(4),0,dp(4));
+                card.setPadding(dp(12),dp(12),dp(12),dp(12));
+                card.setBackground(shape(checked?SELECTED:PANEL,14,checked?MINT:EDGE));
+                card.addView(text((checked?"✓  ":"")+(entry==null?"Авто":entry.name),15,INK,true));
+                if(entry!=null){
+                    TextView args=text(entry.raw.isEmpty()?"Без модификации пакетов":entry.raw,12,MUTED,false);
+                    args.setSingleLine(false);args.setTypeface(android.graphics.Typeface.MONOSPACE);
+                    args.setPadding(0,dp(5),0,0);card.addView(args,-1,-2);
+                    if(!entry.reason.isEmpty()){
+                        TextView reason=text(entry.reason,12,PEACH,false);reason.setSingleLine(false);
+                        reason.setPadding(0,dp(5),0,0);card.addView(reason,-1,-2);
+                    }
                 }
-                if(!canChangeMode())return;
-                prefs.edit().putString(pref,i==0?"":entries.get(i-1).key()).apply();
-                d.dismiss();changed.run();
-            }).setNegativeButton("Отмена",null)
+                outer.addView(card,-1,-2);return outer;
+            }
+        };
+        list.setAdapter(rows);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Пресет ByeDPI")
+            .setView(list).setNegativeButton("Отмена",null)
+            .setPositiveButton("Проверить ядро",(d,w)->checkByeDpiNativeCatalog())
             .setNeutralButton("Обновить",(d,w)->ByeDpiCatalog.refreshExternal(this,result->{
                 Toast.makeText(this,result,Toast.LENGTH_LONG).show();
                 if(!isDestroyed())chooseByeDpiPreset(pref,changed);
-            })).show();
+            })).create();
+        list.setOnItemClickListener((parent,v,i,id)->{
+            if(!canChangeMode()||!rows.isEnabled(i))return;
+            prefs.edit().putString(pref,i==0?"":entries.get(i-1).key()).apply();
+            dialog.dismiss();changed.run();
+        });
+        dialog.show();
+        for(int i=0;i<entries.size();i++)if(entries.get(i).key().equals(current)){list.setSelection(i+1);break;}
+    }
+    private void checkByeDpiNativeCatalog(){
+        if(!canResetVpnSettings()||byeDpiScanner!=null||!ByeDpiScanner.available(this)){
+            Toast.makeText(this,"Для проверки ядра отключите VPN и завершите тесты",Toast.LENGTH_LONG).show();return;
+        }
+        ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
+        TextView progress=text("Проверка запуска всех встроенных пресетов…",14,INK,false);
+        progress.setPadding(dp(16),dp(12),dp(16),dp(12));progress.setTextIsSelectable(true);
+        ScrollView scroll=new ScrollView(this);scroll.addView(progress);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Параметры ядра ByeDPI")
+            .setView(scroll).setNegativeButton("Закрыть",null).create();
+        dialog.setOnDismissListener(d->{if(byeDpiScanner==runner){runner.cancel();byeDpiScanner=null;}});
+        dialog.show();
+        Thread worker=new Thread(()->{
+            String report;
+            try{report=runner.checkNativeCatalog(line->runOnUiThread(()->{if(dialog.isShowing())progress.setText(line);}));}
+            catch(Exception failed){report="Проверка остановлена · "+Checks.reason(failed);}
+            final String result=report;
+            runOnUiThread(()->{if(byeDpiScanner==runner)byeDpiScanner=null;if(dialog.isShowing()){progress.setText(result);app.error(result);}});
+        },"igla-native-preset-check");worker.setDaemon(true);worker.start();
     }
     private void showConnectionMode(){
         if(!canChangeMode())return;
@@ -2726,7 +2790,7 @@ public final class MainActivity extends Activity {
         boolean validIndex=current>=0&&current<displayed.size();
         homeServer.setText(validIndex?name(current)+"  ›":"Добавьте сервер  ›");
         boolean homeInsecure=validIndex&&Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(displayed.get(current)).mode);
-        homeProtocol.setText(validIndex?displayed.get(current).protocol.toUpperCase(Locale.ROOT)+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
+        homeProtocol.setText(validIndex?XrayConfig.connectionLabel(displayed.get(current))+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
         homeMeasured.setText((ms!=null&&ms>=0?ms+" мс":"Задержка —")+"  ·  "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));

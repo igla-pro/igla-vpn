@@ -29,6 +29,7 @@ final class ByeDpiScanner {
     private final TunnelService vpnService;
     private volatile ProtectBridge liveBridge;
     private volatile int livePort;
+    private volatile Strategy activeStrategy;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile Process process;
     private final StringBuilder nativeOutput=new StringBuilder();
@@ -242,6 +243,51 @@ final class ByeDpiScanner {
         return !cancelled.get()&&running!=null&&running.isAlive();
     }
     /** No remote request: inspect the live SOCKS handshake and IPC counters. */
+    String strategyDiagnostic(){
+        Strategy strategy=activeStrategy;
+        if(strategy==null)return "Стратегия не запущена";
+        List<String> shown=new ArrayList<>();boolean sni=false;
+        for(String arg:strategy.args){
+            shown.add(sni?"[SNI задан]":arg);
+            sni="-n".equals(arg)||"--fake-sni".equals(arg);
+        }
+        return strategy.name+" · "+(shown.isEmpty()?"без модификаций":String.join(" ",shown));
+    }
+    String endpointDiagnostic(ChainSettings.Endpoint endpoint,Network network){
+        long started=SystemClock.elapsedRealtime();
+        if(livePort<=0||endpoint.port<1||endpoint.port>65535)return "SOCKS endpoint: не запущен";
+        try(Socket socket=new Socket()){
+            return ProbeDeadline.run(()->{
+                check(network);
+                socket.connect(new InetSocketAddress("127.0.0.1",livePort),900);
+                socket.setSoTimeout(900);
+                InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
+                out.write(new byte[]{5,1,0});out.flush();
+                if(readByte(in)!=5||readByte(in)!=0)throw new IOException("SOCKS authentication");
+                String host=endpoint.host;
+                if(host.startsWith("[")&&host.endsWith("]"))host=host.substring(1,host.length()-1);
+                ByteArrayOutputStream request=new ByteArrayOutputStream();
+                if(host.matches("[0-9.]+")||host.contains(":")){
+                    byte[] ip=InetAddress.getByName(host).getAddress();
+                    request.write(new byte[]{5,1,0,(byte)(ip.length==4?1:4)});request.write(ip);
+                }else{
+                    byte[] name=IDN.toASCII(host,IDN.USE_STD3_ASCII_RULES).getBytes(StandardCharsets.US_ASCII);
+                    if(name.length==0||name.length>253)throw new IOException("invalid hostname");
+                    request.write(new byte[]{5,1,0,3,(byte)name.length});request.write(name);
+                }
+                request.write(new byte[]{(byte)(endpoint.port>>8),(byte)endpoint.port});
+                out.write(request.toByteArray());out.flush();
+                if(readByte(in)!=5)throw new IOException("Invalid SOCKS response");
+                int rep=readByte(in);
+                if(readByte(in)!=0)throw new IOException("Invalid SOCKS response");
+                if(rep!=0)return "SOCKS endpoint: REP="+rep;
+                int atyp=readByte(in);
+                if(atyp==1)drain(in,4);else if(atyp==4)drain(in,16);else if(atyp==3)drain(in,readByte(in));else throw new IOException("SOCKS reply");
+                drain(in,2);
+                return "SOCKS endpoint: CONNECT OK · TCP, не VPN/TLS · "+(SystemClock.elapsedRealtime()-started)+" мс";
+            },1200,()->cancelled.get(),()->{try{socket.close();}catch(IOException ignored){}});
+        }catch(Exception failure){return "SOCKS endpoint: "+Checks.reason(failure)+" · "+(SystemClock.elapsedRealtime()-started)+" мс";}
+    }
     String liveDiagnostic(){
         ProtectBridge bridge=liveBridge;
         String socks="stopped";
@@ -273,6 +319,33 @@ final class ByeDpiScanner {
         watchdog.shutdownNow();
     }
 
+    /** Startup/CLI acceptance only, no connection to a remote site. Each
+     * test uses a fresh process and a loopback SOCKS greeting. */
+    String checkNativeCatalog(Consumer<String> progress)throws IOException{
+        if(!available(context))throw new IOException("ByeDPI недоступен");
+        Network network=ordinary();check(network);
+        List<ByeDpiPresets.Entry> entries=ByeDpiPresets.external(ByeDpiPresets.BUNDLED);
+        int passed=0,failed=0;
+        StringBuilder issues=new StringBuilder();
+        try(ProtectBridge bridge=new ProtectBridge(network)){
+            for(int i=0;i<entries.size();i++){
+                check(network);
+                ByeDpiPresets.Entry entry=entries.get(i);
+                progress.accept("Проверка запуска "+(i+1)+"/"+entries.size()+" · "+entry.name);
+                try{
+                    Strategy strategy=ByeDpiPresets.nativeProbe(entry);
+                    start(strategy,choosePort(),bridge,network);
+                    passed++;
+                }catch(IOException|IllegalArgumentException failure){
+                    check(network);failed++;
+                    issues.append(entry.name).append(" · ").append(failure instanceof IllegalArgumentException?failure.getMessage():
+                        "ядро не приняло параметры / SOCKS не готов").append("\n");
+                }finally{stopProcess();}
+            }
+        }finally{stopProcess();watchdog.shutdownNow();}
+        return "Проверка запуска ciadpi · без сетевого трафика\nПринято: "+passed+" · отказ: "+failed+"\n"+issues;
+    }
+
     private int choosePort()throws IOException{
         try(ServerSocket s=new ServerSocket()){s.bind(new InetSocketAddress("127.0.0.1",0));return s.getLocalPort();}
     }
@@ -282,6 +355,8 @@ final class ByeDpiScanner {
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(binary(context).getAbsolutePath(),
                 "--ip","127.0.0.1","--port",Integer.toString(port),"--no-udp",
                 "--max-conn",vpnService==null?"16":"64","--protect-path",bridge.path.getAbsolutePath()));
+        if(strategy.args.contains("{sni}"))throw new IOException("ByeDPI: SNI не подставлен");
+        activeStrategy=strategy;
         cmd.addAll(strategy.args);
         synchronized(nativeOutput){nativeOutput.setLength(0);}
         process=new ProcessBuilder(cmd).redirectErrorStream(true).start();
@@ -489,3 +564,4 @@ final class ByeDpiScanner {
         return ByeDpiStrategySelector.rank(results);
     }
 }
+

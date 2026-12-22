@@ -58,6 +58,7 @@ final class DnsSettings {
         if(split&&fake) throw new IllegalArgumentException("FakeDNS и раздельный DNS пока несовместимы");
     }
     static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,""); }
+    static DnsSettings liveDefaults(){return new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.IPV4,"");}
     boolean supports(boolean xray) {return !enabled||!xray||(!remote.type.equals("tls")&&(!split||!domestic.type.equals("tls"))&&!fake);}
     void validate(RoutingSettings routing) {
         if(routing.domainStrategy!=RoutingSettings.DomainStrategy.AS_IS && (!enabled||fake))

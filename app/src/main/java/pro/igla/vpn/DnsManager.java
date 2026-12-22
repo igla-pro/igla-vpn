@@ -89,11 +89,11 @@ final class DnsManager {
             if(geo==null)throw new java.io.IOException("Установите геобазы для DNS");
             return geo.reference(r,true);
         }
-        return (r.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+r.value;
+        return RoutingSettings.xDomain(r);
     }
     private static JSONObject sdomain(RoutingSettings.Rule r)throws JSONException{
-        return new JSONObject().put(r.kind==RoutingSettings.Kind.GEOSITE?"rule_set":r.kind==RoutingSettings.Kind.EXACT?"domain":"domain_suffix",
-            arr(r.kind==RoutingSettings.Kind.GEOSITE?"geosite-"+r.value:r.value));
+        return new JSONObject().put(r.kind==RoutingSettings.Kind.GEOSITE?"rule_set":RoutingSettings.singDomainKey(r),
+            arr(r.kind==RoutingSettings.Kind.GEOSITE?"geosite-"+r.value:RoutingSettings.singDomainValue(r)));
     }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
         settings.validate(routing);

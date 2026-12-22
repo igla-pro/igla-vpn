@@ -108,8 +108,7 @@ final class EngineManager {
             if(!e.name().equals(selectedEngine))continue;
             if(!e.protocols().contains(p.protocol))
                 throw new XrayConfig.InvalidProfile("Протокол "+p.protocol.toUpperCase(Locale.ROOT)+" не поддерживается ядром "+selectedEngine);
-            return ProtocolQaTrust.configure(context,p,e,hy2Trust(p).apply(
-                    e.compile(TransportCompatibility.verifiedHysteria2(p),true),e.usesHostTun()));
+            return ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true,false));
         }
         throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
     }

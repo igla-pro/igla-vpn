@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.json.*;
 
-/** Compatibility retry for inactive share-link transport extensions.
+/** Compatibility retry for inactive or unsupported client-only share-link extensions.
  * The original Profile is never modified; the normal compiler remains strict.
  * Never guess a new transport, authentication or TLS policy. */
 final class ProfileCompatibility {
@@ -37,10 +37,10 @@ final class ProfileCompatibility {
                     uri.getSchemeSpecificPart().substring(2).split("\\?",2)[0].replace('-','+').replace('_','/')),StandardCharsets.UTF_8));
                 net=vm.optString("net","tcp").toLowerCase(Locale.ROOT);
                 if(net.isEmpty())return null;
-                for(String k:new String[]{"fm","extra","alpn","host","path","mode","security"}){
+                for(String k:new String[]{"fm","extra","xmux","alpn","host","path","mode","security"}){
                     if(!vm.has(k)||vm.isNull(k)||vm.optString(k).isEmpty())continue;
                     if(q.containsKey(k)&&!q.get(k).equals(vm.optString(k)))return null;
-                    if(!"extra".equals(k)||xray)q.put(k,vm.optString(k));
+                    q.put(k,vm.optString(k));
                 }
                 if(!vm.optString("tls").isEmpty())q.put("security",vm.optString("tls"));
             }
@@ -53,6 +53,24 @@ final class ProfileCompatibility {
             if(q.containsKey("extra")&&tcp&&inactiveExtra(q.get("extra"),q)){
                 edits.put("extra","");
                 omitted.add("extra");
+            }
+            // Legacy XHTTP XMUX lifetime is a client-side tuning parameter.
+            // Preserve every other extension; never rewrite the transport.
+            if(xray&&"xhttp".equals(net)){
+                JSONObject extra=q.containsKey("extra")&&!q.get("extra").trim().isEmpty()
+                    &&!"null".equals(q.get("extra").trim())?object(q.get("extra")):new JSONObject();
+                JSONObject nested=extra.optJSONObject("xmux");
+                JSONObject outer=q.containsKey("xmux")?object(q.get("xmux")):null;
+                if(nested!=null&&outer!=null&&!nested.toString().equals(outer.toString()))return null;
+                if(nested!=null&&omitLegacyLifetime(nested)){
+                    extra.put("xmux",nested);
+                    edits.put("extra",extra.toString());
+                    omitted.add("extra.xmux.cMaxLifetimeMs");
+                }
+                if(outer!=null&&omitLegacyLifetime(outer)){
+                    edits.put("xmux",outer.toString());
+                    omitted.add("xmux.cMaxLifetimeMs");
+                }
             }
             if(q.containsKey("fm")){
                 String raw=q.get("fm").trim();
@@ -87,6 +105,15 @@ final class ProfileCompatibility {
         }catch(Exception malformed){return null;}
     }
 
+    private static boolean omitLegacyLifetime(JSONObject mux)throws JSONException{
+        if(!mux.has("cMaxLifetimeMs"))return false;
+        Object value=mux.get("cMaxLifetimeMs");
+        if(value!=JSONObject.NULL&&(!(value instanceof Number||value instanceof String)
+            ||!value.toString().matches("[0-9]{1,10}(-[0-9]{1,10})?")))return false;
+        mux.remove("cMaxLifetimeMs");
+        return true;
+    }
+
     private static JSONObject object(String raw)throws JSONException{
         if(raw.length()>16384)throw new JSONException("option too large");
         return new JSONObject(raw);
@@ -105,7 +132,7 @@ final class ProfileCompatibility {
                 JSONObject mux=(JSONObject)v;
                 for(Iterator<String> keys=mux.keys();keys.hasNext();){
                     String name=keys.next();Object value=mux.get(name);
-                    if(!Arrays.asList("maxConnections","maxConcurrency","cMaxReuseTimes","hMaxRequestTimes","hMaxReusableSecs","hKeepAlivePeriod").contains(name)
+                    if(!Arrays.asList("maxConnections","maxConcurrency","cMaxReuseTimes","cMaxLifetimeMs","hMaxRequestTimes","hMaxReusableSecs","hKeepAlivePeriod").contains(name)
                         ||!(value instanceof Number||value instanceof String||value==JSONObject.NULL))return false;
                 }
             }else if(!Arrays.asList("xPaddingBytes","scMaxEachPostBytes","scMinPostsIntervalMs","scStreamUpServerSecs","scMaxBufferedPosts","serverMaxHeaderBytes","noGRPCHeader","noSSEHeader","xPaddingObfsMode","xPaddingKey","xPaddingHeader","xPaddingPlacement","xPaddingMethod","sessionIDLength","uplinkChunkSize").contains(k)

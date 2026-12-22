@@ -430,6 +430,14 @@ public final class MainActivity extends Activity {
     private final java.util.Set<String> routingSelection=new java.util.LinkedHashSet<>();
     private String routingQuery="";
     private final java.util.Set<String> routingExpanded=new java.util.HashSet<>();
+    private boolean routingExpandedLoaded;
+    private String routingGroupScope="";
+    private boolean routeExpanded(String key){return !routingQuery.isEmpty()||routingExpanded.contains(routingGroupScope+key);}
+    private void toggleRouteFolder(String key){
+        String scoped=routingGroupScope+key;
+        if(!routingExpanded.add(scoped))routingExpanded.remove(scoped);
+        getPreferences(MODE_PRIVATE).edit().putStringSet("routing_folders_v1",new java.util.HashSet<>(routingExpanded)).apply();
+    }
     private boolean routingEditable(){
         if(!canEditRoutingNow()){
             Toast.makeText(this,"Завершите проверки или отключите системный VPN для изменения правил",Toast.LENGTH_SHORT).show();return false;
@@ -465,7 +473,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<tabs.length;i++){
                 final int tab=i;Button b=button(tabs[i],i==routingTab?MINT:INK,i==routingTab?SELECTED:PANEL);
                 b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
-                b.setOnClickListener(v->{routingTab=tab;routingSelection.clear();routingExpanded.clear();routingQuery="";renderRoutingScreen();});
+                b.setOnClickListener(v->{routingTab=tab;routingSelection.clear();routingQuery="";renderRoutingScreen();});
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMarginEnd(dp(4));tabRow.addView(b,lp);
             }
             scroll.addView(tabRow);root.addView(scroll,-1,-2);
@@ -527,6 +535,11 @@ public final class MainActivity extends Activity {
             root.addView(routingButton("Редактировать прежние правила",()->{android.app.Dialog d=showRouting();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}),-1,-2);
             return;
         }
+        if(!routingExpandedLoaded){
+            routingExpanded.addAll(getPreferences(MODE_PRIVATE).getStringSet("routing_folders_v1",Collections.emptySet()));
+            routingExpandedLoaded=true;
+        }
+        routingGroupScope=r.mode.name()+":"+routingTab+":";
         final boolean udpTab=routingTab==4;
         final List<RoutingSettings.Rule> all=udpTab?new ArrayList<>(r.udpRules):RoutingPresetEditor.entries(r);
         final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==5?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
@@ -570,22 +583,22 @@ public final class MainActivity extends Activity {
             public View getView(int pos,View convert,ViewGroup parent){
                 RouteRow entry=rows.get(pos);RoutingSettings.Rule item=entry.members.get(0);
                 java.util.Set<String> ids=routeIds(entry.members);
-                LinearLayout row=box(false);row.setPadding(dp(entry.child?24:10),dp(3),dp(4),dp(3));row.setBackground(shape(PANEL,12,EDGE));
+                LinearLayout row=box(false);row.setPadding(dp(10+entry.depth*14),dp(3),dp(4),dp(3));row.setBackground(shape(PANEL,12,EDGE));
                 if(!routingSelection.isEmpty()){
                     CheckBox c=new CheckBox(MainActivity.this);c.setChecked(routingSelection.containsAll(ids));c.setContentDescription(entry.title);
                     c.setOnClickListener(v->{if(c.isChecked())routingSelection.addAll(ids);else routingSelection.removeAll(ids);notifyDataSetChanged();toolbar.run();});row.addView(c);
                 }
                 String pkg=entry.group?RoutingResourceGroups.packageFor(entry.title):item.kind==RoutingSettings.Kind.APP?item.value:"";
                 if(!pkg.isEmpty())addRoutingAppIcon(row,pkg);
-                String suffix=entry.group?" · "+entry.members.size()+"  "+(routingExpanded.contains(entry.title)||!routingQuery.isEmpty()?"▴":"▾"):
-                    (udpTab?" · "+routeLabel(item.action):"")+(item.strategy.isEmpty()?"":" · "+routeStrategyLabel(item.strategy));
+                String suffix=entry.group?" · "+entry.members.size()+"  "+(routeExpanded(entry.key)?"▴":"▾"):
+                    (item.kind==RoutingSettings.Kind.APP?" · App":"")+(udpTab?" · "+routeLabel(item.action):"")+(item.strategy.isEmpty()?"":" · "+routeStrategyLabel(item.strategy));
                 TextView title=text(entry.title+suffix,14,INK,entry.group);
                 title.setPadding(0,dp(10),0,dp(10));flex(row,title);
                 View.OnLongClickListener longPress=v->{routingSelection.addAll(ids);notifyDataSetChanged();toolbar.run();return true;};
                 title.setOnLongClickListener(longPress);row.setOnLongClickListener(longPress);
                 title.setOnClickListener(v->{
                     if(!routingSelection.isEmpty()){if(routingSelection.containsAll(ids))routingSelection.removeAll(ids);else routingSelection.addAll(ids);notifyDataSetChanged();toolbar.run();}
-                    else if(entry.group){if(!routingExpanded.add(entry.title))routingExpanded.remove(entry.title);rebuildRouteRows(visible,rows);notifyDataSetChanged();}
+                    else if(entry.group){toggleRouteFolder(entry.key);rebuildRouteRows(visible,rows);notifyDataSetChanged();}
                     else routeActions(repo,r,all,ids,entry.title);
                 });
                 Button menu=routingButton("⋯",()->routeActions(repo,r,all,ids,entry.title));menu.setContentDescription("Действия: "+entry.title);row.addView(menu,dp(42),dp(42));
@@ -627,7 +640,7 @@ public final class MainActivity extends Activity {
     }
     private void applyRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode,RoutingSettings.Action destination,boolean directFallback){
         if(!routingEditable())return;
-        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingExpanded.clear();routingChanged();}
+        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingChanged();}
         catch(Exception e){routeError(e);}
     }
     private String routeLabel(RoutingSettings.Action action){
@@ -641,8 +654,10 @@ public final class MainActivity extends Activity {
         }catch(Exception e){routeError(e);}
     }
     private static final class RouteRow{
-        final String title;final List<RoutingSettings.Rule> members;final boolean group,child;
-        RouteRow(String title,List<RoutingSettings.Rule> members,boolean group,boolean child){this.title=title;this.members=members;this.group=group;this.child=child;}
+        final String title,key;final List<RoutingSettings.Rule> members;final boolean group;final int depth;
+        RouteRow(String title,String key,List<RoutingSettings.Rule> members,boolean group,int depth){
+            this.title=title;this.key=key;this.members=members;this.group=group;this.depth=depth;
+        }
     }
     private java.util.Set<String> routeIds(List<RoutingSettings.Rule> members){
         java.util.Set<String> ids=new java.util.LinkedHashSet<>();for(RoutingSettings.Rule rule:members)ids.add(RoutingPresetEditor.id(rule));return ids;
@@ -662,21 +677,46 @@ public final class MainActivity extends Activity {
             ||RoutingResourceGroups.group(rule).toLowerCase(Locale.ROOT).contains(query)
             ||rule.kind==RoutingSettings.Kind.APP&&routingAppName(rule.value).toLowerCase(Locale.ROOT).contains(query);
     }
+    private boolean isUrlRule(RoutingSettings.Rule rule){
+        return rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT;
+    }
+    private RouteRow routeLeaf(RoutingSettings.Rule rule,int depth){
+        String title=rule.kind==RoutingSettings.Kind.APP?routingAppName(rule.value):rule.value;
+        return new RouteRow(title,"",Collections.singletonList(rule),false,depth);
+    }
     private void rebuildRouteRows(List<RoutingSettings.Rule> visible,List<RouteRow> rows){
-        rows.clear();java.util.Map<String,List<RoutingSettings.Rule>> groups=new java.util.LinkedHashMap<>();
+        rows.clear();
+        List<RoutingSettings.Rule> apps=new ArrayList<>(),urls=new ArrayList<>(),other=new ArrayList<>();
         for(RoutingSettings.Rule rule:visible){
-            String name=RoutingResourceGroups.group(rule);if(!name.isEmpty())groups.computeIfAbsent(name,k->new ArrayList<>()).add(rule);
+            if(rule.kind==RoutingSettings.Kind.APP)apps.add(rule);
+            else if(isUrlRule(rule))urls.add(rule);
+            else other.add(rule);
         }
-        java.util.Set<String> emitted=new java.util.HashSet<>();
-        for(RoutingSettings.Rule rule:visible){
-            String name=RoutingResourceGroups.group(rule);List<RoutingSettings.Rule> members=groups.get(name);
-            String title=rule.kind==RoutingSettings.Kind.APP?routingAppName(rule.value):rule.value;
-            if(members==null){rows.add(new RouteRow(title,Collections.singletonList(rule),false,false));continue;}
-            if(!emitted.add(name))continue;
-            rows.add(new RouteRow(name,members,true,false));
-            if(routingExpanded.contains(name)||!routingQuery.isEmpty())for(RoutingSettings.Rule member:members)
-                rows.add(new RouteRow(member.kind==RoutingSettings.Kind.APP?routingAppName(member.value):member.value,Collections.singletonList(member),false,true));
+        if(!apps.isEmpty()){
+            rows.add(new RouteRow("Приложения","apps",apps,true,0));
+            if(routeExpanded("apps"))for(RoutingSettings.Rule rule:apps)rows.add(routeLeaf(rule,1));
         }
+        if(!urls.isEmpty()){
+            rows.add(new RouteRow("URL и домены","domains",urls,true,0));
+            if(routeExpanded("domains")){
+                java.util.Map<String,List<RoutingSettings.Rule>> groups=new java.util.LinkedHashMap<>();
+                for(RoutingSettings.Rule rule:urls){
+                    String name=RoutingResourceGroups.group(rule);
+                    if(!name.isEmpty())groups.computeIfAbsent(name,k->new ArrayList<>()).add(rule);
+                }
+                java.util.Set<String> emitted=new java.util.HashSet<>();
+                for(RoutingSettings.Rule rule:urls){
+                    String name=RoutingResourceGroups.group(rule);
+                    if(name.isEmpty()){rows.add(routeLeaf(rule,1));continue;}
+                    if(!emitted.add(name))continue;
+                    String key="domains/"+name;
+                    List<RoutingSettings.Rule> members=groups.get(name);
+                    rows.add(new RouteRow(name,key,members,true,1));
+                    if(routeExpanded(key))for(RoutingSettings.Rule member:members)rows.add(routeLeaf(member,2));
+                }
+            }
+        }
+        for(RoutingSettings.Rule rule:other)rows.add(routeLeaf(rule,0));
     }
     private void routeActions(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids,String title){
         if(!routingEditable()||ids.isEmpty())return;
@@ -732,7 +772,7 @@ public final class MainActivity extends Activity {
     private void addRouteRule(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Action action){
         if(!routingEditable())return;
         RoutingSettings.Kind[] kinds=RoutingSettings.Kind.values();
-        new AlertDialog.Builder(this).setTitle("Добавить").setItems(routingTab==4?new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
+        new AlertDialog.Builder(this).setTitle("Добавить").setItems(routingTab==4?new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
             if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||
                     (!app.engines.available(EngineManager.SING)&&
                      !(app.engines.available(EngineManager.XRAY)&&XrayAppRouting.available())))){
@@ -763,7 +803,8 @@ public final class MainActivity extends Activity {
         java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
         for(RoutingSettings.Rule item:all)map.put(RoutingPresetEditor.id(item),item);
         for(String x:values){
-            RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kind,x);String id=RoutingPresetEditor.id(rule);
+            RoutingSettings.Kind actual=kind==RoutingSettings.Kind.EXACT&&x.trim().startsWith("*.")?RoutingSettings.Kind.DOMAIN:kind;
+            RoutingSettings.Rule rule=new RoutingSettings.Rule(action,actual,x);String id=RoutingPresetEditor.id(rule);
             RoutingSettings.Rule previous=map.get(id);if(previous==null||previous.action!=action)map.put(id,rule);
         }
         saveRouteEdit(repo,r,new ArrayList<>(map.values()),null);

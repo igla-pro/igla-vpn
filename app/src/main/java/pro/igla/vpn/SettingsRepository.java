@@ -28,13 +28,16 @@ final class SettingsRepository {
     }
     ConnectionSettings connection() {
         String saved=prefs.getString("connection_v1",null);
-        if(saved==null)return ConnectionSettings.defaults();
+        if(saved==null)return !prefs.contains("dns_v1")?ConnectionSettings.liveDefaults():ConnectionSettings.defaults();
         try {return ConnectionSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки подключения");}
     }
     void saveConnection(ConnectionSettings value) {
         try {
-            if(!prefs.edit().putString("connection_v1",value.serialize()).commit())
+            DnsSettings paired=dns();value.validateDns(paired);
+            android.content.SharedPreferences.Editor editor=prefs.edit().putString("connection_v1",value.serialize());
+            if(!prefs.contains("dns_v1"))editor.putString("dns_v1",paired.serialize());
+            if(!editor.commit())
                 throw new IllegalStateException("Не удалось сохранить подключение");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
     }
@@ -75,14 +78,17 @@ final class SettingsRepository {
     }
     DnsSettings dns() {
         String saved=prefs.getString("dns_v1",null);
-        if(saved==null)return DnsSettings.defaults();
+        if(saved==null)return !prefs.contains("connection_v1")?DnsSettings.liveDefaults():DnsSettings.defaults();
         try {return DnsSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки DNS");}
     }
     void saveDns(DnsSettings settings) {
         settings.validate(routing());
+        ConnectionSettings paired=connection();paired.validateDns(settings);
         try {
-            if(!prefs.edit().putString("dns_v1",settings.serialize()).commit())
+            android.content.SharedPreferences.Editor editor=prefs.edit().putString("dns_v1",settings.serialize());
+            if(!prefs.contains("connection_v1"))editor.putString("connection_v1",paired.serialize());
+            if(!editor.commit())
                 throw new IllegalStateException("Не удалось сохранить DNS");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки DNS");}
     }

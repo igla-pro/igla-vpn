@@ -28,7 +28,6 @@ final class RoutingResourceGroups {
     private static void add(String name,String pkg,String... hosts){packages.put(name,pkg);for(String host:hosts)domains.put(host,name);}
     static String packageFor(String group){return packages.getOrDefault(group,"");}
     static String group(RoutingSettings.Rule rule){
-        if(rule.kind==RoutingSettings.Kind.APP)for(Map.Entry<String,String> item:packages.entrySet())if(item.getValue().equals(rule.value))return item.getKey();
         if(rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT)for(Map.Entry<String,String> item:domains.entrySet())
             if(rule.value.equals(item.getKey())||rule.value.endsWith("."+item.getKey()))return item.getValue();
         return "";

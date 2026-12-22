@@ -51,7 +51,7 @@ final class RoutingManager {
     }
     private static void xmatch(JSONObject item,RoutingSettings.Rule r,GeoStore.Snapshot geo)throws JSONException,java.io.IOException{
         switch(r.kind){
-            case DOMAIN: item.put("domain",arr("domain:"+r.value));break;
+            case DOMAIN: item.put("domain",arr(RoutingSettings.xDomain(r)));break;
             case EXACT: item.put("domain",arr("full:"+r.value));break;
             case IP: item.put("ip",arr(r.value));break;
             case IP_PORT: {String[] pair=r.value.split(":");item.put("ip",arr(pair[0]+"/32")).put("port",pair[1]);break;}
@@ -63,7 +63,7 @@ final class RoutingManager {
     }
     private static void smatch(JSONObject item,RoutingSettings.Rule r,GeoStore.Snapshot geo,java.util.Set<String> seen,JSONArray sets)throws JSONException,java.io.IOException{
         switch(r.kind){
-            case DOMAIN: item.put("domain_suffix",arr(r.value));break;
+            case DOMAIN: item.put(RoutingSettings.singDomainKey(r),arr(RoutingSettings.singDomainValue(r)));break;
             case EXACT: item.put("domain",arr(r.value));break;
             case IP: item.put("ip_cidr",arr(r.value));break;
             case IP_PORT: {String[] pair=r.value.split(":");item.put("ip_cidr",arr(pair[0]+"/32")).put("port",Integer.parseInt(pair[1]));break;}

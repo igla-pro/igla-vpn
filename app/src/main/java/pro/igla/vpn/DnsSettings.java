@@ -7,6 +7,24 @@ import org.json.*;
 /** DNS addresses are explicit, validated and never silently downgraded. */
 final class DnsSettings {
     enum Strategy { AUTO, IPV4, IPV6 }
+    enum Source {
+        VPN("DNS VPN"), NETWORK("DNS сети (Wi-Fi / оператор)"),
+        CLOUDFLARE("Cloudflare"), GOOGLE("Google"), QUAD9("Quad9"), ADGUARD("AdGuard"),
+        CUSTOM("Свой DNS"), AUTO("Авто (VPN, иначе сеть)");
+        final String label;
+        Source(String label){this.label=label;}
+        boolean needsNetwork(boolean vpn){return this==NETWORK||this==AUTO&&!vpn;}
+        Endpoint endpoint(Endpoint custom){
+            switch(this){
+                case CLOUDFLARE:return new Endpoint("https://1.1.1.1/dns-query");
+                case GOOGLE:return new Endpoint("tcp://8.8.8.8:53");
+                case QUAD9:return new Endpoint("tcp://9.9.9.9:53");
+                case ADGUARD:return new Endpoint("tcp://94.140.14.14:53");
+                case CUSTOM:return custom;
+                default:throw new IllegalStateException("DNS-источник требует активную сеть");
+            }
+        }
+    }
     static final class Endpoint {
         final String type,host,path;
         final int port;
@@ -34,12 +52,18 @@ final class DnsSettings {
         String address() {return type+"://"+(host.contains(":")?"["+host+"]":host)+":"+port+path;}
     }
     final boolean enabled,split,fake;
-    final Endpoint remote,domestic;
+    final Endpoint remote,domestic,byeDpi;
+    final Source directSource,byeDpiSource;
     final Strategy strategy;
     final Map<String,List<String>> hosts;
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText) {
+        this(enabled,split,fake,remote,domestic,strategy,hostText,Source.CUSTOM,Source.AUTO,domestic);
+    }
+    DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
+                Source directSource,Source byeDpiSource,String byeDpi){
         this.enabled=enabled;this.split=split;this.fake=fake;
-        this.remote=new Endpoint(remote);this.domestic=new Endpoint(domestic);
+        this.remote=new Endpoint(remote);this.domestic=new Endpoint(domestic);this.byeDpi=new Endpoint(byeDpi);
+        this.directSource=Objects.requireNonNull(directSource);this.byeDpiSource=Objects.requireNonNull(byeDpiSource);
         this.strategy=Objects.requireNonNull(strategy);
         Map<String,List<String>> map=new LinkedHashMap<>();
         for(String line:RoutingSettings.lines(hostText)) {
@@ -59,7 +83,7 @@ final class DnsSettings {
     }
     static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,""); }
     static DnsSettings liveDefaults(){return new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.IPV4,"");}
-    boolean supports(boolean xray) {return !enabled||!xray||(!remote.type.equals("tls")&&(!split||!domestic.type.equals("tls"))&&!fake);}
+    boolean supports(boolean xray) {return !enabled||!xray||(!remote.type.equals("tls")&&(!split||((directSource!=Source.CUSTOM||!domestic.type.equals("tls"))&&(byeDpiSource!=Source.CUSTOM||!byeDpi.type.equals("tls"))))&&!fake);}
     void validate(RoutingSettings routing) {
         if(routing.domainStrategy!=RoutingSettings.DomainStrategy.AS_IS && (!enabled||fake))
             throw new IllegalArgumentException("Стратегия разрешения требует пользовательский DNS без FakeDNS");
@@ -72,10 +96,10 @@ final class DnsSettings {
         // DNS cannot determine destination IP/port before resolving a name.
         // Do not leak a query via direct DNS when a higher-priority IP/port
         // rule might change its data route. Custom DNS is a domain-only policy.
-        if(split&&routing.mode==RoutingSettings.Mode.CUSTOM)
+        if(split)
             for(RoutingSettings.Rule r:routing.effectiveRules())
                 if((r.kind==RoutingSettings.Kind.IP||r.kind==RoutingSettings.Kind.GEOIP||r.kind==RoutingSettings.Kind.PORT)&&r.action!=RoutingSettings.Action.DIRECT)
-                    throw new IllegalArgumentException("Split DNS: IP/порт Block или Proxy не позволяют безопасно выбрать прямой DNS");
+                    throw new IllegalArgumentException("Раздельный DNS: IP/порт не позволяют безопасно определить DNS-маршрут");
         if(fake && (routing.mode!=RoutingSettings.Mode.GLOBAL || routing.blockAds))
             throw new IllegalArgumentException("FakeDNS пока доступен только в глобальном режиме без блокировки");
     }
@@ -86,12 +110,14 @@ final class DnsSettings {
     }
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("enabled",enabled).put("split",split).put("fake",fake)
-            .put("remote",remote.address()).put("domestic",domestic.address()).put("strategy",strategy.name()).put("hosts",hostText()).toString();
+            .put("remote",remote.address()).put("domestic",domestic.address()).put("strategy",strategy.name()).put("hosts",hostText())
+            .put("directSource",directSource.name()).put("byeDpiSource",byeDpiSource.name()).put("byeDpi",byeDpi.address()).toString();
     }
     static DnsSettings deserialize(String text) throws JSONException {
         JSONObject j=new JSONObject(text);
         if(j.getInt("version")!=1)throw new JSONException("DNS version");
         return new DnsSettings(j.getBoolean("enabled"),j.getBoolean("split"),j.getBoolean("fake"),
-            j.getString("remote"),j.getString("domestic"),Strategy.valueOf(j.getString("strategy")),j.getString("hosts"));
+            j.getString("remote"),j.getString("domestic"),Strategy.valueOf(j.getString("strategy")),j.getString("hosts"),
+            Source.valueOf(j.optString("directSource","CUSTOM")),Source.valueOf(j.optString("byeDpiSource","AUTO")),j.optString("byeDpi",j.getString("domestic")));
     }
 }

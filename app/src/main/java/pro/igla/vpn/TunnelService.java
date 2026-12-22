@@ -767,11 +767,15 @@ public final class TunnelService extends VpnService {
             String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false,udpPort,ruleHops);
             // With VPN disabled DNS reaches its configured resolver through the local path.
             // The remote VPN rules themselves are explicitly rejected.
-            final DnsSettings.Endpoint operatorDns=!dns.enabled?DnsManager.ordinaryEndpoint(this,network):null;
-            config=DnsManager.compileLive(config,xray,routing,dns,geo,true,true,operatorDns,request.mode==ConnectionMode.LOCAL_DPI);
-            // No authenticated VPN exists in a local-only session. Its
-            // remaining DNS requests must use the current network too.
-            if(!dns.enabled)config=DnsManager.standaloneOperatorDns(config,xray,operatorDns);
+            final DnsSettings.Endpoint operatorDns=DnsManager.ordinaryEndpoint(this,network);
+            if(dns.enabled){
+                config=DnsManager.compileLocal(config,xray,routing,dns,geo,operatorDns,
+                    request.mode==ConnectionMode.LOCAL_DPI?RoutingSettings.Action.BYEDPI:RoutingSettings.Action.DIRECT,
+                    port>0?"byedpi":null);
+            }else{
+                config=DnsManager.compileLive(config,xray,routing,dns,geo,true,true,operatorDns,request.mode==ConnectionMode.LOCAL_DPI);
+                config=DnsManager.standaloneOperatorDns(config,xray,operatorDns);
+            }
             config=ConnectionSettings.compile(config,xray,connection);
             if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("Подключение отменено");
             if(hop!=null)hop.requireUnderlyingNetwork(network);
@@ -824,7 +828,10 @@ public final class TunnelService extends VpnService {
         String phase="подготовка tun2socks";
         try{
             if(!HevTunSession.packaged())throw new IOException("Независимый tun2socks не включён в APK; Xray/sing-box не запускаются");
-            routing=RoutingSettings.defaults();dns=DnsSettings.defaults();connection=new SettingsRepository(this).connection();
+            SettingsRepository localSettings=new SettingsRepository(this);
+            routing=RoutingSettings.defaults();dns=localSettings.dns();connection=localSettings.connectionForPureByeDpi();
+            if(dns.enabled&&dns.byeDpiSource!=DnsSettings.Source.AUTO&&dns.byeDpiSource!=DnsSettings.Source.NETWORK)
+                throw new IOException("Независимый tun2socks поддерживает только DNS сети / Авто");
             if(!connection.allowUdp||connection.ipMode!=ConnectionSettings.IpMode.DUAL)
                 throw new IOException("Чистый ByeDPI требует разрешённого UDP и IPv4/IPv6");
             awaitOrdinary();
@@ -903,7 +910,7 @@ public final class TunnelService extends VpnService {
         String phase="ordinary network";
         try{
             // This experimental mode owns the full device TUN, independent of prior profiles.
-            routing=RoutingSettings.defaults();dns=DnsSettings.defaults();connection=ConnectionSettings.defaults();
+            routing=RoutingSettings.defaults();dns=new SettingsRepository(this).dns();connection=ConnectionSettings.defaults();
             awaitOrdinary();
             if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
             android.net.Network network=coreUnderlyingNetwork();
@@ -950,7 +957,8 @@ public final class TunnelService extends VpnService {
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
             String config=ByeDpiStandalone.compile(candidate.config,remote==null?null:remote.config,xray,request.udp);
-            config=DnsManager.standaloneOperatorDns(config,xray,DnsManager.ordinaryEndpoint(this,network));
+            config=DnsManager.compileLocal(config,xray,routing,dns,null,DnsManager.ordinaryEndpoint(this,network),
+                RoutingSettings.Action.BYEDPI,"proxy");
             String udpResult=request.udp.label+(remote==null?"":" · "+remote.engine.name()+" (UDP не проверен)");
             activeAdapter=candidate.engine;
             long token=++sessionGeneration;
@@ -2216,7 +2224,8 @@ public final class TunnelService extends VpnService {
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         final boolean automaticDns=!c.engine.usesHostTun()&&!dns.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL&&!systemLockdown();
-        final DnsSettings.Endpoint operatorDns=automaticDns?DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
+        final DnsSettings.Endpoint operatorDns=(automaticDns||dns.enabled&&dns.split&&!systemLockdown())?
+            DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);
         if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){
             final String dnsSummary=DnsManager.singPolicySummary(liveConfig)+(automaticDns?

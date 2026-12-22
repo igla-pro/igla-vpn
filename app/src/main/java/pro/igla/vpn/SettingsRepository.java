@@ -32,6 +32,11 @@ final class SettingsRepository {
         try {return ConnectionSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки подключения");}
     }
+    ConnectionSettings connectionForPureByeDpi(){
+        // Independent tun2socks requires dual stack. Do not impose the
+        // standard VPN's new IPv4 default on an unconfigured pure session.
+        return prefs.contains("connection_v1")?connection():ConnectionSettings.defaults();
+    }
     void saveConnection(ConnectionSettings value) {
         try {
             DnsSettings paired=dns();value.validateDns(paired);

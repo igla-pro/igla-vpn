@@ -56,35 +56,89 @@ if (extraAar != null || extrasHash != null) {
         throw new GradleException('Native extras AAR does not match protected ABI set or overlaps existing libraries')
 }
 
-/* Optional, independently supplied upstream HEV AAR. No unverified downloads. */
+/* Official release asset; checksum from upstream GitHub release asset metadata.
+ * https://github.com/heiher/hev-socks5-tunnel/releases/expanded_assets/2.18.0
+ * Custom source builds still require an independent checksum and an external AAR. */
+def hevVersion = '2.18.0'
+def hevReleaseSha256 = '15ec8ed121663b562c99caa5bb602d1009f24e5b09e733438b81988f12feaaab'
 def hevPath = providers.environmentVariable('IGLA_HEV_AAR').orNull
 def hevHash = providers.environmentVariable('IGLA_HEV_AAR_SHA256').orNull
-def hevAar = hevPath ? new File(hevPath) : null
-def hevAbis = [] as Set
-if (hevAar != null || hevHash != null) {
-    if (!singleApk || hevAar == null || hevHash == null || !(hevHash ==~ /[0-9a-f]{64}/))
-        throw new GradleException('HEV requires single APK, AAR and SHA-256')
-    if (!hevAar.isAbsolute() || !hevAar.isFile() || hevAar.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath()))
-        throw new GradleException('HEV AAR must be outside repository')
+def hevOverride = hevPath ? new File(hevPath) : null
+def hevEntries = { File archive ->
+    new java.util.zip.ZipFile(archive).withCloseable { zip ->
+        zip.entries().toList().collect { it.name }.findAll { it ==~ /jni\/[^\/]+\/[^\/]+\.so/ } as Set
+    }
+}
+def hevBaseEntries = singleApk ? hevEntries(dualAar) : ([] as Set)
+def hevAbis = hevBaseEntries.collect { it.split('/')[1] } as Set
+def hevExtras = extraAar != null ? hevEntries(extraAar) : ([] as Set)
+def hevNativeAvailable = singleApk && !hevAbis.isEmpty() &&
+    hevAbis.every { abi -> hevBaseEntries.contains("jni/${abi}/libigla_byedpi.so".toString()) ||
+        hevExtras.contains("jni/${abi}/libigla_byedpi.so".toString()) }
+if (hevPath != null || hevHash != null) {
+    if (!hevNativeAvailable || hevOverride == null || hevHash == null || !(hevHash ==~ /[0-9a-f]{64}/))
+        throw new GradleException('Custom HEV requires single APK with ByeDPI, AAR and SHA-256')
+    if (!hevOverride.isAbsolute() || !hevOverride.isFile() ||
+            hevOverride.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath()))
+        throw new GradleException('Custom HEV AAR must be outside repository')
+}
+def hevAar = hevNativeAvailable ? (hevOverride ?: rootProject.file(".gradle/hev/$hevVersion/hev-socks5-tunnel.aar")) : null
+def hevDigest = { File file ->
     def md = java.security.MessageDigest.getInstance('SHA-256')
-    hevAar.eachByte(65536) { bytes, count -> md.update(bytes, 0, count) }
-    if (md.digest().encodeHex().toString() != hevHash) throw new GradleException('Unexpected HEV AAR SHA-256')
-    def entries = { File archive ->
-        new java.util.zip.ZipFile(archive).withCloseable { zip ->
-            zip.entries().toList().collect { it.name }.findAll { it ==~ /jni\/[^\/]+\/[^\/]+\.so/ } as Set
+    file.eachByte(65536) { bytes, count -> md.update(bytes, 0, count) }
+    md.digest().encodeHex().toString()
+}
+def validateHev = { File file, String expectedHash ->
+    if (!file.isFile() || hevDigest(file) != expectedHash)
+        throw new GradleException('Unexpected HEV AAR SHA-256')
+    def incoming = hevEntries(file)
+    def incomingAbis = incoming.collect { it.split('/')[1] } as Set
+    if (!incomingAbis.containsAll(hevAbis) ||
+            !['arm64-v8a','armeabi-v7a','x86','x86_64'].containsAll(incomingAbis) ||
+            incoming != (incomingAbis.collect { "jni/${it}/libhev-socks5-tunnel.so".toString() } as Set) ||
+            !java.util.Collections.disjoint(hevBaseEntries,incoming) ||
+            !java.util.Collections.disjoint(hevExtras,incoming))
+        throw new GradleException('HEV AAR native ABI or library mismatch')
+    new java.util.zip.ZipFile(file).withCloseable { zip ->
+        def classes = zip.getEntry('classes.jar')
+        if (zip.getEntry('AndroidManifest.xml') == null || classes == null)
+            throw new GradleException('HEV AAR manifest or Java binding missing')
+        zip.getInputStream(classes).withCloseable { stream ->
+            new java.util.jar.JarInputStream(stream).withCloseable { jar ->
+                boolean found = false
+                for (def entry = jar.getNextJarEntry(); entry != null; entry = jar.getNextJarEntry()) {
+                    if (entry.name == 'hev/htproxy/TProxyService.class') { found = true; break }
+                }
+                if (!found) throw new GradleException('HEV JNI binding class missing')
+            }
         }
     }
-    def baseEntries = entries(dualAar)
-    hevAbis = baseEntries.collect { it.split('/')[1] } as Set
-    def incoming = entries(hevAar)
-    def incomingAbis = incoming.collect { it.split('/')[1] } as Set
-    if (hevAbis.isEmpty() || !incomingAbis.containsAll(hevAbis) ||
-            !['arm64-v8a','armeabi-v7a','x86','x86_64'].containsAll(incomingAbis) ||
-            incoming != (incomingAbis.collect { "jni/${it}/libhev-socks5-tunnel.so" } as Set) ||
-            !java.util.Collections.disjoint(baseEntries,incoming) ||
-            (extraAar != null && !java.util.Collections.disjoint(entries(extraAar),incoming)))
-        throw new GradleException('HEV AAR native ABI or library mismatch')
 }
+def fetchHev = null
+if (hevAar != null) {
+    if (hevOverride != null) validateHev(hevOverride,hevHash)
+    else fetchHev = tasks.register('fetchHev') {
+        outputs.file(hevAar)
+        outputs.upToDateWhen { false }
+        doLast {
+            if (hevAar.isFile() && hevDigest(hevAar) == hevReleaseSha256) {
+                validateHev(hevAar,hevReleaseSha256)
+                return
+            }
+            hevAar.parentFile.mkdirs()
+            def tmp = File.createTempFile('hev', '.tmp', hevAar.parentFile)
+            try {
+                def connection = new URL("https://github.com/heiher/hev-socks5-tunnel/releases/download/$hevVersion/hev-socks5-tunnel.aar").openConnection()
+                connection.connectTimeout = 30000
+                connection.readTimeout = 120000
+                connection.inputStream.withCloseable { input -> tmp.withOutputStream { it << input } }
+                validateHev(tmp,hevReleaseSha256)
+                java.nio.file.Files.move(tmp.toPath(),hevAar.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { tmp.delete() }
+        }
+    }
+}
+
 android {
  namespace 'pro.igla.vpn'
  compileSdk 35
@@ -148,7 +202,10 @@ def fetchLite = tasks.register('fetchXray') {
 }
 
 dependencies {
-    if (hevAar != null) implementation files(hevAar)
+    if (hevAar != null) {
+        if (fetchHev != null) implementation files(hevAar).builtBy(fetchHev)
+        else implementation files(hevAar)
+    }
     if (extraAar != null) implementation files(extraAar)
     if (dualAar != null) {
         implementation files(dualAar)

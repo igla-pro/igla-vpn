@@ -670,7 +670,16 @@ final class ByeDpiScanner {
         return successes;
     }
     String runCountry(String country,String fingerprint,boolean refresh,Consumer<String> progress)throws IOException{
+        return runCountry(country,fingerprint,refresh,progress,null);
+    }
+    private String finishCountryEvidence(android.content.SharedPreferences prefs,String country,String fingerprint,Network network,Map<String,CountryRouteEvidence.Row> observed,String summary)throws IOException{
+        check(network);if(!ScanNetwork.matches(fingerprint,ScanNetwork.current(context)))throw new IOException("Сеть изменилась");
+        try{CountryRouteEvidence.save(prefs,country,fingerprint,observed.values());}catch(org.json.JSONException invalid){throw new IOException("Не удалось сохранить распределение",invalid);}
+        return summary+"\n\n"+CountryRouteEvidence.report(new ArrayList<>(observed.values()));
+    }
+    String runCountry(String country,String fingerprint,boolean refresh,Consumer<String> progress,java.util.function.ToLongFunction<String> vpnProbe)throws IOException{
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
+        CountryRouteEvidence.clear(prefs);
         List<CountryByeDpi.Row> rows=new ArrayList<>();
         try{
             if(!available(context))throw new IOException("ByeDPI недоступен");
@@ -678,6 +687,12 @@ final class ByeDpiScanner {
             CountryByeDpi.save(prefs,country,fingerprint,rows,false);
             List<String> hosts=CountryByeDpi.targets(prefs,country,n,refresh,progress);
             Map<String,InetAddress> failed=new LinkedHashMap<>();
+            Map<String,CountryRouteEvidence.Row> observed=new LinkedHashMap<>();
+            for(String host:hosts)observed.put(host,new CountryRouteEvidence.Row(host));
+            if(vpnProbe!=null)for(CountryRouteEvidence.Row row:observed.values()){
+                check(n);progress.accept("VPN · HTTPS через прокси · "+row.host);
+                row.vpn=vpnProbe.applyAsLong(row.host)>=0;check(n);
+            }
             int resolved=0;
             for(String host:hosts){
                 check(n);
@@ -685,19 +700,19 @@ final class ByeDpiScanner {
                 InetAddress ip=null;
                 try{for(InetAddress a:n.getAllByName(host))if(publicTarget(a)){ip=a;break;}}
                 catch(UnknownHostException ignored){}
-                if(ip!=null){resolved++;if(countryProbe(host,ip,0,n)<0)failed.put(host,ip);}
+                if(ip!=null){resolved++;if(countryProbe(host,ip,0,n)>=0&&countryProbe(host,ip,0,n)>=0)observed.get(host).direct=true;else failed.put(host,ip);}
             }
-            if(resolved==0)return "Не удалось получить публичные адреса тестовых сайтов. Проверьте DNS и сеть." ;
-            if(failed.isEmpty())return "В выбранной сети не обнаружено недоступных HTTPS-адресов. Эффективность обхода не определена.";
+            if(resolved==0)return finishCountryEvidence(prefs,country,fingerprint,n,observed,"Нет публичных адресов для прямой проверки; VPN-результаты предварительные.");
+            if(failed.isEmpty())return finishCountryEvidence(prefs,country,fingerprint,n,observed,"Прямой HTTPS подтверждён для разрешённых адресов.");
             progress.accept("Контроль SOCKS без модификации");
             Map<String,Long> plain=countryHop(new Strategy("Контроль",Collections.emptyList()),failed,n);
             failed.keySet().removeAll(plain.keySet());
             // Confirm direct failure again, excluding transient failures.
             for(Iterator<Map.Entry<String,InetAddress>> it=failed.entrySet().iterator();it.hasNext();){
                 Map.Entry<String,InetAddress> entry=it.next();
-                if(countryProbe(entry.getKey(),entry.getValue(),0,n)>=0)it.remove();
+                if(countryProbe(entry.getKey(),entry.getValue(),0,n)>=0){if(countryProbe(entry.getKey(),entry.getValue(),0,n)>=0)observed.get(entry.getKey()).direct=true;it.remove();}
             }
-            if(failed.isEmpty())return "Нет адресов, недоступных в обеих контрольных проверках. Эффективность обхода не определена.";
+            if(failed.isEmpty())return finishCountryEvidence(prefs,country,fingerprint,n,observed,"Нет адресов, недоступных в обеих контрольных проверках.");
             Map<String,InetAddress> selected=new LinkedHashMap<>();
             for(Map.Entry<String,InetAddress> entry:failed.entrySet()){
                 selected.put(entry.getKey(),entry.getValue());if(selected.size()==CountryByeDpi.MAX_TARGETS)break;
@@ -711,6 +726,7 @@ final class ByeDpiScanner {
                 if(e.strategy!=null)try{hits=countryHop(e.strategy,selected,n);}
                 catch(IOException|RuntimeException failure){check(n);progress.accept(e.name+" · "+describe(failure));}
                 long sum=0;for(long ms:hits.values())sum+=ms;
+                for(Map.Entry<String,Long> hit:hits.entrySet())observed.get(hit.getKey()).hit(e.key(),hit.getValue());
                 rows.add(new CountryByeDpi.Row(e.key(),hits.size(),selected.size(),hits.isEmpty()?-1:sum/hits.size()));
                 check(n);
                 if(!ScanNetwork.matches(fingerprint,ScanNetwork.current(context)))throw new IOException("Сеть изменилась");
@@ -718,8 +734,14 @@ final class ByeDpiScanner {
                 progress.accept(CountryByeDpi.report(rows));
             }
             check(n);
-            CountryByeDpi.save(prefs,country,fingerprint,rows,true);
-            return CountryByeDpi.report(rows);
+            // Recheck each provisional per-host winner before it can change a route.
+            for(CountryRouteEvidence.Row row:observed.values())if(!row.strategy.isEmpty()){
+                check(n);progress.accept("Повтор HTTPS · "+row.host);
+                try{if(countryHop(ByeDpiPresets.selected(row.strategy),Collections.singletonMap(row.host,selected.get(row.host)),n).isEmpty())row.strategy="";}
+                catch(IOException|RuntimeException failure){check(n);row.strategy="";}
+            }
+            check(n);CountryByeDpi.save(prefs,country,fingerprint,rows,true);
+            return finishCountryEvidence(prefs,country,fingerprint,n,observed,CountryByeDpi.report(rows));
         }finally{stopProcess();watchdog.shutdownNow();}
     }
     private List<ByeDpiStrategySelector.Result> scan(List<Strategy> strategies,List<String> hosts,Consumer<String> progress)throws IOException{

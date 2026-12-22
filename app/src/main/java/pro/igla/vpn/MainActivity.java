@@ -721,7 +721,9 @@ public final class MainActivity extends Activity {
         TextView hint=text("Проверка в текущей обычной сети, без VPN. Выбор страны задаёт список ресурсов, а не местоположение сети. Для VPN + ByeDPI используются подтверждённые стратегии сохранённой страны.",13,MUTED,false);
         hint.setSingleLine(false);body.addView(hint);
         CheckBox refresh=new CheckBox(this);refresh.setText("Обновить список Citizen Lab (HTTPS)");refresh.setChecked(true);body.addView(refresh);
-        TextView report=text(CountryByeDpi.report(CountryByeDpi.read(prefs,code,fingerprint)),14,INK,false);
+        CheckBox vpnCheck=new CheckBox(this);vpnCheck.setText("Проверить выбранный VPN (если есть автономный HTTPS-пробник)");vpnCheck.setChecked(app.selected>=0&&app.selected<app.profiles.size());body.addView(vpnCheck);
+        Button applyRoutes=routingButton("Распределить подтверждённые HTTPS",()->applyCountryRoutes(code,fingerprint));body.addView(applyRoutes,-1,-2);
+        TextView report=text(CountryByeDpi.report(CountryByeDpi.read(prefs,code,fingerprint))+"\n"+CountryRouteEvidence.report(CountryRouteEvidence.read(prefs,code,fingerprint)),14,INK,false);
         report.setSingleLine(false);report.setTextIsSelectable(true);body.addView(report);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Стратегии ByeDPI · "+code)
             .setView(scroll).setPositiveButton("Проверить 59",null).setNegativeButton("Закрыть",null).create();
@@ -734,13 +736,29 @@ public final class MainActivity extends Activity {
                 report.setText("Сеть или состояние VPN изменились. Откройте проверку заново.");return;
             }
             ByeDpiScanner runner=new ByeDpiScanner(this);owner[0]=runner;byeDpiScanner=runner;
-            boolean update=refresh.isChecked();refresh.setEnabled(false);
+            boolean update=refresh.isChecked();refresh.setEnabled(false);vpnCheck.setEnabled(false);applyRoutes.setEnabled(false);
+            final Profile testProfile=vpnCheck.isChecked()&&app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
+            final String engineMode=app.engines.mode();
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
             new Thread(()->{
                 String message;
-                try{message=runner.runCountry(code,fingerprint,update,line->runOnUiThread(()->{
+                try{
+                    java.util.function.ToLongFunction<String> vpnProbe=null;
+                    if(testProfile!=null){
+                        for(EngineManager.Candidate candidate:app.engines.candidates(testProfile,engineMode))if(candidate.engine.supportsProbe()){
+                            try{
+                                String config=app.engines.compileVerified(candidate.engine,testProfile,false);
+                                if(!runner.isCancelled()&&ScanNetwork.matches(fingerprint,ScanNetwork.current(this))&&candidate.engine.probe(config,"https://www.google.com/generate_204")>=0){
+                                    vpnProbe=host->{if(runner.isCancelled()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return -1;try{return candidate.engine.probe(config,"https://"+host+"/");}catch(Exception|LinkageError unavailable){return -1;}};break;
+                                }
+                            }catch(Exception|LinkageError unavailable){/* no verified VPN probe */}
+                        }
+                    }
+                    message=runner.runCountry(code,fingerprint,update,line->runOnUiThread(()->{
                     if(dialog.isShowing()&&owner[0]==runner)report.setText(line);
-                }));}
+                }),vpnProbe);
+                    if(testProfile!=null&&vpnProbe==null)message+="\nVPN: автономная проверка не подтверждена или недоступна.";
+                }
                 catch(Exception failure){message=(runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+failure.getMessage())
                     +"\n"+CountryByeDpi.report(CountryByeDpi.read(prefs,code,fingerprint));}
                 final String result=message;
@@ -748,13 +766,34 @@ public final class MainActivity extends Activity {
                     if(byeDpiScanner==runner)byeDpiScanner=null;
                     owner[0]=null;
                     if(dialog.isShowing()){
-                        report.setText(result);refresh.setEnabled(true);
+                        report.setText(result);refresh.setEnabled(true);vpnCheck.setEnabled(true);applyRoutes.setEnabled(true);
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить 59");
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                     }
                 });
             },"igla-country-byedpi").start();
         });
+    }
+    private void applyCountryRoutes(String country,String fingerprint){
+        if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
+        try{
+            SettingsRepository repo=new SettingsRepository(this);RoutingSettings old=repo.routing();
+            if(!country.equals(CountryByeDpi.country(old.mode)))throw new IllegalArgumentException("Выберите проверенный страновой пресет");
+            List<CountryRouteEvidence.Row> observations=CountryRouteEvidence.read(ByeDpiCatalog.prefs(this),country,fingerprint);
+            List<RoutingSettings.Rule> proposed=CountryRouteEvidence.propose(old,observations);
+            java.util.Set<String> existing=new java.util.HashSet<>();for(RoutingSettings.Rule r:RoutingPresetEditor.entries(old))existing.add(RoutingPresetEditor.id(r));
+            StringBuilder preview=new StringBuilder();int count=0;
+            for(RoutingSettings.Rule rule:proposed)if(!existing.contains(RoutingPresetEditor.id(rule))){preview.append(rule.value).append(" → ").append(routeLabel(rule.action)).append("\n");count++;}
+            if(count==0){Toast.makeText(this,"Нет новых подтверждённых правил",Toast.LENGTH_LONG).show();return;}
+            new AlertDialog.Builder(this).setTitle("Добавить "+count+" точных HTTPS-правил?")
+                .setMessage(preview+"\nDirect раскрывает исходный IP. Правила UDP и существующие точные правила не меняются. Результат зависит от текущей сети.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,i)->{
+                    if(!routingEditable()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
+                    try{if(!repo.routing().serialize().equals(old.serialize()))throw new IllegalStateException("Правила изменились");
+                        repo.saveRouting(RoutingPresetEditor.change(old,proposed,null));renderRoutingScreen();render();
+                    }catch(Exception e){routeError(e);}
+                }).show();
+        }catch(Exception e){routeError(e);}
     }
     private void showByeDpiLab(){
         if(!ByeDpiScanner.available(this)){

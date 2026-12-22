@@ -127,7 +127,7 @@ final class RoutingSettings {
         }
         if(mode==Mode.SELECTED || mode==Mode.EXCLUDED)
             for(String domain:sites) all.add(new Rule(mode==Mode.SELECTED?Action.PROXY:Action.DIRECT,Kind.DOMAIN,domain));
-        all.sort(Comparator.comparingInt(r->r.action.ordinal())); // stable Block > Proxy > ByeDPI > Direct
+        all.sort(Comparator.comparingInt(r->r.action==Action.BLOCK?0:countryPreset()&&r.kind==Kind.EXACT?1:2+r.action.ordinal())); // country exact exceptions override broad rules; Block remains first
         return all;
     }
     static List<String> lines(String text) {

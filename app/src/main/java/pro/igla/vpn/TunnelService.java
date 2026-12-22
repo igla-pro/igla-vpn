@@ -27,6 +27,7 @@ public final class TunnelService extends VpnService {
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String RECONNECT_MODE="pro.igla.vpn.RECONNECT_MODE";
     private boolean restartMode;
+    private static final String MANUAL_HANDOFF="manual_handoff";
     static final String REPLACE_PENDING="pro.igla.vpn.REPLACE_PENDING";
     static final String SHARE_START="pro.igla.vpn.SHARE_START", SHARE_STOP="pro.igla.vpn.SHARE_STOP", SHARE_REVOKE="pro.igla.vpn.SHARE_REVOKE";
     static final String REFRESH_GATEWAY="pro.igla.vpn.REFRESH_GATEWAY";
@@ -385,7 +386,10 @@ public final class TunnelService extends VpnService {
                         java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,app.freshScanResults());
                         if(!BuildConfig.SINGLE_APK_TUN||plan.isEmpty())stopTunnel("Нет результатов массовой проверки");
                         else worker.execute(()->connectBalanced(profiles,plan));
-                    }else worker.execute(() -> startTunnel(index, profile, checkOnly));
+                    }else {
+                        final boolean manualHandoff=intent.getBooleanExtra(MANUAL_HANDOFF,false);
+                        worker.execute(() -> startTunnel(index, profile, checkOnly,manualHandoff));
+                    }
                 }
             }
         } catch (RuntimeException e) {
@@ -412,7 +416,7 @@ public final class TunnelService extends VpnService {
         app.awgMode=false;app.byeDpiMode=false;app.actualConnectionMode="";
         app.update(State.STARTING,"Проверка выбранного сервера…");
         android.util.Log.i("IglaConnect","CONNECT_HANDOFF_START");
-        startRequested(new Intent(this,TunnelService.class).setAction(CONNECT));
+        startRequested(new Intent(this,TunnelService.class).setAction(CONNECT).putExtra(MANUAL_HANDOFF,true));
     }
 
     private void startModeAfterStop(){
@@ -422,7 +426,7 @@ public final class TunnelService extends VpnService {
         app.byeDpiMode=ConnectionMode.read(this)==ConnectionMode.ONLY;
         if(!app.byeDpiMode){
             app.update(State.STARTING,"Проверка выбранного сервера…");
-            startRequested(new Intent(this,TunnelService.class).setAction(CONNECT));return;
+            startRequested(new Intent(this,TunnelService.class).setAction(CONNECT).putExtra(MANUAL_HANDOFF,true));return;
         }
         started=true;
         app.update(State.STARTING,"ByeDPI · подключение");
@@ -1724,9 +1728,8 @@ public final class TunnelService extends VpnService {
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly||wantsByeDpiHop()){
-            // Recompile on rollback too: a prior verified config may already contain the chain.
+            // Recovery may supply a previously compiled candidate. Recompile from the profile.
             boolean requestedByeDpi=wantsByeDpiHop();
-            // A rollback candidate may already contain the ByeDPI chain.
             String rawBase=requestedByeDpi?app.engines.compileVerified(c.engine,p,true):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
             boolean udpTransport=ChainSettings.udpExit(p);
@@ -2241,6 +2244,9 @@ public final class TunnelService extends VpnService {
     }
 
     private void startTunnel(int index,Profile profile,boolean checkOnly) {
+        startTunnel(index,profile,checkOnly,false);
+    }
+    private void startTunnel(int index,Profile profile,boolean checkOnly,boolean manualHandoff) {
         restarting=true;
         try {
             Verified verified;
@@ -2248,7 +2254,7 @@ public final class TunnelService extends VpnService {
             Profile connectedProfile=profile;
             try {verified=connectCandidates(profile,State.STARTING,checkOnly);}
             catch(Exception | LinkageError primaryFailure) {
-                int backup=checkOnly?-1:recovery.backupIndex(app.profiles,index);
+                int backup=checkOnly||manualHandoff?-1:recovery.backupIndex(app.profiles,index);
                 if(backup<0||stopping||cleanupFailed||prepare(this)!=null
                     ||(!systemBootstrap&&!app.systemAlwaysOn&&primaryFailure instanceof ConnectionFailure&&((ConnectionFailure)primaryFailure).certProfile!=null))throw primaryFailure;
                 closeScanSession();
@@ -2321,8 +2327,6 @@ public final class TunnelService extends VpnService {
     private void switchTunnel(int next,int previous,Profile target,String requestedMode) {
         if(stopping) return;
         restarting=true;
-        EngineManager.Candidate prior=current;
-        Profile original=app.profiles.get(previous);
         try {
             if(BuildConfig.SINGLE_APK_TUN) {
                 app.main.post(()->{
@@ -2332,9 +2336,8 @@ public final class TunnelService extends VpnService {
                 });
                 closeScanSession();
             } else disposeCore();
-            // Only persist a new engine preference after the requested engine and TUN
-            // have passed the same verification as a normal connection. An error
-            // therefore leaves the previous preference intact for rollback/recovery.
+            // A manual switch is not recovery. Do not reconnect to the prior server
+            // or a backup when the requested connection fails.
             Verified verified=connectCandidates(target,State.SWITCHING,false,
                     requestedMode==null?app.engines.mode():requestedMode);
             current=verified.candidate;
@@ -2348,31 +2351,13 @@ public final class TunnelService extends VpnService {
             String reason=safeReason(e);
             boolean unavailable=noConnection(e);
             android.util.Log.w("IglaConnect","switch failed: "+reason);
-            app.main.post(()->app.error(unavailable?"Нет подключения к выбранному серверу":"Переключение · "+reason));
-            try {
-                if(cleanupFailed || prior==null) throw new IOException("rollback unavailable");
-                if(BuildConfig.SINGLE_APK_TUN) closeScanSession(); else disposeCore();
-                Verified restored=attempt(prior,original,State.SWITCHING,false);
-                current=restored.candidate;
-                app.main.post(()->{
-                    if(obsoleteConnectionResult()) return;
-                    app.select(previous);
-                    onVerified(previous,original,restored);
-                    app.detail=requestedMode!=null?"Смена ядра не удалась · прежнее подключение активно":
-                        unavailable?"Нет подключения к выбранному серверу · прежний активен":"Смена не удалась · прежний сервер активен";
-                    app.refresh();
-                });
-            } catch(Exception | LinkageError rollback) {
-                if(!stopping) app.main.post(()->{
-                    if(obsoleteConnectionResult())return;
-                    String diagnostic="Не удалось восстановить VPN · "+safeReason(rollback);
-                    if(noConnection(rollback)) {
-                        android.util.Log.w("IglaConnect",diagnostic);
-                        stopTunnel("Нет подключения","Нет подключения");
-                    }
-                    else stopTunnel(diagnostic);
-                });
-            }
+            app.main.post(()->{
+                if(obsoleteConnectionResult())return;
+                if(requestedMode!=null)app.engines.mode(requestedMode);
+                app.recordConnectionError(target,unavailable?"Нет соединения":"Ошибка подключения");
+                if(unavailable)app.latency.put(next,-1L);
+                stopTunnel("Переключение · "+reason,"Нет подключения · "+reason);
+            });
         } finally { restarting=false; }
     }
 
@@ -2576,7 +2561,8 @@ public final class TunnelService extends VpnService {
     @Override public void onDestroy() {
         restartMode=false;app.pendingHandoffTarget=null;
         releaseApi35UnbindGuard();
-        stopTunnel(null);
+        String switchError=app.pendingSwitchDispatchError;app.pendingSwitchDispatchError=null;
+        stopTunnel(switchError,switchError==null?null:"Нет подключения · "+switchError);
         speedWorker.shutdownNow();
         super.onDestroy();
     }

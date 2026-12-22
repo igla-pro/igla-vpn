@@ -90,9 +90,10 @@ public final class MainActivity extends Activity {
     private FrameLayout serverDragHost;
     private ImageView dragPreview;
     private android.graphics.Bitmap dragBitmap;
-    private Profile draggedProfile,dropProfile;
+    private Profile draggedProfile;
     private List<Profile> dragList;
-    private boolean dragGesture,dragMoved,dragSingletonGroups,dropAfter;
+    private List<Integer> dragOrder;
+    private boolean dragGesture,dragMoved,dragOrderChanged,dragLayoutPending;
     private int dragPointer=-1,dragLeft,dragWidth,dragHeight;
     private float dragStartY,dragY,dragGrabY;
     private final Runnable dragFrame=new Runnable(){@Override public void run(){
@@ -1020,7 +1021,7 @@ public final class MainActivity extends Activity {
     private void reconnectMode(){
         if(app.state==State.STOPPING){app.refresh();return;}
         try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.RECONNECT_MODE));}
-        catch(RuntimeException failure){app.error("Не удалось переподключить VPN");app.refresh();}
+        catch(RuntimeException failure){failSwitchDispatch("Не удалось переподключить VPN");}
     }
     private void chooseByeDpiPreset(String pref,Runnable changed){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -3230,11 +3231,24 @@ public final class MainActivity extends Activity {
                 if(requestedMode!=null)intent.putExtra(TunnelService.EXTRA_ENGINE_MODE,requestedMode);
                 startService(intent);
             } catch (RuntimeException e) {
-                app.error(requestedMode==null?"Не удалось сменить сервер":"Не удалось сменить ядро");
-                if(app.active>=0)app.select(app.active);
-                app.update(State.ACTIVE, "Прежнее подключение активно");
+                if(requestedMode!=null)app.engines.mode(requestedMode);
+                failSwitchDispatch(requestedMode==null?"Не удалось сменить сервер":"Не удалось сменить ядро");
             }
         } else requestVpn();
+    }
+
+    private void failSwitchDispatch(String reason){
+        app.pendingHandoffTarget=null;app.modeRestartPending=false;
+        app.pendingSwitchDispatchError=reason;
+        app.update(State.STOPPING,"Отключение · "+reason);
+        try{
+            if(!stopService(new Intent(this,TunnelService.class))){
+                app.pendingSwitchDispatchError=null;app.fail(reason);
+            }
+        }catch(RuntimeException stopFailed){
+            app.pendingSwitchDispatchError=null;app.error(reason+" · Android не подтвердил остановку VPN");
+            app.update(State.ACTIVE,"Не удалось остановить VPN · откройте настройки Android");
+        }
     }
 
     private final class ServerList extends BaseAdapter {
@@ -3256,12 +3270,37 @@ public final class MainActivity extends Activity {
             }
             return visible;
         }
+        List<Integer> completeManualOrder(){
+            List<Integer> all=new ArrayList<>();
+            for(int i=0;i<names.size();i++)all.add(i);
+            if(app.hasManualProfileOrder())return all;
+            List<Integer> ordered=new ArrayList<>();
+            for(ProfileList.NameGroup group:ProfileList.orderedGroups(names,all,app.groupOrder()))ordered.addAll(group.indices);
+            return ordered;
+        }
         void rebuild() {
             if(draggedProfile!=null)finishProfileDrag(false);
+            rebuildRows();
+        }
+        void rebuildRows() {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             List<Integer> visible=matchingIndices();
             indices.clear(); headers.clear();
-            List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
+            List<ProfileList.NameGroup> groups;
+            if(latencySort==0&&(dragOrder!=null||app.hasManualProfileOrder())){
+                // Preserve actual manual order even across names. Contiguous
+                // equal-name rows keep their usual collapsible heading.
+                groups=new ArrayList<>();
+                java.util.Set<Integer> eligible=new java.util.HashSet<>(visible);
+                ProfileList.NameGroup run=null;
+                List<Integer> order=dragOrder==null?completeManualOrder():dragOrder;
+                for(int i:order){
+                    if(!eligible.contains(i))continue;
+                    String label=names.get(i),key=ProfileList.groupKey(label);
+                    if(run==null||!run.key.equals(key)){run=new ProfileList.NameGroup(key,label);groups.add(run);}
+                    run.indices.add(i);
+                }
+            }else groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
             // Drop collapse state only when the group has disappeared from the
             // actual list, not when it is hidden by search or protocol filter.
             java.util.Set<String> existing=new java.util.HashSet<>();
@@ -3308,9 +3347,8 @@ public final class MainActivity extends Activity {
                     if(index>=0)row.bind(index);
                 } else if(view.getTag() instanceof GroupRow) {
                     GroupRow row=(GroupRow)view.getTag();
-                    for(ProfileList.NameGroup group:headers.values()){
-                        if(group.key.equals(row.boundKey)){row.bind(group);break;}
-                    }
+                    ProfileList.NameGroup group=headers.get(servers.getFirstVisiblePosition()+child-servers.getHeaderViewsCount());
+                    if(group!=null&&group.key.equals(row.boundKey))row.bind(group);
                 }
             }
         }
@@ -3363,7 +3401,7 @@ public final class MainActivity extends Activity {
             }
             if(row.card.getWidth()<=0||row.card.getHeight()<=0)return false;
             draggedProfile=row.boundProfile;dragList=app.profiles;
-            dragSingletonGroups=app.groupOrder().size()==app.profiles.size();
+            dragOrder=adapter.completeManualOrder();dragOrderChanged=false;dragLayoutPending=false;
             dragPointer=event.getPointerId(0);dragStartY=event.getRawY();
             int[] host=new int[2],cardPos=new int[2];
             serverDragHost.getLocationOnScreen(host);row.card.getLocationOnScreen(cardPos);
@@ -3408,49 +3446,91 @@ public final class MainActivity extends Activity {
             if(draggedProfile!=null&&dragMoved){
                 int[] host=new int[2];serverDragHost.getLocationOnScreen(host);dragY=event.getRawY()-host[1];updateProfileDrop();
             }
-            finishProfileDrag(dragMoved&&dragY>=0&&dragY<=servers.getHeight());
+            finishProfileDrag(true);
             dragGesture=false;
         }
         return true;
     }
     private void updateProfileDrop(){
-        if(dragPreview==null||!dragMoved||draggedProfile==null)return;
-        dragPreview.setTranslationY(Math.max(0,Math.min(Math.max(0,servers.getHeight()-dragHeight),dragY-dragGrabY)));
-        Profile next=null;boolean after=false;
-        float y=Math.max(0,Math.min(servers.getHeight()-1,dragY));
-        float nearest=Float.MAX_VALUE;
-        String from=ProfileList.groupKey(ProfileList.displayName(draggedProfile));
-        for(int i=0;i<servers.getChildCount();i++){
-            Row row=visibleServerRow(servers.getChildAt(i));if(row==null||row.boundProfile==null)continue;
-            View child=row.outer;
-            if(child.getBottom()<=0||child.getTop()>=servers.getHeight())continue;
-            float distance=y<child.getTop()?child.getTop()-y:y>child.getBottom()?y-child.getBottom():0;
-            if(distance>=nearest)continue;
-            nearest=distance;
-            Profile candidate=row.boundProfile;
-            String to=ProfileList.groupKey(ProfileList.displayName(candidate));
-            next=candidate==draggedProfile||(!from.equals(to)&&!dragSingletonGroups)?null:candidate;
-            if(next!=null)after=from.equals(to)?dragList.indexOf(draggedProfile)<dragList.indexOf(next):app.groupOrder().indexOf(from)<app.groupOrder().indexOf(to);
+        if(dragPreview==null||!dragMoved||draggedProfile==null||dragOrder==null)return;
+        float top=Math.max(0,Math.min(Math.max(0,servers.getHeight()-dragHeight),dragY-dragGrabY));
+        dragPreview.setTranslationY(top);
+        if(dragLayoutPending)return;
+        float y=top+dragHeight/2f;
+        int source=dragList.indexOf(draggedProfile),from=dragOrder.indexOf(source);
+        if(from<0)return;
+        int target=from;float distance=Float.MAX_VALUE;
+        int first=servers.getFirstVisiblePosition();
+        // Only use children corresponding to the latest adapter layout.
+        for(int k=0;k<servers.getChildCount();k++){
+            Row row=visibleServerRow(servers.getChildAt(k));if(row==null||row.boundProfile==null)continue;
+            int pos=first+k-servers.getHeaderViewsCount();
+            if(pos<0||pos>=adapter.getCount()||adapter.getItem(pos)!=row.boundProfile)return;
+            if(row.boundProfile==draggedProfile)continue;
+            int rank=dragOrder.indexOf(row.boundIndex);if(rank<0)continue;
+            float middle=(row.outer.getTop()+row.outer.getBottom())/2f;
+            if((rank>from&&y>middle+dp(4))||(rank<from&&y<middle-dp(4))){
+                float d=Math.abs(y-middle);
+                if(d<distance){distance=d;target=rank;}
+            }
         }
-        // Do not jump to a remote row when hovering over a group header or empty area.
-        if(nearest>dp(24))next=null;
-        dropProfile=next;dropAfter=after;
-        for(int i=0;i<servers.getChildCount();i++){
-            Row row=visibleServerRow(servers.getChildAt(i));if(row!=null)row.applyProfileDrag(true);
+        if(target==from){
+            for(int k=0;k<servers.getChildCount();k++){
+                Row row=visibleServerRow(servers.getChildAt(k));if(row!=null)row.applyProfileDrag(false);
+            }
+            return;
         }
+        java.util.IdentityHashMap<Profile,Integer> oldTops=new java.util.IdentityHashMap<>();
+        for(int k=0;k<servers.getChildCount();k++){
+            Row row=visibleServerRow(servers.getChildAt(k));
+            if(row!=null&&row.boundProfile!=null)oldTops.put(row.boundProfile,row.outer.getTop());
+        }
+        int anchorTop=servers.getChildCount()==0?0:servers.getChildAt(0).getTop();
+        dragOrder.remove(from);dragOrder.add(target,source);dragOrderChanged=true;
+        dragLayoutPending=true;
+        adapter.rebuildRows();
+        servers.setSelectionFromTop(Math.min(first,Math.max(0,servers.getCount()-1)),anchorTop);
+        final Profile moving=draggedProfile;
+        servers.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
+            @Override public boolean onPreDraw(){
+                if(servers.getViewTreeObserver().isAlive())servers.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(draggedProfile!=moving)return true;
+                dragLayoutPending=false;
+                for(int k=0;k<servers.getChildCount();k++){
+                    Row row=visibleServerRow(servers.getChildAt(k));if(row==null)continue;
+                    row.applyProfileDrag(false);
+                    Integer previous=oldTops.get(row.boundProfile);
+                    if(previous!=null&&row.boundProfile!=moving){
+                        row.card.animate().cancel();row.card.setTranslationY(previous-row.outer.getTop());
+                        row.card.animate().translationY(0).setDuration(110).start();
+                    }
+                }
+                return true;
+            }
+        });
     }
     private void finishProfileDrag(boolean commit){
         if(draggedProfile==null)return;
-        Profile from=draggedProfile,to=dropProfile;
-        boolean move=commit&&dragMoved&&to!=null&&canContinueServerDrag();
-        draggedProfile=dropProfile=null;dragList=null;dragMoved=false;dragPointer=-1;
+        List<Profile> snapshot=dragList;List<Integer> order=dragOrder;
+        boolean changed=dragOrderChanged;
+        boolean save=commit&&changed&&canContinueServerDrag()&&order!=null;
+        draggedProfile=null;dragList=null;dragOrder=null;dragMoved=false;dragOrderChanged=false;dragLayoutPending=false;dragPointer=-1;
         serverDragHost.removeCallbacks(dragFrame);
         if(dragPreview!=null){dragPreview.setImageDrawable(null);serverDragHost.removeView(dragPreview);dragPreview=null;}
         dragBitmap=null;
         for(int i=0;i<servers.getChildCount();i++){
-            Row row=visibleServerRow(servers.getChildAt(i));if(row!=null)row.applyProfileDrag(false);
+            Row row=visibleServerRow(servers.getChildAt(i));
+            if(row!=null){row.card.animate().cancel();row.card.setTranslationY(0);row.applyProfileDrag(false);}
         }
-        if(move&&app.moveServer(from,to)){categoriesFrom=null;categorySignature="";renderCategories();}
+        if(save){
+            int first=servers.getFirstVisiblePosition();
+            int anchorTop=servers.getChildCount()==0?0:servers.getChildAt(0).getTop();
+            if(!app.saveServerOrder(snapshot,order)){
+                adapter.rebuildRows();
+                app.error("Не удалось сохранить порядок серверов");
+                Toast.makeText(this,"Не удалось сохранить порядок серверов",Toast.LENGTH_SHORT).show();
+            }else servers.setSelectionFromTop(Math.min(first,Math.max(0,servers.getCount()-1)),anchorTop);
+        }else if(changed&&displayed==snapshot&&snapshot==app.profiles)adapter.rebuildRows();
     }
 
     private static final class ServerDrag {
@@ -3557,32 +3637,16 @@ public final class MainActivity extends Activity {
             // The activity owns the handle gesture so it survives ListView recycling.
         }
 
-        private int gapBefore,gapAfter;
-        private android.animation.ValueAnimator gapAnimation;
         private float restingAlpha=1f;
-        private void gap(int before,int after,boolean animate){
-            if(gapBefore==before&&gapAfter==after&&animate)return;
-            if(gapAnimation!=null){gapAnimation.cancel();gapAnimation=null;}
-            gapBefore=before;gapAfter=after;
-            int top=dp(4+before),bottom=dp(4+after);
-            int oldTop=outer.getPaddingTop(),oldBottom=outer.getPaddingBottom();
-            if(!animate||(oldTop==top&&oldBottom==bottom)){outer.setPadding(0,top,0,bottom);return;}
-            gapAnimation=android.animation.ValueAnimator.ofFloat(0f,1f);
-            gapAnimation.setDuration(120);
-            gapAnimation.addUpdateListener(a->{float f=(Float)a.getAnimatedValue();outer.setPadding(0,Math.round(oldTop+(top-oldTop)*f),0,Math.round(oldBottom+(bottom-oldBottom)*f));});
-            gapAnimation.start();
-        }
         private void applyProfileDrag(boolean animate){
             boolean active=dragMoved&&draggedProfile!=null;
-            boolean target=active&&boundProfile==dropProfile;
-            gap(target&&!dropAfter?18:0,target&&dropAfter?18:0,animate);
-            card.setAlpha(active&&boundProfile==draggedProfile?.18f:restingAlpha);
+            card.setAlpha(active&&boundProfile==draggedProfile?0f:restingAlpha);
         }
         void bind(int index) {
             boundIndex=index;
             Profile item=displayed.get(index);
             boolean sameRow=boundProfile==item;
-            if(!sameRow)gap(0,0,false);
+            if(!sameRow){card.animate().cancel();card.setTranslationY(0);}
             boundProfile=item;
             // In selection mode tapping the row changes only its checkmark.
             // The per-server overflow becomes a drag handle only while selecting.

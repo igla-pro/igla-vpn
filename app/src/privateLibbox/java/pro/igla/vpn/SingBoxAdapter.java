@@ -119,6 +119,9 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             if (platform.openedThisStart() != expectTun) throw new IllegalStateException("Unexpected libbox TUN state");
             running = true;
         } catch (Exception | LinkageError failure) {
+            final String diagnosticMessage="sing-box · "+stage+" · "+ParameterCompatibility.failureDiagnostic(failure);
+            IglaApp app=(IglaApp)service.getApplication();
+            app.main.post(()->app.error(diagnosticMessage));
             // QA uses synthetic endpoints only. Preserve precise native errors
             // there; production continues to redact potentially sensitive input.
             if(BuildConfig.QA_PROXY_FIXTURE) android.util.Log.w("IglaConnect","LIBBOX_START_ERROR "+stage+" · "+(BuildConfig.QA_WIREGUARD&&config.contains(WireguardExperiment.TAG)?failure.getClass().getSimpleName():failure.getMessage()));
@@ -127,7 +130,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             } catch (Exception | LinkageError cleanup) {
                 throw new Exception("libbox start and cleanup failed");
             }
-            throw new XrayConfig.InvalidProfile("sing-box · " + stage + " · " + Checks.reason(failure));
+            throw new XrayConfig.InvalidProfile(diagnosticMessage);
         }
     }
 

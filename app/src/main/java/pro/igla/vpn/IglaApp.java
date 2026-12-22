@@ -84,6 +84,7 @@ public final class IglaApp extends Application {
     boolean hy2RetryAvailable(){return checkpointCompatible()&&checkpoint!=null;}
     ScanCheckpoint hy2RetryCheckpoint(){return hy2RetryAvailable()?checkpoint:null;}
     boolean modeRestartPending, connectionFailed;
+    String pendingSwitchDispatchError; // set only if Android rejects a manual switch dispatch
     String pendingHandoffTarget; // main-thread-only latest requested profile identity
     volatile GatewayAttachedSession attachedSession;
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
@@ -185,7 +186,7 @@ public final class IglaApp extends Application {
     private void resetGroupOrder() {
         groupOrder=Collections.emptyList();
         groupOrderSource=null;
-        prefs.edit().remove("group_order").apply();
+        prefs.edit().remove("group_order").remove("manual_profile_order").apply();
     }
     private int scanRemoved;
     // Main-thread progress for the current pass. The denominator does not shrink when profiles are pruned.
@@ -772,6 +773,25 @@ public final class IglaApp extends Application {
         values.clear();values.putAll(kept);
     }
     boolean canReorder(){return state==State.IDLE&&!importing&&!checking&&!speedChecking;}
+    boolean hasManualProfileOrder(){return prefs.getBoolean("manual_profile_order",false);}
+    // Called once at the end of a live drag. All indices refer to the same,
+    // unchanged list snapshot; preserve identity, selection and measurements.
+    boolean saveServerOrder(List<Profile> snapshot,List<Integer> order){
+        if(!canReorder()||snapshot!=profiles||order.size()!=snapshot.size())return false;
+        boolean[] used=new boolean[snapshot.size()];
+        List<Profile> next=new java.util.ArrayList<>(snapshot.size());
+        for(Integer index:order){
+            if(index==null||index<0||index>=used.length||used[index])return false;
+            used[index]=true;next.add(snapshot.get(index));
+        }
+        int chosen=remappedSelection(snapshot,next,selected);
+        List<String> groups=ProfileList.reconcileGroupOrder(Collections.emptyList(),ProfileList.names(next));
+        if(!prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen)
+            .putBoolean("manual_profile_order",true).putString("group_order",new org.json.JSONArray(groups).toString()).commit())return false;
+        profiles=next;selected=chosen;groupOrder=groups;groupOrderSource=next;
+        remapMeasurements(snapshot,next,latency);remapMeasurements(snapshot,next,scanResults);
+        remapMeasurements(snapshot,next,connectedSpeeds);refresh();return true;
+    }
     boolean moveServer(Profile from,Profile to){
         if(!canReorder()||from==to||!profiles.contains(from)||!profiles.contains(to))return false;
         String a=ProfileList.groupKey(ProfileList.displayName(from)),b=ProfileList.groupKey(ProfileList.displayName(to));
@@ -789,6 +809,25 @@ public final class IglaApp extends Application {
     }
     boolean moveGroup(String from,String to){
         if(!canReorder()||from.equals(to))return false;
+        if(hasManualProfileOrder()){
+            List<String> names=ProfileList.names(profiles);
+            List<Integer> moved=new java.util.ArrayList<>(),remaining=new java.util.ArrayList<>();
+            int fromFirst=-1,toFirst=-1;
+            for(int i=0;i<profiles.size();i++){
+                String key=ProfileList.groupKey(names.get(i));
+                if(key.equals(from)){if(fromFirst<0)fromFirst=i;moved.add(i);}
+                else{if(key.equals(to)&&toFirst<0)toFirst=i;remaining.add(i);}
+            }
+            if(fromFirst<0||toFirst<0)return false;
+            int insert=-1;
+            boolean after=fromFirst<toFirst;
+            for(int i=0;i<remaining.size();i++)if(ProfileList.groupKey(names.get(remaining.get(i))).equals(to)){
+                insert=after?i+1:i;if(!after)break;
+            }
+            if(insert<0)return false;
+            remaining.addAll(insert,moved);
+            return saveServerOrder(profiles,remaining);
+        }
         List<String> order=new java.util.ArrayList<>(groupOrder());
         int index=order.indexOf(to);if(index<0||!order.remove(from))return false;
         order.add(index,from);

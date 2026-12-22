@@ -41,6 +41,7 @@ final class GeoStore {
     }
     static boolean needed(RoutingSettings routing){
         for(RoutingSettings.Rule r:routing.effectiveRules())if(r.kind==RoutingSettings.Kind.GEOIP||r.kind==RoutingSettings.Kind.GEOSITE)return true;
+        for(RoutingSettings.Rule r:routing.activeUdpRules())if(r.kind==RoutingSettings.Kind.GEOIP||r.kind==RoutingSettings.Kind.GEOSITE)return true;
         return false;
     }
     static String status(Context c){

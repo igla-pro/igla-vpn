@@ -716,7 +716,7 @@ public final class TunnelService extends VpnService {
             android.net.Network network=coreUnderlyingNetwork();
             if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
             ByeDpiUdpPolicy policy=connection.allowUdp?request.udp:ByeDpiUdpPolicy.BLOCK;
-            final boolean localUdp=policy==ByeDpiUdpPolicy.BYEDPI;
+            final boolean localUdp=request.mode==ConnectionMode.LOCAL_DPI&&connection.allowUdp&&(policy==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
             int port=0;
             if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||localUdp)){
                 ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
@@ -1928,17 +1928,22 @@ public final class TunnelService extends VpnService {
         ensureOrdinaryNetwork();
         applyCountryRouting(state);
         final boolean hybrid=ConnectionMode.read(this)==ConnectionMode.HYBRID&&RoutingPresetEditor.editable(routing.mode);
-        ByeDpiUdpPolicy hybridUdp=hybrid?ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this)):null;
+        final boolean modernUdp=hybrid||(ConnectionMode.read(this)==ConnectionMode.VPN&&RoutingPresetEditor.editable(routing.mode));
+        ByeDpiUdpPolicy hybridUdp=modernUdp?ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this)):null;
         if(hybrid&&systemLockdown())throw new IOException("Гибридная маршрутизация недоступна в Lockdown");
-        if(hybrid&&!connection.allowUdp)hybridUdp=ByeDpiUdpPolicy.BLOCK;
+        if(modernUdp&&!connection.allowUdp)hybridUdp=ByeDpiUdpPolicy.BLOCK;
+        if(modernUdp&&systemLockdown()&&(hybridUdp!=ByeDpiUdpPolicy.VPN||!routing.activeUdpRules().isEmpty()))
+            throw new IOException("UDP-исключения и альтернативный выход UDP недоступны в Lockdown");
+        if(modernUdp&&!hybrid&&hybridUdp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(p))hybridUdp=ByeDpiUdpPolicy.BLOCK;
         if(hybrid&&hybridUdp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(p))
             throw new IOException("Гибрид: выбранный сервер не поддерживает UDP VPN; выберите другую политику UDP");
-        final boolean hybridLocalUdp=hybrid&&hybridUdp==ByeDpiUdpPolicy.BYEDPI;
+        final boolean hybridLocalUdp=hybrid&&connection.allowUdp&&(hybridUdp==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
         int parallelPort=0;
         if(hybrid&&(routing.usesByeDpi()||hybridLocalUdp))
             parallelPort=openParallelByeDpi(state,hybridLocalUdp);
         if(hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Гибрид: отдельные выходы · UDP: "+hybridUdp.label;
-        else if(routing.usesByeDpi())effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Правила ByeDPI: блокируются вне гибридного режима";
+        else if(routing.usesByeDpi()||routing.usesByeDpiUdp())effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Правила ByeDPI: блокируются вне гибридного режима";
+        if(modernUdp&&!hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"UDP: "+(hybridUdp==ByeDpiUdpPolicy.BYEDPI?ByeDpiUdpPolicy.BLOCK.label:hybridUdp.label);
         if(stopping)throw new IOException("cancelled");
         activeAdapter=c.engine;
         String engine=c.engine.name();

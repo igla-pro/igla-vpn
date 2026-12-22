@@ -64,11 +64,11 @@ final class RoutingPresetEditor {
     static RoutingSettings change(RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!editable(old.mode))throw new IllegalArgumentException("Сначала выберите новый пресет");
         return new RoutingSettings(old.mode,old.apps,Collections.emptyList(),old.packages,rules,
-            old.blockAds,old.ads,old.domainStrategy,old.countryPreset(),fallback==null?old.fallbackOverride:fallback);
+            old.blockAds,old.ads,old.domainStrategy,old.countryPreset(),fallback==null?old.fallbackOverride:fallback,old.udpRules);
     }
     static RoutingSettings restore(RoutingSettings saved,RoutingSettings current){
         // App inclusion/exclusion belongs to the VPN session, not a country.
         return new RoutingSettings(saved.mode,current.apps,saved.sites,current.packages,saved.rules,
-            saved.blockAds,saved.ads,saved.domainStrategy,saved.countryRulesLoaded,saved.fallbackOverride);
+            saved.blockAds,saved.ads,saved.domainStrategy,saved.countryRulesLoaded,saved.fallbackOverride,saved.udpRules);
     }
 }

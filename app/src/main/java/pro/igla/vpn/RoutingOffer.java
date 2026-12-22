@@ -123,7 +123,7 @@ final class RoutingOffer {
  Draft draft(RoutingSettings old,DnsSettings dns,ConnectionSettings connection,String engine){
   RoutingSettings.DomainStrategy s=hasStrategy?strategy:old.domainStrategy;
   List<RoutingSettings.Rule> rules=RoutingSettings.parseRules(ruleText);
-  RoutingSettings r=new RoutingSettings(RoutingSettings.Mode.CUSTOM,old.apps,old.sites,old.packages,rules,old.blockAds,old.ads,s);
+  RoutingSettings r=new RoutingSettings(RoutingSettings.Mode.CUSTOM,old.apps,old.sites,old.packages,rules,old.blockAds,old.ads,s,false,null,old.mode==RoutingSettings.Mode.CUSTOM?old.udpRules:Collections.emptyList());
   boolean split=dns.split||!domestic.isEmpty();
   DnsSettings next=new DnsSettings(dns.enabled||!remote.isEmpty()||!domestic.isEmpty()||hasHosts||s!=RoutingSettings.DomainStrategy.AS_IS,
    split,hasFake?false:dns.fake,remote.isEmpty()?dns.remote.address():remote,domestic.isEmpty()?dns.domestic.address():domestic,

@@ -487,22 +487,30 @@ public final class MainActivity extends Activity {
                 if(!routingEditable())return;
                 ByeDpiUdpPolicy[] all=ByeDpiUdpPolicy.values();String[] labels=new String[all.length];
                 for(int i=0;i<all.length;i++)labels[i]=all[i].label;
-                new AlertDialog.Builder(this).setTitle("UDP в режиме ByeDPI").setSingleChoiceItems(labels,ByeDpiUdpPolicy.read(prefs).ordinal(),(d,i)->{
+                new AlertDialog.Builder(this).setTitle("Остальной UDP").setSingleChoiceItems(labels,ByeDpiUdpPolicy.read(prefs).ordinal(),(d,i)->{
                     d.dismiss();if(!routingEditable())return;all[i].save(prefs);renderRoutingScreen();render();
                 }).setNegativeButton("Отмена",null).show();
             }),-1,-2);
-            TextView note=text("Общая политика UDP в режиме ByeDPI и гибридном режиме. Индивидуальные исключения ещё не подключены.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
-            root.addView(routingButton("Стратегии и проверка",this::showByeDpiLab),-1,-2);return;
+            TextView note=text("Исключения имеют приоритет над общей политикой UDP. DNS настраивается отдельно. Прежние режимы используют старую политику.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
+            root.addView(routingButton("Стратегии и проверка",this::showByeDpiLab),-1,-2);
         }
         if(!RoutingPresetEditor.editable(r.mode)){
             root.addView(routingButton("Редактировать прежние правила",()->{android.app.Dialog d=showRouting();if(d!=null)d.setOnDismissListener(v->renderRoutingScreen());}),-1,-2);
             return;
         }
-        final List<RoutingSettings.Rule> all=RoutingPresetEditor.entries(r);
+        final boolean udpTab=routingTab==4;
+        final List<RoutingSettings.Rule> all=udpTab?new ArrayList<>(r.udpRules):RoutingPresetEditor.entries(r);
         final java.util.Set<String> blocked=RoutingPresetEditor.blocked(r);
         final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:RoutingSettings.Action.DIRECT;
         final boolean blockedTab=routingTab==5;
-        if(!blockedTab){
+        if(udpTab){
+            root.addView(routingButton("+ Исключение UDP",()->{
+                if(!routingEditable())return;
+                RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK};
+                String[] labels=java.util.Arrays.stream(targets).map(this::routeLabel).toArray(String[]::new);
+                new AlertDialog.Builder(this).setTitle("Маршрут UDP").setItems(labels,(d,i)->addRouteRule(repo,r,all,targets[i])).setNegativeButton("Отмена",null).show();
+            }),-1,-2);
+        }else if(!blockedTab){
             if(r.fallback()==action){
                 Button fallback=routingButton("Остальной трафик  ⋯",()->{
                     if(!routingEditable())return;
@@ -539,7 +547,7 @@ public final class MainActivity extends Activity {
                     CheckBox c=new CheckBox(MainActivity.this);c.setChecked(routingSelection.contains(id));c.setContentDescription(item.value);
                     c.setOnCheckedChangeListener((v,checked)->{if(checked)routingSelection.add(id);else routingSelection.remove(id);notifyDataSetChanged();toolbar.run();});row.addView(c);
                 }
-                TextView title=text(item.value+(blockedTab?" · "+routeLabel(item.action):""),14,INK,false);
+                TextView title=text(item.value+((blockedTab||udpTab)?" · "+routeLabel(item.action):""),14,INK,false);
                 title.setPadding(0,dp(10),0,dp(10));flex(row,title);
                 View.OnLongClickListener longPress=v->{routingSelection.add(id);notifyDataSetChanged();toolbar.run();return true;};
                 title.setOnLongClickListener(longPress);row.setOnLongClickListener(longPress);
@@ -551,7 +559,7 @@ public final class MainActivity extends Activity {
         list.setAdapter(adapter);
         Runnable filter=()->{
             visible.clear();String query=routingQuery.toLowerCase(Locale.ROOT);
-            for(RoutingSettings.Rule rule:all)if((blockedTab?(blocked.contains(RoutingPresetEditor.id(rule))||rule.action==RoutingSettings.Action.BLOCK):rule.action==action)
+            for(RoutingSettings.Rule rule:all)if((udpTab|| (blockedTab?(blocked.contains(RoutingPresetEditor.id(rule))||rule.action==RoutingSettings.Action.BLOCK):rule.action==action))
                     &&(rule.value.toLowerCase(Locale.ROOT).contains(query)||rule.kind.name().toLowerCase(Locale.ROOT).contains(query)))visible.add(rule);
             routingSelection.retainAll(visible.stream().map(RoutingPresetEditor::id).collect(java.util.stream.Collectors.toSet()));
             adapter.notifyDataSetChanged();toolbar.run();
@@ -569,7 +577,7 @@ public final class MainActivity extends Activity {
         if(!routingEditable())return;
         try{
             if(!repo.routing().serialize().equals(old.serialize()))throw new IllegalStateException("Правила изменились. Откройте список заново");
-            repo.saveRouting(RoutingPresetEditor.change(old,rules,fallback));routingSelection.clear();renderRoutingScreen();
+            repo.saveRouting(routingTab==4?old.withUdpRules(rules):RoutingPresetEditor.change(old,rules,fallback));routingSelection.clear();renderRoutingScreen();
         }catch(Exception e){routeError(e);}
     }
     private void routeRuleMenu(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Rule item){
@@ -582,7 +590,7 @@ public final class MainActivity extends Activity {
     private void routeMoveMenu(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids){
         if(!routingEditable()||ids.isEmpty())return;
         List<RoutingSettings.Action> targets=new ArrayList<>();
-        for(RoutingSettings.Action dst:new RoutingSettings.Action[]{RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT})
+        for(RoutingSettings.Action dst:routingTab==4?new RoutingSettings.Action[]{RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK}:new RoutingSettings.Action[]{RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT})
             for(RoutingSettings.Rule rule:all)if(ids.contains(RoutingPresetEditor.id(rule))&&rule.action!=dst){targets.add(dst);break;}
         String[] labels=targets.stream().map(this::routeLabel).toArray(String[]::new);
         if(labels.length==0)return;
@@ -2571,7 +2579,8 @@ public final class MainActivity extends Activity {
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
                     ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
-                    !selectionChanged[0]&&directFallback.isChecked()==CountryRouting.isBlockedOnly(initial.mode)?initial.fallbackOverride:null));
+                    !selectionChanged[0]&&directFallback.isChecked()==CountryRouting.isBlockedOnly(initial.mode)?initial.fallbackOverride:null,
+                    !selectionChanged[0]?initial.udpRules:java.util.Collections.emptyList()));
     }
 
     private void chooseRoutingApps(EditText packages) {

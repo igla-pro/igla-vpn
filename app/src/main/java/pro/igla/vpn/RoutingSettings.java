@@ -23,7 +23,7 @@ final class RoutingSettings {
     final Action fallbackOverride;
     final DomainStrategy domainStrategy;
     final List<String> sites, packages;
-    final List<Rule> rules;
+    final List<Rule> rules,udpRules;
     final boolean blockAds, countryRulesLoaded;
     final List<String> ads;
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads) {
@@ -36,6 +36,9 @@ final class RoutingSettings {
         this(mode,apps,sites,packages,rules,blockAds,ads,strategy,countryRulesLoaded,null);
     }
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded,Action fallbackOverride) {
+        this(mode,apps,sites,packages,rules,blockAds,ads,strategy,countryRulesLoaded,fallbackOverride,Collections.emptyList());
+    }
+    RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded,Action fallbackOverride,List<Rule> udpRules) {
         if(fallbackOverride!=null&&(mode!=Mode.CUSTOM&&(!CountryRouting.isPreset(mode)||CountryRouting.isAuto(mode))))
             throw new IllegalArgumentException("Отдельный маршрут по умолчанию требует пользовательский или страновой пресет");
         this.fallbackOverride=fallbackOverride;
@@ -49,6 +52,14 @@ final class RoutingSettings {
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
         this.rules=Collections.unmodifiableList(new ArrayList<>(rules));
+        if(udpRules.size()>1000)throw new IllegalArgumentException("Не более 1000 исключений UDP");
+        LinkedHashMap<String,Rule> uniqueUdp=new LinkedHashMap<>();
+        for(Rule rule:udpRules){
+            if(rule.kind==Kind.PORT&&"53".equals(rule.value))throw new IllegalArgumentException("Порт 53 управляется настройками DNS");
+            uniqueUdp.put(rule.kind.name()+":"+rule.value,rule);
+        }
+        this.udpRules=Collections.unmodifiableList(new ArrayList<>(uniqueUdp.values()));
+        if(ruleText(this.udpRules).length()>100000)throw new IllegalArgumentException("Список исключений UDP слишком большой");
         Set<String> pkgs=new LinkedHashSet<>();
         for(String p:packages) {
             p=p.trim();
@@ -65,11 +76,11 @@ final class RoutingSettings {
     boolean countryPreset() { return CountryRouting.isPreset(mode); }
     RoutingSettings withCountryMode(Mode next) {
         if(!countryPreset() || !CountryRouting.isPreset(next)) throw new IllegalArgumentException("Не страновой пресет");
-        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy,next==mode&&countryRulesLoaded,next==mode?fallbackOverride:null);
+        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy,next==mode&&countryRulesLoaded,next==mode?fallbackOverride:null,next==mode?udpRules:Collections.emptyList());
     }
     RoutingSettings loadCountry(Mode next) {
         if(!CountryRouting.isPreset(next)||CountryRouting.isAuto(next))throw new IllegalArgumentException("Не страновые правила");
-        return new RoutingSettings(next,apps,sites,packages,CountryRouting.rules(next),blockAds,ads,domainStrategy,true);
+        return new RoutingSettings(next,apps,sites,packages,CountryRouting.rules(next),blockAds,ads,domainStrategy,true,next==mode?fallbackOverride:null,next==mode?udpRules:Collections.emptyList());
     }
     List<Rule> editableRules() {
         return countryPreset()&&!CountryRouting.isAuto(mode)&&!countryRulesLoaded?CountryRouting.rules(mode):rules;
@@ -79,6 +90,17 @@ final class RoutingSettings {
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
     Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }
+    RoutingSettings withUdpRules(List<Rule> next){
+        if(!RoutingPresetEditor.editable(mode))throw new IllegalArgumentException("Сначала выберите пользовательский или страновой пресет");
+        return new RoutingSettings(mode,apps,sites,packages,rules,blockAds,ads,domainStrategy,countryRulesLoaded,fallbackOverride,next);
+    }
+    List<Rule> activeUdpRules(){
+        if(!RoutingPresetEditor.editable(mode))return Collections.emptyList();
+        List<Rule> result=new ArrayList<>(udpRules);
+        result.sort(Comparator.comparingInt(r->r.action.ordinal()));
+        return result;
+    }
+    boolean usesByeDpiUdp(){return activeUdpRules().stream().anyMatch(r->r.action==Action.BYEDPI);}
     List<Rule> effectiveRules() {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
@@ -159,7 +181,7 @@ final class RoutingSettings {
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mode",mode.name()).put("apps",apps.name())
             .put("sites",array(sites)).put("packages",array(packages)).put("rules",ruleText())
-            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).put("countryRulesLoaded",countryRulesLoaded).put("fallback",fallbackOverride==null?"":fallbackOverride.name()).toString();
+            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).put("countryRulesLoaded",countryRulesLoaded).put("fallback",fallbackOverride==null?"":fallbackOverride.name()).put("udpRules",ruleText(udpRules)).toString();
     }
     static RoutingSettings deserialize(String value) throws JSONException {
         JSONObject j=new JSONObject(value);
@@ -167,6 +189,6 @@ final class RoutingSettings {
         return new RoutingSettings(Mode.valueOf(j.getString("mode")),Apps.valueOf(j.getString("apps")),
             strings(j.getJSONArray("sites")),strings(j.getJSONArray("packages")),parseRules(j.getString("rules")),
             j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")),j.optBoolean("countryRulesLoaded",false),
-            j.optString("fallback","").isEmpty()?null:Action.valueOf(j.getString("fallback")));
+            j.optString("fallback","").isEmpty()?null:Action.valueOf(j.getString("fallback")),parseRules(j.optString("udpRules","")));
     }
 }

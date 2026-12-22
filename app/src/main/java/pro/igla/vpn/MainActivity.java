@@ -494,14 +494,14 @@ public final class MainActivity extends Activity {
             TextView note=text("Исключения имеют приоритет над общей политикой UDP. DNS настраивается отдельно. Прежние режимы используют старую политику.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
             root.addView(routingButton("Стратегия UDP: "+ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(prefs))+"  ▾",()->{
                 if(!routingEditable())return;
-                String[] labels=new String[22];
-                for(int i=0;i<labels.length;i++)labels[i]=ByeDpiUdpStrategy.label(i-1);
-                new AlertDialog.Builder(this).setTitle("Стратегия локального UDP").setSingleChoiceItems(labels,ByeDpiUdpStrategy.read(prefs)+1,(d,i)->{
+                String[] labels=new String[23];
+                for(int i=0;i<labels.length;i++)labels[i]=ByeDpiUdpStrategy.label(i-2);
+                new AlertDialog.Builder(this).setTitle("Стратегия локального UDP").setSingleChoiceItems(labels,ByeDpiUdpStrategy.read(prefs)+2,(d,i)->{
                     d.dismiss();if(!routingEditable())return;
-                    ByeDpiUdpStrategy.save(prefs,i-1);renderRoutingScreen();render();
+                    ByeDpiUdpStrategy.save(prefs,i-2);renderRoutingScreen();render();
                 }).setNegativeButton("Отмена",null).show();
             }),-1,-2);
-            root.addView(text("Отдельная стратегия применяется к UDP через ByeDPI в новой маршрутизации. Остальные режимы используют прежнюю стратегию.",13,MUTED,false));
+            root.addView(text("Авто проверяет IPv4 STUN через локальный SOCKS до создания TUN. Только новая маршрутизация; поддержка других UDP-сервисов не гарантируется.",13,MUTED,false));
             root.addView(routingButton("Стратегии и проверка",this::showByeDpiLab),-1,-2);
         }
         if(!RoutingPresetEditor.editable(r.mode)){
@@ -977,7 +977,8 @@ public final class MainActivity extends Activity {
                 try{
                     new SettingsRepository(this).resetDefaults();
                     ByeDpiUdpPolicy.VPN.save(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
-                    ByeDpiUdpStrategy.save(ByeDpiCatalog.prefs(this),-1);
+                    ByeDpiUdpStrategy.save(ByeDpiCatalog.prefs(this),ByeDpiUdpStrategy.SHARED);
+                    ByeDpiUdpStrategy.forget(ByeDpiCatalog.prefs(this));
                     ConnectionMode.VPN.save(this);
                     ByeDpiCatalog.prefs(this).edit().putBoolean("catalog_auto",true).putBoolean("auto_select",true).apply();
                     if(app.engines.available(EngineManager.AUTO))app.engines.mode(EngineManager.AUTO);

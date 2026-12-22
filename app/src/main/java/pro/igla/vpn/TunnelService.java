@@ -719,15 +719,15 @@ public final class TunnelService extends VpnService {
             final boolean localUdp=request.mode==ConnectionMode.LOCAL_DPI&&connection.allowUdp&&(policy==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
             int port=0;
             final int udpCount=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
-            if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||(localUdp&&udpCount<0))){
+            if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||(localUdp&&udpCount==ByeDpiUdpStrategy.SHARED))){
                 ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
                     ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
                     request.hosts.isEmpty()?"":request.hosts.get(0));
-                port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp&&udpCount<0):
-                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp&&udpCount<0);
+                port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp&&udpCount==ByeDpiUdpStrategy.SHARED):
+                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp&&udpCount==ByeDpiUdpStrategy.SHARED);
             }
             final ByeDpiScanner hop=connectionByeDpi;
-            final int udpPort=localUdp?(udpCount<0?port:openIndependentUdp(udpCount,network,State.STARTING)):0;
+            final int udpPort=localUdp?(udpCount==ByeDpiUdpStrategy.SHARED?port:openIndependentUdp(udpCount,network,State.STARTING)):0;
             // A loopback profile provides only the native TUN template.
             // When no local hop is needed, remove the SOCKS outbound before starting the core.
             Profile template=Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
@@ -769,7 +769,7 @@ public final class TunnelService extends VpnService {
             }
             watchIndependentUdp(token);
             if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
-            String udpLabel=policy.label+(localUdp?" · "+ByeDpiUdpStrategy.label(udpCount):"");
+            String udpLabel=policy.label+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
             if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
@@ -1839,18 +1839,58 @@ public final class TunnelService extends VpnService {
     }
 
     /** A separate UDP-only route uses an independently protected SOCKS process. */
+    private String independentUdpEvidence="";
     private int openIndependentUdp(int count,android.net.Network network,State state)throws Exception{
-        if(stopping||count<0||count>20||network==null||!network.equals(coreUnderlyingNetwork()))throw new IOException("ByeDPI UDP: сеть или стратегия изменились");
-        ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpiUdp=hop;
-        try{
-            stage(state,"ByeDPI UDP · fake "+count);
-            ByeDpiScanner.Strategy strategy=new ByeDpiScanner.Strategy("UDP fake "+count,
-                count==0?Collections.emptyList():java.util.Arrays.asList("--udp-fake",Integer.toString(count)));
-            int port=hop.openHop(strategy,network,true);
-            hop.requireUnderlyingNetwork(network);
-            if(stopping)throw new IOException("Подключение отменено");
-            return port;
-        }catch(Exception|LinkageError failure){connectionByeDpiUdp=null;hop.closeHop();throw failure;}
+        independentUdpEvidence="";
+        if(stopping||count<ByeDpiUdpStrategy.AUTO||count==ByeDpiUdpStrategy.SHARED||count>20||network==null||!network.equals(coreUnderlyingNetwork()))
+            throw new IOException("ByeDPI UDP: сеть или стратегия изменились");
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        final boolean auto=count==ByeDpiUdpStrategy.AUTO;
+        String fingerprint=ScanNetwork.current(this);
+        java.net.InetAddress endpoint=null;
+        if(auto){
+            if(fingerprint.isEmpty())throw new IOException("ByeDPI UDP: исходная сеть недоступна");
+            for(java.net.InetAddress address:network.getAllByName("stun.l.google.com"))
+                if(address instanceof java.net.Inet4Address){endpoint=address;break;}
+            if(endpoint==null)throw new IOException("ByeDPI UDP: STUN IPv4 недоступен");
+        }
+        java.util.Collection<Integer> candidates=auto?ByeDpiUdpStrategy.candidates(prefs,fingerprint):Collections.singletonList(count);
+        long deadline=android.os.SystemClock.elapsedRealtime()+45000L;
+        int tried=0;StringBuilder failures=new StringBuilder();
+        for(int candidate:candidates){
+            if(stopping||!network.equals(coreUnderlyingNetwork())||(auto&&!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))))
+                throw new IOException("ByeDPI UDP: сеть изменилась или подбор отменён");
+            if(android.os.SystemClock.elapsedRealtime()>=deadline)break;
+            ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpiUdp=hop;
+            boolean accepted=false;
+            try{
+                stage(state,"ByeDPI UDP · "+(++tried)+"/"+candidates.size()+" · "+ByeDpiUdpStrategy.label(candidate));
+                ByeDpiScanner.Strategy strategy=new ByeDpiScanner.Strategy("UDP fake "+candidate,
+                    candidate==0?Collections.emptyList():java.util.Arrays.asList("--udp-fake",Integer.toString(candidate)));
+                int port=hop.openHop(strategy,network,true);
+                long ms=-1;
+                if(auto){
+                    long first=hop.verifyUdpStun(port,network,endpoint);
+                    long second=hop.verifyUdpStun(port,network,endpoint);
+                    ms=(first+second)/2;
+                }
+                hop.requireUnderlyingNetwork(network);
+                if(stopping||(auto&&!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))))throw new IOException("Подбор отменён");
+                if(auto)ByeDpiUdpStrategy.remember(prefs,fingerprint,candidate);
+                independentUdpEvidence=ByeDpiUdpStrategy.label(candidate)+(auto?" · STUN через SOCKS 2/2 · "+ms+" мс":" · UDP ASSOCIATE OK");
+                android.util.Log.i("IglaByeDPI","UDP · "+independentUdpEvidence);
+                accepted=true;return port;
+            }catch(IOException|RuntimeException failure){
+                String detail=ByeDpiUdpStrategy.label(candidate)+" · "+byeDpiError(failure);
+                failures.append(detail).append("\n");
+                android.util.Log.w("IglaByeDPI","UDP · "+detail);
+                if(!auto)throw failure;
+            }finally{
+                if(!accepted){connectionByeDpiUdp=null;hop.closeHop();}
+            }
+        }
+        if(auto&&!stopping&&ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))ByeDpiUdpStrategy.forget(prefs);
+        throw new IOException("ByeDPI UDP: STUN не подтверждён · "+tried+"/"+candidates.size()+"\n"+failures);
     }
     private void watchIndependentUdp(long token){
         final ByeDpiScanner hop=connectionByeDpiUdp;
@@ -1967,10 +2007,10 @@ public final class TunnelService extends VpnService {
         final boolean hybridLocalUdp=hybrid&&connection.allowUdp&&(hybridUdp==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
         int parallelPort=0;
         final int udpCount=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
-        if(hybrid&&(routing.usesByeDpi()||(hybridLocalUdp&&udpCount<0)))
-            parallelPort=openParallelByeDpi(state,hybridLocalUdp&&udpCount<0);
-        final int udpPort=hybridLocalUdp?(udpCount<0?parallelPort:openIndependentUdp(udpCount,coreUnderlyingNetwork(),state)):0;
-        if(hybridLocalUdp)effectiveTransportNotice+=" · UDP: "+ByeDpiUdpStrategy.label(udpCount);
+        if(hybrid&&(routing.usesByeDpi()||(hybridLocalUdp&&udpCount==ByeDpiUdpStrategy.SHARED)))
+            parallelPort=openParallelByeDpi(state,hybridLocalUdp&&udpCount==ByeDpiUdpStrategy.SHARED);
+        final int udpPort=hybridLocalUdp?(udpCount==ByeDpiUdpStrategy.SHARED?parallelPort:openIndependentUdp(udpCount,coreUnderlyingNetwork(),state)):0;
+        if(hybridLocalUdp)effectiveTransportNotice+=" · UDP: "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence);
         if(hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Гибрид: отдельные выходы · UDP: "+hybridUdp.label;
         else if(routing.usesByeDpi()||routing.usesByeDpiUdp())effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Правила ByeDPI: блокируются вне гибридного режима";
         if(modernUdp&&!hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"UDP: "+(hybridUdp==ByeDpiUdpPolicy.BYEDPI?ByeDpiUdpPolicy.BLOCK.label:hybridUdp.label);

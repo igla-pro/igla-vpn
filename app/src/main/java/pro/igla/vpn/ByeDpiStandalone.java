@@ -44,7 +44,7 @@ final class ByeDpiStandalone {
                 throw new IllegalArgumentException("Выберите пользовательский или страновой пресет для работы без VPN");
             if(policy==ByeDpiUdpPolicy.VPN||(mode==ConnectionMode.DIRECT&&policy==ByeDpiUdpPolicy.BYEDPI)||!repo.connection().allowUdp)
                 policy=ByeDpiUdpPolicy.BLOCK;
-            needDpi=mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||(ByeDpiUdpStrategy.read(prefs)<0&&(policy==ByeDpiUdpPolicy.BYEDPI||(repo.connection().allowUdp&&routing.usesByeDpiUdp()))));
+            needDpi=mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||(ByeDpiUdpStrategy.read(prefs)==ByeDpiUdpStrategy.SHARED&&(policy==ByeDpiUdpPolicy.BYEDPI||(repo.connection().allowUdp&&routing.usesByeDpiUdp()))));
         }
         List<String> domains=needDpi?ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS)):Collections.emptyList();
         ByeDpiScanner.Strategy cached=needDpi?ByeDpiCatalog.verified(prefs,network,domains):null;

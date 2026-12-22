@@ -42,6 +42,7 @@ final class ByeDpiScanner {
     }
     private volatile ProtectBridge diagnosticBridge;
     private volatile Socket probeSocket;
+    private volatile DatagramSocket probeDatagram;
     private final java.util.concurrent.ScheduledExecutorService watchdog=
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"igla-byedpi-timeout");t.setDaemon(true);return t;});
 
@@ -55,6 +56,7 @@ final class ByeDpiScanner {
     void cancel(){
         cancelled.set(true);
         Socket s=probeSocket;if(s!=null)try{s.close();}catch(IOException ignored){}
+        DatagramSocket udp=probeDatagram;if(udp!=null)udp.close();
         Process p=process;if(p!=null)p.destroyForcibly();
     }
     static final class Strategy {
@@ -232,38 +234,72 @@ final class ByeDpiScanner {
     /** Verify UDP ASSOCIATE and the protected datagram FD before granting a live TUN.
      * A SOCKS success reply is not a real UDP traffic measurement. */
     private void verifyUdpAssociation(int port,Network network)throws IOException{
+        try(Socket socket=new Socket()){
+            probeSocket=socket;
+            openUdpAssociation(socket,port,network);
+        }finally{probeSocket=null;}
+    }
+    private InetSocketAddress openUdpAssociation(Socket socket,int port,Network network)throws IOException{
         check(network);
         ProtectBridge bridge=liveBridge;
         if(bridge==null)throw new IOException("ByeDPI UDP: IPC отсутствует");
         long before=bridge.acknowledgements.get(), failures=bridge.failures.get();
-        try(Socket socket=new Socket()){
-            probeSocket=socket;
-            socket.connect(new InetSocketAddress("127.0.0.1",port),2000);
-            socket.setSoTimeout(2000);
-            InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
-            out.write(new byte[]{5,1,0});out.flush();
-            if(readByte(in)!=5||readByte(in)!=0)throw new IOException("ByeDPI UDP: SOCKS auth");
-            // RFC 1928: unspecified client address and port for UDP ASSOCIATE.
-            out.write(new byte[]{5,3,0,1,0,0,0,0,0,0});out.flush();
-            if(readByte(in)!=5)throw new IOException("ByeDPI UDP: SOCKS version");
-            int reply=readByte(in);
-            if(reply!=0)throw new IOException("ByeDPI UDP: ASSOCIATE REP="+reply);
-            if(readByte(in)!=0||readByte(in)!=1)throw new IOException("ByeDPI UDP: relay address");
-            byte[] addr=new byte[4];
-            for(int i=0;i<addr.length;i++)addr[i]=(byte)readByte(in);
-            int relayPort=(readByte(in)<<8)|readByte(in);
-            if(!InetAddress.getByAddress(addr).isLoopbackAddress()||relayPort==0)
-                throw new IOException("ByeDPI UDP: relay is not local");
-            // Native remote_sock() requests SCM_RIGHTS protection before replying.
-            long until=SystemClock.elapsedRealtime()+500;
-            while(bridge.acknowledgements.get()<=before&&SystemClock.elapsedRealtime()<until){
-                check(network);
-                try{Thread.sleep(10);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
-            }
-            if(bridge.acknowledgements.get()<=before||bridge.failures.get()!=failures)
-                throw new IOException("ByeDPI UDP: protect/bind not confirmed");
+        socket.connect(new InetSocketAddress("127.0.0.1",port),2000);
+        socket.setSoTimeout(2000);
+        InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
+        out.write(new byte[]{5,1,0});out.flush();
+        if(readByte(in)!=5||readByte(in)!=0)throw new IOException("ByeDPI UDP: SOCKS auth");
+        // RFC 1928: unspecified client address and port for UDP ASSOCIATE.
+        out.write(new byte[]{5,3,0,1,0,0,0,0,0,0});out.flush();
+        if(readByte(in)!=5)throw new IOException("ByeDPI UDP: SOCKS version");
+        int reply=readByte(in);
+        if(reply!=0)throw new IOException("ByeDPI UDP: ASSOCIATE REP="+reply);
+        if(readByte(in)!=0||readByte(in)!=1)throw new IOException("ByeDPI UDP: relay address");
+        byte[] addr=new byte[4];
+        for(int i=0;i<addr.length;i++)addr[i]=(byte)readByte(in);
+        int relayPort=(readByte(in)<<8)|readByte(in);
+        if(!InetAddress.getByAddress(addr).isLoopbackAddress()||relayPort==0)
+            throw new IOException("ByeDPI UDP: relay is not local");
+        // Native remote_sock() requests SCM_RIGHTS protection before replying.
+        long until=SystemClock.elapsedRealtime()+500;
+        while(bridge.acknowledgements.get()<=before&&SystemClock.elapsedRealtime()<until){
             check(network);
-        }finally{probeSocket=null;}
+            try{Thread.sleep(10);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+        }
+        if(bridge.acknowledgements.get()<=before||bridge.failures.get()!=failures)
+            throw new IOException("ByeDPI UDP: protect/bind not confirmed");
+        check(network);
+        return new InetSocketAddress(InetAddress.getByAddress(addr),relayPort);
+    }
+    /** SOCKS5 UDP request and transaction-matched STUN response, without a TUN.
+     * Only this IPv4 STUN endpoint is verified, never arbitrary UDP apps. */
+    long verifyUdpStun(int port,Network network,InetAddress endpoint)throws IOException{
+        if(!(endpoint instanceof Inet4Address))throw new IOException("ByeDPI UDP: требуется IPv4 STUN");
+        byte[] address=endpoint.getAddress();
+        final int stunPort=19302;
+        byte[] request=new byte[30]; // SOCKS5 10-byte IPv4 header + STUN Binding Request
+        request[3]=1;System.arraycopy(address,0,request,4,4);
+        request[8]=(byte)(stunPort>>>8);request[9]=(byte)stunPort;
+        request[11]=1;request[14]=0x21;request[15]=0x12;request[16]=(byte)0xa4;request[17]=0x42;
+        byte[] transaction=new byte[12];new java.security.SecureRandom().nextBytes(transaction);
+        System.arraycopy(transaction,0,request,18,12);
+        try(Socket control=new Socket();DatagramSocket udp=new DatagramSocket(null)){
+            probeSocket=control;probeDatagram=udp;
+            InetSocketAddress relay=openUdpAssociation(control,port,network);
+            udp.bind(new InetSocketAddress("127.0.0.1",0));udp.connect(relay);udp.setSoTimeout(1800);
+            check(network);long start=SystemClock.elapsedRealtime();
+            udp.send(new DatagramPacket(request,request.length));
+            byte[] reply=new byte[2048];DatagramPacket packet=new DatagramPacket(reply,reply.length);
+            udp.receive(packet);int length=packet.getLength();
+            if(length<30||reply[0]!=0||reply[1]!=0||reply[2]!=0||reply[3]!=1||
+                !Arrays.equals(address,Arrays.copyOfRange(reply,4,8))||
+                (((reply[8]&255)<<8)|(reply[9]&255))!=stunPort||reply[10]!=1||reply[11]!=1||
+                reply[14]!=0x21||reply[15]!=0x12||reply[16]!=(byte)0xa4||reply[17]!=0x42||
+                !Arrays.equals(transaction,Arrays.copyOfRange(reply,18,30))||
+                (((reply[12]&255)<<8)|(reply[13]&255))!=length-30||(length-30)%4!=0)
+                throw new IOException("ByeDPI UDP: некорректный ответ SOCKS/STUN");
+            check(network);return Math.max(1,SystemClock.elapsedRealtime()-start);
+        }finally{probeSocket=null;probeDatagram=null;}
     }
     long verifyOpenHop(List<String> hosts,int port,Network network)throws IOException{
         return verifyOpenHop(hosts,port,network,Long.MAX_VALUE);

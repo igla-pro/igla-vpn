@@ -17,12 +17,38 @@ final class RoutingManager {
         catch(java.io.IOException e){throw new IllegalArgumentException(e.getMessage(),e);}
     }
     static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
+        return compile(base,xray,settings,geo,0,null);
+    }
+    private static String target(RoutingSettings.Action action,int byePort){
+        return action==RoutingSettings.Action.BYEDPI?(byePort>0?"byedpi":"block"):action.name().toLowerCase(java.util.Locale.ROOT);
+    }
+    private static JSONObject singRule(String target)throws JSONException{
+        return "block".equals(target)?new JSONObject().put("action","reject"):sroute(target);
+    }
+    private static JSONObject udpRule(ByeDpiUdpPolicy policy,boolean xray)throws JSONException{
+        JSONObject rule=policy.rule(xray,"proxy");
+        if(policy==ByeDpiUdpPolicy.BYEDPI)rule.put(xray?"outboundTag":"outbound","byedpi");
+        return rule;
+    }
+    static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo,int byePort,ByeDpiUdpPolicy hybridUdp) throws JSONException,java.io.IOException {
         if(!settings.supports(xray))throw new IllegalArgumentException("Стратегия DomainStrategy не поддерживается выбранным ядром");
         if(!settings.customRoutes()) return base;
         if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");
         List<RoutingSettings.Rule> list=settings.effectiveRules();
+        if(byePort<0||byePort>65535)throw new IllegalArgumentException("Некорректный порт ByeDPI");
+        if(hybridUdp==ByeDpiUdpPolicy.BYEDPI&&byePort==0)hybridUdp=ByeDpiUdpPolicy.BLOCK;
+        if(byePort>0){
+            JSONObject local=new JSONObject().put("tag","byedpi").put(xray?"protocol":"type","socks");
+            if(xray)local.put("settings",new JSONObject().put("address","127.0.0.1").put("port",byePort));
+            else {
+                local.put("server","127.0.0.1").put("server_port",byePort);
+                if(hybridUdp!=ByeDpiUdpPolicy.BYEDPI)local.put("network","tcp");
+            }
+            out.put(local);
+        }
+        if(hybridUdp!=null)hybridUdp.appendOutbounds(out,xray);
         if(xray) {
             out.put(new JSONObject().put("protocol","freedom").put("tag","direct"));
             out.put(new JSONObject().put("protocol","blackhole").put("tag","block"));
@@ -35,8 +61,12 @@ final class RoutingManager {
             if(existing!=null) for(int i=0;i<existing.length();i++) rules.put(existing.get(i));
             // Until split DNS is implemented, DNS stays on the proxy path.
             rules.put(xroute("proxy").put("inboundTag",arr("tun")).put("port","53"));
+            boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
-                JSONObject item=xroute(r.action.name().toLowerCase(java.util.Locale.ROOT)).put("inboundTag",arr("tun"));
+                if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
+                    rules.put(udpRule(hybridUdp,true));udpAdded=true;
+                }
+                JSONObject item=xroute(target(r.action,byePort)).put("inboundTag",arr("tun"));
                 switch(r.kind) {
                     case DOMAIN: item.put("domain",arr("domain:"+r.value));break;
                     case EXACT: item.put("domain",arr("full:"+r.value));break;
@@ -47,11 +77,12 @@ final class RoutingManager {
                 }
                 rules.put(item);
             }
+            if(!udpAdded&&hybridUdp!=null)rules.put(udpRule(hybridUdp,true));
             if(settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH){
                 if(settings.fallback()!=RoutingSettings.Action.PROXY||!"proxy".equals(out.getJSONObject(0).optString("tag")))
                     throw new IllegalArgumentException("IPIfNonMatch требует первый outbound proxy");
                 // No unconditional TUN match: allow native DNS second pass.
-            }else rules.put(xroute(settings.fallback().name().toLowerCase(java.util.Locale.ROOT)).put("inboundTag",arr("tun")));
+            }else rules.put(xroute(target(settings.fallback(),byePort)).put("inboundTag",arr("tun")));
             String strategy=settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH?"IPIfNonMatch":
                 settings.domainStrategy==RoutingSettings.DomainStrategy.IP_ON_DEMAND?"IPOnDemand":"AsIs";
             routing.put("domainStrategy",strategy).put("rules",rules);
@@ -67,9 +98,12 @@ final class RoutingManager {
             rules.put(new JSONObject().put("inbound","tun").put("protocol","dns").put("action","hijack-dns"));
             if(settings.domainStrategy==RoutingSettings.DomainStrategy.SING_RESOLVE)
                 rules.put(new JSONObject().put("inbound","tun").put("action","resolve"));
+            boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
-                JSONObject item=(r.action==RoutingSettings.Action.BLOCK?new JSONObject().put("action","reject"):
-                    sroute(r.action.name().toLowerCase(java.util.Locale.ROOT))).put("inbound","tun");
+                if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
+                    rules.put(udpRule(hybridUdp,false));udpAdded=true;
+                }
+                JSONObject item=singRule(target(r.action,byePort)).put("inbound","tun");
                 switch(r.kind) {
                     case DOMAIN: item.put("domain_suffix",arr(r.value));break;
                     case EXACT: item.put("domain",arr(r.value));break;
@@ -84,7 +118,8 @@ final class RoutingManager {
                 rules.put(item);
             }
             // Explicit TUN fallback; keep non-TUN diagnostic traffic on proxy.
-            rules.put(sroute(settings.fallback().name().toLowerCase(java.util.Locale.ROOT)).put("inbound","tun"));
+            if(!udpAdded&&hybridUdp!=null)rules.put(udpRule(hybridUdp,false));
+            rules.put(singRule(target(settings.fallback(),byePort)).put("inbound","tun"));
             route.put("final","proxy").put("rules",rules);
             if(sets.length()>0)route.put("rule_set",sets);
         }

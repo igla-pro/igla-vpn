@@ -5,7 +5,7 @@ import android.content.SharedPreferences;
 
 /** Device-wide requested mode. The service reports the actual mode separately. */
 enum ConnectionMode {
-    VPN("VPN"), COMBINED("VPN + ByeDPI"), ONLY("ByeDPI Only");
+    VPN("VPN"), COMBINED("VPN + ByeDPI"), ONLY("ByeDPI Only"), HYBRID("VPN + ByeDPI · по правилам");
     final String label;
     ConnectionMode(String label){this.label=label;}
     static ConnectionMode read(Context context){

@@ -474,8 +474,7 @@ public final class MainActivity extends Activity {
             String preset=ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""));
             root.addView(routingButton("Стратегия: "+preset+"  ▾",()->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{renderRoutingScreen();render();})),-1,-2);
             if(!CountryByeDpi.country(r.mode).isEmpty())root.addView(routingButton("Поиск стратегий страны",()->showCountryByeDpi(r.mode)),-1,-2);
-            TextView note=text("Маршрутизация отдельных ресурсов через ByeDPI пока не подключена к ядрам.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
-            return;
+            TextView note=text("Для этих правил выберите режим VPN + ByeDPI · по правилам. В обычном VPN эти записи блокируются. В режиме только ByeDPI списки пока не применяются.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
         }
         if(routingTab==4){
             android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -487,7 +486,7 @@ public final class MainActivity extends Activity {
                     d.dismiss();if(!routingEditable())return;all[i].save(prefs);renderRoutingScreen();render();
                 }).setNegativeButton("Отмена",null).show();
             }),-1,-2);
-            TextView note=text("Действует в существующем режиме ByeDPI. Индивидуальные UDP-правила ещё не подключены.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
+            TextView note=text("Общая политика UDP в режиме ByeDPI и гибридном режиме. Индивидуальные исключения ещё не подключены.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
             root.addView(routingButton("Стратегии и проверка",this::showByeDpiLab),-1,-2);return;
         }
         if(!RoutingPresetEditor.editable(r.mode)){
@@ -496,15 +495,16 @@ public final class MainActivity extends Activity {
         }
         final List<RoutingSettings.Rule> all=RoutingPresetEditor.entries(r);
         final java.util.Set<String> blocked=RoutingPresetEditor.blocked(r);
-        final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:RoutingSettings.Action.DIRECT;
+        final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:RoutingSettings.Action.DIRECT;
         final boolean blockedTab=routingTab==5;
         if(!blockedTab){
             if(r.fallback()==action){
                 Button fallback=routingButton("Остальной трафик  ⋯",()->{
                     if(!routingEditable())return;
-                    if(!r.countryPreset()){Toast.makeText(this,"Пользовательский пресет: остальной трафик через VPN",Toast.LENGTH_SHORT).show();return;}
-                    RoutingSettings.Action next=action==RoutingSettings.Action.PROXY?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY;
-                    new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(new String[]{"Перенести в "+routeLabel(next)},(d,i)->saveRouteEdit(repo,r,all,next)).setNegativeButton("Отмена",null).show();
+                    List<RoutingSettings.Action> targets=new ArrayList<>(java.util.Arrays.asList(
+                        RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT));targets.remove(action);
+                    String[] labels=targets.stream().map(x->"Перенести в "+routeLabel(x)).toArray(String[]::new);
+                    new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(labels,(d,i)->saveRouteEdit(repo,r,all,targets.get(i))).setNegativeButton("Отмена",null).show();
                 });root.addView(fallback,-1,-2);
             }
             root.addView(routingButton("+ Добавить",()->addRouteRule(repo,r,all,action)),-1,-2);
@@ -558,7 +558,7 @@ public final class MainActivity extends Activity {
         });filter.run();
     }
     private String routeLabel(RoutingSettings.Action action){
-        return action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.DIRECT?"Direct":"Блокировать";
+        return action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.BYEDPI?"ByeDPI":action==RoutingSettings.Action.DIRECT?"Direct":"Блокировать";
     }
     private void saveRouteEdit(SettingsRepository repo,RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!routingEditable())return;
@@ -577,7 +577,7 @@ public final class MainActivity extends Activity {
     private void routeMoveMenu(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids){
         if(!routingEditable()||ids.isEmpty())return;
         List<RoutingSettings.Action> targets=new ArrayList<>();
-        for(RoutingSettings.Action dst:new RoutingSettings.Action[]{RoutingSettings.Action.PROXY,RoutingSettings.Action.DIRECT})
+        for(RoutingSettings.Action dst:new RoutingSettings.Action[]{RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT})
             for(RoutingSettings.Rule rule:all)if(ids.contains(RoutingPresetEditor.id(rule))&&rule.action!=dst){targets.add(dst);break;}
         String[] labels=targets.stream().map(this::routeLabel).toArray(String[]::new);
         if(labels.length==0)return;
@@ -1312,7 +1312,7 @@ public final class MainActivity extends Activity {
         if(!canChangeMode())return;
         ConnectionMode current=ConnectionMode.read(this);
         ConnectionMode[] modes=ConnectionMode.values();
-        String[] labels={modes[0].label,modes[1].label,modes[2].label};
+        String[] labels=java.util.Arrays.stream(modes).map(x->x.label).toArray(String[]::new);
         boolean available=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
         new AlertDialog.Builder(this).setTitle("Режим подключения").setSingleChoiceItems(labels,current.ordinal(),(d,i)->{
             if(!canChangeMode()||modes[i]==current){d.dismiss();return;}
@@ -2478,7 +2478,7 @@ public final class MainActivity extends Activity {
         wrap.addView(text("Домены и поддомены (для страны — дополнительные через VPN)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
-        wrap.addView(text("Правила (block / proxy / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
+        wrap.addView(text("Правила (block / proxy / byedpi / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
         EditText rules=field("proxy domain example.org"); rules.setSingleLine(false); rules.setMinLines(3);
         rules.setText(RoutingSettings.ruleText(initial.editableRules())); wrap.addView(rules,-1,-2);
         java.util.function.Consumer<RoutingSettings.Mode> updateHint=selected->{
@@ -2547,7 +2547,8 @@ public final class MainActivity extends Activity {
             wrap,()->new RoutingSettings(!selectionChanged[0]&&CountryRouting.isAuto(initial.mode)?RoutingSettings.Mode.COUNTRY_AUTO:CountryRouting.variant(modes.get(mode.getSelectedItemPosition()),directFallback.isChecked()),
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
-                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition()))));
+                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
+                    !selectionChanged[0]&&directFallback.isChecked()==CountryRouting.isBlockedOnly(initial.mode)?initial.fallbackOverride:null));
     }
 
     private void chooseRoutingApps(EditText packages) {
@@ -3153,8 +3154,8 @@ public final class MainActivity extends Activity {
         int modeProfile=connected?app.active:app.selected;
         boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
                 &&ChainSettings.udpExit(displayed.get(modeProfile));
-        modeInfo.setVisibility(wanted==ConnectionMode.ONLY||combinedUdp?View.VISIBLE:View.GONE);
-        modeInfo.setText(combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
+        modeInfo.setVisibility(wanted==ConnectionMode.ONLY||wanted==ConnectionMode.HYBRID||combinedUdp?View.VISIBLE:View.GONE);
+        modeInfo.setText(wanted==ConnectionMode.HYBRID?"TCP: по маршрутизации · UDP: "+udp.label:combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);

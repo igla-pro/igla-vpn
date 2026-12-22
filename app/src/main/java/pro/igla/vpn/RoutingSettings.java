@@ -10,7 +10,7 @@ final class RoutingSettings {
     enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED, COUNTRY_IR, COUNTRY_TM, COUNTRY_MM, COUNTRY_BY, COUNTRY_TR, COUNTRY_PK }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
-    enum Action { BLOCK, PROXY, DIRECT }
+    enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
     enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE }
     static final class Rule {
         final Action action; final Kind kind; final String value;
@@ -20,6 +20,7 @@ final class RoutingSettings {
         }
     }
     final Mode mode; final Apps apps;
+    final Action fallbackOverride;
     final DomainStrategy domainStrategy;
     final List<String> sites, packages;
     final List<Rule> rules;
@@ -32,12 +33,18 @@ final class RoutingSettings {
         this(mode,apps,sites,packages,rules,blockAds,ads,strategy,false);
     }
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded) {
+        this(mode,apps,sites,packages,rules,blockAds,ads,strategy,countryRulesLoaded,null);
+    }
+    RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded,Action fallbackOverride) {
+        if(fallbackOverride!=null&&(mode!=Mode.CUSTOM&&(!CountryRouting.isPreset(mode)||CountryRouting.isAuto(mode))))
+            throw new IllegalArgumentException("Отдельный маршрут по умолчанию требует пользовательский или страновой пресет");
+        this.fallbackOverride=fallbackOverride;
         this.mode=Objects.requireNonNull(mode);
         this.countryRulesLoaded=countryRulesLoaded && CountryRouting.isPreset(mode) && !CountryRouting.isAuto(mode); this.apps=Objects.requireNonNull(apps);
         this.domainStrategy=Objects.requireNonNull(strategy);
         // IPIfNonMatch requires an implicit proxy fallback. A direct default
         // would also change unrelated diagnostic traffic, so reject this pair.
-        if(strategy==DomainStrategy.IP_IF_NON_MATCH&&(mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)||mode==Mode.COUNTRY_AUTO_BLOCKED))
+        if(strategy==DomainStrategy.IP_IF_NON_MATCH&&(fallback()!=Action.PROXY||mode==Mode.COUNTRY_AUTO_BLOCKED))
             throw new IllegalArgumentException("IPIfNonMatch несовместим с прямым маршрутом по умолчанию");
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
@@ -58,7 +65,7 @@ final class RoutingSettings {
     boolean countryPreset() { return CountryRouting.isPreset(mode); }
     RoutingSettings withCountryMode(Mode next) {
         if(!countryPreset() || !CountryRouting.isPreset(next)) throw new IllegalArgumentException("Не страновой пресет");
-        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy,next==mode&&countryRulesLoaded);
+        return new RoutingSettings(next,apps,sites,packages,rules,blockAds,ads,domainStrategy,next==mode&&countryRulesLoaded,next==mode?fallbackOverride:null);
     }
     RoutingSettings loadCountry(Mode next) {
         if(!CountryRouting.isPreset(next)||CountryRouting.isAuto(next))throw new IllegalArgumentException("Не страновые правила");
@@ -70,7 +77,8 @@ final class RoutingSettings {
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
     boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
-    Action fallback() { return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
+    Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
+    boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }
     List<Rule> effectiveRules() {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
@@ -81,7 +89,7 @@ final class RoutingSettings {
         }
         if(mode==Mode.SELECTED || mode==Mode.EXCLUDED)
             for(String domain:sites) all.add(new Rule(mode==Mode.SELECTED?Action.PROXY:Action.DIRECT,Kind.DOMAIN,domain));
-        all.sort(Comparator.comparingInt(r->r.action.ordinal())); // stable Block > Proxy > Direct
+        all.sort(Comparator.comparingInt(r->r.action.ordinal())); // stable Block > Proxy > ByeDPI > Direct
         return all;
     }
     static List<String> lines(String text) {
@@ -151,13 +159,14 @@ final class RoutingSettings {
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mode",mode.name()).put("apps",apps.name())
             .put("sites",array(sites)).put("packages",array(packages)).put("rules",ruleText())
-            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).put("countryRulesLoaded",countryRulesLoaded).toString();
+            .put("blockAds",blockAds).put("ads",array(ads)).put("domainStrategy",domainStrategy.name()).put("countryRulesLoaded",countryRulesLoaded).put("fallback",fallbackOverride==null?"":fallbackOverride.name()).toString();
     }
     static RoutingSettings deserialize(String value) throws JSONException {
         JSONObject j=new JSONObject(value);
         if(j.getInt("version")!=1) throw new JSONException("routing version");
         return new RoutingSettings(Mode.valueOf(j.getString("mode")),Apps.valueOf(j.getString("apps")),
             strings(j.getJSONArray("sites")),strings(j.getJSONArray("packages")),parseRules(j.getString("rules")),
-            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")),j.optBoolean("countryRulesLoaded",false));
+            j.getBoolean("blockAds"),strings(j.getJSONArray("ads")),DomainStrategy.valueOf(j.optString("domainStrategy","AS_IS")),j.optBoolean("countryRulesLoaded",false),
+            j.optString("fallback","").isEmpty()?null:Action.valueOf(j.getString("fallback")));
     }
 }

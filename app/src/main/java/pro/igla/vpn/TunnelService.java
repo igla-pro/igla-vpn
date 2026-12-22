@@ -368,6 +368,7 @@ public final class TunnelService extends VpnService {
                     Profile profile = app.profiles.get(index);
                     boolean checkOnly = CHECK.equals(intent.getAction());
                     if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
+                        if(!checkOnly&&ConnectionMode.read(this)==ConnectionMode.HYBRID){stopTunnel("AmneziaWG: гибридный режим пока не поддерживается");return;}
                         worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
                     }
                     SettingsRepository settings=new SettingsRepository(this);
@@ -1441,7 +1442,7 @@ public final class TunnelService extends VpnService {
         }else if(CountryRouting.isAuto(selected)){
             selected=RoutingSettings.Mode.COUNTRY_AUTO;
             countryNotice="Маршрутизация: весь трафик через VPN (требуется подтверждение страны)";
-        }else countryNotice="Маршрутизация: "+CountryRouting.label(selected);
+        }else countryNotice="Маршрутизация: "+RoutingPresetEditor.label(selected)+" · остальной трафик: "+routing.fallback().name();
         routing=requestedRouting.withCountryMode(selected);
         dns.validate(routing);
         android.util.Log.i("IglaConnect",countryNotice);
@@ -1744,6 +1745,20 @@ public final class TunnelService extends VpnService {
         }catch(Exception | LinkageError failure){closeByeDpiHop();throw failure;}
     }
 
+    private int openParallelByeDpi(State state,boolean udp)throws Exception{
+        awaitOrdinary();
+        android.net.Network network=coreUnderlyingNetwork();
+        String fingerprint=ScanNetwork.current(this);
+        if(fingerprint.isEmpty())throw new IOException("ByeDPI: исходная сеть недоступна");
+        android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
+        List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
+        ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
+            ByeDpiPresets.selected(prefs.getString(ByeDpiPresets.CONNECTION,"")),
+            hosts.isEmpty()?"":hosts.get(0));
+        return manual!=null?openManualByeDpiHop(manual,hosts,network,state,true,udp):
+            openVerifiedByeDpiHop(ByeDpiCatalog.verified(prefs,fingerprint,hosts),hosts,fingerprint,network,state,udp);
+    }
+
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         closeByeDpiHop();
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
@@ -1826,6 +1841,18 @@ public final class TunnelService extends VpnService {
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         ensureOrdinaryNetwork();
         applyCountryRouting(state);
+        final boolean hybrid=ConnectionMode.read(this)==ConnectionMode.HYBRID&&RoutingPresetEditor.editable(routing.mode);
+        ByeDpiUdpPolicy hybridUdp=hybrid?ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this)):null;
+        if(hybrid&&systemLockdown())throw new IOException("Гибридная маршрутизация недоступна в Lockdown");
+        if(hybrid&&!connection.allowUdp)hybridUdp=ByeDpiUdpPolicy.BLOCK;
+        if(hybrid&&hybridUdp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(p))
+            throw new IOException("Гибрид: выбранный сервер не поддерживает UDP VPN; выберите другую политику UDP");
+        final boolean hybridLocalUdp=hybrid&&hybridUdp==ByeDpiUdpPolicy.BYEDPI;
+        int parallelPort=0;
+        if(hybrid&&(routing.usesByeDpi()||hybridLocalUdp))
+            parallelPort=openParallelByeDpi(state,hybridLocalUdp);
+        if(hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Гибрид: отдельные выходы · UDP: "+hybridUdp.label;
+        else if(routing.usesByeDpi())effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Правила ByeDPI: блокируются вне гибридного режима";
         if(stopping)throw new IOException("cancelled");
         activeAdapter=c.engine;
         String engine=c.engine.name();
@@ -1839,12 +1866,12 @@ public final class TunnelService extends VpnService {
         if(stopping) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
-        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo);
+        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo,parallelPort,hybridUdp);
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined);
-        if(combined){
+        if(combined&&!hybrid){
             liveConfig=byeUdp.applyCombined(liveConfig,c.engine.usesHostTun());
             effectiveTransportNotice+=" · UDP: "+(connection.allowUdp?byeUdp.label:"Блокировать (общие настройки)");
         }
@@ -1871,7 +1898,25 @@ public final class TunnelService extends VpnService {
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
         String traffic;
-        if(combined){
+        if(hybrid){
+            // Verify the authenticated VPN independently of the local ByeDPI hop.
+            Checks.Result verifiedProxy=activeSpeedProxy.quickVerify(()->stopping,SCAN_PING_BUDGET_MS);
+            requireVerified(verifiedProxy,"Гибрид · VPN");
+            if(tun==null)throw new IOException("Гибрид: TUN не установлен");
+            routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
+            if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
+            traffic="Правила установлены · VPN проверен"+(combined?" · локальный ByeDPI проверен до TUN":"");
+            if(hybridLocalUdp){
+                try{
+                    long ms=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping||Thread.currentThread().isInterrupted()),12000L);
+                    traffic+=" · UDP STUN "+ms+" мс";
+                }catch(Exception e){
+                    if(stopping||!core.isRunning()||combinedHop==null||!combinedHop.isHopRunning())throw new IOException("Гибрид: сеанс остановлен",e);
+                    traffic+=" · UDP STUN не подтверждён";
+                }
+            }
+            traffic+=" · маршруты отдельно не проверены";
+        }else if(combined){
             // A local proxy success is not evidence that Android user traffic
             // can traverse TUN. Keep the proxy as a differential diagnostic.
             Checks.Result tunResult=verifyCombinedTraffic(state,engine,combinedHop,beforeTun,afterHostTun);
@@ -2416,7 +2461,8 @@ public final class TunnelService extends VpnService {
         app.connectedSpeeds.remove(index);
         app.activeEngine=engine.name();
         app.activeHostTun=engine.usesHostTun();
-        app.actualConnectionMode=verified.transportNotice.contains("Вход: ByeDPI")?ConnectionMode.COMBINED.label:ConnectionMode.VPN.label;
+        app.actualConnectionMode=verified.transportNotice.contains("Гибрид: отдельные выходы")?ConnectionMode.HYBRID.label:
+            verified.transportNotice.contains("Вход: ByeDPI")?ConnectionMode.COMBINED.label:ConnectionMode.VPN.label;
         gatewayVerifiedProfile=profile;gatewayVerifiedEngine=engine.name();
         app.attachedSession=GatewayAttachedSession.capture(this,profile,engine.name(),ordinaryNetwork,shareUpstream,connection,systemLockdown());
         if(app.attachedSession==null){final long token=sessionGeneration;for(long delay:new long[]{300,1000,2500,5000})app.main.postDelayed(()->{if(token==sessionGeneration)refreshGatewayAttachment();},delay);}

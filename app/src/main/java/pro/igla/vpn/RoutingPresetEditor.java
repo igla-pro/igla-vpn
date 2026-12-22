@@ -58,21 +58,17 @@ final class RoutingPresetEditor {
                 if(rule.action==RoutingSettings.Action.DIRECT)list.add(rule);
         }
         return new RoutingSettings(mode,old.apps,Collections.emptyList(),old.packages,list,
-            false,Collections.emptyList(),RoutingSettings.DomainStrategy.AS_IS,CountryRouting.isPreset(mode));
+            false,Collections.emptyList(),RoutingSettings.DomainStrategy.AS_IS,CountryRouting.isPreset(mode),
+            mode==RoutingSettings.Mode.CUSTOM?RoutingSettings.Action.DIRECT:null);
     }
     static RoutingSettings change(RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!editable(old.mode))throw new IllegalArgumentException("Сначала выберите новый пресет");
-        RoutingSettings.Mode mode=old.mode;
-        if(fallback!=null){
-            if(!old.countryPreset())throw new IllegalArgumentException("В пользовательском пресете остальной трафик пока через VPN");
-            mode=CountryRouting.variant(mode,fallback==RoutingSettings.Action.DIRECT);
-        }
-        return new RoutingSettings(mode,old.apps,Collections.emptyList(),old.packages,rules,
-            old.blockAds,old.ads,old.domainStrategy,CountryRouting.isPreset(mode));
+        return new RoutingSettings(old.mode,old.apps,Collections.emptyList(),old.packages,rules,
+            old.blockAds,old.ads,old.domainStrategy,old.countryPreset(),fallback==null?old.fallbackOverride:fallback);
     }
     static RoutingSettings restore(RoutingSettings saved,RoutingSettings current){
         // App inclusion/exclusion belongs to the VPN session, not a country.
         return new RoutingSettings(saved.mode,current.apps,saved.sites,current.packages,saved.rules,
-            saved.blockAds,saved.ads,saved.domainStrategy,saved.countryRulesLoaded);
+            saved.blockAds,saved.ads,saved.domainStrategy,saved.countryRulesLoaded,saved.fallbackOverride);
     }
 }

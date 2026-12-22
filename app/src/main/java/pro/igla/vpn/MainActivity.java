@@ -45,7 +45,7 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
     }
     private FrameLayout screens;
-    private View homeScreen,serverScreen,settingsScreen;
+    private View homeScreen,serverScreen,routingScreen,settingsScreen;
     private int screen;
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
@@ -57,7 +57,7 @@ public final class MainActivity extends Activity {
     private boolean readingImportFile;
     private VpnPowerButton power;
     private RatRunView brandLogo;
-    private Button navHome,navServers,navSettings;
+    private Button navHome,navServers,navRouting,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
     private int gatewayWaitType;
@@ -363,8 +363,9 @@ public final class MainActivity extends Activity {
         serverPane.addView(dock);serverScreen=serverPane;
         ScrollView hs=new ScrollView(this);hs.setFillViewport(false);hs.setClipToPadding(false);hs.setVerticalScrollBarEnabled(false);hs.addView(homeSection,new ScrollView.LayoutParams(-1,-2));homeScreen=hs;
         homeScreen.setTag("screen-home");serverScreen.setTag("screen-servers");
+        LinearLayout routingRoot=box(true); routingRoot.addView(text("Маршрутизация",26,INK,true)); settingsEntry(routingRoot,"Правила маршрутизации","Пресеты, приложения и сайты",()->showRouting()); routingScreen=routingRoot; routingScreen.setTag("screen-routing");
         settingsScreen=buildSettingsHome();settingsScreen.setTag("screen-settings");
-        screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
+        screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(routingScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         udpNotice=text("VPN используется только для UDP-трафика. TCP проходит через ByeDPI.",14,0xffffffff,false);
         udpNotice.setSingleLine(false);udpNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
         udpNotice.setBackground(shape(0xff555555,12,0));
@@ -373,15 +374,16 @@ public final class MainActivity extends Activity {
         noticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(udpNotice,noticeParams);
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
-        navHome=button("Главная",MINT,SELECTED);navServers=button("Сервера",INK,PANEL);navSettings=button("Настройки",INK,PANEL);
+        navHome=button("",MINT,SELECTED);navServers=button("",INK,PANEL);navRouting=button("",INK,PANEL);navSettings=button("",INK,PANEL);
+        navHome.setContentDescription("Главная");navServers.setContentDescription("Серверы");navRouting.setContentDescription("Маршрутизация");navSettings.setContentDescription("Настройки");navRouting.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_routing,0,0);
         navHome.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_home,0,0);navServers.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_servers,0,0);navSettings.setCompoundDrawablesWithIntrinsicBounds(0,R.drawable.ic_nav_settings,0,0);
-        for(Button b:new Button[]{navHome,navServers,navSettings}){b.setTextSize(11);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setGravity(Gravity.CENTER);}
+        for(Button b:new Button[]{navHome,navServers,navRouting,navSettings}){b.setTextSize(11);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setGravity(Gravity.CENTER);b.setMinHeight(0);b.setMinimumHeight(0);}
         navHome.setTag("nav-home");navServers.setTag("nav-servers");navSettings.setTag("nav-settings");
         navHome.setOnClickListener(v->showScreen(0));
         navServers.setOnClickListener(v->showScreen(1));
-        navSettings.setOnClickListener(v->showScreen(2));
-        flex(nav,navHome);flex(nav,navServers);flex(nav,navSettings);
-        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,dp(60));navParams.topMargin=dp(8);root.addView(nav,navParams);
+        navRouting.setTag("nav-routing");navRouting.setOnClickListener(v->showScreen(3));navSettings.setOnClickListener(v->showScreen(2));
+        flex(nav,navHome);flex(nav,navServers);flex(nav,navRouting);flex(nav,navSettings);
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,dp(48));navParams.topMargin=dp(8);root.addView(nav,navParams);
         setContentView(root);showScreen(screen);
     }
 
@@ -396,8 +398,8 @@ public final class MainActivity extends Activity {
             clearExportSelection();
         }
         screen=next;
-        homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);
-        Button[] buttons={navHome,navServers,navSettings};
+        homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);routingScreen.setVisibility(screen==3?View.VISIBLE:View.GONE);
+        Button[] buttons={navHome,navServers,navSettings,navRouting};
         for(int i=0;i<buttons.length;i++){Button b=buttons[i];int color=i==screen?MINT:INK;b.setBackground(shape(i==screen?SELECTED:PANEL,14,0));b.setTextColor(color);b.setSelected(i==screen);for(android.graphics.drawable.Drawable d:b.getCompoundDrawables())if(d!=null)d.setTint(color);}
         if(screen==1&&displayed!=null)render();
     }

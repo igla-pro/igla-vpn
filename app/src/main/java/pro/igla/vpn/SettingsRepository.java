@@ -11,7 +11,7 @@ final class SettingsRepository {
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("auto_measure_speed_v2").commit())
+                .remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings routing() {
@@ -79,6 +79,23 @@ final class SettingsRepository {
             if(!prefs.edit().putString("dns_v1",settings.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить DNS");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки DNS");}
+    }
+    /** Keep inactive presets intact; active settings and snapshot change in one transaction. */
+    RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode) {
+        RoutingSettings old=routing();
+        if(RoutingPresetEditor.key(old.mode)==mode)return old;
+        try {
+            org.json.JSONObject drafts=new org.json.JSONObject(prefs.getString("routing_presets_v1","{}"));
+            drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
+            RoutingSettings next=drafts.has(mode.name())?
+                RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
+                RoutingPresetEditor.fresh(old,mode);
+            dns().validate(next);
+            if(!prefs.edit().putString("routing_v1",next.serialize())
+                    .putString("routing_presets_v1",drafts.toString()).commit())
+                throw new IllegalStateException("Не удалось сохранить пресет");
+            return next;
+        }catch(org.json.JSONException e){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
     }
     void saveRouting(RoutingSettings settings) {
         dns().validate(settings);

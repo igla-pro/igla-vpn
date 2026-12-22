@@ -37,7 +37,7 @@ public final class IglaApp extends Application {
     ByeDpiComparison.Request pendingByeDpiComparison;
     String pendingByeDpiComparisonReport; // main-thread only, consumed after diagnostic service cleanup
     boolean specialVpn(){return awgMode||byeDpiMode;}
-    String specialVpnLabel(){return byeDpiMode?"ByeDPI":"AmneziaWG";}
+    String specialVpnLabel(){return byeDpiMode?(actualConnectionMode.isEmpty()?ConnectionMode.read(this).label:actualConnectionMode):"AmneziaWG";}
     AwgProfile pendingAwg; // memory only, never Intent extras or preferences
     long awgLatency=-1;
     String detail = "VPN отключён";

@@ -192,10 +192,10 @@ public final class TunnelService extends VpnService {
             if(started||stopping)return START_NOT_STICKY;
             ByeDpiStandalone.Request request=app.pendingByeDpi;app.pendingByeDpi=null;
             started=true;
-            startForeground(NOTIFICATION,notification("ByeDPI · подключение"));
+            startForeground(NOTIFICATION,notification(request==null?"Локальная маршрутизация":request.mode.label+" · подключение"));
             if(request==null||!app.byeDpiMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()
-                    ||!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this)){
-                stopTunnel("ByeDPI: нет стратегии, разрешения или доступного ядра");return START_NOT_STICKY;
+                    ||!BuildConfig.SINGLE_APK_TUN||(request.mode!=ConnectionMode.DIRECT&&!ByeDpiScanner.available(this))){
+                stopTunnel("Локальная маршрутизация: нет разрешения или доступного ядра");return START_NOT_STICKY;
             }
             worker.execute(()->startStandaloneByeDpi(request));
             return START_NOT_STICKY;
@@ -413,7 +413,7 @@ public final class TunnelService extends VpnService {
         app.active=-1;app.activeEngine="";app.activeHostTun=false;
         current=null;activeAdapter=null;bootstrapFailures=0;
         app.select(index);
-        if(ConnectionMode.read(this)==ConnectionMode.ONLY){startModeAfterStop();return;}
+        if(ConnectionMode.read(this).localSession()){startModeAfterStop();return;}
         app.awgMode=false;app.byeDpiMode=false;app.actualConnectionMode="";
         app.update(State.STARTING,"Проверка выбранного сервера…");
         android.util.Log.i("IglaConnect","CONNECT_HANDOFF_START");
@@ -424,13 +424,13 @@ public final class TunnelService extends VpnService {
         app.active=-1;app.activeEngine="";app.activeHostTun=false;app.actualConnectionMode="";
         app.report="";app.awgLatency=-1;app.byeDpiUdpNoticePending=false;
         app.awgMode=false;app.pendingByeDpi=null;
-        app.byeDpiMode=ConnectionMode.read(this)==ConnectionMode.ONLY;
+        app.byeDpiMode=ConnectionMode.read(this).localSession();
         if(!app.byeDpiMode){
             app.update(State.STARTING,"Проверка выбранного сервера…");
             startRequested(new Intent(this,TunnelService.class).setAction(CONNECT).putExtra(MANUAL_HANDOFF,true));return;
         }
         started=true;
-        app.update(State.STARTING,"ByeDPI · подключение");
+        app.update(State.STARTING,ConnectionMode.read(this).label+" · подключение");
         startForeground(NOTIFICATION,notification(app.detail));
         final Profile selected=app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
         final String mode=app.engines.mode();
@@ -704,7 +704,93 @@ public final class TunnelService extends VpnService {
         }
         return out.toString();
     }
+    /** A local-only TUN never compiles or starts a remote VPN profile. */
+    private void startLocalRoutes(ByeDpiStandalone.Request request){
+        try{
+            SettingsRepository repo=new SettingsRepository(this);
+            routing=repo.routing();requestedRouting=routing;
+            if(!RoutingPresetEditor.editable(routing.mode))throw new IOException("Выберите пользовательский или страновой пресет");
+            connection=repo.connection();dns=repo.dns();
+            dns.validate(routing);connection.validateDns(dns);
+            awaitOrdinary();
+            android.net.Network network=coreUnderlyingNetwork();
+            if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
+            ByeDpiUdpPolicy policy=connection.allowUdp?request.udp:ByeDpiUdpPolicy.BLOCK;
+            final boolean localUdp=policy==ByeDpiUdpPolicy.BYEDPI;
+            int port=0;
+            if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||localUdp)){
+                ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
+                    ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                    request.hosts.isEmpty()?"":request.hosts.get(0));
+                port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp):
+                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp);
+            }
+            final ByeDpiScanner hop=connectionByeDpi;
+            // A loopback profile provides only the native TUN template.
+            // When no local hop is needed, remove the SOCKS outbound before starting the core.
+            Profile template=Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
+            String engine=EngineManager.AUTO.equals(request.engineMode)?
+                (app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY):request.engineMode;
+            EngineManager.ScanSelection choices=app.engines.connectSelection(template,engine);
+            if(choices.candidates.size()!=1)throw new IOException("Локальная маршрутизация: ядро недоступно");
+            EngineManager.Candidate candidate=choices.candidates.get(0);
+            boolean xray=candidate.engine.usesHostTun();
+            if(!routing.supports(xray)||!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
+            org.json.JSONObject base=new org.json.JSONObject(candidate.config);
+            if(port==0){
+                base.put("outbounds",new org.json.JSONArray().put(new org.json.JSONObject()
+                    .put("tag","proxy").put(xray?"protocol":"type",xray?"freedom":"direct")));
+            }
+            GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
+            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false);
+            // With VPN disabled DNS reaches its configured resolver through the local path.
+            // The remote VPN rules themselves are explicitly rejected.
+            config=DnsManager.compileLive(config,xray,routing,dns,geo,true);
+            config=ConnectionSettings.compile(config,xray,connection);
+            if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("Подключение отменено");
+            if(hop!=null)hop.requireUnderlyingNetwork(network);
+            activeAdapter=candidate.engine;
+            long token=++sessionGeneration;
+            core=candidate.engine.open(this,()->app.main.post(()->{
+                if(sessionGeneration==token&&!stopping&&app.byeDpiMode)stopTunnel("Локальный TUN остановлен");
+            }),code->{});
+            stage(State.STARTING,request.mode.label+" · создание TUN");
+            if(stopping)throw new IOException("Подключение отменено");
+            core.start(config,xray?hostTun(true):-1);
+            if(stopping||!core.isRunning()||tun==null)throw new IOException("TUN не установлен");
+            routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
+            if(hop!=null){
+                hop.requireUnderlyingNetwork(network);
+                hop.watchHopExit(()->app.main.post(()->{
+                    if(connectionByeDpi==hop&&sessionGeneration==token&&app.byeDpiMode&&!stopping)stopTunnel("ByeDPI: локальный прокси остановлен");
+                }));
+            }
+            String udpLabel=policy.label;
+            if(localUdp&&hop!=null){
+                try{
+                    long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
+                    udpLabel+=" · STUN "+measured+" мс";
+                }catch(Exception notVerified){
+                    if(stopping||!core.isRunning()||!hop.isHopRunning())throw new IOException("Сеанс остановлен",notVerified);
+                    udpLabel+=" · STUN не подтверждён";
+                }
+            }
+            final String detail=request.mode.label+" · TUN установлен · VPN-правила блокируются · UDP: "+udpLabel+
+                " · маршруты отдельно не проверены";
+            app.main.post(()->{
+                if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
+                app.active=-1;app.activeEngine=candidate.engine.name();app.activeHostTun=xray;app.awgLatency=-1;
+                app.actualConnectionMode=request.mode.label;app.report=detail;
+                app.update(State.ACTIVE,detail);
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(detail));
+                watchAwgNetwork(network);
+            });
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel(request.mode.label+" · "+byeDpiError(failure)));
+        }
+    }
     private void startStandaloneByeDpi(ByeDpiStandalone.Request request){
+        if(request.mode.localRouted()){startLocalRoutes(request);return;}
         String phase="ordinary network";
         try{
             // This experimental mode owns the full device TUN, independent of prior profiles.

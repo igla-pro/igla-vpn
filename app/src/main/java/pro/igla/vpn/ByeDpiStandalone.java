@@ -18,7 +18,12 @@ final class ByeDpiStandalone {
         final String network,engineMode;
         final ByeDpiUdpPolicy udp;
         final Profile udpProfile; // memory only
+        final ConnectionMode mode;
         Request(ByeDpiScanner.Strategy strategy,List<String> hosts,String network,ByeDpiUdpPolicy udp,Profile udpProfile,String engineMode){
+            this(strategy,hosts,network,udp,udpProfile,engineMode,ConnectionMode.ONLY);
+        }
+        Request(ByeDpiScanner.Strategy strategy,List<String> hosts,String network,ByeDpiUdpPolicy udp,Profile udpProfile,String engineMode,ConnectionMode mode){
+            this.mode=Objects.requireNonNull(mode);
             this.strategy=strategy;this.hosts=Collections.unmodifiableList(new ArrayList<>(hosts));this.network=network;
             this.udp=Objects.requireNonNull(udp);this.udpProfile=udpProfile;this.engineMode=engineMode;
             if(udp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(udpProfile))
@@ -28,12 +33,24 @@ final class ByeDpiStandalone {
     static Request requested(android.content.Context context,Profile selected,String engineMode){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
         String network=ScanNetwork.current(context);
-        if(network.isEmpty())throw new IllegalArgumentException("ByeDPI: обычная сеть недоступна");
-        List<String> domains=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
-        ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,network,domains);
-        if(cached==null&&prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()&&!ByeDpiCatalog.autoSelect(prefs))
-            throw new IllegalArgumentException("ByeDPI: сначала проверьте стратегии");
+        if(network.isEmpty())throw new IllegalArgumentException("Обычная сеть недоступна");
+        ConnectionMode mode=ConnectionMode.read(context);
         ByeDpiUdpPolicy policy=ByeDpiUdpPolicy.read(prefs);
+        boolean needDpi=true;
+        if(mode.localRouted()){
+            SettingsRepository repo=new SettingsRepository(context);
+            RoutingSettings routing=repo.routing();
+            if(!RoutingPresetEditor.editable(routing.mode))
+                throw new IllegalArgumentException("Выберите пользовательский или страновой пресет для работы без VPN");
+            if(policy==ByeDpiUdpPolicy.VPN||(mode==ConnectionMode.DIRECT&&policy==ByeDpiUdpPolicy.BYEDPI)||!repo.connection().allowUdp)
+                policy=ByeDpiUdpPolicy.BLOCK;
+            needDpi=mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||policy==ByeDpiUdpPolicy.BYEDPI);
+        }
+        List<String> domains=needDpi?ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS)):Collections.emptyList();
+        ByeDpiScanner.Strategy cached=needDpi?ByeDpiCatalog.verified(prefs,network,domains):null;
+        if(needDpi&&cached==null&&prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()&&!ByeDpiCatalog.autoSelect(prefs))
+            throw new IllegalArgumentException("ByeDPI: сначала проверьте стратегии");
+        if(mode.localRouted())return new Request(cached,domains,network,policy,null,engineMode,mode);
         return new Request(cached,domains,network,policy,policy==ByeDpiUdpPolicy.VPN?selected:null,engineMode);
     }
     static String compile(String config,String remoteConfig,boolean xray,ByeDpiUdpPolicy policy)throws JSONException{

@@ -67,7 +67,9 @@ public final class MainActivity extends Activity {
     private TextView status, heroName, summary, report,gatewayTraffic;
     private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, modeChoice, presetChoice;
+    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, presetChoice;
+    private Switch vpnSwitch,byeDpiSwitch;
+    private View homeServerCard;
     private TextView modeInfo, udpNotice;
     private final Runnable hideUdpNotice=()->{if(udpNotice!=null)udpNotice.setVisibility(View.GONE);};
     private final java.util.IdentityHashMap<Profile,Boolean> byeDpiCompatibility=new java.util.IdentityHashMap<>();
@@ -393,6 +395,9 @@ public final class MainActivity extends Activity {
 
     private void showScreen(int page){
         int next=IglaUiPolicy.screen(page);
+        if(next==1&&!ConnectionMode.read(this).vpnEnabled())next=0;
+        navServers.setEnabled(ConnectionMode.read(this).vpnEnabled());
+        navServers.setAlpha(navServers.isEnabled()?1f:.45f);
         if(screen==1&&next!=1){
             if(filter!=null&&filter.hasFocus()){
                 android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -472,9 +477,9 @@ public final class MainActivity extends Activity {
         }
         if(routingTab==2){
             String preset=ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""));
-            root.addView(routingButton("Стратегия: "+preset+"  ▾",()->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{renderRoutingScreen();render();})),-1,-2);
+            root.addView(routingButton("Стратегия: "+preset+"  ▾",()->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{renderRoutingScreen();render();if(modeReconnectPending()&&ConnectionMode.read(this).byeDpiEnabled())reconnectMode();})),-1,-2);
             if(!CountryByeDpi.country(r.mode).isEmpty())root.addView(routingButton("Поиск стратегий страны",()->showCountryByeDpi(r.mode)),-1,-2);
-            TextView note=text("Для этих правил выберите режим VPN + ByeDPI · по правилам. В обычном VPN эти записи блокируются. В режиме только ByeDPI списки пока не применяются.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
+            TextView note=text("Включите ByeDPI на главной. При выключенном ByeDPI эти маршруты блокируются. Прежние режимы доступны в настройках.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
         }
         if(routingTab==4){
             android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -845,7 +850,7 @@ public final class MainActivity extends Activity {
         String network=ScanNetwork.current(this);
         return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY))&&canResetVpnSettings()
             &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
-            &&(!prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()||ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
+            &&(ConnectionMode.read(this).localRouted()||!prefs.getString(ByeDpiPresets.CONNECTION,"").isEmpty()||ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
     }
     private void startStandaloneByeDpiPermission(){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
@@ -857,11 +862,11 @@ public final class MainActivity extends Activity {
             app.pendingByeDpi=ByeDpiStandalone.requested(this,selected,app.engines.mode());
         }catch(IllegalArgumentException invalid){
             Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
-            if(ByeDpiUdpPolicy.read(prefs)==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(selected))showScreen(1);
+            if(ConnectionMode.read(this)==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(prefs)==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(selected))showScreen(1);
             return;
         }
         app.byeDpiMode=true;app.report="";
-        app.update(State.PERMISSION,"ByeDPI · разрешение VPN");
+        app.update(State.PERMISSION,ConnectionMode.read(this).label+" · разрешение VPN");
         try{
             Intent consent=VpnService.prepare(this);
             if(consent==null)startStandaloneByeDpiService();else startActivityForResult(consent,BYEDPI_VPN);
@@ -871,7 +876,7 @@ public final class MainActivity extends Activity {
         if(!app.byeDpiMode||app.pendingByeDpi==null||app.state!=State.PERMISSION){
             app.fail("ByeDPI: стратегия отсутствует");return;
         }
-        app.update(State.STARTING,"ByeDPI · подключение");showScreen(0);
+        app.update(State.STARTING,ConnectionMode.read(this).label+" · подключение");showScreen(0);
         try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.BYEDPI_CONNECT));}
         catch(RuntimeException failure){app.fail("ByeDPI: не удалось запустить VPN");}
     }
@@ -905,6 +910,7 @@ public final class MainActivity extends Activity {
         root.setPadding(0,dp(8),0,dp(10));root.addView(text("Настройки",26,INK,true));
         LinearLayout intro=infoCard("Подключение и транспорт");intro.setBackground(brandGradient(SELECTED,palette.top,20,true));detailLine(intro,"Управление VPN",20);detailLine(intro,"Ядро, DNS, маршруты и устойчивость соединения",13);addCard(root,intro);
         settingsEntry(root,"Общие","Движок VPN",()->showSettings(0));
+        if(BuildConfig.SINGLE_APK_TUN)settingsEntry(root,"Режим подключения","Дополнительные и прежние режимы",this::showConnectionMode);
         if(BuildConfig.SINGLE_APK_TUN){
             settingsEntry(root,"Транспорт","TLS Fragmentation · UDP Noise · MTU · TCP",()->showSettings(1));
             settingsEntry(root,"Маршрутизация","Правила сайтов, приложений, GeoIP и GeoSite",()->showScreen(3));
@@ -991,9 +997,12 @@ public final class MainActivity extends Activity {
         labels.addView(heroName,-1,-2);heroName.setVisibility(View.GONE);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
-        modeChoice=button("Режим: VPN ▾",MINT,SELECTED);
-        modeChoice.setTag("connection-mode");modeChoice.setOnClickListener(v->showConnectionMode());
-        addCard(homeSection,modeChoice);
+        LinearLayout toggles=box(false);toggles.setPadding(dp(12),dp(6),dp(12),dp(6));toggles.setBackground(shape(PANEL,18,EDGE));
+        vpnSwitch=new Switch(this);vpnSwitch.setText("VPN");vpnSwitch.setTextColor(INK);vpnSwitch.setTag("vpn-enabled");
+        byeDpiSwitch=new Switch(this);byeDpiSwitch.setText("ByeDPI");byeDpiSwitch.setTextColor(INK);byeDpiSwitch.setTag("byedpi-enabled");
+        flex(toggles,vpnSwitch);toggles.addView(new Space(this),dp(14),1);flex(toggles,byeDpiSwitch);
+        vpnSwitch.setOnClickListener(v->changeRouteSwitches());byeDpiSwitch.setOnClickListener(v->changeRouteSwitches());
+        addCard(homeSection,toggles);
         presetChoice=button("ByeDPI: Авто ▾",MINT,SELECTED);
         presetChoice.setOnClickListener(v->chooseByeDpiPreset(ByeDpiPresets.CONNECTION,()->{
             if(modeReconnectPending())reconnectMode();else render();
@@ -1001,7 +1010,7 @@ public final class MainActivity extends Activity {
         addCard(homeSection,presetChoice);
         modeInfo=text("",12,MUTED,false);modeInfo.setSingleLine(false);
         modeInfo.setPadding(dp(8),0,dp(8),dp(5));homeSection.addView(modeInfo,-1,-2);modeInfo.setVisibility(View.GONE);
-        LinearLayout chosen=infoCard("Сервер");homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
+        LinearLayout chosen=infoCard("Сервер");homeServerCard=chosen;homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
         LinearLayout protocol=infoCard("Протокол / ядро");
         homeProtocol=detailLine(protocol,"—",16);
         engineChoice=button("Ядро ▾",MINT,SELECTED);
@@ -1214,8 +1223,22 @@ public final class MainActivity extends Activity {
         },"igla-import-file").start();
     }
     private boolean canPowerConnect(){
-        return !app.profiles.isEmpty()||(ConnectionMode.read(this)==ConnectionMode.ONLY
+        ConnectionMode mode=ConnectionMode.read(this);
+        if(mode.localRouted())return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY));
+        return !app.profiles.isEmpty()||(mode==ConnectionMode.ONLY
             &&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))!=ByeDpiUdpPolicy.VPN);
+    }
+    private void changeRouteSwitches(){
+        if(!canChangeMode()){render();return;}
+        ConnectionMode next=ConnectionMode.switches(vpnSwitch.isChecked(),byeDpiSwitch.isChecked());
+        if((next!=ConnectionMode.VPN&&!BuildConfig.SINGLE_APK_TUN)||(next.byeDpiEnabled()&&!ByeDpiScanner.available(this))){
+            Toast.makeText(this,"Этот режим недоступен в сборке",Toast.LENGTH_SHORT).show();render();return;
+        }
+        if(next==ConnectionMode.read(this)){render();return;}
+        next.save(this);
+        if(screen==1&&!next.vpnEnabled())showScreen(0);
+        if(modeReconnectPending())reconnectMode();
+        render();
     }
     private boolean canChangeMode(){
         return !app.systemAlwaysOn&&!app.systemLockdown&&!app.importing&&!app.checking
@@ -1316,16 +1339,16 @@ public final class MainActivity extends Activity {
         boolean available=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
         new AlertDialog.Builder(this).setTitle("Режим подключения").setSingleChoiceItems(labels,current.ordinal(),(d,i)->{
             if(!canChangeMode()||modes[i]==current){d.dismiss();return;}
-            if(i!=0&&!available){d.dismiss();Toast.makeText(this,"ByeDPI отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
+            if((modes[i].byeDpiEnabled()&&!available)||(modes[i].localRouted()&&!BuildConfig.SINGLE_APK_TUN)){d.dismiss();Toast.makeText(this,"Режим отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
             if(modeReconnectPending()&&modes[i]==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN
                     &&(app.selected<0||app.selected>=app.profiles.size()||!ByeDpiUdpPolicy.supports(app.profiles.get(app.selected)))){
                 d.dismiss();Toast.makeText(this,"Выберите совместимый сервер для UDP",Toast.LENGTH_LONG).show();return;
             }
-            if(modeReconnectPending()&&modes[i]!=ConnectionMode.ONLY&&app.profiles.isEmpty()){
+            if(modeReconnectPending()&&modes[i].vpnEnabled()&&app.profiles.isEmpty()){
                 d.dismiss();Toast.makeText(this,"Сначала добавьте VPN-сервер",Toast.LENGTH_SHORT).show();return;
             }
             modes[i].save(this);d.dismiss();
-            if(modeReconnectPending())reconnectMode();else render();
+            if(modeReconnectPending())reconnectMode();render();
         }).setNegativeButton("Отмена",null).show();
     }
     private boolean canChooseEngine(){
@@ -3145,17 +3168,21 @@ public final class MainActivity extends Activity {
         power.setAlpha(power.isEnabled()?1f:.55f);
 
         ConnectionMode wanted=ConnectionMode.read(this);
-        modeChoice.setText("Режим: "+wanted.label+"  ▾");
-        presetChoice.setVisibility(wanted==ConnectionMode.VPN?View.GONE:View.VISIBLE);
+        vpnSwitch.setChecked(wanted.vpnEnabled());byeDpiSwitch.setChecked(wanted.byeDpiEnabled());
+        vpnSwitch.setEnabled(canChangeMode());byeDpiSwitch.setEnabled(canChangeMode()&&BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this));
+        navServers.setEnabled(wanted.vpnEnabled());navServers.setAlpha(wanted.vpnEnabled()?1f:.45f);
+        homeServerCard.setEnabled(wanted.vpnEnabled());homeServerCard.setClickable(wanted.vpnEnabled());
+        homeServerCard.setAlpha(wanted.vpnEnabled()?1f:.45f);
+        presetChoice.setVisibility(wanted.byeDpiEnabled()?View.VISIBLE:View.GONE);
         presetChoice.setText("ByeDPI: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,""))+" ▾");
-        presetChoice.setEnabled(canChangeMode());
-        modeChoice.setEnabled(canChangeMode());modeChoice.setAlpha(modeChoice.isEnabled()?1:.55f);
+        presetChoice.setEnabled(wanted.byeDpiEnabled()&&canChangeMode());
         ByeDpiUdpPolicy udp=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this));
         int modeProfile=connected?app.active:app.selected;
         boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
                 &&ChainSettings.udpExit(displayed.get(modeProfile));
-        modeInfo.setVisibility(wanted==ConnectionMode.ONLY||wanted==ConnectionMode.HYBRID||combinedUdp?View.VISIBLE:View.GONE);
-        modeInfo.setText(wanted==ConnectionMode.HYBRID?"TCP: по маршрутизации · UDP: "+udp.label:combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
+        modeInfo.setVisibility(wanted.localSession()||wanted==ConnectionMode.HYBRID||combinedUdp?View.VISIBLE:View.GONE);
+        ByeDpiUdpPolicy localUdp=udp==ByeDpiUdpPolicy.VPN||(wanted==ConnectionMode.DIRECT&&udp==ByeDpiUdpPolicy.BYEDPI)?ByeDpiUdpPolicy.BLOCK:udp;
+        modeInfo.setText(wanted.localRouted()?"VPN-правила блокируются · UDP: "+localUdp.label:wanted==ConnectionMode.HYBRID?"TCP: по маршрутизации · UDP: "+udp.label:combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);
@@ -3191,17 +3218,18 @@ public final class MainActivity extends Activity {
         long tcp=validIndex?app.tcpLatency(displayed.get(current)):-1;
         homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+" · HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+" · "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
         if(app.byeDpiMode){
-            heroName.setText(app.byeDpiMode?ConnectionMode.ONLY.label:app.specialVpnLabel());
-            homeServer.setText(app.byeDpiMode?(udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси"):"Профиль AWG-quick");
+            heroName.setText(app.specialVpnLabel());
+            homeServer.setText(wanted.localRouted()?"VPN отключён":udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси");
             homeProtocol.setText(app.specialVpnLabel()+(app.byeDpiMode&&!app.activeEngine.isEmpty()?" · "+app.activeEngine:""));
             homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?"HTTPS: "+app.awgLatency+" мс":"HTTPS: —");
         }
+        if(!wanted.vpnEnabled()&&!app.byeDpiMode)homeServer.setText("VPN отключён");
         homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.byeDpiMode?View.VISIBLE:View.GONE);
         homeSpeed.setText(app.speedChecking?"Отменить замер":"Проверить скорость");
         homeSpeed.setEnabled(app.state==State.ACTIVE&&app.active>=0);
         homeStatus.setText(app.state==State.STARTING||app.state==State.SWITCHING||app.state==State.STOPPING?app.detail:app.report.isEmpty()?app.detail:app.report);
         scan.setText(app.state == State.SCANNING ? "Стоп" : "Проверить все");
-        scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (canChoose() && !empty && !app.checking)));
+        scan.setEnabled(!app.systemAlwaysOn&&(app.state == State.SCANNING || (wanted.vpnEnabled()&&canChoose() && !empty && !app.checking)));
         scan.setAlpha(scan.isEnabled() ? 1 : .5f);
         load.setEnabled(true);load.setAlpha(1f);
         // Do not disable the ListView: that also disables touch scrolling.
@@ -3936,7 +3964,7 @@ public final class MainActivity extends Activity {
     }
     private void requestVpn() {
         if(GatewaySharingService.blocksVpn(this)){app.hy2RetryTargets.clear();Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
-        if(!scanPending&&!checkOnly&&ConnectionMode.read(this)==ConnectionMode.ONLY){
+        if(!scanPending&&!checkOnly&&ConnectionMode.read(this).localSession()){
             autoPending=false;startStandaloneByeDpiPermission();return;
         }
         if(!scanPending&&!autoPending&&!checkOnly&&app.selected>=0&&app.selected<app.profiles.size()

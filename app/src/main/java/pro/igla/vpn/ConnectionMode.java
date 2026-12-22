@@ -5,9 +5,16 @@ import android.content.SharedPreferences;
 
 /** Device-wide requested mode. The service reports the actual mode separately. */
 enum ConnectionMode {
-    VPN("VPN"), COMBINED("VPN + ByeDPI"), ONLY("ByeDPI Only"), HYBRID("VPN + ByeDPI · по правилам");
+    VPN("VPN"), COMBINED("VPN + ByeDPI"), ONLY("ByeDPI Only"), HYBRID("VPN + ByeDPI · по правилам"), LOCAL_DPI("ByeDPI · по правилам"), DIRECT("Direct");
     final String label;
     ConnectionMode(String label){this.label=label;}
+    boolean vpnEnabled(){return this==VPN||this==COMBINED||this==HYBRID;}
+    boolean byeDpiEnabled(){return this!=VPN&&this!=DIRECT;}
+    boolean localRouted(){return this==LOCAL_DPI||this==DIRECT;}
+    boolean localSession(){return localRouted()||this==ONLY;}
+    static ConnectionMode switches(boolean vpn,boolean byeDpi){
+        return vpn?(byeDpi?HYBRID:VPN):(byeDpi?LOCAL_DPI:DIRECT);
+    }
     static ConnectionMode read(Context context){
         SharedPreferences p=ByeDpiCatalog.prefs(context);
         try{return valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));}

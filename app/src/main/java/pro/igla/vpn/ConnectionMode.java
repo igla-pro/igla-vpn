@@ -15,7 +15,13 @@ enum ConnectionMode {
     static ConnectionMode switches(boolean vpn,boolean byeDpi){
         return vpn?(byeDpi?HYBRID:VPN):(byeDpi?LOCAL_DPI:DIRECT);
     }
+    static boolean routingLocked(Context context){
+        if(!BuildConfig.SINGLE_APK_TUN)return false;
+        try{return RoutingPresetEditor.editable(new SettingsRepository(context).routingMode());}
+        catch(RuntimeException invalid){return false;}
+    }
     static ConnectionMode read(Context context){
+        if(routingLocked(context))return HYBRID;
         SharedPreferences p=ByeDpiCatalog.prefs(context);
         try{return valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));}
         catch(IllegalArgumentException|ClassCastException invalid){return VPN;}

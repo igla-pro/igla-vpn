@@ -14,6 +14,12 @@ final class SettingsRepository {
                 .remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
+    RoutingSettings.Mode routingMode(){
+        String saved=prefs.getString("routing_v1",null);
+        if(saved==null)return RoutingSettings.Mode.GLOBAL;
+        try{return RoutingSettings.Mode.valueOf(new org.json.JSONObject(saved).getString("mode"));}
+        catch(Exception invalid){throw new IllegalArgumentException("Повреждены настройки маршрутизации");}
+    }
     RoutingSettings routing() {
         String saved=prefs.getString("routing_v1",null);
         if(saved==null) return RoutingSettings.defaults();
@@ -82,6 +88,13 @@ final class SettingsRepository {
     }
     /** Keep inactive presets intact; active settings and snapshot change in one transaction. */
     RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode) {
+        return selectRoutingPreset(mode,RoutingSettings.Action.PROXY);
+    }
+    boolean hasRoutingPreset(RoutingSettings.Mode mode){
+        try{return new org.json.JSONObject(prefs.getString("routing_presets_v1","{}")).has(mode.name());}
+        catch(org.json.JSONException invalid){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
+    }
+    RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode,RoutingSettings.Action destination) {
         RoutingSettings old=routing();
         if(RoutingPresetEditor.key(old.mode)==mode)return old;
         try {
@@ -89,7 +102,7 @@ final class SettingsRepository {
             drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
             RoutingSettings next=drafts.has(mode.name())?
                 RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
-                RoutingPresetEditor.fresh(old,mode);
+                RoutingPresetEditor.fresh(old,mode,destination);
             dns().validate(next);
             if(!prefs.edit().putString("routing_v1",next.serialize())
                     .putString("routing_presets_v1",drafts.toString()).commit())

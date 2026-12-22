@@ -30,6 +30,7 @@ final class RoutingPresetEditor {
     static List<RoutingSettings.Rule> entries(RoutingSettings r){
         List<RoutingSettings.Rule> all=new ArrayList<>();
         if(editable(r.mode)){
+            if(r.blockAds)for(String site:r.ads)all.add(new RoutingSettings.Rule(RoutingSettings.Action.BLOCK,RoutingSettings.Kind.DOMAIN,site));
             all.addAll(r.editableRules());
             if(r.countryPreset())for(String site:r.sites)
                 all.add(new RoutingSettings.Rule(RoutingSettings.Action.PROXY,RoutingSettings.Kind.DOMAIN,site));
@@ -51,9 +52,14 @@ final class RoutingPresetEditor {
         return result;
     }
     static RoutingSettings fresh(RoutingSettings old,RoutingSettings.Mode mode){
+        return fresh(old,mode,RoutingSettings.Action.PROXY);
+    }
+    static RoutingSettings fresh(RoutingSettings old,RoutingSettings.Mode mode,RoutingSettings.Action destination){
+        if(destination!=RoutingSettings.Action.PROXY&&destination!=RoutingSettings.Action.BYEDPI)throw new IllegalArgumentException("Неизвестное направление");
         List<RoutingSettings.Rule> list=new ArrayList<>();
         if(CountryRouting.isPreset(mode)){
-            list.addAll(CountryRouting.rules(mode));
+            for(RoutingSettings.Rule rule:CountryRouting.rules(mode))list.add(rule.action==RoutingSettings.Action.PROXY?
+                new RoutingSettings.Rule(destination,rule.kind,rule.value):rule);
             for(RoutingSettings.Rule rule:CountryRouting.rules(CountryRouting.variant(mode,false)))
                 if(rule.action==RoutingSettings.Action.DIRECT)list.add(rule);
         }
@@ -64,7 +70,7 @@ final class RoutingPresetEditor {
     static RoutingSettings change(RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!editable(old.mode))throw new IllegalArgumentException("Сначала выберите новый пресет");
         return new RoutingSettings(old.mode,old.apps,Collections.emptyList(),old.packages,rules,
-            old.blockAds,old.ads,old.domainStrategy,old.countryPreset(),fallback==null?old.fallbackOverride:fallback,old.udpRules);
+            false,old.blockAds?Collections.emptyList():old.ads,old.domainStrategy,old.countryPreset(),fallback==null?old.fallbackOverride:fallback,old.udpRules);
     }
     static RoutingSettings restore(RoutingSettings saved,RoutingSettings current){
         // App inclusion/exclusion belongs to the VPN session, not a country.

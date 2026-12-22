@@ -2207,7 +2207,12 @@ public final class TunnelService extends VpnService {
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
-        liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined);
+        liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown());
+        if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){
+            final String dnsSummary=DnsManager.singPolicySummary(liveConfig);
+            android.util.Log.i("IglaConnect",dnsSummary);
+            if(!stopping)app.main.post(()->{if(!stopping&&sessionGeneration==token)app.error(dnsSummary);});
+        }
         if(combined&&!hybrid){
             liveConfig=byeUdp.applyCombined(liveConfig,c.engine.usesHostTun());
             effectiveTransportNotice+=" · UDP: "+(connection.allowUdp?byeUdp.label:"Блокировать (общие настройки)");

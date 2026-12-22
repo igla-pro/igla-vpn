@@ -29,6 +29,17 @@ final class DnsManager {
     }
     static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
                               GeoStore.Snapshot geo,boolean combined) throws JSONException,java.io.IOException {
+        return compileLive(base,xray,routing,settings,geo,combined,true);
+    }
+    static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
+                              GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed) throws JSONException,java.io.IOException {
+        // Default sing-box DNS follows unambiguous domain routing. A disabled
+        // custom DNS switch must not keep all direct traffic on VPN DNS.
+        // Do not alter full VPN, preflight, or explicitly configured DNS.
+        if(automaticSplitAllowed&&!xray&&!settings.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL){
+            settings.validate(routing);
+            return compileSing(base,routing,DnsSettings.defaults(),true);
+        }
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
             settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
@@ -121,41 +132,103 @@ final class DnsManager {
             if(previous!=null)for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
             route.put("rules",rules);
         } else {
-            JSONObject old=root.getJSONObject("dns");
-            // Existing endpoint bootstrap is preserved; it is not a user-query fallback.
-            JSONArray previous=old.getJSONArray("servers");
-            for(int i=0;i<previous.length();i++) {
-                JSONObject server=previous.getJSONObject(i);
-                if("bootstrap".equals(server.optString("tag")))servers.put(server);
-            }
-            servers.put(sserver(settings.remote,"vpn-dns","proxy"));
-            // The pinned sing-box rejects detour to an empty direct outbound at
-            // DNS transport startup. Omit detour: NewRemoteDialer uses the
-            // default protected direct dialer (auto_detect_interface=true).
-            // Remote DNS must retain its explicit proxy detour.
-            if(settings.split)servers.put(sserver(settings.domestic,"domestic-dns",null));
-            JSONArray rules=new JSONArray();
-            for(RoutingSettings.Rule rule:domainRules)if(rule.action==RoutingSettings.Action.BLOCK)
-                rules.put(sdomain(rule).put("action","reject"));
-            if(!settings.hosts.isEmpty()) {
-                servers.put(new JSONObject().put("type","hosts").put("tag","user-hosts").put("predefined",hosts));
-                rules.put(new JSONObject().put("domain",new JSONArray(new ArrayList<>(settings.hosts.keySet())))
-                    .put("action","route").put("server","user-hosts"));
-            }
-            if(settings.split)for(RoutingSettings.Rule rule:domainRules)if(rule.action!=RoutingSettings.Action.BLOCK)
-                rules.put(sdomain(rule).put("action","route").put("server",rule.action==RoutingSettings.Action.DIRECT?"domestic-dns":"vpn-dns"));
-            if(settings.fake) {
-                servers.put(new JSONObject().put("type","fakeip").put("tag","fake-dns")
-                    .put("inet4_range","198.18.0.0/15").put("inet6_range","fc00::/18"));
-                rules.put(new JSONObject().put("query_type",new JSONArray().put("A").put("AAAA"))
-                    .put("action","route").put("server","fake-dns"));
-            }
-            JSONObject dns=new JSONObject().put("servers",servers).put("rules",rules)
-                .put("final",fallback.equals("remote")?"vpn-dns":"domestic-dns");
-            if(settings.strategy!=DnsSettings.Strategy.AUTO)
-                dns.put("strategy",settings.strategy==DnsSettings.Strategy.IPV4?"ipv4_only":"ipv6_only");
-            root.put("dns",dns);
+            return compileSing(base,routing,settings,settings.split);
         }
         return root.toString();
+    }
+
+    /**
+     * DNS sees the name before the destination IP/port or application is
+     * known. Once a preceding non-domain rule can select a non-direct
+     * route, keep subsequent direct DNS decisions on VPN DNS. This also
+     * covers unknown domains and IP-only VPN rules in country presets.
+     */
+    private static String compileSing(String base,RoutingSettings routing,DnsSettings settings,boolean split)
+            throws JSONException {
+        JSONObject root=new JSONObject(base);
+        JSONObject old=root.getJSONObject("dns");
+        JSONArray previous=old.getJSONArray("servers"),servers=new JSONArray();
+        for(int i=0;i<previous.length();i++){
+            JSONObject server=previous.getJSONObject(i);
+            if("bootstrap".equals(server.optString("tag")))servers.put(server);
+        }
+        servers.put(sserver(settings.remote,"vpn-dns","proxy"));
+        JSONArray rules=new JSONArray();
+        List<RoutingSettings.Rule> effective=routing.effectiveRules();
+        for(RoutingSettings.Rule rule:effective)if(domainRule(rule)&&rule.action==RoutingSettings.Action.BLOCK)
+            rules.put(sdomain(rule).put("action","reject"));
+        if(!settings.hosts.isEmpty()){
+            JSONObject hosts=new JSONObject();
+            for(Map.Entry<String,List<String>> e:settings.hosts.entrySet())hosts.put(e.getKey(),new JSONArray(e.getValue()));
+            servers.put(new JSONObject().put("type","hosts").put("tag","user-hosts").put("predefined",hosts));
+            rules.put(new JSONObject().put("domain",new JSONArray(new ArrayList<>(settings.hosts.keySet())))
+                .put("action","route").put("server","user-hosts"));
+        }
+        boolean ambiguous=routing.hasAppRules();
+        boolean directDns=false;
+        if(split){
+            // An explicit UDP exception may require VPN/ByeDPI even when
+            // the normal domain route is direct. Do not send its name out
+            // via the ordinary network; UDP-only Block is not a DNS block.
+            for(RoutingSettings.Rule rule:routing.activeUdpRules()){
+                if(rule.action==RoutingSettings.Action.DIRECT)continue;
+                if(domainRule(rule))rules.put(sdomain(rule).put("action","route").put("server","vpn-dns"));
+                else ambiguous=true;
+            }
+            // effectiveRules has the same country exact-match ordering as
+            // RoutingManager. App ownership is conservatively handled above.
+            for(RoutingSettings.Rule rule:effective){
+                if(!domainRule(rule)){
+                    if(rule.action!=RoutingSettings.Action.DIRECT)ambiguous=true;
+                    // A preceding direct IP/port rule is also unknowable
+                    // but cannot make a direct DNS request less private.
+                    continue;
+                }
+                if(rule.action==RoutingSettings.Action.BLOCK)continue;
+                boolean direct=rule.action==RoutingSettings.Action.DIRECT&&!ambiguous;
+                directDns|=direct;
+                rules.put(sdomain(rule).put("action","route").put("server",direct?"domestic-dns":"vpn-dns"));
+            }
+        }
+        boolean directFinal=split&&!ambiguous&&routing.fallback()==RoutingSettings.Action.DIRECT;
+        if(directDns||directFinal){
+            // The pinned core rejects a detour to the empty direct outbound.
+            // No detour uses the protected direct dialer; keep remote DNS
+            // explicitly detoured via proxy and never retry it via Direct.
+            // Preserve server ordering for existing custom split configs.
+            JSONArray ordered=new JSONArray();
+            for(int i=0;i<servers.length();i++){
+                JSONObject server=servers.getJSONObject(i);
+                ordered.put(server);
+                if("vpn-dns".equals(server.optString("tag")))
+                    ordered.put(sserver(settings.domestic,"domestic-dns",null));
+            }
+            servers=ordered;
+        }
+        if(settings.fake){
+            servers.put(new JSONObject().put("type","fakeip").put("tag","fake-dns")
+                .put("inet4_range","198.18.0.0/15").put("inet6_range","fc00::/18"));
+            rules.put(new JSONObject().put("query_type",new JSONArray().put("A").put("AAAA"))
+                .put("action","route").put("server","fake-dns"));
+        }
+        JSONObject dns=new JSONObject().put("servers",servers).put("rules",rules)
+            .put("final",directFinal?"domestic-dns":"vpn-dns");
+        if(settings.strategy!=DnsSettings.Strategy.AUTO)
+            dns.put("strategy",settings.strategy==DnsSettings.Strategy.IPV4?"ipv4_only":"ipv6_only");
+        root.put("dns",dns);
+        return root.toString();
+    }
+    static String singPolicySummary(String config)throws JSONException{
+        JSONObject dns=new JSONObject(config).getJSONObject("dns");
+        JSONArray rules=dns.optJSONArray("rules");
+        int direct=0,remote=0,blocked=0;
+        if(rules!=null)for(int i=0;i<rules.length();i++){
+            JSONObject rule=rules.getJSONObject(i);
+            if("domestic-dns".equals(rule.optString("server")))direct++;
+            else if("vpn-dns".equals(rule.optString("server")))remote++;
+            else if("reject".equals(rule.optString("action")))blocked++;
+        }
+        return "sing-box · DNS (конфигурация): Direct "+direct+" · VPN "+remote+
+            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct":"VPN");
     }
 }

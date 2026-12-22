@@ -557,7 +557,7 @@ public final class MainActivity extends Activity {
                     CheckBox c=new CheckBox(MainActivity.this);c.setChecked(routingSelection.contains(id));c.setContentDescription(item.value);
                     c.setOnCheckedChangeListener((v,checked)->{if(checked)routingSelection.add(id);else routingSelection.remove(id);notifyDataSetChanged();toolbar.run();});row.addView(c);
                 }
-                TextView title=text(item.value+((blockedTab||udpTab)?" · "+routeLabel(item.action):""),14,INK,false);
+                TextView title=text(item.value+((blockedTab||udpTab)?" · "+routeLabel(item.action):"")+(item.strategy.isEmpty()?"":" · "+routeStrategyLabel(item.strategy)),14,INK,false);
                 title.setPadding(0,dp(10),0,dp(10));flex(row,title);
                 View.OnLongClickListener longPress=v->{routingSelection.add(id);notifyDataSetChanged();toolbar.run();return true;};
                 title.setOnLongClickListener(longPress);row.setOnLongClickListener(longPress);
@@ -593,8 +593,35 @@ public final class MainActivity extends Activity {
     private void routeRuleMenu(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Rule item){
         if(!routingEditable())return;
         java.util.Set<String> ids=java.util.Collections.singleton(RoutingPresetEditor.id(item));
-        new AlertDialog.Builder(this).setTitle(item.value).setItems(new String[]{"Перенести","Удалить"},(d,i)->{
-            if(i==0)routeMoveMenu(repo,r,all,ids);else deleteRouteRules(repo,r,all,ids);
+        String[] actions=item.action==RoutingSettings.Action.BYEDPI?new String[]{"Перенести","Удалить","Стратегия"}:new String[]{"Перенести","Удалить"};
+        new AlertDialog.Builder(this).setTitle(item.value).setItems(actions,(d,i)->{
+            if(i==0)routeMoveMenu(repo,r,all,ids);else if(i==1)deleteRouteRules(repo,r,all,ids);else chooseRuleStrategy(repo,r,all,item);
+        }).setNegativeButton("Отмена",null).show();
+    }
+    private String routeStrategyLabel(String value){
+        if(value.isEmpty())return "По умолчанию";
+        return value.startsWith("tcp:")?ByeDpiPresets.title(value.substring(4)):ByeDpiUdpStrategy.label(Integer.parseInt(value.substring(4)));
+    }
+    private void chooseRuleStrategy(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Rule item){
+        if(!routingEditable())return;
+        List<String> keys=new ArrayList<>(),labels=new ArrayList<>();keys.add("");labels.add("По умолчанию");
+        try{
+            if(routingTab==4){for(int n=0;n<=20;n++){keys.add("udp:"+n);labels.add(ByeDpiUdpStrategy.label(n));}}
+            else for(ByeDpiPresets.Entry entry:ByeDpiPresets.entries(ByeDpiCatalog.prefs(this))){
+                if(entry.strategy==null)continue;
+                String key="tcp:"+entry.key();
+                try{new RoutingSettings.Rule(item.action,item.kind,item.value,key);}catch(IllegalArgumentException unavailable){continue;}
+                keys.add(key);labels.add(entry.name);
+            }
+        }catch(Exception e){routeError(e);return;}
+        new AlertDialog.Builder(this).setTitle("Стратегия (до 4 дополнительных на сеанс)").setSingleChoiceItems(labels.toArray(new String[0]),keys.indexOf(item.strategy),(d,i)->{
+            d.dismiss();if(!routingEditable())return;
+            try{
+                List<RoutingSettings.Rule> updated=new ArrayList<>();
+                for(RoutingSettings.Rule rule:all)updated.add(RoutingPresetEditor.id(rule).equals(RoutingPresetEditor.id(item))?
+                    new RoutingSettings.Rule(rule.action,rule.kind,rule.value,keys.get(i)):rule);
+                saveRouteEdit(repo,r,updated,null);
+            }catch(Exception e){routeError(e);}
         }).setNegativeButton("Отмена",null).show();
     }
     private void routeMoveMenu(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids){
@@ -607,7 +634,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Перенести в").setItems(labels,(d,i)->{
             List<RoutingSettings.Rule> updated=new ArrayList<>();
             for(RoutingSettings.Rule rule:all)updated.add(ids.contains(RoutingPresetEditor.id(rule))?
-                new RoutingSettings.Rule(targets.get(i),rule.kind,rule.value):rule);
+                new RoutingSettings.Rule(targets.get(i),rule.kind,rule.value,targets.get(i)==rule.action?rule.strategy:""):rule);
             saveRouteEdit(repo,r,updated,null);
         }).setNegativeButton("Отмена",null).show();
     }
@@ -637,7 +664,7 @@ public final class MainActivity extends Activity {
                     java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
                     for(RoutingSettings.Rule item:all)map.put(RoutingPresetEditor.id(item),item);
                     List<String> values=RoutingSettings.lines(value.getText().toString());if(values.isEmpty())throw new IllegalArgumentException("Введите значение");
-                    for(String x:values){RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kinds[i],x);map.put(RoutingPresetEditor.id(rule),rule);}
+                    for(String x:values){RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kinds[i],x);String id=RoutingPresetEditor.id(rule);RoutingSettings.Rule previous=map.get(id);if(previous==null||previous.action!=action)map.put(id,rule);}
                     saveRouteEdit(repo,r,new ArrayList<>(map.values()),null);dialog.dismiss();
                 }catch(Exception e){routeError(e);}
             });

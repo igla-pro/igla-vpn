@@ -13,10 +13,18 @@ final class RoutingSettings {
     enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
     enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE, APP }
     static final class Rule {
-        final Action action; final Kind kind; final String value;
-        Rule(Action action,Kind kind,String value) {
+        final Action action; final Kind kind; final String value, strategy;
+        Rule(Action action,Kind kind,String value) {this(action,kind,value,"");}
+        Rule(Action action,Kind kind,String value,String strategy) {
             this.action=Objects.requireNonNull(action); this.kind=Objects.requireNonNull(kind);
             this.value=normalize(kind,value);
+            this.strategy=Objects.requireNonNull(strategy);
+            if(!strategy.isEmpty()){
+                if(action!=Action.BYEDPI||strategy.length()>1104||strategy.contains("\n")||strategy.contains("\r")||strategy.contains("\t"))throw new IllegalArgumentException("Некорректная стратегия правила");
+                if(strategy.startsWith("tcp:"))ByeDpiPresets.resolve(ByeDpiPresets.selected(strategy.substring(4)),kind==Kind.DOMAIN||kind==Kind.EXACT?this.value:"");
+                else if(!strategy.matches("udp:(?:[0-9]|1[0-9]|20)"))throw new IllegalArgumentException("Некорректная UDP-стратегия");
+                if(strategy.equals("tcp:"))throw new IllegalArgumentException("Пустая стратегия TCP");
+            }
         }
     }
     final Mode mode; final Apps apps;
@@ -51,10 +59,13 @@ final class RoutingSettings {
             throw new IllegalArgumentException("IPIfNonMatch несовместим с прямым маршрутом по умолчанию");
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
+        for(Rule rule:rules)if(rule.strategy.startsWith("udp:"))throw new IllegalArgumentException("UDP-стратегия задаётся во вкладке UDP");
         this.rules=Collections.unmodifiableList(new ArrayList<>(rules));
+        if(ruleText(this.rules).length()>100000)throw new IllegalArgumentException("Список правил слишком большой");
         if(udpRules.size()>1000)throw new IllegalArgumentException("Не более 1000 исключений UDP");
         LinkedHashMap<String,Rule> uniqueUdp=new LinkedHashMap<>();
         for(Rule rule:udpRules){
+            if(rule.strategy.startsWith("tcp:"))throw new IllegalArgumentException("Во вкладке UDP требуется UDP-стратегия");
             if(rule.kind==Kind.PORT&&"53".equals(rule.value))throw new IllegalArgumentException("Порт 53 управляется настройками DNS");
             uniqueUdp.put(rule.kind.name()+":"+rule.value,rule);
         }
@@ -101,6 +112,8 @@ final class RoutingSettings {
         result.sort(Comparator.comparingInt(r->r.action.ordinal()));
         return result;
     }
+    boolean usesDefaultByeDpi(){return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI&&r.strategy.isEmpty());}
+    boolean usesDefaultByeDpiUdp(){return activeUdpRules().stream().anyMatch(r->r.action==Action.BYEDPI&&r.strategy.isEmpty())||appRules().stream().anyMatch(r->r.action==Action.BYEDPI);}
     boolean usesByeDpiUdp(){return activeUdpRules().stream().anyMatch(r->r.action==Action.BYEDPI)||appRules().stream().anyMatch(r->r.action==Action.BYEDPI);}
     List<Rule> appRules(){List<Rule> out=new ArrayList<>();if(RoutingPresetEditor.editable(mode))for(Rule r:rules)if(r.kind==Kind.APP)out.add(r);out.sort(Comparator.comparingInt(r->r.action.ordinal()));return out;}
     boolean hasAppRules(){return RoutingPresetEditor.editable(mode)&&(rules.stream().anyMatch(r->r.kind==Kind.APP)||udpRules.stream().anyMatch(r->r.kind==Kind.APP));}
@@ -128,9 +141,10 @@ final class RoutingSettings {
     static List<Rule> parseRules(String text) {
         List<Rule> out=new ArrayList<>();
         for(String line:lines(text)) {
-            String[] fields=line.split("\\s+",3);
+            String[] parts=line.split("\\tstrategy=",2);
+            String[] fields=parts[0].split("\\s+",3);
             if(fields.length!=3) throw new IllegalArgumentException("Правило: proxy domain example.org");
-            try { out.add(new Rule(Action.valueOf(fields[0].toUpperCase(Locale.ROOT)),Kind.valueOf(fields[1].toUpperCase(Locale.ROOT)),fields[2])); }
+            try { out.add(new Rule(Action.valueOf(fields[0].toUpperCase(Locale.ROOT)),Kind.valueOf(fields[1].toUpperCase(Locale.ROOT)),fields[2],parts.length==2?parts[1]:"")); }
             catch(IllegalArgumentException e) { throw new IllegalArgumentException("Некорректное правило (action / kind / value)"); }
         }
         return out;
@@ -138,7 +152,7 @@ final class RoutingSettings {
     String ruleText() { return ruleText(rules); }
     static String ruleText(List<Rule> rules) {
         List<String> out=new ArrayList<>();
-        for(Rule r:rules) out.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value);
+        for(Rule r:rules) out.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value+(r.strategy.isEmpty()?"":"\tstrategy="+r.strategy));
         return String.join("\n",out);
     }
     private static List<String> normalized(Kind kind,List<String> items) {

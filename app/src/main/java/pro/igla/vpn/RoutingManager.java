@@ -23,6 +23,24 @@ final class RoutingManager {
         if(action==RoutingSettings.Action.PROXY&&!vpnAvailable)return "block";
         return action==RoutingSettings.Action.BYEDPI?(byePort>0?"byedpi":"block"):action.name().toLowerCase(java.util.Locale.ROOT);
     }
+    private static String ruleTarget(RoutingSettings.Rule r,int port,boolean vpnAvailable,boolean udp,ByeDpiRuleHops hops){
+        if(r.action!=RoutingSettings.Action.BYEDPI)return target(r.action,port,vpnAvailable);
+        if(r.strategy.startsWith(udp?"udp:":"tcp:")){
+            Integer override=hops==null?null:(udp?hops.udp:hops.tcp).get(ByeDpiRuleHops.key(r));
+            return override==null?"block":ruleTag(udp,override);
+        }
+        return port==0?"block":udp?"byedpi-udp":"byedpi";
+    }
+    private static String ruleTag(boolean udp,int port){return "byedpi-rule-"+(udp?"udp-":"tcp-")+port;}
+    private static void appendRuleHops(JSONArray out,boolean xray,ByeDpiRuleHops hops)throws JSONException{
+        if(hops==null)return;
+        for(boolean udp:new boolean[]{false,true})for(int port:new java.util.LinkedHashSet<Integer>((udp?hops.udp:hops.tcp).values())){
+            JSONObject local=new JSONObject().put("tag",ruleTag(udp,port)).put(xray?"protocol":"type","socks");
+            if(xray)local.put("settings",new JSONObject().put("address","127.0.0.1").put("port",port));
+            else local.put("server","127.0.0.1").put("server_port",port).put("network",udp?"udp":"tcp");
+            out.put(local);
+        }
+    }
     private static JSONObject singRule(String target)throws JSONException{
         return "block".equals(target)?new JSONObject().put("action","reject"):sroute(target);
     }
@@ -58,11 +76,11 @@ final class RoutingManager {
     }
     /** DNS and explicit blocking rules precede UDP exceptions, then the UDP default. */
     private static void appendUdp(JSONArray rules,boolean xray,List<RoutingSettings.Rule> exceptions,ByeDpiUdpPolicy policy,
-                                  int byePort,boolean vpnAvailable,GeoStore.Snapshot geo,java.util.Set<String> seen,JSONArray sets)
+                                  int byePort,boolean vpnAvailable,GeoStore.Snapshot geo,java.util.Set<String> seen,JSONArray sets,ByeDpiRuleHops hops)
             throws JSONException,java.io.IOException{
         if(policy==null)return;
         for(RoutingSettings.Rule r:exceptions){
-            String target=r.action==RoutingSettings.Action.BYEDPI&&byePort>0?"byedpi-udp":target(r.action,byePort,vpnAvailable);
+            String target=ruleTarget(r,byePort,vpnAvailable,true,hops);
             if(xray){
                 JSONObject item=xroute(target).put("inboundTag",arr("tun")).put("network","udp").put("port","1-52,54-65535");
                 xmatch(item,r,geo);rules.put(item);
@@ -81,6 +99,9 @@ final class RoutingManager {
         return compile(base,xray,settings,geo,byePort,hybridUdp,vpnAvailable,byePort);
     }
     static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo,int byePort,ByeDpiUdpPolicy hybridUdp,boolean vpnAvailable,int udpPort) throws JSONException,java.io.IOException {
+        return compile(base,xray,settings,geo,byePort,hybridUdp,vpnAvailable,udpPort,null);
+    }
+    static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo,int byePort,ByeDpiUdpPolicy hybridUdp,boolean vpnAvailable,int udpPort,ByeDpiRuleHops hops) throws JSONException,java.io.IOException {
         if(!vpnAvailable&&settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)
             throw new IllegalArgumentException("IPIfNonMatch недоступен при отключённом VPN");
         if(!vpnAvailable&&hybridUdp==ByeDpiUdpPolicy.VPN)hybridUdp=ByeDpiUdpPolicy.BLOCK;
@@ -114,6 +135,7 @@ final class RoutingManager {
             else local.put("server","127.0.0.1").put("server_port",udpPort).put("network","udp");
             out.put(local);
         }
+        appendRuleHops(out,xray,hops);
         if(hybridUdp!=null)hybridUdp.appendOutbounds(out,xray);
         if(xray) {
             out.put(new JSONObject().put("protocol","freedom").put("tag","direct"));
@@ -130,13 +152,13 @@ final class RoutingManager {
             boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
                 if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
-                    appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null);udpAdded=true;
+                    appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null,hops);udpAdded=true;
                 }
-                JSONObject item=xroute(target(r.action,byePort,vpnAvailable)).put("inboundTag",arr("tun"));
+                JSONObject item=xroute(ruleTarget(r,byePort,vpnAvailable,false,hops)).put("inboundTag",arr("tun"));
                 xmatch(item,r,geo);
                 rules.put(item);
             }
-            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null);
+            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null,hops);
             if(settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH){
                 if(settings.fallback()!=RoutingSettings.Action.PROXY||!"proxy".equals(out.getJSONObject(0).optString("tag")))
                     throw new IllegalArgumentException("IPIfNonMatch требует первый outbound proxy");
@@ -166,14 +188,14 @@ final class RoutingManager {
             boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
                 if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
-                    appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets);udpAdded=true;
+                    appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets,hops);udpAdded=true;
                 }
-                JSONObject item=singRule(target(r.action,byePort,vpnAvailable)).put("inbound","tun");
+                JSONObject item=singRule(ruleTarget(r,byePort,vpnAvailable,false,hops)).put("inbound","tun");
                 smatch(item,r,geo,seen,sets);
                 rules.put(item);
             }
             // Explicit TUN fallback; keep non-TUN diagnostic traffic on proxy.
-            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets);
+            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets,hops);
             rules.put(singRule(target(settings.fallback(),byePort,vpnAvailable)).put("inbound","tun"));
             route.put("final","proxy").put("rules",rules);
             if(sets.length()>0)route.put("rule_set",sets);

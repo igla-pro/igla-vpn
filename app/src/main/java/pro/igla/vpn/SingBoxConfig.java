@@ -73,6 +73,7 @@ final class SingBoxConfig {
                 case "vless":
                     require("none".equals(q.getOrDefault("encryption","none")),"VLESS encryption не поддерживается");
                     out.put("uuid",uuid(auth));
+                    if(q.containsKey("packetEncoding")) out.put("packet_encoding",q.get("packetEncoding"));
                     if(q.containsKey("flow")) {
                         require("xtls-rprx-vision".equals(q.get("flow"))||"xtls-rprx-vision-udp443".equals(q.get("flow")),"VLESS flow не поддерживается");
                         require(network.equals("tcp")||network.equals("raw"),"Vision требует TCP");
@@ -218,6 +219,15 @@ final class SingBoxConfig {
         String path=q.getOrDefault("path","/"), host=q.get("host");
         switch(type) {
             case "ws":
+                java.util.regex.Matcher early=java.util.regex.Pattern.compile("([?&])ed=([0-9]+)(?=&|$)").matcher(path);
+                if(early.find()){
+                    int size=Integer.parseInt(early.group(2));
+                    require(!q.containsKey("ed")||Integer.parseInt(q.get("ed"))==size,"WebSocket Early Data conflict");
+                    t.put("max_early_data",size);
+                    t.put("early_data_header_name","Sec-WebSocket-Protocol");
+                    String tail=path.substring(early.end());
+                    path=path.substring(0,early.start())+(early.group(1).equals("?")&&tail.startsWith("&")?"?"+tail.substring(1):tail);
+                }
                 t.put("path",path);
                 if(host!=null&&!host.isEmpty()) t.put("headers",new JSONObject().put("Host",host));
                 if(q.containsKey("ed")) t.put("max_early_data",Integer.parseInt(q.get("ed")));
@@ -271,7 +281,10 @@ final class SingBoxConfig {
                 .put("short_id",q.getOrDefault("sid","")));
             if(fp==null||fp.isEmpty()) fp="chrome";
         }
-        if(fp!=null&&!fp.isEmpty()&&!"none".equals(fp))
+        if("unsafe".equalsIgnoreCase(fp)) {
+            require(!security.equals("reality"),"REALITY требует uTLS");
+            tls.put("utls",new JSONObject().put("enabled",false));
+        } else if(fp!=null&&!fp.isEmpty()&&!"none".equals(fp))
             tls.put("utls",new JSONObject().put("enabled",true).put("fingerprint",fp));
         if(q.containsKey("ech"))tls.put("ech",new JSONObject().put("enabled",true).put("config",new JSONArray().put(DpiOptions.echPem(q.get("ech")))));
         out.put("tls",tls);

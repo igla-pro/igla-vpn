@@ -17,6 +17,15 @@ public class SingBoxConfigTest {
         assertEquals("proxy",r.getJSONObject("route").getString("final"));
         assertEquals("vpn-dns",r.getJSONObject("dns").getString("final"));
     }
+    @Test public void vlessUnsafeFingerprintAndEmbeddedEarlyData() throws Exception {
+        JSONObject o=out("vless://"+ID+"@192.0.2.1:443?security=tls&type=ws&path=%2F%3Fed%3D2560&host=example.org&packetEncoding=xudp&alpn=http%2F1.1&sni=example.org&fp=unsafe");
+        assertFalse(o.getJSONObject("tls").getJSONObject("utls").getBoolean("enabled"));
+        assertEquals("xudp",o.getString("packet_encoding"));
+        JSONObject ws=o.getJSONObject("transport");
+        assertEquals("/",ws.getString("path"));
+        assertEquals(2560,ws.getInt("max_early_data"));
+        assertEquals("Sec-WebSocket-Protocol",ws.getString("early_data_header_name"));
+    }
     @Test public void vmessWebsocket() throws Exception {
         String vm="{\"v\":\"2\",\"add\":\"192.0.2.1\",\"port\":\"443\",\"id\":\""+ID+"\",\"aid\":\"0\",\"net\":\"ws\",\"host\":\"example.com\",\"path\":\"/ws\",\"tls\":\"tls\"}";
         JSONObject o=out("vmess://"+java.util.Base64.getEncoder().encodeToString(vm.getBytes(java.nio.charset.StandardCharsets.UTF_8)));

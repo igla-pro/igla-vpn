@@ -515,7 +515,7 @@ public final class MainActivity extends Activity {
         strategy.setSingleLine(false);strategy.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         strategy.setMinLines(4);strategy.setMaxLines(7);
         strategy.setText(prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));content.addView(strategy);
-        TextView help=text("Параметры: --split, --disorder, --tlsrec, --oob, --disoob. Можно вставить список из буфера. Каталог дополняет список при проверке. Кандидаты не гарантируют обход.",12,MUTED,false);
+        TextView help=text("Параметры TCP: --split, --disorder, --tlsrec, --oob, --disoob. UDP: --udp-fake 0–20 (отдельное число пакетов; проверка HTTPS не подтверждает UDP). Можно вставить список из буфера. Каталог дополняет список при проверке.",12,MUTED,false);
         help.setSingleLine(false);content.addView(help);
         content.addView(text("Домены для HTTPS-проверки",14,INK,true));
         EditText hosts=field("example.com");
@@ -531,9 +531,9 @@ public final class MainActivity extends Activity {
         content.addView(text("UDP",14,INK,true));
         Spinner udp=new Spinner(this);
         udp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Через VPN (по умолчанию)","Напрямую","Блокировать"}));
+            new String[]{"Через VPN (по умолчанию)","Напрямую","Блокировать","Через ByeDPI (экспериментально)"}));
         udp.setSelection(ByeDpiUdpPolicy.read(prefs).ordinal());content.addView(udp,-1,-2);
-        TextView udpHelp=text("Через VPN: выбранный сервер. Напрямую: реальный IP виден получателю. DNS обрабатывается отдельно.",12,MUTED,false);
+        TextView udpHelp=text("Через ByeDPI: только самостоятельный режим, VPN-сервер не нужен. В режиме VPN + ByeDPI UDP остаётся через VPN. Без удалённого VPN реальный IP виден получателю. DNS обрабатывается отдельно.",12,MUTED,false);
         udpHelp.setSingleLine(false);content.addView(udpHelp,-1,-2);
         udp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
@@ -2945,7 +2945,7 @@ public final class MainActivity extends Activity {
         boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
                 &&ChainSettings.udpExit(displayed.get(modeProfile));
         modeInfo.setVisibility(wanted==ConnectionMode.ONLY||combinedUdp?View.VISIBLE:View.GONE);
-        modeInfo.setText(combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label);
+        modeInfo.setText(combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);

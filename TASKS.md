@@ -113,3 +113,4 @@ Codex выполняет только разработку. Все поруче�
 - BYEDPI-05: persisted VPN/direct/block UDP policy (VPN default), hybrid Xray/sing-box outbound routing, preflight, no silent direct fallback, settings reset. Source implemented; build, voice and UDP leak/device QA NOT RUN.
 
 - BYEDPI-06: public trusted catalog, bounded HTTPS refresh/cache/manual edit, automatic per-network verified strategy reuse and bounded selection. Source implemented; Android build and runtime QA NOT RUN.
+- BYEDPI-07: standalone selectable SOCKS5 UDP relay with protected/bound FD, UDP ASSOCIATE gate, real STUN over VPN-bound TUN and explicit unverified status; preserve VPN/direct/block choices and combined-mode VPN UDP. Custom UDP fake count is accepted in the strategy grammar. Android build and runtime QA NOT RUN; independent per-destination UDP ranking and core-free TUN remain future work.

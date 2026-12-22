@@ -738,8 +738,10 @@ public final class TunnelService extends VpnService {
             ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
                 ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
                 request.hosts.isEmpty()?"":request.hosts.get(0));
-            int port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING)
-                :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true);
+            boolean localUdp=request.udp==ByeDpiUdpPolicy.BYEDPI;
+            int port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp)
+                :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp);
+            if(localUdp)stage(State.STARTING,"ByeDPI · UDP ASSOCIATE и protect/bind подтверждены");
             ByeDpiScanner hop=connectionByeDpi;
             if(stopping)throw new IOException("cancelled");
             phase="core configuration";
@@ -752,7 +754,7 @@ public final class TunnelService extends VpnService {
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
             String config=ByeDpiStandalone.compile(candidate.config,remote==null?null:remote.config,xray,request.udp);
-            final String udpLabel=request.udp.label+(remote==null?"":" · "+remote.engine.name()+" (UDP не проверен)");
+            String udpResult=request.udp.label+(remote==null?"":" · "+remote.engine.name()+" (UDP не проверен)");
             activeAdapter=candidate.engine;
             long token=++sessionGeneration;
             core=candidate.engine.open(this,()->app.main.post(()->{
@@ -768,6 +770,22 @@ public final class TunnelService extends VpnService {
             long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping),
                     Math.min(90000L,14000L*request.hosts.size()+6000L));
             if(stopping||!core.isRunning())throw new IOException("cancelled");
+            if(localUdp){
+                phase="UDP through TUN";
+                stage(State.STARTING,"ByeDPI · проверка UDP (STUN) через TUN");
+                try{
+                    long udpMs=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping||Thread.currentThread().isInterrupted()),12000L);
+                    udpResult+=" · STUN через TUN OK ("+udpMs+" мс)";
+                }catch(Exception unavailable){
+                    // Keep working TCP; do not call UDP verified or fall back to a direct outbound.
+                    if(stopping||!core.isRunning()||!hop.isHopRunning())throw new IOException("cancelled");
+                    udpResult+=" · UDP ASSOCIATE OK · STUN через TUN не подтверждён";
+                    android.util.Log.w("IglaByeDPI","UDP STUN not verified",unavailable);
+                }
+            }
+            if(stopping||!core.isRunning()||!hop.isHopRunning())throw new IOException("cancelled");
+            hop.requireUnderlyingNetwork(network);
+            final String udpLabel=udpResult;
             hop.watchHopExit(()->app.main.post(()->{
                 if(connectionByeDpi==hop&&app.byeDpiMode&&!stopping)stopTunnel("ByeDPI: локальный прокси остановлен");
             }));
@@ -778,7 +796,7 @@ public final class TunnelService extends VpnService {
                 app.actualConnectionMode=ConnectionMode.ONLY.label;
                 app.byeDpiUdpNoticePending=request.udp==ByeDpiUdpPolicy.VPN;
                 app.report="ByeDPI · TCP\nUDP: "+udpLabel;
-                app.update(State.ACTIVE,"ByeDPI · "+measured+" мс · UDP: "+request.udp.label);
+                app.update(State.ACTIVE,"ByeDPI · "+measured+" мс · UDP: "+udpLabel);
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 watchAwgNetwork(network);
             });
@@ -1446,12 +1464,15 @@ public final class TunnelService extends VpnService {
         return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this)==ConnectionMode.COMBINED;
     }
     private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone)throws Exception{
+        return openManualByeDpiHop(strategy,hosts,network,state,standalone,false);
+    }
+    private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone,boolean udp)throws Exception{
         if(stopping||network==null||!network.equals(coreUnderlyingNetwork()))throw new IOException("ByeDPI: сеть изменилась");
         ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpi=hop;
         try{
             if(state==State.SCANNING)scanStage("ByeDPI · "+strategy.name);
             else stage(state,"ByeDPI · "+strategy.name);
-            int port=hop.openHop(strategy,network);
+            int port=hop.openHop(strategy,network,udp);
             if(standalone)hop.verifyOpenHop(hosts,port,network,android.os.SystemClock.elapsedRealtime()+45000L);
             return port;
         }catch(Exception|LinkageError e){closeByeDpiHop();throw e;}
@@ -1460,6 +1481,10 @@ public final class TunnelService extends VpnService {
     /** Reuse the verified snapshot first. On failure, select a bounded alternative before TUN. */
     private int openVerifiedByeDpiHop(ByeDpiScanner.Strategy cached,List<String> hosts,String fingerprint,
                                      android.net.Network network,State state)throws Exception{
+        return openVerifiedByeDpiHop(cached,hosts,fingerprint,network,state,false);
+    }
+    private int openVerifiedByeDpiHop(ByeDpiScanner.Strategy cached,List<String> hosts,String fingerprint,
+                                     android.net.Network network,State state,boolean udp)throws Exception{
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         boolean auto=ByeDpiCatalog.autoSelect(prefs);
         List<ByeDpiScanner.Strategy> candidates=new ArrayList<>();
@@ -1482,7 +1507,7 @@ public final class TunnelService extends VpnService {
                 if(state==State.SCANNING)scanStage("ByeDPI · проверка стратегии: "+option.name);
                 else stage(state,"ByeDPI · проверка стратегии: "+option.name);
                 if(stopping)throw new IOException("cancelled");
-                int port=hop.openHop(option,network);
+                int port=hop.openHop(option,network,udp);
                 hop.verifyOpenHop(hosts,port,network,deadline);
                 if(stopping||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
                 ByeDpiCatalog.remember(prefs,fingerprint,option,hosts);
@@ -1493,7 +1518,8 @@ public final class TunnelService extends VpnService {
                 android.util.Log.e("IglaByeDPI",detail,failed);
                 closeByeDpiHop();
                 if(stopping||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: проверка остановлена");
-                if(cached!=null&&cached.args.equals(option.args))ByeDpiCatalog.forget(prefs,fingerprint);
+                // A UDP-specific failure must not invalidate a cached TCP strategy.
+                if(!udp&&cached!=null&&cached.args.equals(option.args))ByeDpiCatalog.forget(prefs,fingerprint);
             }
         }
         throw new IOException("ByeDPI: нет подтверждённой стратегии · "+failures);
@@ -1724,7 +1750,7 @@ public final class TunnelService extends VpnService {
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
         effectiveTransportNotice="";
-        final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
+        final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE)).combined();
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly||wantsByeDpiHop()){

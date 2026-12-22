@@ -6,7 +6,7 @@ import java.util.Arrays;
 
 /** Explicit UDP egress choice; never fall back to direct on an unavailable VPN. */
 enum ByeDpiUdpPolicy {
-    VPN("Через VPN"), DIRECT("Напрямую"), BLOCK("Блокировать");
+    VPN("Через VPN"), DIRECT("Напрямую"), BLOCK("Блокировать"), BYEDPI("Через ByeDPI");
     final String label;
     ByeDpiUdpPolicy(String label){this.label=label;}
     static ByeDpiUdpPolicy read(SharedPreferences prefs){
@@ -23,7 +23,7 @@ enum ByeDpiUdpPolicy {
         return new JSONObject().put("type","field").put("inboundTag",arr(tag)).put("outboundTag",target);
     }
     static String target(ByeDpiUdpPolicy policy,String vpnTag){
-        return policy==VPN?vpnTag:policy==DIRECT?DIRECT_TAG:BLOCK_TAG;
+        return policy==BYEDPI?"proxy":policy==VPN?vpnTag:policy==DIRECT?DIRECT_TAG:BLOCK_TAG;
     }
     void appendOutbounds(JSONArray out,boolean xray)throws JSONException{
         if(this==DIRECT)out.put(new JSONObject().put(xray?"protocol":"type",xray?"freedom":"direct").put("tag",DIRECT_TAG));
@@ -35,8 +35,11 @@ enum ByeDpiUdpPolicy {
             .put("port_range",new JSONArray().put("1:52").put("54:65535"));
         return this==BLOCK?r.put("action","reject"):r.put("action","route").put("outbound",target(this,vpnTag));
     }
+    // A local UDP relay is a standalone-mode choice; combined mode retains VPN privacy.
+    ByeDpiUdpPolicy combined(){return this==BYEDPI?VPN:this;}
     /** Combined VPN: preserve DNS rules and global IP/UDP restrictions (applied afterward). */
     String applyCombined(String config,boolean xray)throws JSONException{
+        if(this==BYEDPI)return VPN.applyCombined(config,xray);
         JSONObject root=new JSONObject(config);
         JSONArray out=root.getJSONArray("outbounds");
         if(!"proxy".equals(out.getJSONObject(0).optString("tag")))throw new JSONException("ByeDPI: no VPN outbound");

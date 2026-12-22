@@ -10,7 +10,7 @@ import java.net.*;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
-/** One TUN, local ByeDPI TCP and an explicit independent UDP egress. */
+/** One TUN, local ByeDPI TCP/SOCKS5 UDP and an explicit independent UDP egress. */
 final class ByeDpiStandalone {
     static final class Request {
         final ByeDpiScanner.Strategy strategy;
@@ -45,7 +45,10 @@ final class ByeDpiStandalone {
             throw new JSONException("ByeDPI: expected loopback SOCKS");
         if(!"127.0.0.1".equals(xray?proxy.getJSONObject("settings").optString("address"):proxy.optString("server")))
             throw new JSONException("ByeDPI: expected loopback SOCKS");
-        if(!xray)proxy.put("network","tcp");
+        if(!xray){
+            if(policy==ByeDpiUdpPolicy.BYEDPI)proxy.remove("network"); // SOCKS defaults to TCP + UDP
+            else proxy.put("network","tcp");
+        }
         JSONArray dnsServers=new JSONArray().put(new JSONObject()
             .put("type","https").put("tag","vpn-dns").put("server","1.1.1.1").put("server_port",443)
             .put("path","/dns-query").put("detour","proxy"));
@@ -106,6 +109,44 @@ final class ByeDpiStandalone {
             }finally{c.disconnect();}
         }
         return sum/hosts.size();
+    }
+    /** Real STUN round trip through the Android VPN Network, not DNS or TCP.
+     * A failure is evidence only for this STUN endpoint, not every UDP protocol. */
+    static long verifyRoutedUdp(TunnelService service,BooleanSupplier cancelled)throws Exception{
+        ConnectivityManager cm=service.getSystemService(ConnectivityManager.class);
+        Network n=new TunTraffic(service,cancelled).awaitVpn();
+        check(cm,n,cancelled);
+        InetAddress[] addresses=n.getAllByName("stun.l.google.com");
+        IOException last=null;
+        int attempts=0;
+        for(InetAddress address:addresses){
+            if(!(address instanceof Inet4Address)||attempts++>=2)continue;
+            check(cm,n,cancelled);
+            // STUN Binding Request: no credentials, random 96-bit transaction ID.
+            byte[] request=new byte[20], transaction=new byte[12];
+            new java.security.SecureRandom().nextBytes(transaction);
+            request[1]=1;request[4]=0x21;request[5]=0x12;request[6]=(byte)0xa4;request[7]=0x42;
+            System.arraycopy(transaction,0,request,8,transaction.length);
+            long start=SystemClock.elapsedRealtime();
+            try(DatagramSocket socket=new DatagramSocket(null)){
+                n.bindSocket(socket);
+                socket.connect(address,19302);
+                socket.setSoTimeout(2500);
+                socket.send(new DatagramPacket(request,request.length));
+                byte[] reply=new byte[1500];
+                DatagramPacket packet=new DatagramPacket(reply,reply.length);
+                socket.receive(packet);
+                int length=packet.getLength();
+                if(length<20||reply[0]!=1||reply[1]!=1||reply[4]!=0x21||reply[5]!=0x12||
+                    reply[6]!=(byte)0xa4||reply[7]!=0x42||
+                    !Arrays.equals(transaction,Arrays.copyOfRange(reply,8,20))||
+                    (((reply[2]&255)<<8)|(reply[3]&255))!=length-20||
+                    (length-20)%4!=0)throw new IOException("ByeDPI UDP: некорректный STUN-ответ");
+                check(cm,n,cancelled);
+                return Math.max(1,SystemClock.elapsedRealtime()-start);
+            }catch(IOException failure){last=failure;}
+        }
+        throw new IOException("ByeDPI UDP: STUN не подтверждён",last);
     }
     private static void check(ConnectivityManager cm,Network n,BooleanSupplier cancelled)throws IOException{
         NetworkCapabilities caps=cm.getNetworkCapabilities(n);

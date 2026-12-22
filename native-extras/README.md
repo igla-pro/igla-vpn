@@ -119,7 +119,7 @@ SOCKS process. VPN mode requires a selected compatible remote profile and
 preflights its HTTPS through the normal proxy-only engine before creating
 the TUN; the matching engine is reused with that outbound as the UDP target.
 The remote transport may itself use TCP or UDP. The local ByeDPI SOCKS
-outbound is not used for app UDP. No direct fallback is configured; an
+outbound is not used for app UDP under the VPN/direct/block policies. No direct fallback is configured; an
 unavailable selected VPN fails activation. Direct is an explicit alternate
 choice and does not hide the public IP. Block rejects non-DNS UDP.
 DNS uses the existing scheme; Xray's DNS outbound handles A/AAAA (other query
@@ -159,6 +159,34 @@ background probes and no changes to unrelated VPN server scans. This does
 not automatically change a live tunnel, or retry solely because the remote
 VPN server is unavailable; next connection rechecks the strategy.
 Source only, runtime validation NOT RUN.
+
+## BYEDPI-07 — native SOCKS5 UDP (experimental)
+
+Standalone adds an explicit fourth policy, "Через ByeDPI", with no remote
+VPN profile required. The pinned native executable already implements SOCKS5
+UDP ASSOCIATE: the remote datagram FD goes through the same protected,
+ordinary-network-bound IPC bridge as TCP. Remove --no-udp only for this
+policy. Gate connection on a local UDP ASSOCIATE and FD ACK; do not interpret
+that as proof of external UDP reachability. The routing core remains local
+TUN-to-SOCKS (both Xray and sing-box are supported in source); all non-DNS
+UDP targets the loopback SOCKS outbound. DNS keeps the existing interception
+and DoH; no direct fallback is installed.
+
+The custom strategy parser permits --udp-fake (or -a) with integer count
+0–20. Existing trusted presets may also include native UDP fake counts.
+HTTPS selection/cache remains TCP evidence, not independent UDP ranking.
+After establishing the TUN and verifying HTTPS, send a STUN Binding Request
+via the VPN-bound Android Network to stun.l.google.com:19302 and validate the
+success response and random transaction ID. STUN failure is recorded as
+unverified UDP while working TCP remains active. It does not establish that
+all UDP traffic is blocked or that QUIC, voice, or IPv6 works.
+
+The combined mode with this new policy still routes application UDP via the
+remote VPN (not the ByeDPI SOCKS entry); existing policies and defaults are
+unchanged. Native UDP-only transport profiles are unchanged. Standalone
+ByeDPI does not hide the public IP. Build, device QA and leak tests NOT RUN;
+dedicated UDP strategy ranking and an independent TUN implementation are
+not included in this stage.
 
 ## Next implementation gates (not run)
 

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import javax.net.ssl.*;
 
-/** Foreground diagnostics and a service-owned optional TCP SOCKS entry. */
+/** Foreground diagnostics and a service-owned SOCKS entry (optional UDP relay). */
 final class ByeDpiScanner {
     static final String DEFAULT_STRATEGIES = "Без модификации|\nSplit|--split 1\nSplit SNI|--split 1+s\nTLS record|--tlsrec 1+s\nDisorder|--disorder 1";
     static final String DEFAULT_HOSTS = "www.youtube.com\n discord.com\n www.google.com";
@@ -66,7 +66,7 @@ final class ByeDpiScanner {
         List<Strategy> result=new ArrayList<>();Set<String> names=new HashSet<>();
         Map<String,String> aliases=new HashMap<>();
         aliases.put("-s","--split");aliases.put("-d","--disorder");aliases.put("-r","--tlsrec");
-        aliases.put("-o","--oob");aliases.put("-q","--disoob");
+        aliases.put("-o","--oob");aliases.put("-q","--disoob");aliases.put("-a","--udp-fake");
         for(String line:input.split("\n")){
             if(line.trim().isEmpty())continue;
             int sep=line.indexOf('|');
@@ -80,8 +80,10 @@ final class ByeDpiScanner {
                 if(tokens.length>24||tokens.length%2!=0)throw new IllegalArgumentException("Укажите пары параметр/значение");
                 for(int i=0;i<tokens.length;i+=2){
                     String flag=aliases.getOrDefault(tokens[i],tokens[i]),value=tokens[i+1];
-                    if(!Arrays.asList("--split","--disorder","--tlsrec","--oob","--disoob").contains(flag)
-                            ||!value.matches("[0-9]{1,3}(\\+[shn][em]?)?"))
+                    boolean valid="--udp-fake".equals(flag)?value.matches("0|[1-9]|1[0-9]|20"):
+                        Arrays.asList("--split","--disorder","--tlsrec","--oob","--disoob").contains(flag)
+                            &&value.matches("[0-9]{1,3}(\\+[shn][em]?)?");
+                    if(!valid)
                         throw new IllegalArgumentException("Неподдерживаемый параметр стратегии: "+flag);
                     args.add(flag);args.add(value);
                 }
@@ -213,15 +215,55 @@ final class ByeDpiScanner {
 
     /** Worker-thread owned; the service must retain the hop across preflight and live TUN. */
     int openHop(Strategy strategy,Network network)throws IOException{
+        return openHop(strategy,network,false);
+    }
+    int openHop(Strategy strategy,Network network,boolean udp)throws IOException{
         if(vpnService==null||!available(context))throw new IOException("ByeDPI недоступен");
         check(network);
         try{
             liveBridge=new ProtectBridge(network);
             int port=choosePort();
-            start(strategy,port,liveBridge,network);
+            start(strategy,port,liveBridge,network,udp);
             livePort=port;
+            if(udp)verifyUdpAssociation(port,network);
             return port;
         }catch(IOException|RuntimeException failure){closeHop();throw failure;}
+    }
+    /** Verify UDP ASSOCIATE and the protected datagram FD before granting a live TUN.
+     * A SOCKS success reply is not a real UDP traffic measurement. */
+    private void verifyUdpAssociation(int port,Network network)throws IOException{
+        check(network);
+        ProtectBridge bridge=liveBridge;
+        if(bridge==null)throw new IOException("ByeDPI UDP: IPC отсутствует");
+        long before=bridge.acknowledgements.get(), failures=bridge.failures.get();
+        try(Socket socket=new Socket()){
+            probeSocket=socket;
+            socket.connect(new InetSocketAddress("127.0.0.1",port),2000);
+            socket.setSoTimeout(2000);
+            InputStream in=socket.getInputStream();OutputStream out=socket.getOutputStream();
+            out.write(new byte[]{5,1,0});out.flush();
+            if(readByte(in)!=5||readByte(in)!=0)throw new IOException("ByeDPI UDP: SOCKS auth");
+            // RFC 1928: unspecified client address and port for UDP ASSOCIATE.
+            out.write(new byte[]{5,3,0,1,0,0,0,0,0,0});out.flush();
+            if(readByte(in)!=5)throw new IOException("ByeDPI UDP: SOCKS version");
+            int reply=readByte(in);
+            if(reply!=0)throw new IOException("ByeDPI UDP: ASSOCIATE REP="+reply);
+            if(readByte(in)!=0||readByte(in)!=1)throw new IOException("ByeDPI UDP: relay address");
+            byte[] addr=new byte[4];
+            for(int i=0;i<addr.length;i++)addr[i]=(byte)readByte(in);
+            int relayPort=(readByte(in)<<8)|readByte(in);
+            if(!InetAddress.getByAddress(addr).isLoopbackAddress()||relayPort==0)
+                throw new IOException("ByeDPI UDP: relay is not local");
+            // Native remote_sock() requests SCM_RIGHTS protection before replying.
+            long until=SystemClock.elapsedRealtime()+500;
+            while(bridge.acknowledgements.get()<=before&&SystemClock.elapsedRealtime()<until){
+                check(network);
+                try{Thread.sleep(10);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            }
+            if(bridge.acknowledgements.get()<=before||bridge.failures.get()!=failures)
+                throw new IOException("ByeDPI UDP: protect/bind not confirmed");
+            check(network);
+        }finally{probeSocket=null;}
     }
     long verifyOpenHop(List<String> hosts,int port,Network network)throws IOException{
         return verifyOpenHop(hosts,port,network,Long.MAX_VALUE);
@@ -377,11 +419,15 @@ final class ByeDpiScanner {
         try(ServerSocket s=new ServerSocket()){s.bind(new InetSocketAddress("127.0.0.1",0));return s.getLocalPort();}
     }
     private void start(Strategy strategy,int port,ProtectBridge bridge,Network n)throws IOException{
+        start(strategy,port,bridge,n,false);
+    }
+    private void start(Strategy strategy,int port,ProtectBridge bridge,Network n,boolean udp)throws IOException{
         check(n);
         diagnosticBridge=bridge;
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(binary(context).getAbsolutePath(),
-                "--ip","127.0.0.1","--port",Integer.toString(port),"--no-udp",
+                "--ip","127.0.0.1","--port",Integer.toString(port),
                 "--max-conn",vpnService==null?"16":"64","--protect-path",bridge.path.getAbsolutePath()));
+        if(!udp)cmd.add("--no-udp");
         if(strategy.args.contains("{sni}"))throw new IOException("ByeDPI: SNI не подставлен");
         activeStrategy=strategy;
         cmd.addAll(strategy.args);

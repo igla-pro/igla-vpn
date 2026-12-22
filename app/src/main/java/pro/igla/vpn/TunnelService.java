@@ -718,14 +718,16 @@ public final class TunnelService extends VpnService {
             ByeDpiUdpPolicy policy=connection.allowUdp?request.udp:ByeDpiUdpPolicy.BLOCK;
             final boolean localUdp=request.mode==ConnectionMode.LOCAL_DPI&&connection.allowUdp&&(policy==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
             int port=0;
-            if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||localUdp)){
+            final int udpCount=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
+            if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesByeDpi()||(localUdp&&udpCount<0))){
                 ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
                     ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
                     request.hosts.isEmpty()?"":request.hosts.get(0));
-                port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp):
-                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp);
+                port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp&&udpCount<0):
+                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp&&udpCount<0);
             }
             final ByeDpiScanner hop=connectionByeDpi;
+            final int udpPort=localUdp?(udpCount<0?port:openIndependentUdp(udpCount,network,State.STARTING)):0;
             // A loopback profile provides only the native TUN template.
             // When no local hop is needed, remove the SOCKS outbound before starting the core.
             Profile template=Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
@@ -742,7 +744,7 @@ public final class TunnelService extends VpnService {
                     .put("tag","proxy").put(xray?"protocol":"type",xray?"freedom":"direct")));
             }
             GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
-            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false);
+            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false,udpPort);
             // With VPN disabled DNS reaches its configured resolver through the local path.
             // The remote VPN rules themselves are explicitly rejected.
             config=DnsManager.compileLive(config,xray,routing,dns,geo,true);
@@ -765,13 +767,15 @@ public final class TunnelService extends VpnService {
                     if(connectionByeDpi==hop&&sessionGeneration==token&&app.byeDpiMode&&!stopping)stopTunnel("ByeDPI: локальный прокси остановлен");
                 }));
             }
-            String udpLabel=policy.label;
-            if(localUdp&&hop!=null){
+            watchIndependentUdp(token);
+            if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
+            String udpLabel=policy.label+(localUdp?" · "+ByeDpiUdpStrategy.label(udpCount):"");
+            if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
-                    udpLabel+=" · STUN "+measured+" мс";
+                    udpLabel+=" · STUN через TUN "+measured+" мс (маршрут не определён)";
                 }catch(Exception notVerified){
-                    if(stopping||!core.isRunning()||!hop.isHopRunning())throw new IOException("Сеанс остановлен",notVerified);
+                    if(stopping||!core.isRunning()||(hop!=null&&!hop.isHopRunning())||(connectionByeDpiUdp!=null&&!connectionByeDpiUdp.isHopRunning()))throw new IOException("Сеанс остановлен",notVerified);
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
@@ -1535,6 +1539,7 @@ public final class TunnelService extends VpnService {
     }
 
     private volatile ByeDpiScanner connectionByeDpi;
+    private volatile ByeDpiScanner connectionByeDpiUdp;
     // Only the serial scan worker owns the cached lease; cancellation can
     // destroy the process concurrently and is checked before reusing it.
     private int scanHopPort;
@@ -1546,6 +1551,8 @@ public final class TunnelService extends VpnService {
         scanHopPort=0;scanHopNetwork=null;scanHopFingerprint="";scanHopStrategy="";
         ByeDpiScanner old=connectionByeDpi;connectionByeDpi=null;
         if(old!=null)old.closeHop();
+        ByeDpiScanner udp=connectionByeDpiUdp;connectionByeDpiUdp=null;
+        if(udp!=null)udp.closeHop();
     }
     private boolean wantsByeDpiHop(){
         return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this)==ConnectionMode.COMBINED;
@@ -1831,6 +1838,26 @@ public final class TunnelService extends VpnService {
         }catch(Exception | LinkageError failure){closeByeDpiHop();throw failure;}
     }
 
+    /** A separate UDP-only route uses an independently protected SOCKS process. */
+    private int openIndependentUdp(int count,android.net.Network network,State state)throws Exception{
+        if(stopping||count<0||count>20||network==null||!network.equals(coreUnderlyingNetwork()))throw new IOException("ByeDPI UDP: сеть или стратегия изменились");
+        ByeDpiScanner hop=new ByeDpiScanner(this);connectionByeDpiUdp=hop;
+        try{
+            stage(state,"ByeDPI UDP · fake "+count);
+            ByeDpiScanner.Strategy strategy=new ByeDpiScanner.Strategy("UDP fake "+count,
+                count==0?Collections.emptyList():java.util.Arrays.asList("--udp-fake",Integer.toString(count)));
+            int port=hop.openHop(strategy,network,true);
+            hop.requireUnderlyingNetwork(network);
+            if(stopping)throw new IOException("Подключение отменено");
+            return port;
+        }catch(Exception|LinkageError failure){connectionByeDpiUdp=null;hop.closeHop();throw failure;}
+    }
+    private void watchIndependentUdp(long token){
+        final ByeDpiScanner hop=connectionByeDpiUdp;
+        if(hop!=null)hop.watchHopExit(()->app.main.post(()->{
+            if(!stopping&&sessionGeneration==token&&connectionByeDpiUdp==hop)stopTunnel("ByeDPI UDP: локальный прокси остановлен");
+        }));
+    }
     private int openParallelByeDpi(State state,boolean udp)throws Exception{
         awaitOrdinary();
         android.net.Network network=coreUnderlyingNetwork();
@@ -1939,8 +1966,11 @@ public final class TunnelService extends VpnService {
             throw new IOException("Гибрид: выбранный сервер не поддерживает UDP VPN; выберите другую политику UDP");
         final boolean hybridLocalUdp=hybrid&&connection.allowUdp&&(hybridUdp==ByeDpiUdpPolicy.BYEDPI||routing.usesByeDpiUdp());
         int parallelPort=0;
-        if(hybrid&&(routing.usesByeDpi()||hybridLocalUdp))
-            parallelPort=openParallelByeDpi(state,hybridLocalUdp);
+        final int udpCount=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
+        if(hybrid&&(routing.usesByeDpi()||(hybridLocalUdp&&udpCount<0)))
+            parallelPort=openParallelByeDpi(state,hybridLocalUdp&&udpCount<0);
+        final int udpPort=hybridLocalUdp?(udpCount<0?parallelPort:openIndependentUdp(udpCount,coreUnderlyingNetwork(),state)):0;
+        if(hybridLocalUdp)effectiveTransportNotice+=" · UDP: "+ByeDpiUdpStrategy.label(udpCount);
         if(hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Гибрид: отдельные выходы · UDP: "+hybridUdp.label;
         else if(routing.usesByeDpi()||routing.usesByeDpiUdp())effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Правила ByeDPI: блокируются вне гибридного режима";
         if(modernUdp&&!hybrid)effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"UDP: "+(hybridUdp==ByeDpiUdpPolicy.BYEDPI?ByeDpiUdpPolicy.BLOCK.label:hybridUdp.label);
@@ -1957,7 +1987,7 @@ public final class TunnelService extends VpnService {
         if(stopping) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
-        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo,parallelPort,hybridUdp);
+        String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo,parallelPort,hybridUdp,true,udpPort);
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
@@ -1988,6 +2018,7 @@ public final class TunnelService extends VpnService {
         String afterHostTun=combined&&c.engine.usesHostTun()?combinedHop.liveDiagnostic():"TUN created by core";
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
+        if(connectionByeDpiUdp!=null){connectionByeDpiUdp.requireUnderlyingNetwork(coreUnderlyingNetwork());watchIndependentUdp(token);}
         String traffic;
         if(hybrid){
             // Verify the authenticated VPN independently of the local ByeDPI hop.
@@ -2000,9 +2031,9 @@ public final class TunnelService extends VpnService {
             if(hybridLocalUdp){
                 try{
                     long ms=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping||Thread.currentThread().isInterrupted()),12000L);
-                    traffic+=" · UDP STUN "+ms+" мс";
+                    traffic+=" · UDP STUN через TUN "+ms+" мс (маршрут не определён)";
                 }catch(Exception e){
-                    if(stopping||!core.isRunning()||combinedHop==null||!combinedHop.isHopRunning())throw new IOException("Гибрид: сеанс остановлен",e);
+                    if(stopping||!core.isRunning()||(combinedHop!=null&&!combinedHop.isHopRunning())||(connectionByeDpiUdp!=null&&!connectionByeDpiUdp.isHopRunning()))throw new IOException("Гибрид: сеанс остановлен",e);
                     traffic+=" · UDP STUN не подтверждён";
                 }
             }
@@ -2655,6 +2686,7 @@ public final class TunnelService extends VpnService {
         stopping = true;
         cancelAwgWatch();
         ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
+        ByeDpiScanner udp=connectionByeDpiUdp;if(udp!=null)udp.cancel();
         invalidateAttached();
         setStickySystemSession(false);
         releaseApi35UnbindGuard();

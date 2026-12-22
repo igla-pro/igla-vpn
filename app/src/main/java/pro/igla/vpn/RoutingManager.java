@@ -37,6 +37,7 @@ final class RoutingManager {
             case EXACT: item.put("domain",arr("full:"+r.value));break;
             case IP: item.put("ip",arr(r.value));break;
             case PORT: item.put("port",r.value);break;
+            case APP: throw new IllegalArgumentException("Правила приложений требуют sing-box");
             case GEOIP: item.put("ip",arr(geo.reference(r,true)));break;
             case GEOSITE: item.put("domain",arr(geo.reference(r,true)));break;
         }
@@ -47,6 +48,7 @@ final class RoutingManager {
             case EXACT: item.put("domain",arr(r.value));break;
             case IP: item.put("ip_cidr",arr(r.value));break;
             case PORT: item.put("port",Integer.parseInt(r.value));break;
+            case APP: item.put("package_name",arr(r.value));break;
             case GEOIP: case GEOSITE:
                 String tag=r.kind.name().toLowerCase(java.util.Locale.ROOT)+"-"+r.value;
                 if(seen.add(tag))sets.put(new JSONObject().put("type","local").put("tag",tag)
@@ -82,13 +84,19 @@ final class RoutingManager {
         if(!vpnAvailable&&settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)
             throw new IllegalArgumentException("IPIfNonMatch недоступен при отключённом VPN");
         if(!vpnAvailable&&hybridUdp==ByeDpiUdpPolicy.VPN)hybridUdp=ByeDpiUdpPolicy.BLOCK;
-        if(!settings.supports(xray))throw new IllegalArgumentException("Стратегия DomainStrategy не поддерживается выбранным ядром");
+        if(!settings.supports(xray))throw new IllegalArgumentException(settings.hasAppRules()&&xray?"Правила приложений требуют sing-box":"Стратегия DomainStrategy не поддерживается выбранным ядром");
         if(!settings.customRoutes()) return base;
         if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");
         List<RoutingSettings.Rule> list=settings.effectiveRules();
         List<RoutingSettings.Rule> udpExceptions=hybridUdp==null?java.util.Collections.emptyList():settings.activeUdpRules();
+        if(settings.hasAppRules()){
+            if(hybridUdp==null)throw new IllegalArgumentException("Правила приложений требуют новой маршрутизации UDP");
+            // Explicit UDP exceptions precede the general application route.
+            udpExceptions.addAll(settings.appRules());
+            list.sort(java.util.Comparator.comparingInt(r->r.action==RoutingSettings.Action.BLOCK?0:r.kind==RoutingSettings.Kind.APP?1:2));
+        }
         if(byePort<0||byePort>65535||udpPort<0||udpPort>65535)throw new IllegalArgumentException("Некорректный порт ByeDPI");
         if(hybridUdp==ByeDpiUdpPolicy.BYEDPI&&udpPort==0)hybridUdp=ByeDpiUdpPolicy.BLOCK;
         if(byePort>0){
@@ -147,6 +155,12 @@ final class RoutingManager {
             rules.put(new JSONObject().put("inbound","tun").put("action","sniff"));
             if(previous!=null) for(int i=0;i<previous.length();i++) rules.put(previous.get(i));
             rules.put(new JSONObject().put("inbound","tun").put("protocol","dns").put("action","hijack-dns"));
+            if(settings.hasAppRules()){
+                // A failed/ambiguous UID lookup must never silently select Direct.
+                rules.put(new JSONObject().put("type","logical").put("mode","and").put("action","reject")
+                    .put("rules",new JSONArray().put(new JSONObject().put("inbound","tun"))
+                        .put(new JSONObject().put("package_name_regex",arr(".+")).put("invert",true))));
+            }
             if(settings.domainStrategy==RoutingSettings.DomainStrategy.SING_RESOLVE)
                 rules.put(new JSONObject().put("inbound","tun").put("action","resolve"));
             boolean udpAdded=false;

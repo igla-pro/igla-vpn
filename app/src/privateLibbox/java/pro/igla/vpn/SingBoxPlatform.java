@@ -53,6 +53,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private boolean closed;
     private boolean opened;
     private boolean preflight;
+    private volatile boolean resolveAppOwner;
 
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { publishInterface(); }
@@ -94,6 +95,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     synchronized void prepareStart(boolean preflight) {
         opened = false;
         this.preflight = preflight;
+        resolveAppOwner=!preflight&&owner.needsAppOwner();
     }
 
     synchronized boolean openedThisStart() { return opened; }
@@ -272,7 +274,30 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     @Override public void checkPlatformShell() { throw SingBoxAdapter.unsupported(); }
     @Override public BridgeSession createBridge(BridgeOptions options) { throw SingBoxAdapter.unsupported(); }
     @Override public ConnectionOwner findConnectionOwner(int protocol, String source, int sourcePort,
-            String destination, int destinationPort) { throw SingBoxAdapter.unsupported(); }
+            String destination, int destinationPort) {
+        // Android exposes the owner of flows handled by our active VPN (API 29+).
+        // Unknown/ambiguous package ownership stays empty; routing rejects it
+        // whenever application-specific rules are active.
+        ConnectionOwner result=new ConnectionOwner();
+        result.setUserId(-1);
+        if(!resolveAppOwner||android.os.Build.VERSION.SDK_INT<29||connectivity==null||!owner.hasEngineTun()||
+                (protocol!=6&&protocol!=17)||sourcePort<0||sourcePort>65535||destinationPort<0||destinationPort>65535)
+            return result;
+        try{
+            java.net.InetSocketAddress from=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(source),sourcePort);
+            java.net.InetSocketAddress to=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(destination),destinationPort);
+            int uid=connectivity.getConnectionOwnerUid(protocol,from,to);
+            if(uid<0)return result;
+            String[] packages=service.getPackageManager().getPackagesForUid(uid);
+            // Shared UIDs cannot reliably be separated into individual apps.
+            if(packages==null||packages.length!=1||packages[0]==null||packages[0].isEmpty())return result;
+            result.setUserId(uid);
+            result.setAndroidPackageNames(strings(java.util.Collections.singletonList(packages[0])));
+        }catch(RuntimeException unavailable){
+            result.setUserId(-1);
+        }
+        return result;
+    }
     @Override public String lookupSFTPServer() { throw SingBoxAdapter.unsupported(); }
     @Override public PlatformUser lookupUser(String name) { throw SingBoxAdapter.unsupported(); }
     @Override public ShellSession openShellSession(PlatformUser user, String path, StringIterator environment,

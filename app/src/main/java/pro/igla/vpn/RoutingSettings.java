@@ -11,7 +11,7 @@ final class RoutingSettings {
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
-    enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE }
+    enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE, APP }
     static final class Rule {
         final Action action; final Kind kind; final String value;
         Rule(Action action,Kind kind,String value) {
@@ -71,6 +71,7 @@ final class RoutingSettings {
         if(mode==Mode.SELECTED&&this.sites.isEmpty()) throw new IllegalArgumentException("Добавьте хотя бы один сайт");
         if(apps==Apps.INCLUDE&&this.packages.isEmpty()) throw new IllegalArgumentException("Выберите хотя бы одно приложение");
         this.blockAds=blockAds;
+        if(hasAppRules()&&apps!=Apps.ALL)throw new IllegalArgumentException("Правила приложений требуют включения всех приложений в TUN");
     }
     static RoutingSettings defaults() { return new RoutingSettings(Mode.GLOBAL,Apps.ALL,Collections.emptyList(),Collections.emptyList(),Collections.emptyList(),false,Collections.emptyList()); }
     boolean countryPreset() { return CountryRouting.isPreset(mode); }
@@ -86,7 +87,7 @@ final class RoutingSettings {
         return countryPreset()&&!CountryRouting.isAuto(mode)&&!countryRulesLoaded?CountryRouting.rules(mode):rules;
     }
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
-    boolean supports(boolean xray) { return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
+    boolean supports(boolean xray) { if(xray&&hasAppRules())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
     Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }
@@ -100,7 +101,9 @@ final class RoutingSettings {
         result.sort(Comparator.comparingInt(r->r.action.ordinal()));
         return result;
     }
-    boolean usesByeDpiUdp(){return activeUdpRules().stream().anyMatch(r->r.action==Action.BYEDPI);}
+    boolean usesByeDpiUdp(){return activeUdpRules().stream().anyMatch(r->r.action==Action.BYEDPI)||appRules().stream().anyMatch(r->r.action==Action.BYEDPI);}
+    List<Rule> appRules(){List<Rule> out=new ArrayList<>();if(RoutingPresetEditor.editable(mode))for(Rule r:rules)if(r.kind==Kind.APP)out.add(r);out.sort(Comparator.comparingInt(r->r.action.ordinal()));return out;}
+    boolean hasAppRules(){return RoutingPresetEditor.editable(mode)&&(rules.stream().anyMatch(r->r.kind==Kind.APP)||udpRules.stream().anyMatch(r->r.kind==Kind.APP));}
     List<Rule> effectiveRules() {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
@@ -144,6 +147,9 @@ final class RoutingSettings {
         return Collections.unmodifiableList(new ArrayList<>(out));
     }
     static String normalize(Kind kind,String raw) {
+        if(kind==Kind.APP){String pkg=raw.trim();
+            if(pkg.length()>255||!pkg.matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")||pkg.equals("pro.igla.vpn"))
+                throw new IllegalArgumentException("Некорректный пакет приложения");return pkg;}
         String v=raw.trim().toLowerCase(Locale.ROOT);
         if(kind==Kind.DOMAIN||kind==Kind.EXACT) {
             if(v.startsWith("*.")) v=v.substring(2);

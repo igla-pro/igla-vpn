@@ -661,6 +661,7 @@ public final class TunnelService extends VpnService {
     // No engine owns the original TUN. For a cross-engine handoff establish
     // the replacement before closing the old descriptor. Only one consumer.
     boolean hasEngineTun() { return tun != null; }
+    boolean needsAppOwner() { return routing.hasAppRules(); }
     synchronized int engineTun(Builder builder, boolean host) throws IOException {
         if (stopping) throw new IOException("cancelled");
         if (tun != null && tunHost == host) return tun.fd();
@@ -737,6 +738,7 @@ public final class TunnelService extends VpnService {
             if(choices.candidates.size()!=1)throw new IOException("Локальная маршрутизация: ядро недоступно");
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
+            if(routing.hasAppRules()&&(xray||android.os.Build.VERSION.SDK_INT<29))throw new IOException("Правила приложений требуют sing-box и Android 10+");
             if(!routing.supports(xray)||!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
             org.json.JSONObject base=new org.json.JSONObject(candidate.config);
             if(port==0){
@@ -1998,6 +2000,7 @@ public final class TunnelService extends VpnService {
         final boolean modernUdp=hybrid||(ConnectionMode.read(this)==ConnectionMode.VPN&&RoutingPresetEditor.editable(routing.mode));
         ByeDpiUdpPolicy hybridUdp=modernUdp?ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this)):null;
         if(hybrid&&systemLockdown())throw new IOException("Гибридная маршрутизация недоступна в Lockdown");
+        if(routing.hasAppRules()&&systemLockdown())throw new IOException("Правила приложений недоступны в Lockdown");
         if(modernUdp&&!connection.allowUdp)hybridUdp=ByeDpiUdpPolicy.BLOCK;
         if(modernUdp&&systemLockdown()&&(hybridUdp!=ByeDpiUdpPolicy.VPN||!routing.activeUdpRules().isEmpty()))
             throw new IOException("UDP-исключения и альтернативный выход UDP недоступны в Lockdown");
@@ -2247,6 +2250,7 @@ public final class TunnelService extends VpnService {
     }
 
     private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
+        if(!checkOnly&&routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode);
@@ -2259,7 +2263,7 @@ public final class TunnelService extends VpnService {
             if(requireByeDpi&&!ConnectionMode.compatible(c))continue;
             if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
-                failures.append(c.engine.name()+" · Стратегия DomainStrategy не поддерживается");
+                failures.append(c.engine.name()+" · "+(routing.hasAppRules()&&c.engine.usesHostTun()?"Правила приложений требуют sing-box":"Стратегия DomainStrategy не поддерживается"));
                 networkOnly=false;continue;
             }
             if(!checkOnly&&!dns.supports(c.engine.usesHostTun())) {

@@ -621,9 +621,17 @@ public final class MainActivity extends Activity {
     private void addRouteRule(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Action action){
         if(!routingEditable())return;
         RoutingSettings.Kind[] kinds=RoutingSettings.Kind.values();
-        new AlertDialog.Builder(this).setTitle("Добавить").setItems(new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite"},(d,i)->{
+        new AlertDialog.Builder(this).setTitle("Добавить").setItems(new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
+            if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||!app.engines.available(EngineManager.SING))){
+                routeError(new IllegalArgumentException("Правила приложений требуют sing-box и Android 10+"));return;
+            }
             EditText value=field("Значение");value.setSingleLine(false);value.setMinLines(2);
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Один элемент на строку").setView(value).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+            LinearLayout editor=box(true);editor.addView(value,-1,-2);
+            if(kinds[i]==RoutingSettings.Kind.APP){
+                editor.addView(routingButton("Выбрать приложения",()->chooseRoutingApps(value)),-1,-2);
+                editor.addView(text("Требуется sing-box. Неопределённые и общие UID блокируются; DNS настраивается отдельно.",13,MUTED,false));
+            }
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Один элемент на строку").setView(editor).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
             dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
                     java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
@@ -2521,7 +2529,7 @@ public final class MainActivity extends Activity {
         wrap.addView(text("Домены и поддомены (для страны — дополнительные через VPN)",14,INK,false));
         EditText sites=field("example.org"); sites.setSingleLine(false); sites.setMinLines(3);
         sites.setText(String.join("\n",initial.sites)); wrap.addView(sites,-1,-2);
-        wrap.addView(text("Правила (block / proxy / byedpi / direct; domain / exact / ip / port / geoip / geosite)",14,INK,false));
+        wrap.addView(text("Правила (block / proxy / byedpi / direct; domain / exact / ip / port / geoip / geosite / app)",14,INK,false));
         EditText rules=field("proxy domain example.org"); rules.setSingleLine(false); rules.setMinLines(3);
         rules.setText(RoutingSettings.ruleText(initial.editableRules())); wrap.addView(rules,-1,-2);
         java.util.function.Consumer<RoutingSettings.Mode> updateHint=selected->{

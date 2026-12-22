@@ -11,7 +11,7 @@ final class RoutingSettings {
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
-    enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE, APP }
+    enum Kind { DOMAIN, EXACT, IP, PORT, GEOIP, GEOSITE, APP, IP_PORT }
     static final class Rule {
         final Action action; final Kind kind; final String value, strategy;
         Rule(Action action,Kind kind,String value) {this(action,kind,value,"");}
@@ -59,7 +59,7 @@ final class RoutingSettings {
             throw new IllegalArgumentException("IPIfNonMatch несовместим с прямым маршрутом по умолчанию");
         this.sites=normalized(Kind.DOMAIN,sites); this.ads=normalized(Kind.DOMAIN,ads);
         if(rules.size()>1000) throw new IllegalArgumentException("Не более 1000 правил");
-        for(Rule rule:rules)if(rule.strategy.startsWith("udp:"))throw new IllegalArgumentException("UDP-стратегия задаётся во вкладке UDP");
+        for(Rule rule:rules)if(rule.strategy.startsWith("udp:")||rule.kind==Kind.IP_PORT)throw new IllegalArgumentException("UDP-правило задаётся во вкладке UDP");
         this.rules=Collections.unmodifiableList(new ArrayList<>(rules));
         if(ruleText(this.rules).length()>100000)throw new IllegalArgumentException("Список правил слишком большой");
         if(udpRules.size()>1000)throw new IllegalArgumentException("Не более 1000 исключений UDP");
@@ -109,7 +109,7 @@ final class RoutingSettings {
     List<Rule> activeUdpRules(){
         if(!RoutingPresetEditor.editable(mode))return Collections.emptyList();
         List<Rule> result=new ArrayList<>(udpRules);
-        result.sort(Comparator.comparingInt(r->r.action.ordinal()));
+        result.sort(Comparator.comparingInt(r->r.action==Action.BLOCK?0:r.kind==Kind.IP_PORT?1:2+r.action.ordinal()));
         return result;
     }
     boolean usesDefaultByeDpi(){return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI&&r.strategy.isEmpty());}
@@ -161,6 +161,19 @@ final class RoutingSettings {
         return Collections.unmodifiableList(new ArrayList<>(out));
     }
     static String normalize(Kind kind,String raw) {
+        if(kind==Kind.IP_PORT){
+            String[] pair=raw.trim().split(":",-1);
+            if(pair.length!=2||!pair[0].matches("[0-9]{1,3}(?:\\.[0-9]{1,3}){3}"))
+                throw new IllegalArgumentException("Требуется IPv4:порт");
+            StringBuilder ip=new StringBuilder();
+            for(String octet:pair[0].split("\\.")){
+                int n=Integer.parseInt(octet);if(n>255)throw new IllegalArgumentException("Некорректный IPv4");
+                if(ip.length()>0)ip.append('.');ip.append(n);
+            }
+            String port=normalize(Kind.PORT,pair[1]);
+            if("53".equals(port))throw new IllegalArgumentException("Порт 53 управляется настройками DNS");
+            return ip+":"+port;
+        }
         if(kind==Kind.APP){String pkg=raw.trim();
             if(pkg.length()>255||!pkg.matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")||pkg.equals("pro.igla.vpn"))
                 throw new IllegalArgumentException("Некорректный пакет приложения");return pkg;}

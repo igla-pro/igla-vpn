@@ -274,9 +274,11 @@ final class ByeDpiScanner {
     /** SOCKS5 UDP request and transaction-matched STUN response, without a TUN.
      * Only this IPv4 STUN endpoint is verified, never arbitrary UDP apps. */
     long verifyUdpStun(int port,Network network,InetAddress endpoint)throws IOException{
+        return verifyUdpStun(port,network,endpoint,19302);
+    }
+    private long verifyUdpStun(int port,Network network,InetAddress endpoint,int stunPort)throws IOException{
         if(!(endpoint instanceof Inet4Address))throw new IOException("ByeDPI UDP: требуется IPv4 STUN");
         byte[] address=endpoint.getAddress();
-        final int stunPort=19302;
         byte[] request=new byte[30]; // SOCKS5 10-byte IPv4 header + STUN Binding Request
         request[3]=1;System.arraycopy(address,0,request,4,4);
         request[8]=(byte)(stunPort>>>8);request[9]=(byte)stunPort;
@@ -300,6 +302,72 @@ final class ByeDpiScanner {
                 throw new IOException("ByeDPI UDP: некорректный ответ SOCKS/STUN");
             check(network);return Math.max(1,SystemClock.elapsedRealtime()-start);
         }finally{probeSocket=null;probeDatagram=null;}
+    }
+    private long directStun(Network network,InetAddress endpoint,int port)throws IOException{
+        byte[] request=new byte[20];request[1]=1;request[4]=0x21;request[5]=0x12;
+        request[6]=(byte)0xa4;request[7]=0x42;
+        byte[] tx=new byte[12];new java.security.SecureRandom().nextBytes(tx);
+        System.arraycopy(tx,0,request,8,12);
+        try(DatagramSocket udp=new DatagramSocket(null)){
+            probeDatagram=udp;check(network);network.bindSocket(udp);
+            udp.connect(endpoint,port);udp.setSoTimeout(1800);
+            long started=SystemClock.elapsedRealtime();
+            udp.send(new DatagramPacket(request,request.length));
+            byte[] reply=new byte[2048];DatagramPacket packet=new DatagramPacket(reply,reply.length);
+            udp.receive(packet);int len=packet.getLength();
+            if(len<20||reply[0]!=1||reply[1]!=1||
+                !Arrays.equals(Arrays.copyOfRange(request,4,20),Arrays.copyOfRange(reply,4,20))||
+                (((reply[2]&255)<<8)|(reply[3]&255))!=len-20||(len-20)%4!=0)
+                throw new IOException("Некорректный ответ STUN");
+            check(network);return Math.max(1,SystemClock.elapsedRealtime()-started);
+        }finally{probeDatagram=null;}
+    }
+    private boolean stunPair(Network network,InetAddress endpoint,int port,int local)throws IOException{
+        boolean success=true;
+        for(int i=0;i<2;i++){
+            check(network);
+            try{if(local==0)directStun(network,endpoint,port);else verifyUdpStun(local,network,endpoint,port);}
+            catch(IOException e){check(network);success=false;}
+        }
+        return success;
+    }
+    /** Explicit STUN endpoints only: no inference from HTTPS and no VPN fallback. */
+    List<UdpRouteEvidence.Row> discoverUdp(List<String> endpoints,String fingerprint,Consumer<String> progress)throws IOException{
+        List<UdpRouteEvidence.Row> rows=new ArrayList<>();
+        try{
+            if(vpnService!=null)throw new IOException("Отключите VPN");
+            Network network=ordinary();check(network);
+            for(String target:endpoints){
+                check(network);progress.accept("STUN · "+target+" · Direct");
+                int colon=target.lastIndexOf(':');String host=target.substring(0,colon);int port=Integer.parseInt(target.substring(colon+1));
+                InetAddress endpoint=null;
+                try{for(InetAddress ip:network.getAllByName(host))if(ip instanceof Inet4Address&&publicTarget(ip)){endpoint=ip;break;}}
+                catch(UnknownHostException ignored){}
+                UdpRouteEvidence.Row row=new UdpRouteEvidence.Row(target,endpoint==null?"":endpoint.getHostAddress()+":"+port);
+                rows.add(row);
+                if(endpoint==null)continue;
+                if(stunPair(network,endpoint,port,0)){row.direct=true;continue;}
+                if(!available(context))continue;
+                try(ProtectBridge bridge=new ProtectBridge(network)){
+                    liveBridge=bridge;
+                    for(int count:new int[]{0,1,2,4,8,16,20}){
+                        check(network);progress.accept("STUN · "+target+" · "+ByeDpiUdpStrategy.label(count));
+                        int local=choosePort();
+                        try{
+                            Strategy strategy=new Strategy(ByeDpiUdpStrategy.label(count),count==0?Collections.emptyList():Arrays.asList("--udp-fake",Integer.toString(count)));
+                            start(strategy,local,bridge,network,true);
+                            if(stunPair(network,endpoint,port,local)){row.fake=count;break;}
+                        }catch(IOException failure){check(network);}
+                        finally{stopProcess();}
+                    }
+                }finally{liveBridge=null;}
+                // Recheck Direct before proposing a modified path.
+                if(row.fake>=0&&stunPair(network,endpoint,port,0)){row.direct=true;row.fake=-1;}
+            }
+            check(network);
+            if(!ScanNetwork.matches(fingerprint,ScanNetwork.current(context)))throw new IOException("Сеть изменилась");
+            return rows;
+        }finally{stopProcess();liveBridge=null;watchdog.shutdownNow();}
     }
     long verifyOpenHop(List<String> hosts,int port,Network network)throws IOException{
         return verifyOpenHop(hosts,port,network,Long.MAX_VALUE);

@@ -56,7 +56,7 @@ final class CountryRouteEvidence {
         }
         return rules;
     }
-    private static String key(RoutingSettings.Rule rule){
+    static String key(RoutingSettings.Rule rule){
         if(rule.strategy.startsWith("udp:"))return rule.strategy;
         ByeDpiScanner.Strategy resolved=ByeDpiPresets.resolve(ByeDpiPresets.selected(rule.strategy.substring(4)),
             rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT?rule.value:"");

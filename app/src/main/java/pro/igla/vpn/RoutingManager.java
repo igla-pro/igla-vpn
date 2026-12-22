@@ -54,6 +54,7 @@ final class RoutingManager {
             case DOMAIN: item.put("domain",arr("domain:"+r.value));break;
             case EXACT: item.put("domain",arr("full:"+r.value));break;
             case IP: item.put("ip",arr(r.value));break;
+            case IP_PORT: {String[] pair=r.value.split(":");item.put("ip",arr(pair[0]+"/32")).put("port",pair[1]);break;}
             case PORT: item.put("port",r.value);break;
             case APP: throw new IllegalArgumentException("Правила приложений требуют sing-box");
             case GEOIP: item.put("ip",arr(geo.reference(r,true)));break;
@@ -65,6 +66,7 @@ final class RoutingManager {
             case DOMAIN: item.put("domain_suffix",arr(r.value));break;
             case EXACT: item.put("domain",arr(r.value));break;
             case IP: item.put("ip_cidr",arr(r.value));break;
+            case IP_PORT: {String[] pair=r.value.split(":");item.put("ip_cidr",arr(pair[0]+"/32")).put("port",Integer.parseInt(pair[1]));break;}
             case PORT: item.put("port",Integer.parseInt(r.value));break;
             case APP: item.put("package_name",arr(r.value));break;
             case GEOIP: case GEOSITE:
@@ -86,7 +88,7 @@ final class RoutingManager {
                 xmatch(item,r,geo);rules.put(item);
             }else{
                 JSONObject item=singRule(target).put("inbound","tun").put("network","udp");
-                if(r.kind!=RoutingSettings.Kind.PORT)item.put("port_range",new JSONArray().put("1:52").put("54:65535"));
+                if(r.kind!=RoutingSettings.Kind.PORT&&r.kind!=RoutingSettings.Kind.IP_PORT)item.put("port_range",new JSONArray().put("1:52").put("54:65535"));
                 smatch(item,r,geo,seen,sets);rules.put(item);
             }
         }

@@ -766,7 +766,11 @@ public final class TunnelService extends VpnService {
             String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false,udpPort,ruleHops);
             // With VPN disabled DNS reaches its configured resolver through the local path.
             // The remote VPN rules themselves are explicitly rejected.
-            config=DnsManager.compileLive(config,xray,routing,dns,geo,true);
+            final DnsSettings.Endpoint operatorDns=!dns.enabled?DnsManager.ordinaryEndpoint(this,network):null;
+            config=DnsManager.compileLive(config,xray,routing,dns,geo,true,true,operatorDns,request.mode==ConnectionMode.LOCAL_DPI);
+            // No authenticated VPN exists in a local-only session. Its
+            // remaining DNS requests must use the current network too.
+            if(!dns.enabled)config=DnsManager.standaloneOperatorDns(config,xray,operatorDns);
             config=ConnectionSettings.compile(config,xray,connection);
             if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("Подключение отменено");
             if(hop!=null)hop.requireUnderlyingNetwork(network);
@@ -847,8 +851,10 @@ public final class TunnelService extends VpnService {
             Builder builder=new Builder().setSession("igLA · ByeDPI").setMtu(connection.mtu)
                 .setBlocking(false).setUnderlyingNetworks(new android.net.Network[]{network})
                 .addAddress("198.18.0.1",30).addRoute("0.0.0.0",0)
-                .addAddress("fd83:2::1",126).addRoute("::",0)
-                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
+                .addAddress("fd83:2::1",126).addRoute("::",0);
+            List<java.net.InetAddress> operatorDns=DnsManager.ordinaryDns(this,network);
+            if(operatorDns.isEmpty())throw new IOException("ByeDPI: DNS текущей сети недоступен");
+            for(java.net.InetAddress address:operatorDns)builder.addDnsServer(address);
             if(stopping)throw new IOException("Отмена");
             tun=TunLease.establish(builder);tunHost=true;
             long token=++sessionGeneration;
@@ -943,6 +949,7 @@ public final class TunnelService extends VpnService {
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
             String config=ByeDpiStandalone.compile(candidate.config,remote==null?null:remote.config,xray,request.udp);
+            config=DnsManager.standaloneOperatorDns(config,xray,DnsManager.ordinaryEndpoint(this,network));
             String udpResult=request.udp.label+(remote==null?"":" · "+remote.engine.name()+" (UDP не проверен)");
             activeAdapter=candidate.engine;
             long token=++sessionGeneration;
@@ -2207,9 +2214,12 @@ public final class TunnelService extends VpnService {
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
-        liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown());
+        final boolean automaticDns=!c.engine.usesHostTun()&&!dns.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL&&!systemLockdown();
+        final DnsSettings.Endpoint operatorDns=automaticDns?DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
+        liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);
         if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){
-            final String dnsSummary=DnsManager.singPolicySummary(liveConfig);
+            final String dnsSummary=DnsManager.singPolicySummary(liveConfig)+(automaticDns?
+                (operatorDns==null?" · DNS оператора недоступен, защищённый DNS VPN":" · локальный DNS: текущая сеть, UDP/53"):"");
             android.util.Log.i("IglaConnect",dnsSummary);
             if(!stopping)app.main.post(()->{if(!stopping&&sessionGeneration==token)app.error(dnsSummary);});
         }

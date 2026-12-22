@@ -6,6 +6,21 @@ import java.util.*;
 final class DnsManager {
     static final String XRAY_TUN_DNS="192.0.2.53"; // synthetic address, never a real resolver
     private DnsManager() {}
+    static List<java.net.InetAddress> ordinaryDns(android.content.Context context,android.net.Network network){
+        android.net.ConnectivityManager cm=context.getSystemService(android.net.ConnectivityManager.class);
+        android.net.LinkProperties links=cm==null||network==null?null:cm.getLinkProperties(network);
+        List<java.net.InetAddress> result=new ArrayList<>();
+        if(links!=null)for(java.net.InetAddress address:links.getDnsServers())
+            if(address!=null&&!address.isAnyLocalAddress()&&!address.isLoopbackAddress()&&
+                !address.isMulticastAddress()&&!address.isLinkLocalAddress()&&!result.contains(address))result.add(address);
+        return result;
+    }
+    static DnsSettings.Endpoint ordinaryEndpoint(android.content.Context context,android.net.Network network){
+        List<java.net.InetAddress> servers=ordinaryDns(context,network);
+        if(servers.isEmpty())return null;
+        String address=servers.get(0).getHostAddress().split("%",2)[0];
+        return new DnsSettings.Endpoint("udp://"+(address.contains(":")?"["+address+"]":address)+":53");
+    }
     private static JSONArray arr(String value) {return new JSONArray().put(value);}
     private static JSONObject xroute(String inbound,String target) throws JSONException {
         return new JSONObject().put("type","field").put("inboundTag",arr(inbound)).put("outboundTag",target);
@@ -29,16 +44,17 @@ final class DnsManager {
     }
     static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
                               GeoStore.Snapshot geo,boolean combined) throws JSONException,java.io.IOException {
-        return compileLive(base,xray,routing,settings,geo,combined,true);
+        return compileLive(base,xray,routing,settings,geo,combined,true,null,false);
     }
     static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
-                              GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed) throws JSONException,java.io.IOException {
+                              GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed,
+                              DnsSettings.Endpoint operatorDns,boolean byeDpiAvailable) throws JSONException,java.io.IOException {
         // Default sing-box DNS follows unambiguous domain routing. A disabled
         // custom DNS switch must not keep all direct traffic on VPN DNS.
         // Do not alter full VPN, preflight, or explicitly configured DNS.
         if(automaticSplitAllowed&&!xray&&!settings.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL){
             settings.validate(routing);
-            return compileSing(base,routing,DnsSettings.defaults(),true);
+            return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable);
         }
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
@@ -132,7 +148,7 @@ final class DnsManager {
             if(previous!=null)for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
             route.put("rules",rules);
         } else {
-            return compileSing(base,routing,settings,settings.split);
+            return compileSing(base,routing,settings,settings.split,settings.domestic,false);
         }
         return root.toString();
     }
@@ -143,7 +159,8 @@ final class DnsManager {
      * route, keep subsequent direct DNS decisions on VPN DNS. This also
      * covers unknown domains and IP-only VPN rules in country presets.
      */
-    private static String compileSing(String base,RoutingSettings routing,DnsSettings settings,boolean split)
+    private static String compileSing(String base,RoutingSettings routing,DnsSettings settings,boolean split,
+                                      DnsSettings.Endpoint domestic,boolean byeDpiAvailable)
             throws JSONException {
         JSONObject root=new JSONObject(base);
         JSONObject old=root.getJSONObject("dns");
@@ -167,11 +184,11 @@ final class DnsManager {
         boolean ambiguous=routing.hasAppRules();
         boolean directDns=false;
         if(split){
-            // An explicit UDP exception may require VPN/ByeDPI even when
+            // An explicit UDP exception may require VPN even when
             // the normal domain route is direct. Do not send its name out
             // via the ordinary network; UDP-only Block is not a DNS block.
             for(RoutingSettings.Rule rule:routing.activeUdpRules()){
-                if(rule.action==RoutingSettings.Action.DIRECT)continue;
+                if(localRoute(rule.action,byeDpiAvailable))continue;
                 if(domainRule(rule))rules.put(sdomain(rule).put("action","route").put("server","vpn-dns"));
                 else ambiguous=true;
             }
@@ -179,18 +196,18 @@ final class DnsManager {
             // RoutingManager. App ownership is conservatively handled above.
             for(RoutingSettings.Rule rule:effective){
                 if(!domainRule(rule)){
-                    if(rule.action!=RoutingSettings.Action.DIRECT)ambiguous=true;
+                    if(!localRoute(rule.action,byeDpiAvailable))ambiguous=true;
                     // A preceding direct IP/port rule is also unknowable
                     // but cannot make a direct DNS request less private.
                     continue;
                 }
                 if(rule.action==RoutingSettings.Action.BLOCK)continue;
-                boolean direct=rule.action==RoutingSettings.Action.DIRECT&&!ambiguous;
+                boolean direct=domestic!=null&&localRoute(rule.action,byeDpiAvailable)&&!ambiguous;
                 directDns|=direct;
                 rules.put(sdomain(rule).put("action","route").put("server",direct?"domestic-dns":"vpn-dns"));
             }
         }
-        boolean directFinal=split&&!ambiguous&&routing.fallback()==RoutingSettings.Action.DIRECT;
+        boolean directFinal=split&&domestic!=null&&!ambiguous&&localRoute(routing.fallback(),byeDpiAvailable);
         if(directDns||directFinal){
             // The pinned core rejects a detour to the empty direct outbound.
             // No detour uses the protected direct dialer; keep remote DNS
@@ -201,7 +218,7 @@ final class DnsManager {
                 JSONObject server=servers.getJSONObject(i);
                 ordered.put(server);
                 if("vpn-dns".equals(server.optString("tag")))
-                    ordered.put(sserver(settings.domestic,"domestic-dns",null));
+                    ordered.put(sserver(domestic,"domestic-dns",null));
             }
             servers=ordered;
         }
@@ -218,6 +235,33 @@ final class DnsManager {
         root.put("dns",dns);
         return root.toString();
     }
+    static String standaloneOperatorDns(String config,boolean xray,DnsSettings.Endpoint operator)throws JSONException,java.io.IOException{
+        if(operator==null)throw new java.io.IOException("ByeDPI: DNS текущей сети недоступен");
+        JSONObject root=new JSONObject(config);
+        if(xray){
+            JSONObject dns=root.getJSONObject("dns");
+            dns.put("servers",new JSONArray().put(xserver(operator,"byedpi-dns")));
+            // DNS is independent of the chosen UDP strategy, and must not
+            // use the TCP-only local SOCKS outbound or the remote VPN.
+            root.getJSONArray("outbounds").put(new JSONObject().put("protocol","freedom").put("tag","operator-dns-direct"));
+            JSONArray rules=root.getJSONObject("routing").getJSONArray("rules");
+            JSONArray updated=new JSONArray().put(xroute("byedpi-dns","operator-dns-direct"));
+            for(int i=0;i<rules.length();i++)updated.put(rules.get(i));
+            root.getJSONObject("routing").put("rules",updated);
+        }else{
+            JSONObject dns=root.getJSONObject("dns");
+            JSONArray existing=dns.getJSONArray("servers"),updated=new JSONArray();
+            for(int i=0;i<existing.length();i++){
+                JSONObject server=existing.getJSONObject(i);
+                updated.put("vpn-dns".equals(server.optString("tag"))?sserver(operator,"vpn-dns",null):server);
+            }
+            dns.put("servers",updated);
+        }
+        return root.toString();
+    }
+    private static boolean localRoute(RoutingSettings.Action action,boolean byeDpiAvailable){
+        return action==RoutingSettings.Action.DIRECT||(byeDpiAvailable&&action==RoutingSettings.Action.BYEDPI);
+    }
     static String singPolicySummary(String config)throws JSONException{
         JSONObject dns=new JSONObject(config).getJSONObject("dns");
         JSONArray rules=dns.optJSONArray("rules");
@@ -228,7 +272,7 @@ final class DnsManager {
             else if("vpn-dns".equals(rule.optString("server")))remote++;
             else if("reject".equals(rule.optString("action")))blocked++;
         }
-        return "sing-box · DNS (конфигурация): Direct "+direct+" · VPN "+remote+
-            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct":"VPN");
+        return "sing-box · DNS (конфигурация): Direct/ByeDPI "+direct+" · VPN "+remote+
+            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct/ByeDPI":"VPN");
     }
 }

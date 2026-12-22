@@ -68,7 +68,7 @@ final class EngineManager {
                 if(rejected!=null)rejected.add(e.name()+" · протокол не поддерживается");
                 continue;
             }
-            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true)))); }
+            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true,rejected!=null)))); }
             catch (XrayConfig.InvalidProfile invalid) {
                 if(rejected!=null)rejected.add(e.name()+" · "+invalid.getMessage());
             }
@@ -108,7 +108,8 @@ final class EngineManager {
             if(!e.name().equals(selectedEngine))continue;
             if(!e.protocols().contains(p.protocol))
                 throw new XrayConfig.InvalidProfile("Протокол "+p.protocol.toUpperCase(Locale.ROOT)+" не поддерживается ядром "+selectedEngine);
-            return ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true));
+            return ProtocolQaTrust.configure(context,p,e,hy2Trust(p).apply(
+                    e.compile(TransportCompatibility.verifiedHysteria2(p),true),e.usesHostTun()));
         }
         throw new XrayConfig.InvalidProfile("Ядро "+selectedEngine+" отсутствует в сборке");
     }
@@ -166,8 +167,34 @@ final class EngineManager {
     Hy2TlsPolicy hy2Trust(Profile p){return Hy2TlsPolicy.read(trustPrefs,p);}
     String hy2Notice(Profile p){return hy2Trust(p).notice(p);}
     String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {
-        String base=engine.compile(TransportCompatibility.verifiedHysteria2(p),tunnel);
+        return compileVerified(engine,p,tunnel,true);
+    }
+    private String compileVerified(VpnEngine engine,Profile p,boolean tunnel,boolean journal) throws XrayConfig.InvalidProfile {
+        Profile verified=TransportCompatibility.verifiedHysteria2(p);
+        String base;
+        try{base=engine.compile(verified,tunnel);}
+        catch(XrayConfig.InvalidProfile strict){
+            if(!XRAY.equals(engine.name())&&!SING.equals(engine.name()))throw strict;
+            ProfileCompatibility.Retry retry=ProfileCompatibility.prepare(verified,XRAY.equals(engine.name()));
+            if(retry==null)throw strict;
+            // Only one retry, on an ephemeral copy. A failed retry cannot
+            // become a valid candidate or modify the original profile.
+            try{base=engine.compile(retry.profile,tunnel);}
+            catch(XrayConfig.InvalidProfile remaining){
+                if(journal)journalOmissions(engine,retry,false);
+                throw remaining;
+            }
+            if(journal)journalOmissions(engine,retry,true);
+        }
         return hy2Trust(p).apply(base,engine.usesHostTun());
+    }
+    private void journalOmissions(VpnEngine engine,ProfileCompatibility.Retry retry,boolean compiled){
+        if(!(context instanceof IglaApp))return;
+        IglaApp app=(IglaApp)context;
+        String message=engine.name()+" · "+(compiled?"Необязательные параметры исключены: ":"Повтор без необязательных параметров отклонён: ")
+                +String.join(", ",retry.omitted)+" · исходный профиль сохранён"
+                +(compiled?" · трафик ещё не проверен":"");
+        app.main.post(()->app.error(message));
     }
     Candidate hy2InsecureCandidate(Profile p){
         if(!Hy2TlsPolicy.permitsTrustOffer(p)||!Hy2TlsPolicy.DEFAULT.equals(hy2Trust(p).mode))return null;

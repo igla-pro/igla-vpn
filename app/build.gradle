@@ -56,6 +56,35 @@ if (extraAar != null || extrasHash != null) {
         throw new GradleException('Native extras AAR does not match protected ABI set or overlaps existing libraries')
 }
 
+/* Optional, independently supplied upstream HEV AAR. No unverified downloads. */
+def hevPath = providers.environmentVariable('IGLA_HEV_AAR').orNull
+def hevHash = providers.environmentVariable('IGLA_HEV_AAR_SHA256').orNull
+def hevAar = hevPath ? new File(hevPath) : null
+def hevAbis = [] as Set
+if (hevAar != null || hevHash != null) {
+    if (!singleApk || hevAar == null || hevHash == null || !(hevHash ==~ /[0-9a-f]{64}/))
+        throw new GradleException('HEV requires single APK, AAR and SHA-256')
+    if (!hevAar.isAbsolute() || !hevAar.isFile() || hevAar.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath()))
+        throw new GradleException('HEV AAR must be outside repository')
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    hevAar.eachByte(65536) { bytes, count -> md.update(bytes, 0, count) }
+    if (md.digest().encodeHex().toString() != hevHash) throw new GradleException('Unexpected HEV AAR SHA-256')
+    def entries = { File archive ->
+        new java.util.zip.ZipFile(archive).withCloseable { zip ->
+            zip.entries().toList().collect { it.name }.findAll { it ==~ /jni\/[^\/]+\/[^\/]+\.so/ } as Set
+        }
+    }
+    def baseEntries = entries(dualAar)
+    hevAbis = baseEntries.collect { it.split('/')[1] } as Set
+    def incoming = entries(hevAar)
+    def incomingAbis = incoming.collect { it.split('/')[1] } as Set
+    if (hevAbis.isEmpty() || !incomingAbis.containsAll(hevAbis) ||
+            !['arm64-v8a','armeabi-v7a','x86','x86_64'].containsAll(incomingAbis) ||
+            incoming != (incomingAbis.collect { "jni/${it}/libhev-socks5-tunnel.so" } as Set) ||
+            !java.util.Collections.disjoint(baseEntries,incoming) ||
+            (extraAar != null && !java.util.Collections.disjoint(entries(extraAar),incoming)))
+        throw new GradleException('HEV AAR native ABI or library mismatch')
+}
 android {
  namespace 'pro.igla.vpn'
  compileSdk 35
@@ -72,6 +101,8 @@ android {
    if (privateLibbox != null || dualAar != null) debug.manifest.srcFile 'src/privateLibbox/AndroidManifest.xml'
  }
  buildFeatures { buildConfig true }
+ if (hevAar != null) { defaultConfig { ndk { abiFilters.addAll(hevAbis) } } }
+ defaultConfig { buildConfigField 'boolean', 'HEV_TUN', hevAar != null ? 'true' : 'false' }
  defaultConfig { applicationId 'pro.igla.vpn'; minSdk 26; targetSdk 35; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; versionCode 184; versionName '0.9.9.104-experimental'; buildConfigField 'boolean', 'QA_GATEWAY_OFFLINE_UPSTREAM', providers.environmentVariable('IGLA_GATEWAY_OFFLINE_QA').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_GATEWAY_DEVICE', providers.environmentVariable('IGLA_GATEWAY_DEVICE_QA').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_GATEWAY_CORE', providers.environmentVariable('IGLA_GATEWAY_CORE_QA').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_GATEWAY_UPSTREAM', providers.environmentVariable('IGLA_GATEWAY_UPSTREAM_QA').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'DUAL_ENGINE', dualAar != null ? 'true' : 'false'; buildConfigField 'boolean', 'SINGLE_APK_TUN', singleApk ? 'true' : 'false'; buildConfigField 'boolean', 'QA_PROXY_FIXTURE', providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' ? 'true' : 'false'; buildConfigField 'boolean', 'QA_WIREGUARD', (providers.environmentVariable('IGLA_TUN_QA_FIXTURE').orNull == '1' && providers.environmentVariable('IGLA_WG_QA').orNull == '1') ? 'true' : 'false' }
  signingConfigs {
    persistent {
@@ -117,6 +148,7 @@ def fetchLite = tasks.register('fetchXray') {
 }
 
 dependencies {
+    if (hevAar != null) implementation files(hevAar)
     if (extraAar != null) implementation files(extraAar)
     if (dualAar != null) {
         implementation files(dualAar)

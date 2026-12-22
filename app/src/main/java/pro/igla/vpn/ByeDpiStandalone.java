@@ -36,6 +36,8 @@ final class ByeDpiStandalone {
         if(network.isEmpty())throw new IllegalArgumentException("Обычная сеть недоступна");
         ConnectionMode mode=ConnectionMode.read(context);
         ByeDpiUdpPolicy policy=ByeDpiUdpPolicy.read(prefs);
+        if(mode==ConnectionMode.ONLY&&policy==ByeDpiUdpPolicy.BYEDPI&&!HevTunSession.packaged())
+            throw new IllegalArgumentException("Независимый tun2socks отсутствует в APK");
         boolean needDpi=true;
         if(mode.localRouted()){
             SettingsRepository repo=new SettingsRepository(context);

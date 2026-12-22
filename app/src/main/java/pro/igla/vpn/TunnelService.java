@@ -812,8 +812,87 @@ public final class TunnelService extends VpnService {
             if(!stopping)app.main.post(()->stopTunnel(request.mode.label+" · "+byeDpiError(failure)));
         }
     }
+    private HevTunSession independentTun;
+    private LocalSocksSplit independentSocks;
+    /** Whole-device local-only path. No VpnEngine candidate or remote profile. */
+    private void startPureByeDpi(ByeDpiStandalone.Request request){
+        String phase="подготовка tun2socks";
+        try{
+            if(!HevTunSession.packaged())throw new IOException("Независимый tun2socks не включён в APK; Xray/sing-box не запускаются");
+            routing=RoutingSettings.defaults();dns=DnsSettings.defaults();connection=new SettingsRepository(this).connection();
+            if(!connection.allowUdp||connection.ipMode!=ConnectionSettings.IpMode.DUAL)
+                throw new IOException("Чистый ByeDPI требует разрешённого UDP и IPv4/IPv6");
+            awaitOrdinary();
+            if(stopping||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
+            android.net.Network network=coreUnderlyingNetwork();
+            independentTun=new HevTunSession();
+            phase="локальный SOCKS TCP";
+            int count=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
+            boolean shared=count==ByeDpiUdpStrategy.SHARED;
+            ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
+                ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                request.hosts.isEmpty()?"":request.hosts.get(0));
+            int tcp=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,shared)
+                :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,shared);
+            final ByeDpiScanner tcpHop=connectionByeDpi;
+            phase="локальный SOCKS UDP";
+            int udp=shared?tcp:openIndependentUdp(count,network,State.STARTING);
+            final ByeDpiScanner udpHop=shared?tcpHop:connectionByeDpiUdp;
+            if(stopping||prepare(this)!=null||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
+            independentSocks=new LocalSocksSplit(tcp,udp);
+            final LocalSocksSplit split=independentSocks;
+            final HevTunSession hev=independentTun;
+            phase="TUN";
+            stage(State.STARTING,"ByeDPI · независимый tun2socks");
+            Builder builder=new Builder().setSession("igLA · ByeDPI").setMtu(connection.mtu)
+                .setBlocking(false).setUnderlyingNetworks(new android.net.Network[]{network})
+                .addAddress("198.18.0.1",30).addRoute("0.0.0.0",0)
+                .addAddress("fd83:2::1",126).addRoute("::",0)
+                .addDnsServer("1.1.1.1").addDnsServer("1.0.0.1");
+            if(stopping)throw new IOException("Отмена");
+            tun=TunLease.establish(builder);tunHost=true;
+            long token=++sessionGeneration;
+            hev.open(this,tun.fd(),connection.mtu,split.port(),split.user,split.pass);
+            if(!hev.isRunning())throw new IOException("tun2socks не запущен");
+            phase="HTTPS через TUN";
+            long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping||!hev.isRunning()||!split.isRunning()),
+                Math.min(90000L,14000L*request.hosts.size()+6000L));
+            phase="UDP через TUN";
+            String evidence=shared?"Общая стратегия TCP/UDP":independentUdpEvidence;
+            try{
+                long ms=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping||!hev.isRunning()||!split.isRunning()),12000L);
+                evidence+=" · STUN/TUN OK ("+ms+" мс)";
+            }catch(Exception unavailable){
+                if(stopping||!hev.isRunning()||!split.isRunning())throw unavailable;
+                evidence+=" · STUN/TUN не подтверждён";
+            }
+            tcpHop.requireUnderlyingNetwork(network);udpHop.requireUnderlyingNetwork(network);
+            if(stopping||!hev.isRunning()||!split.isRunning())throw new IOException("Локальный TUN остановлен");
+            final String udpLabel=evidence;
+            hev.watch(()->stopping,split::isRunning,()->app.main.post(()->{
+                if(!stopping&&sessionGeneration==token&&independentTun==hev)stopTunnel("ByeDPI: tun2socks остановлен");
+            }));
+            tcpHop.watchHopExit(()->app.main.post(()->{
+                if(!stopping&&sessionGeneration==token&&connectionByeDpi==tcpHop)stopTunnel("ByeDPI: TCP SOCKS остановлен");
+            }));
+            if(!shared)watchIndependentUdp(token);
+            app.main.post(()->{
+                if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
+                app.active=-1;app.activeEngine="tun2socks";app.activeHostTun=true;app.awgLatency=measured;
+                app.actualConnectionMode=ConnectionMode.ONLY.label;app.byeDpiUdpNoticePending=false;
+                app.report="ByeDPI · независимый tun2socks\nUDP: "+udpLabel;
+                app.update(State.ACTIVE,"ByeDPI · "+measured+" мс · UDP: "+udpLabel);
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
+                watchAwgNetwork(network);
+            });
+        }catch(Exception|LinkageError failure){
+            final String detail="ByeDPI · "+phase+" · "+byeDpiError(failure);
+            if(!stopping)app.main.post(()->stopTunnel(detail));
+        }
+    }
     private void startStandaloneByeDpi(ByeDpiStandalone.Request request){
         if(request.mode.localRouted()){startLocalRoutes(request);return;}
+        if(request.udp==ByeDpiUdpPolicy.BYEDPI){startPureByeDpi(request);return;}
         String phase="ordinary network";
         try{
             // This experimental mode owns the full device TUN, independent of prior profiles.
@@ -1028,6 +1107,10 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
+        try{
+            if(independentTun!=null){independentTun.close();independentTun=null;}
+        }catch(Exception|LinkageError failure){cleanupFailed=true;throw new IOException("tun2socks cleanup failed",failure);}
+        finally{if(independentSocks!=null){independentSocks.close();independentSocks=null;}}
         if(awgSession!=null){
             AwgSession old=awgSession;awgSession=null;
             try{old.close();}catch(RuntimeException|LinkageError failure){cleanupFailed=true;throw new IOException("AWG cleanup failed",failure);}

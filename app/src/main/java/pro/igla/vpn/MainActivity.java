@@ -1540,6 +1540,9 @@ public final class MainActivity extends Activity {
         ConnectionMode current=ConnectionMode.read(this);
         ConnectionMode[] modes=ConnectionMode.values();
         String[] labels=java.util.Arrays.stream(modes).map(x->x.label).toArray(String[]::new);
+        boolean pure=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.BYEDPI;
+        labels[ConnectionMode.ONLY.ordinal()]=pure?"Чистый ByeDPI · tun2socks"+(HevTunSession.packaged()?"":" · нет в APK"):
+            "ByeDPI Only · прежний режим";
         boolean available=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
         new AlertDialog.Builder(this).setTitle("Режим подключения").setSingleChoiceItems(labels,current.ordinal(),(d,i)->{
             if(!canChangeMode()||modes[i]==current){d.dismiss();return;}

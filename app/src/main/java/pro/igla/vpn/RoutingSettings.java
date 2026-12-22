@@ -98,7 +98,7 @@ final class RoutingSettings {
         return countryPreset()&&!CountryRouting.isAuto(mode)&&!countryRulesLoaded?CountryRouting.rules(mode):rules;
     }
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
-    boolean supports(boolean xray) { if(xray&&hasAppRules())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
+    boolean supports(boolean xray) { if(xray&&hasAppRules()&&!XrayAppRouting.available())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
     Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }

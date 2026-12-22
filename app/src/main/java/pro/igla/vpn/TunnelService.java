@@ -755,7 +755,8 @@ public final class TunnelService extends VpnService {
             if(choices.candidates.size()!=1)throw new IOException("Локальная маршрутизация: ядро недоступно");
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
-            if(routing.hasAppRules()&&(xray||android.os.Build.VERSION.SDK_INT<29))throw new IOException("Правила приложений требуют sing-box и Android 10+");
+            if(routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
+            if(routing.hasAppRules()&&xray&&!XrayAppRouting.available())throw new IOException(XrayAppRouting.UNSUPPORTED);
             if(!routing.supports(xray)||!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
             org.json.JSONObject base=new org.json.JSONObject(candidate.config);
             if(port==0){
@@ -2453,7 +2454,7 @@ public final class TunnelService extends VpnService {
             if(requireByeDpi&&!ConnectionMode.compatible(c))continue;
             if(!checkOnly&&!routing.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
-                failures.append(c.engine.name()+" · "+(routing.hasAppRules()&&c.engine.usesHostTun()?"Правила приложений требуют sing-box":"Стратегия DomainStrategy не поддерживается"));
+                failures.append(c.engine.name()+" · "+(routing.hasAppRules()&&c.engine.usesHostTun()&&!XrayAppRouting.available()?XrayAppRouting.UNSUPPORTED:"Стратегия DomainStrategy не поддерживается"));
                 networkOnly=false;continue;
             }
             if(!checkOnly&&!dns.supports(c.engine.usesHostTun())) {

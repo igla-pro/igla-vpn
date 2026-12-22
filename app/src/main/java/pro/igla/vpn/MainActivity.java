@@ -733,8 +733,10 @@ public final class MainActivity extends Activity {
         if(!routingEditable())return;
         RoutingSettings.Kind[] kinds=RoutingSettings.Kind.values();
         new AlertDialog.Builder(this).setTitle("Добавить").setItems(routingTab==4?new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
-            if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||!app.engines.available(EngineManager.SING))){
-                routeError(new IllegalArgumentException("Правила приложений требуют sing-box и Android 10+"));return;
+            if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||
+                    (!app.engines.available(EngineManager.SING)&&
+                     !(app.engines.available(EngineManager.XRAY)&&XrayAppRouting.available())))){
+                routeError(new IllegalArgumentException("Правила приложений требуют Android 10+ и совместимое ядро Xray / sing-box"));return;
             }
             if(kinds[i]==RoutingSettings.Kind.APP){
                 chooseRoutingApps(Collections.emptySet(),selected->{

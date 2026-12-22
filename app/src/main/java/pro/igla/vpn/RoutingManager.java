@@ -56,7 +56,7 @@ final class RoutingManager {
             case IP: item.put("ip",arr(r.value));break;
             case IP_PORT: {String[] pair=r.value.split(":");item.put("ip",arr(pair[0]+"/32")).put("port",pair[1]);break;}
             case PORT: item.put("port",r.value);break;
-            case APP: throw new IllegalArgumentException("Правила приложений требуют sing-box");
+            case APP: item.put("user",arr(XrayAppRouting.PREFIX+r.value));break;
             case GEOIP: item.put("ip",arr(geo.reference(r,true)));break;
             case GEOSITE: item.put("domain",arr(geo.reference(r,true)));break;
         }
@@ -107,7 +107,7 @@ final class RoutingManager {
         if(!vpnAvailable&&settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)
             throw new IllegalArgumentException("IPIfNonMatch недоступен при отключённом VPN");
         if(!vpnAvailable&&hybridUdp==ByeDpiUdpPolicy.VPN)hybridUdp=ByeDpiUdpPolicy.BLOCK;
-        if(!settings.supports(xray))throw new IllegalArgumentException(settings.hasAppRules()&&xray?"Правила приложений требуют sing-box":"Стратегия DomainStrategy не поддерживается выбранным ядром");
+        if(!settings.supports(xray))throw new IllegalArgumentException(settings.hasAppRules()&&xray?XrayAppRouting.UNSUPPORTED:"Стратегия DomainStrategy не поддерживается выбранным ядром");
         if(!settings.customRoutes()) return base;
         if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
         JSONObject root=new JSONObject(base);
@@ -151,6 +151,11 @@ final class RoutingManager {
             if(existing!=null) for(int i=0;i<existing.length();i++) rules.put(existing.get(i));
             // Until split DNS is implemented, DNS stays on the proxy path.
             rules.put(xroute("proxy").put("inboundTag",arr("tun")).put("port","53"));
+            if(settings.hasAppRules()){
+                // The patched TUN assigns this identity even when lookup fails.
+                // Never allow a missing/ambiguous owner to reach direct, VPN or DPI rules.
+                rules.put(xroute("block").put("inboundTag",arr("tun")).put("user",arr(XrayAppRouting.UNKNOWN)));
+            }
             boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
                 if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){

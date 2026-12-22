@@ -114,3 +114,18 @@ Codex выполняет только разработку. Все поруче�
 
 - BYEDPI-06: public trusted catalog, bounded HTTPS refresh/cache/manual edit, automatic per-network verified strategy reuse and bounded selection. Source implemented; Android build and runtime QA NOT RUN.
 - BYEDPI-07: standalone selectable SOCKS5 UDP relay with protected/bound FD, UDP ASSOCIATE gate, real STUN over VPN-bound TUN and explicit unverified status; preserve VPN/direct/block choices and combined-mode VPN UDP. Custom UDP fake count is accepted in the strategy grammar. Android build and runtime QA NOT RUN; independent per-destination UDP ranking and core-free TUN remain future work.
+
+## XRAY-APP-OWNER — experimental, feature/xray-app-routing
+- Source: optional private AppOwner JNI ABI; Android 10+ connection UID lookup
+  before routing; APP -> Xray user selector for TCP and UDP, unknown owner
+  blackhole after service DNS. Preserve all-apps TUN requirement and existing
+  Lockdown/IP/UDP policy restrictions. Keep gateway SOCKS identities separate.
+- Native: matching private branch patches the pinned Xray TUN. UDP flow identity
+  includes destination and per-datagram owner only with application policies;
+  otherwise original full-cone flow behavior remains. Native AAR must be
+  published under a new immutable tag; old AAR leaves Xray app rules disabled.
+- Acceptance (NOT RUN): native API/build/ABI; actual traffic for two app
+  packages with distinct VPN / Direct / ByeDPI / Block routes, TCP and UDP;
+  unknown/shared UID must not select ordinary fallback; UDP port reuse and
+  multiple destinations; DNS and global UDP/IP constraints; engine switching,
+  old AAR, proxy preflight, gateway and throughput/latency on Android 10+.

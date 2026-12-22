@@ -17,6 +17,7 @@ import android.view.*;
 import android.widget.*;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -710,6 +711,7 @@ public final class MainActivity extends Activity {
     }
     private ByeDpiScanner byeDpiScanner;
     private AlertDialog byeDpiDialog;
+    private boolean udpVpnPermissionGranted(){try{return VpnService.prepare(this)==null;}catch(RuntimeException unavailable){return false;}}
     private void showUdpRouteDiscovery(){
         final String fingerprint=ScanNetwork.current(this);
         if(!routingEditable()||byeDpiScanner!=null||fingerprint.isEmpty()){
@@ -719,25 +721,37 @@ public final class MainActivity extends Activity {
         final RoutingSettings snapshot;
         try{snapshot=repo.routing();if(!RoutingPresetEditor.editable(snapshot.mode))return;}catch(Exception e){routeError(e);return;}
         ScrollView scroll=new ScrollView(this);LinearLayout body=box(true);body.setPadding(dp(20),dp(8),dp(20),dp(16));scroll.addView(body);
-        TextView hint=text("До 4 публичных STUN-серверов: имя или IPv4 и порт. Используйте только разрешённые серверы. Проверка напрямую раскрывает им ваш IP. Результат относится только к проверенному IPv4:порту, а не ко всем UDP-приложениям.",13,MUTED,false);
+        TextView hint=text("До 4 публичных STUN-серверов: имя или IPv4 и порт. Используйте только разрешённые серверы. Проверка напрямую раскрывает им ваш IP. Результат относится только к проверенному IPv4:порту и текущему VPN-профилю, а не ко всем UDP-приложениям.",13,MUTED,false);
         hint.setSingleLine(false);body.addView(hint);
         EditText targets=field("STUN-сервер:порт");targets.setSingleLine(false);targets.setMinLines(2);targets.setText("stun.l.google.com:19302");body.addView(targets,-1,-2);
+        CheckBox vpnCheck=new CheckBox(this);vpnCheck.setText("Проверить выбранный VPN через временный TUN");
+        vpnCheck.setChecked(app.selected>=0&&app.selected<app.profiles.size()&&!app.profiles.get(app.selected).isAwg());
+        body.addView(vpnCheck);
         TextView report=text("",14,INK,false);report.setSingleLine(false);report.setTextIsSelectable(true);body.addView(report);
         Button apply=routingButton("Добавить подтверждённые",()->{});apply.setEnabled(false);body.addView(apply,-1,-2);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка UDP").setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null).create();
         final ByeDpiScanner[] owner={null};
         final List<RoutingSettings.Rule> proposed=new ArrayList<>();
+        final UdpRouteEvidence.Request[] vpnOwner={null};
+        final UdpRouteEvidence.Request[] vpnEvidence={null};
         final long[] measured={0};
-        dialog.setOnDismissListener(d->{if(owner[0]!=null)owner[0].cancel();proposed.clear();});
+        dialog.setOnDismissListener(d->{if(owner[0]!=null)owner[0].cancel();if(vpnOwner[0]!=null)vpnOwner[0].cancelled=true;proposed.clear();});
         apply.setOnClickListener(v->{
-            if(proposed.isEmpty()||owner[0]!=null||byeDpiScanner!=null||!routingEditable())return;
+            if(proposed.isEmpty()||owner[0]!=null||vpnOwner[0]!=null||byeDpiScanner!=null||!routingEditable())return;
             new AlertDialog.Builder(this).setTitle("Добавить UDP-правила?")
-                .setMessage("Direct и ByeDPI направляют указанные UDP-пакеты вне VPN. Существующие точные правила не заменяются. Правила блокировки имеют приоритет.")
+                .setMessage("Direct и ByeDPI направляют указанные UDP-пакеты вне VPN. VPN-правила подтверждены только на выбранном профиле и требуют повторной проверки после его смены. Существующие точные правила не заменяются. Правила блокировки имеют приоритет.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,i)->{
                     try{
                         if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))||
                             android.os.SystemClock.elapsedRealtime()-measured[0]>600000L||
                             !repo.routing().serialize().equals(snapshot.serialize()))throw new IllegalStateException("Сеть или пресет изменились. Начните проверку заново.");
+                        if(proposed.stream().anyMatch(r->r.action==RoutingSettings.Action.PROXY)){
+                            UdpRouteEvidence.Request evidence=vpnEvidence[0];
+                            if(evidence==null||app.selected<0||app.selected>=app.profiles.size()||
+                                app.profiles.get(app.selected)!=evidence.profile||!app.engines.mode().equals(evidence.mode)||
+                                !repo.connection().serialize().equals(evidence.connectionSnapshot))
+                                throw new IllegalStateException("VPN-профиль или настройки изменились. Повторите проверку.");
+                        }
                         List<RoutingSettings.Rule> next=new ArrayList<>(snapshot.udpRules);next.addAll(proposed);
                         repo.saveRouting(snapshot.withUdpRules(next));dialog.dismiss();routingSelection.clear();renderRoutingScreen();
                     }catch(Exception e){routeError(e);}
@@ -746,30 +760,60 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(owner[0]!=null){owner[0].cancel();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);return;}
+            if(vpnOwner[0]!=null){vpnOwner[0].cancelled=true;dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);return;}
             if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
             final List<String> endpoints;
+            final Profile selected=vpnCheck.isChecked()&&app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
+            final String mode=app.engines.mode();
+            final String connectionSnapshot;
             try{if(!repo.routing().serialize().equals(snapshot.serialize()))throw new IllegalStateException("Пресет изменился. Откройте проверку заново.");
-                endpoints=UdpRouteEvidence.targets(targets.getText().toString());
+                endpoints=UdpRouteEvidence.targets(targets.getText().toString());connectionSnapshot=repo.connection().serialize();
             }catch(Exception e){routeError(e);return;}
-            proposed.clear();apply.setEnabled(false);targets.setEnabled(false);
+            proposed.clear();vpnEvidence[0]=null;apply.setEnabled(false);targets.setEnabled(false);vpnCheck.setEnabled(false);
             ByeDpiScanner runner=new ByeDpiScanner(this);owner[0]=runner;byeDpiScanner=runner;
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
-            new Thread(()->{
-                List<RoutingSettings.Rule> additions=new ArrayList<>();String message;
+            java.util.function.BiConsumer<List<UdpRouteEvidence.Row>,String> finish=(rows,extra)->{
+                if(!dialog.isShowing())return;
+                proposed.clear();
+                String message;
                 try{
-                    List<UdpRouteEvidence.Row> rows=runner.discoverUdp(endpoints,fingerprint,line->runOnUiThread(()->{if(dialog.isShowing()&&owner[0]==runner)report.setText(line);}));
-                    additions.addAll(UdpRouteEvidence.additions(snapshot,rows));
-                    message=UdpRouteEvidence.report(rows)+"\nНовые правила: "+additions.size()+"\n";
-                    for(RoutingSettings.Rule r:additions)message+=r.value+" → "+routeLabel(r.action)+(r.strategy.isEmpty()?"":" · "+routeStrategyLabel(r.strategy))+"\n";
-                    if(additions.isEmpty())message+="Нет новых подтверждённых правил или достигнут лимит стратегий.";
-                }catch(Exception failure){message=runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+failure.getMessage();additions.clear();}
-                final String result=message;
+                    if(!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))||
+                        !repo.routing().serialize().equals(snapshot.serialize()))throw new IllegalStateException("Сеть или пресет изменились");
+                    proposed.addAll(UdpRouteEvidence.additions(snapshot,rows));measured[0]=android.os.SystemClock.elapsedRealtime();
+                    message=UdpRouteEvidence.report(rows)+"\n"+extra+"\nНовые правила: "+proposed.size()+"\n";
+                    for(RoutingSettings.Rule r:proposed)message+=r.value+" → "+routeLabel(r.action)+(r.strategy.isEmpty()?"":" · "+routeStrategyLabel(r.strategy))+"\n";
+                }catch(Exception failure){proposed.clear();message="Проверка прервана: "+failure.getMessage();}
+                report.setText(message);targets.setEnabled(true);vpnCheck.setEnabled(true);apply.setEnabled(!proposed.isEmpty());
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            };
+            new Thread(()->{
+                List<UdpRouteEvidence.Row> result;
+                String failure;
+                try{
+                    result=runner.discoverUdp(endpoints,fingerprint,line->runOnUiThread(()->{if(dialog.isShowing()&&owner[0]==runner)report.setText(line);}));
+                    failure="";
+                }catch(Exception e){result=Collections.emptyList();failure=runner.isCancelled()?"Проверка остановлена":"Проверка прервана: "+e.getMessage();}
+                final List<UdpRouteEvidence.Row> rows=result;final String error=failure;
                 runOnUiThread(()->{
                     if(byeDpiScanner==runner)byeDpiScanner=null;owner[0]=null;
-                    if(dialog.isShowing()){
-                        proposed.clear();if(!runner.isCancelled()&&ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){proposed.addAll(additions);measured[0]=android.os.SystemClock.elapsedRealtime();}
-                        report.setText(runner.isCancelled()?"Проверка остановлена":result);targets.setEnabled(true);
-                        apply.setEnabled(!proposed.isEmpty());dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                    if(!dialog.isShowing())return;
+                    if(runner.isCancelled()||!error.isEmpty()){finish.accept(Collections.emptyList(),error);return;}
+                    if(selected==null){finish.accept(rows,"VPN/TUN не проверялся");return;}
+                    if(!routingEditable()||selected.isAwg()||app.systemAlwaysOn||app.systemLockdown||
+                        !udpVpnPermissionGranted()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){
+                        finish.accept(rows,"VPN/TUN недоступен: нужен выбранный профиль и ранее выданное разрешение VPN");return;
+                    }
+                    if(rows.stream().noneMatch(row->!row.endpoint.isEmpty())){finish.accept(rows,"VPN/TUN: нет IPv4-адресов");return;}
+                    UdpRouteEvidence.Request request=new UdpRouteEvidence.Request(selected,mode,fingerprint,connectionSnapshot,rows,(checked,note)->{
+                        vpnEvidence[0]=vpnOwner[0];vpnOwner[0]=null;
+                        finish.accept(checked,note);
+                    });
+                    vpnOwner[0]=request;app.pendingUdpRouteCheck=request;
+                    report.setText("Проверка через VPN · временный TUN только для igLA");
+                    app.update(State.STARTING,"Проверка UDP через VPN");
+                    try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.UDP_ROUTE_CHECK));}
+                    catch(RuntimeException unavailable){
+                        app.pendingUdpRouteCheck=null;vpnOwner[0]=null;app.fail("UDP/TUN: сервис недоступен");finish.accept(rows,"VPN/TUN не запущен");
                     }
                 });
             },"igla-udp-routes").start();

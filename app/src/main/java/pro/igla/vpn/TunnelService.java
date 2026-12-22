@@ -23,6 +23,8 @@ import static pro.igla.vpn.IglaApp.State;
 public final class TunnelService extends VpnService {
     static final String BYEDPI_CONNECT = "pro.igla.vpn.BYEDPI_CONNECT";
     static final String BYEDPI_COMPARE = "pro.igla.vpn.BYEDPI_COMPARE";
+    static final String UDP_ROUTE_CHECK = "pro.igla.vpn.UDP_ROUTE_CHECK";
+    private UdpRouteEvidence.Request udpRouteCheck;
     static final String AWG_CONNECT = "pro.igla.vpn.AWG_CONNECT";
     static final String SCAN = "pro.igla.vpn.SCAN";
     static final String RECONNECT_MODE="pro.igla.vpn.RECONNECT_MODE";
@@ -173,6 +175,19 @@ public final class TunnelService extends VpnService {
                     &&!GatewaySharingService.blocksVpn(this)){
                 restartMode=true;app.modeRestartPending=true;stopTunnel(null);
             }else if(!stopping){app.modeRestartPending=false;app.refresh();}
+            return START_NOT_STICKY;
+        }
+        if(UDP_ROUTE_CHECK.equals(action)){
+            UdpRouteEvidence.Request request=app.pendingUdpRouteCheck;app.pendingUdpRouteCheck=null;
+            if(started||stopping){if(request!=null)request.finish(false);return START_NOT_STICKY;}
+            udpRouteCheck=request;started=true;
+            startForeground(NOTIFICATION,notification("Проверка UDP через VPN"));
+            if(request==null||request.cancelled||app.state!=State.STARTING||!app.profiles.contains(request.profile)||
+                    request.profile.isAwg()||prepare(this)!=null||systemAlwaysOn()||systemLockdown()||
+                    GatewaySharingService.blocksVpn(this)||!BuildConfig.SINGLE_APK_TUN||BuildConfig.QA_PROXY_FIXTURE){
+                stopTunnel(null,"UDP/TUN: проверка недоступна");return START_NOT_STICKY;
+            }
+            worker.execute(()->checkUdpRoutes(request));
             return START_NOT_STICKY;
         }
         if(BYEDPI_COMPARE.equals(action)){
@@ -667,7 +682,8 @@ public final class TunnelService extends VpnService {
         if (tun != null && tunHost == host) return tun.fd();
         TunLease old=tun;
         try {
-            if(routing.apps==RoutingSettings.Apps.INCLUDE) {
+            if(udpRouteCheck!=null)builder.addAllowedApplication(getPackageName());
+            else if(routing.apps==RoutingSettings.Apps.INCLUDE) {
                 builder.addAllowedApplication(getPackageName());
                 for(String pkg:routing.packages) builder.addAllowedApplication(pkg);
             } else if(routing.apps==RoutingSettings.Apps.EXCLUDE) {
@@ -1727,6 +1743,62 @@ public final class TunnelService extends VpnService {
         android.util.Log.i("IglaByeDPI",evidence);
         app.main.post(()->app.error(evidence));
     }
+    private void checkUdpRoutes(UdpRouteEvidence.Request request){
+        StringBuilder detail=new StringBuilder();
+        try{
+            awaitOrdinary();
+            android.net.Network underlying=coreUnderlyingNetwork();
+            comparisonGuard(underlying,request.fingerprint);
+            connection=new SettingsRepository(this).connection();
+            if(!connection.serialize().equals(request.connectionSnapshot))throw new IOException("Настройки соединения изменились");
+            if(!connection.allowUdp||connection.ipMode==ConnectionSettings.IpMode.IPV6){
+                throw new XrayConfig.InvalidProfile("IPv4 UDP отключён");
+            }
+            // Deliberately test the selected ordinary VPN outbound, not the
+            // hybrid rules being edited. Only the igLA UID enters this TUN.
+            List<EngineManager.Candidate> candidates=app.engines.candidates(request.profile,request.mode);
+            if(candidates.isEmpty())throw new XrayConfig.InvalidProfile("Нет совместимого ядра");
+            for(EngineManager.Candidate candidate:candidates){
+                if(request.cancelled||stopping)throw new IOException("Отмена");
+                comparisonGuard(underlying,request.fingerprint);
+                String engine=candidate.engine.name();boolean xray=candidate.engine.usesHostTun();
+                for(UdpRouteEvidence.Row row:request.rows)if(!row.endpoint.isEmpty())row.vpnResults.put(engine,false);
+                try{
+                    stage(State.STARTING,"UDP/TUN · "+engine);
+                    ConnectionSettings.Adapted adapted=app.engines.compileOutboundWithConsent(request.profile,candidate.engine,candidate.config,connection);
+                    String config=ConnectionSettings.compile(adapted.config,xray,connection);
+                    core=candidate.engine.open(this,()->{},code->{});
+                    int fd=xray?hostTun():-1;
+                    if(request.cancelled||stopping)throw new IOException("Отмена");
+                    core.start(config,fd);
+                    if(tun==null||!core.isRunning())throw new IOException("TUN не запущен");
+                    TunTraffic traffic=new TunTraffic(this,()->stopping||request.cancelled||!core.isRunning());
+                    android.net.Network vpn=traffic.awaitVpn();
+                    for(UdpRouteEvidence.Row row:request.rows){
+                        if(row.endpoint.isEmpty())continue;
+                        if(request.cancelled||stopping||!underlying.equals(coreUnderlyingNetwork()))throw new IOException("Сеть изменилась или проверка остановлена");
+                        stage(State.STARTING,"UDP/TUN · "+engine+" · "+row.endpoint);
+                        boolean success=traffic.verifyStun(row.endpoint,vpn);
+                        row.vpnResults.put(engine,success);
+                    }
+                }catch(Exception|LinkageError unavailable){
+                    // A partial candidate run is not enough to propose a VPN rule.
+                    for(UdpRouteEvidence.Row row:request.rows)if(!row.endpoint.isEmpty())row.vpnResults.put(engine,false);
+                    detail.append(engine).append(" · TUN/UDP не подтверждён\n");
+                }finally{
+                    try{closeScanSession();}catch(Exception|LinkageError failure){cleanupFailed=true;throw new IOException("Ошибка остановки тестового TUN",failure);}
+                }
+                if(request.cancelled||stopping)throw new IOException("Отмена");
+                awaitOrdinary();comparisonGuard(underlying,request.fingerprint);
+            }
+            for(UdpRouteEvidence.Row row:request.rows)
+                row.vpn=!row.endpoint.isEmpty()&&row.vpnResults.size()==candidates.size()&&!row.vpnResults.containsValue(false);
+            request.completed=true;request.detail=detail.toString();
+        }catch(XrayConfig.InvalidProfile unavailable){request.completed=true;request.detail="VPN/TUN не проверен: "+unavailable.getMessage();}
+        catch(Exception|LinkageError failure){request.detail="UDP/TUN не завершён";}
+        if(!stopping)app.main.post(()->{if(!stopping)stopTunnel(null,request.completed?"Проверка UDP завершена":"Проверка UDP прервана");});
+    }
+
     private void compareByeDpi(ByeDpiComparison.Request request){
         StringBuilder summary=new StringBuilder("Сервер: ").append(ProfileList.displayName(request.profile))
             .append("\nHTTPS через прокси, без TUN · 12 с на вариант.\n");
@@ -2784,18 +2856,21 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> {
                     String target=app.pendingHandoffTarget;
                     app.pendingHandoffTarget=null;
+                    UdpRouteEvidence.Request udpRequest=udpRouteCheck;udpRouteCheck=null;
                     // The previous connection/scan, proxy and TUN have been closed on the same
                     // serial worker before any new engine can start.
                     boolean restart=restartMode;restartMode=false;app.modeRestartPending=false;
                     if(restart&&target==null&&!cleanupFailed&&prepare(this)==null&&!systemAlwaysOn()&&!systemLockdown()&&!GatewaySharingService.blocksVpn(this)){
                         scanning=false;scanNetwork="";scanOwner=null;ordinaryNetwork=null;
                         started=false;stopping=false;current=null;activeAdapter=null;bootstrapFailures=0;
+                        if(udpRequest!=null)udpRequest.finish(false);
                         startModeAfterStop();return;
                     }
                     if(restart&&cleanupFailed)app.error("Не удалось безопасно остановить ядро для смены режима");
                     if(target!=null&&!cleanupFailed){
                         scanning=false;scanNetwork="";scanOwner=null;ordinaryNetwork=null;
                         started=false;stopping=false;
+                        if(udpRequest!=null)udpRequest.finish(false);
                         launchHandoffTarget(target);
                         return;
                     }
@@ -2805,6 +2880,7 @@ public final class TunnelService extends VpnService {
                     android.util.Log.i("IglaConnect","DISCONNECT_TIMING total_ms="+(android.os.SystemClock.elapsedRealtime()-stopStarted));
                     app.connectionFailed=!scanning&&(reason!=null||cleanupFailed||target!=null||restart);
                     app.update(State.IDLE, target!=null?"Не удалось безопасно отменить предыдущую операцию":successDetail != null ? successDetail : reason == null ? "VPN отключён" : reason);
+                    if(udpRequest!=null)udpRequest.finish(!cleanupFailed&&target==null&&reason==null&&ScanNetwork.matches(udpRequest.fingerprint,ScanNetwork.current(this)));
                 });
             }
         });

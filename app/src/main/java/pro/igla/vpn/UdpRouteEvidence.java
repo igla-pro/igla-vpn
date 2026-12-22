@@ -6,13 +6,14 @@ import java.util.*;
 final class UdpRouteEvidence {
     static final class Row {
         final String target,endpoint;
-        boolean direct;
+        boolean direct,vpn;
+        final Map<String,Boolean> vpnResults=new LinkedHashMap<>();
         int fake=-1;
         Row(String target,String endpoint){this.target=target;this.endpoint=endpoint;}
         RoutingSettings.Rule rule(){
-            if(endpoint.isEmpty()||(!direct&&fake<0))return null;
-            return new RoutingSettings.Rule(direct?RoutingSettings.Action.DIRECT:RoutingSettings.Action.BYEDPI,
-                RoutingSettings.Kind.IP_PORT,endpoint,direct?"":"udp:"+fake);
+            if(endpoint.isEmpty()||(!direct&&fake<0&&!vpn))return null;
+            return new RoutingSettings.Rule(direct?RoutingSettings.Action.DIRECT:fake>=0?RoutingSettings.Action.BYEDPI:RoutingSettings.Action.PROXY,
+                RoutingSettings.Kind.IP_PORT,endpoint,!direct&&fake>=0?"udp:"+fake:"");
         }
     }
     static List<String> targets(String input){
@@ -31,9 +32,15 @@ final class UdpRouteEvidence {
         return new ArrayList<>(out);
     }
     static String report(List<Row> rows){
-        StringBuilder result=new StringBuilder("STUN · только IPv4:порт · VPN/TUN не проверен\n");
-        for(Row row:rows)result.append(row.target).append(" · ").append(row.endpoint.isEmpty()?"IPv4 не найден":row.endpoint)
-            .append(" · ").append(row.direct?"Direct":row.fake>=0?"ByeDPI · "+ByeDpiUdpStrategy.label(row.fake):"Не подтверждено").append('\n');
+        StringBuilder result=new StringBuilder("STUN · только IPv4:порт\n");
+        for(Row row:rows){
+            result.append(row.target).append(" · ").append(row.endpoint.isEmpty()?"IPv4 не найден":row.endpoint)
+                .append(" · ").append(row.direct?"Direct":row.fake>=0?"ByeDPI · "+ByeDpiUdpStrategy.label(row.fake):row.vpn?"VPN":"Не подтверждено");
+            if(row.vpnResults.isEmpty())result.append(" · VPN/TUN: не проверен");
+            else for(Map.Entry<String,Boolean> v:row.vpnResults.entrySet())
+                result.append(" · ").append(v.getKey()).append(" TUN: ").append(v.getValue()?"PASS":"не подтверждено");
+            result.append('\n');
+        }
         return result.toString();
     }
     static List<RoutingSettings.Rule> additions(RoutingSettings old,List<Row> rows){
@@ -52,6 +59,26 @@ final class UdpRouteEvidence {
             ids.add(RoutingPresetEditor.id(r));added.add(r);
         }
         return added;
+    }
+    /** Ephemeral request shared with the serialized foreground VPN service. */
+    static final class Request {
+        final Profile profile;
+        final String mode,fingerprint,connectionSnapshot;
+        final List<Row> rows;
+        final java.util.function.BiConsumer<List<Row>,String> completion;
+        volatile boolean cancelled;
+        boolean completed;
+        String detail="";
+        Request(Profile profile,String mode,String fingerprint,String connectionSnapshot,List<Row> rows,
+                java.util.function.BiConsumer<List<Row>,String> completion){
+            this.profile=profile;this.mode=mode;this.fingerprint=fingerprint;this.connectionSnapshot=connectionSnapshot;
+            this.rows=rows;this.completion=completion;
+        }
+        void finish(boolean safe){
+            boolean ok=safe&&completed&&!cancelled;
+            if(!ok)for(Row row:rows)row.vpn=false;
+            completion.accept(ok?rows:Collections.emptyList(),ok?detail:"VPN-проверка остановлена или не завершена");
+        }
     }
     private UdpRouteEvidence(){}
 }

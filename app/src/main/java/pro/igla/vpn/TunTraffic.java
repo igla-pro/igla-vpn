@@ -54,6 +54,31 @@ final class TunTraffic {
         if (!expected.equals(vpn())) throw new IOException("TUN network changed");
     }
 
+    /** Two transaction-matched STUN replies, using only the app's VPN network. */
+    boolean verifyStun(String endpoint,Network expected)throws IOException{
+        String[] pair=RoutingSettings.normalize(RoutingSettings.Kind.IP_PORT,endpoint).split(":");
+        java.net.InetAddress ip=java.net.InetAddress.getByName(pair[0]);
+        int port=Integer.parseInt(pair[1]);boolean success=true;
+        for(int i=0;i<2;i++){
+            check(expected);
+            byte[] request=new byte[20];request[1]=1;request[4]=0x21;request[5]=0x12;
+            request[6]=(byte)0xa4;request[7]=0x42;
+            byte[] tx=new byte[12];new java.security.SecureRandom().nextBytes(tx);
+            System.arraycopy(tx,0,request,8,12);
+            try(java.net.DatagramSocket socket=new java.net.DatagramSocket(null)){
+                expected.bindSocket(socket);socket.connect(ip,port);socket.setSoTimeout(2000);check(expected);
+                socket.send(new java.net.DatagramPacket(request,request.length));
+                byte[] reply=new byte[2048];java.net.DatagramPacket response=new java.net.DatagramPacket(reply,reply.length);
+                socket.receive(response);int n=response.getLength();
+                if(n<20||reply[0]!=1||reply[1]!=1||
+                    !java.util.Arrays.equals(java.util.Arrays.copyOfRange(request,4,20),java.util.Arrays.copyOfRange(reply,4,20))||
+                    (((reply[2]&255)<<8)|(reply[3]&255))!=n-20||(n-20)%4!=0)success=false;
+            }catch(IOException failure){check(expected);success=false;}
+            check(expected);
+        }
+        return success;
+    }
+
     private HttpURLConnection connection(Network network, String url) throws IOException {
         check(network);
         HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(url), Proxy.NO_PROXY);

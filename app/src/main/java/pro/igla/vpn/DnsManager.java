@@ -54,7 +54,7 @@ final class DnsManager {
         // Do not alter full VPN, preflight, or explicitly configured DNS.
         if(automaticSplitAllowed&&!xray&&!settings.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL){
             settings.validate(routing);
-            return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable);
+            return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable,true);
         }
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
@@ -148,19 +148,19 @@ final class DnsManager {
             if(previous!=null)for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
             route.put("rules",rules);
         } else {
-            return compileSing(base,routing,settings,settings.split,settings.domestic,false);
+            return compileSing(base,routing,settings,settings.split,settings.domestic,false,false);
         }
         return root.toString();
     }
 
     /**
-     * DNS sees the name before the destination IP/port or application is
-     * known. Once a preceding non-domain rule can select a non-direct
-     * route, keep subsequent direct DNS decisions on VPN DNS. This also
-     * covers unknown domains and IP-only VPN rules in country presets.
+     * Automatic operator DNS follows domain rules and the explicitly chosen
+     * fallback. IP/port-only rules route data after DNS, not DNS names.
+     * App ownership is not guaranteed at DNS time: keep VPN DNS with app rules.
+     * Preserve conservative behavior for explicitly configured split DNS.
      */
     private static String compileSing(String base,RoutingSettings routing,DnsSettings settings,boolean split,
-                                      DnsSettings.Endpoint domestic,boolean byeDpiAvailable)
+                                      DnsSettings.Endpoint domestic,boolean byeDpiAvailable,boolean operatorPolicy)
             throws JSONException {
         JSONObject root=new JSONObject(base);
         JSONObject old=root.getJSONObject("dns");
@@ -190,15 +190,14 @@ final class DnsManager {
             for(RoutingSettings.Rule rule:routing.activeUdpRules()){
                 if(localRoute(rule.action,byeDpiAvailable))continue;
                 if(domainRule(rule))rules.put(sdomain(rule).put("action","route").put("server","vpn-dns"));
-                else ambiguous=true;
+                else if(!operatorPolicy)ambiguous=true;
             }
             // effectiveRules has the same country exact-match ordering as
             // RoutingManager. App ownership is conservatively handled above.
             for(RoutingSettings.Rule rule:effective){
                 if(!domainRule(rule)){
-                    if(!localRoute(rule.action,byeDpiAvailable))ambiguous=true;
-                    // A preceding direct IP/port rule is also unknowable
-                    // but cannot make a direct DNS request less private.
+                    if(!operatorPolicy&&!localRoute(rule.action,byeDpiAvailable))ambiguous=true;
+                    // IP/port matches are evaluated on data, not DNS names.
                     continue;
                 }
                 if(rule.action==RoutingSettings.Action.BLOCK)continue;
@@ -272,7 +271,17 @@ final class DnsManager {
             else if("vpn-dns".equals(rule.optString("server")))remote++;
             else if("reject".equals(rule.optString("action")))blocked++;
         }
+        StringBuilder endpoints=new StringBuilder();
+        JSONArray servers=dns.optJSONArray("servers");
+        if(servers!=null)for(int i=0;i<servers.length();i++){
+            JSONObject server=servers.getJSONObject(i);
+            String tag=server.optString("tag");
+            if(!"domestic-dns".equals(tag)&&!"vpn-dns".equals(tag))continue;
+            endpoints.append(" · ").append("domestic-dns".equals(tag)?"Local":"VPN").append(": ")
+                .append(server.optString("type")).append(" ").append(server.optString("server"))
+                .append(":").append(server.optInt("server_port")).append(" / ").append(server.optString("detour","Direct"));
+        }
         return "sing-box · DNS (конфигурация): Direct/ByeDPI "+direct+" · VPN "+remote+
-            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct/ByeDPI":"VPN");
+            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct/ByeDPI":"VPN")+endpoints;
     }
 }

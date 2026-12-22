@@ -95,6 +95,9 @@ final class SettingsRepository {
         catch(org.json.JSONException invalid){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
     }
     RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode,RoutingSettings.Action destination) {
+        return selectRoutingPreset(mode,destination,null);
+    }
+    RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode,RoutingSettings.Action destination,RoutingSettings.Action fallback) {
         RoutingSettings old=routing();
         if(RoutingPresetEditor.key(old.mode)==mode)return old;
         try {
@@ -102,7 +105,7 @@ final class SettingsRepository {
             drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
             RoutingSettings next=drafts.has(mode.name())?
                 RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
-                RoutingPresetEditor.fresh(old,mode,destination);
+                RoutingPresetEditor.fresh(old,mode,destination,fallback);
             dns().validate(next);
             if(!prefs.edit().putString("routing_v1",next.serialize())
                     .putString("routing_presets_v1",drafts.toString()).commit())

@@ -2219,7 +2219,8 @@ public final class TunnelService extends VpnService {
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);
         if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){
             final String dnsSummary=DnsManager.singPolicySummary(liveConfig)+(automaticDns?
-                (operatorDns==null?" · DNS оператора недоступен, защищённый DNS VPN":" · локальный DNS: текущая сеть, UDP/53"):"");
+                (operatorDns==null?" · DNS оператора недоступен, защищённый DNS VPN":
+                    routing.hasAppRules()?" · правила приложений: DNS через VPN":" · DNS по доменам и маршруту по умолчанию; IP/порт только для трафика"):"");
             android.util.Log.i("IglaConnect",dnsSummary);
             if(!stopping)app.main.post(()->{if(!stopping&&sessionGeneration==token)app.error(dnsSummary);});
         }

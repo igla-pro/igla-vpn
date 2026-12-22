@@ -55,6 +55,10 @@ final class RoutingPresetEditor {
         return fresh(old,mode,RoutingSettings.Action.PROXY);
     }
     static RoutingSettings fresh(RoutingSettings old,RoutingSettings.Mode mode,RoutingSettings.Action destination){
+        return fresh(old,mode,destination,null);
+    }
+    static RoutingSettings fresh(RoutingSettings old,RoutingSettings.Mode mode,RoutingSettings.Action destination,RoutingSettings.Action fallback){
+        if(fallback!=null&&fallback!=RoutingSettings.Action.PROXY&&fallback!=RoutingSettings.Action.DIRECT)throw new IllegalArgumentException("Неизвестный маршрут по умолчанию");
         if(destination!=RoutingSettings.Action.PROXY&&destination!=RoutingSettings.Action.BYEDPI)throw new IllegalArgumentException("Неизвестное направление");
         List<RoutingSettings.Rule> list=new ArrayList<>();
         if(CountryRouting.isPreset(mode)){
@@ -65,7 +69,8 @@ final class RoutingPresetEditor {
         }
         return new RoutingSettings(mode,old.apps,Collections.emptyList(),old.packages,list,
             false,Collections.emptyList(),RoutingSettings.DomainStrategy.AS_IS,CountryRouting.isPreset(mode),
-            mode==RoutingSettings.Mode.CUSTOM?RoutingSettings.Action.DIRECT:null);
+            mode==RoutingSettings.Mode.CUSTOM?(fallback==null?RoutingSettings.Action.DIRECT:fallback):
+            editable(mode)?fallback:null);
     }
     static RoutingSettings change(RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!editable(old.mode))throw new IllegalArgumentException("Сначала выберите новый пресет");

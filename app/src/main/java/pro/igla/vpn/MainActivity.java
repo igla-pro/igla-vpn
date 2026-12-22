@@ -431,10 +431,17 @@ public final class MainActivity extends Activity {
     private String routingQuery="";
     private final java.util.Set<String> routingExpanded=new java.util.HashSet<>();
     private boolean routingEditable(){
-        if(!canResetVpnSettings()){
-            Toast.makeText(this,"Отключите VPN и завершите проверки для изменения правил",Toast.LENGTH_SHORT).show();return false;
+        if(!canEditRoutingNow()){
+            Toast.makeText(this,"Завершите проверки или отключите системный VPN для изменения правил",Toast.LENGTH_SHORT).show();return false;
         }
         return true;
+    }
+    private boolean canEditRoutingNow(){
+        return canChangeMode()&&!app.speedChecking&&byeDpiScanner==null&&(app.state==State.IDLE||app.state==State.ACTIVE);
+    }
+    private void routingChanged(){
+        routingSelection.clear();renderRoutingScreen();render();
+        if(modeReconnectPending())reconnectMode();
     }
     private void routeError(Exception e){
         Toast.makeText(this,e.getMessage()==null?"Не удалось сохранить правила":e.getMessage(),Toast.LENGTH_LONG).show();
@@ -499,7 +506,7 @@ public final class MainActivity extends Activity {
                 ByeDpiUdpPolicy[] all=ByeDpiUdpPolicy.values();String[] labels=new String[all.length];
                 for(int i=0;i<all.length;i++)labels[i]=all[i].label;
                 new AlertDialog.Builder(this).setTitle("Остальной UDP").setSingleChoiceItems(labels,ByeDpiUdpPolicy.read(prefs).ordinal(),(d,i)->{
-                    d.dismiss();if(!routingEditable())return;all[i].save(prefs);renderRoutingScreen();render();
+                    d.dismiss();if(!routingEditable())return;all[i].save(prefs);routingChanged();
                 }).setNegativeButton("Отмена",null).show();
             }),-1,-2);
             TextView note=text("Исключения имеют приоритет над общей политикой UDP. DNS настраивается отдельно. Прежние режимы используют старую политику.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
@@ -509,7 +516,7 @@ public final class MainActivity extends Activity {
                 for(int i=0;i<labels.length;i++)labels[i]=ByeDpiUdpStrategy.label(i-2);
                 new AlertDialog.Builder(this).setTitle("Стратегия локального UDP").setSingleChoiceItems(labels,ByeDpiUdpStrategy.read(prefs)+2,(d,i)->{
                     d.dismiss();if(!routingEditable())return;
-                    ByeDpiUdpStrategy.save(prefs,i-2);renderRoutingScreen();render();
+                    ByeDpiUdpStrategy.save(prefs,i-2);routingChanged();
                 }).setNegativeButton("Отмена",null).show();
             }),-1,-2);
             root.addView(text("Авто проверяет IPv4 STUN через локальный SOCKS до создания TUN. Только новая маршрутизация; поддержка других UDP-сервисов не гарантируется.",13,MUTED,false));
@@ -608,15 +615,19 @@ public final class MainActivity extends Activity {
         try{
             if(mode==RoutingPresetEditor.key(repo.routing().mode))return;
             if(CountryRouting.isPreset(mode)&&!repo.hasRoutingPreset(mode)){
-                new AlertDialog.Builder(this).setTitle("Заблокированные в стране ресурсы")
-                    .setSingleChoiceItems(new String[]{"VPN","ByeDPI"},0,(d,i)->{d.dismiss();applyRoutingPreset(repo,mode,i==0?RoutingSettings.Action.PROXY:RoutingSettings.Action.BYEDPI);})
+                LinearLayout content=box(true);content.setPadding(dp(20),dp(8),dp(20),dp(8));
+                CheckBox direct=new CheckBox(this);direct.setText("Остальной трафик через Direct");direct.setChecked(true);
+                content.addView(direct,-1,-2);
+                new AlertDialog.Builder(this).setTitle("Заблокированные в стране ресурсы").setView(content)
+                    .setPositiveButton("VPN",(d,i)->applyRoutingPreset(repo,mode,RoutingSettings.Action.PROXY,direct.isChecked()))
+                    .setNeutralButton("ByeDPI",(d,i)->applyRoutingPreset(repo,mode,RoutingSettings.Action.BYEDPI,direct.isChecked()))
                     .setNegativeButton("Отмена",null).show();
-            }else applyRoutingPreset(repo,mode,RoutingSettings.Action.PROXY);
+            }else applyRoutingPreset(repo,mode,RoutingSettings.Action.PROXY,true);
         }catch(Exception e){routeError(e);}
     }
-    private void applyRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode,RoutingSettings.Action destination){
+    private void applyRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode,RoutingSettings.Action destination,boolean directFallback){
         if(!routingEditable())return;
-        try{repo.selectRoutingPreset(mode,destination);routingSelection.clear();routingQuery="";routingExpanded.clear();renderRoutingScreen();render();}
+        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingExpanded.clear();routingChanged();}
         catch(Exception e){routeError(e);}
     }
     private String routeLabel(RoutingSettings.Action action){
@@ -626,7 +637,7 @@ public final class MainActivity extends Activity {
         if(!routingEditable())return;
         try{
             if(!repo.routing().serialize().equals(old.serialize()))throw new IllegalStateException("Правила изменились. Откройте список заново");
-            repo.saveRouting(routingTab==4?old.withUdpRules(rules):RoutingPresetEditor.change(old,rules,fallback));routingSelection.clear();renderRoutingScreen();
+            repo.saveRouting(routingTab==4?old.withUdpRules(rules):RoutingPresetEditor.change(old,rules,fallback));routingChanged();
         }catch(Exception e){routeError(e);}
     }
     private static final class RouteRow{
@@ -660,7 +671,7 @@ public final class MainActivity extends Activity {
         for(RoutingSettings.Rule rule:visible){
             String name=RoutingResourceGroups.group(rule);List<RoutingSettings.Rule> members=groups.get(name);
             String title=rule.kind==RoutingSettings.Kind.APP?routingAppName(rule.value):rule.value;
-            if(members==null||members.size()<2){rows.add(new RouteRow(title,Collections.singletonList(rule),false,false));continue;}
+            if(members==null){rows.add(new RouteRow(title,Collections.singletonList(rule),false,false));continue;}
             if(!emitted.add(name))continue;
             rows.add(new RouteRow(name,members,true,false));
             if(routingExpanded.contains(name)||!routingQuery.isEmpty())for(RoutingSettings.Rule member:members)
@@ -725,23 +736,35 @@ public final class MainActivity extends Activity {
             if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||!app.engines.available(EngineManager.SING))){
                 routeError(new IllegalArgumentException("Правила приложений требуют sing-box и Android 10+"));return;
             }
+            if(kinds[i]==RoutingSettings.Kind.APP){
+                chooseRoutingApps(Collections.emptySet(),selected->{
+                    if(selected.isEmpty())return;
+                    try{addRoutingValues(repo,r,all,action,kinds[i],selected);}
+                    catch(Exception e){routeError(e);}
+                });
+                return;
+            }
             EditText value=field("Значение");value.setSingleLine(false);value.setMinLines(2);
             LinearLayout editor=box(true);editor.addView(value,-1,-2);
-            if(kinds[i]==RoutingSettings.Kind.APP){
-                editor.addView(routingButton("Выбрать приложения",()->chooseRoutingApps(value)),-1,-2);
-                editor.addView(text("Требуется sing-box. Неопределённые и общие UID блокируются; DNS настраивается отдельно.",13,MUTED,false));
-            }
             AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Один элемент на строку").setView(editor).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
             dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
-                    java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
-                    for(RoutingSettings.Rule item:all)map.put(RoutingPresetEditor.id(item),item);
-                    List<String> values=RoutingSettings.lines(value.getText().toString());if(values.isEmpty())throw new IllegalArgumentException("Введите значение");
-                    for(String x:values){RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kinds[i],x);String id=RoutingPresetEditor.id(rule);RoutingSettings.Rule previous=map.get(id);if(previous==null||previous.action!=action)map.put(id,rule);}
-                    saveRouteEdit(repo,r,new ArrayList<>(map.values()),null);dialog.dismiss();
+                    addRoutingValues(repo,r,all,action,kinds[i],RoutingSettings.lines(value.getText().toString()));dialog.dismiss();
                 }catch(Exception e){routeError(e);}
             });
         }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void addRoutingValues(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,
+                                  RoutingSettings.Action action,RoutingSettings.Kind kind,java.util.Collection<String> values){
+        if(values.isEmpty())throw new IllegalArgumentException("Введите значение");
+        java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
+        for(RoutingSettings.Rule item:all)map.put(RoutingPresetEditor.id(item),item);
+        for(String x:values){
+            RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kind,x);String id=RoutingPresetEditor.id(rule);
+            RoutingSettings.Rule previous=map.get(id);if(previous==null||previous.action!=action)map.put(id,rule);
+        }
+        saveRouteEdit(repo,r,new ArrayList<>(map.values()),null);
     }
 
     private void addCard(LinearLayout parent,View card){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);parent.addView(card,lp);}
@@ -785,7 +808,7 @@ public final class MainActivity extends Activity {
     private boolean udpVpnPermissionGranted(){try{return VpnService.prepare(this)==null;}catch(RuntimeException unavailable){return false;}}
     private void showUdpRouteDiscovery(){
         final String fingerprint=ScanNetwork.current(this);
-        if(!routingEditable()||byeDpiScanner!=null||fingerprint.isEmpty()){
+        if(!canResetVpnSettings()||byeDpiScanner!=null||fingerprint.isEmpty()){
             Toast.makeText(this,"Требуется обычная сеть без VPN и других проверок",Toast.LENGTH_LONG).show();return;
         }
         final SettingsRepository repo=new SettingsRepository(this);
@@ -808,12 +831,12 @@ public final class MainActivity extends Activity {
         final long[] measured={0};
         dialog.setOnDismissListener(d->{if(owner[0]!=null)owner[0].cancel();if(vpnOwner[0]!=null)vpnOwner[0].cancelled=true;proposed.clear();});
         apply.setOnClickListener(v->{
-            if(proposed.isEmpty()||owner[0]!=null||vpnOwner[0]!=null||byeDpiScanner!=null||!routingEditable())return;
+            if(proposed.isEmpty()||owner[0]!=null||vpnOwner[0]!=null||byeDpiScanner!=null||!canResetVpnSettings())return;
             new AlertDialog.Builder(this).setTitle("Добавить UDP-правила?")
                 .setMessage("Direct и ByeDPI направляют указанные UDP-пакеты вне VPN. VPN-правила подтверждены только на выбранном профиле и требуют повторной проверки после его смены. Существующие точные правила не заменяются. Правила блокировки имеют приоритет.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,i)->{
                     try{
-                        if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))||
+                        if(!canResetVpnSettings()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))||
                             android.os.SystemClock.elapsedRealtime()-measured[0]>600000L||
                             !repo.routing().serialize().equals(snapshot.serialize()))throw new IllegalStateException("Сеть или пресет изменились. Начните проверку заново.");
                         if(proposed.stream().anyMatch(r->r.action==RoutingSettings.Action.PROXY)){
@@ -832,7 +855,7 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(owner[0]!=null){owner[0].cancel();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);return;}
             if(vpnOwner[0]!=null){vpnOwner[0].cancelled=true;dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);return;}
-            if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
+            if(!canResetVpnSettings()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
             final List<String> endpoints;
             final Profile selected=vpnCheck.isChecked()&&app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
             final String mode=app.engines.mode();
@@ -870,7 +893,7 @@ public final class MainActivity extends Activity {
                     if(!dialog.isShowing())return;
                     if(runner.isCancelled()||!error.isEmpty()){finish.accept(Collections.emptyList(),error);return;}
                     if(selected==null){finish.accept(rows,"VPN/TUN не проверялся");return;}
-                    if(!routingEditable()||selected.isAwg()||app.systemAlwaysOn||app.systemLockdown||
+                    if(!canResetVpnSettings()||selected.isAwg()||app.systemAlwaysOn||app.systemLockdown||
                         !udpVpnPermissionGranted()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){
                         finish.accept(rows,"VPN/TUN недоступен: нужен выбранный профиль и ранее выданное разрешение VPN");return;
                     }
@@ -956,7 +979,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void applyCountryRoutes(String country,String fingerprint){
-        if(!routingEditable()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
+        if(!canResetVpnSettings()||byeDpiScanner!=null||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
         try{
             SettingsRepository repo=new SettingsRepository(this);RoutingSettings old=repo.routing();
             if(!country.equals(CountryByeDpi.country(old.mode)))throw new IllegalArgumentException("Выберите проверенный страновой пресет");
@@ -969,7 +992,7 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Добавить "+count+" точных HTTPS-правил?")
                 .setMessage(preview+"\nDirect раскрывает исходный IP. Правила UDP и существующие точные правила не меняются. Результат зависит от текущей сети.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,i)->{
-                    if(!routingEditable()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
+                    if(!canResetVpnSettings()||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))return;
                     try{if(!repo.routing().serialize().equals(old.serialize()))throw new IllegalStateException("Правила изменились");
                         repo.saveRouting(RoutingPresetEditor.change(old,proposed,null));renderRoutingScreen();render();
                     }catch(Exception e){routeError(e);}
@@ -1715,9 +1738,7 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     private void showRoutingImport(){
-        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
-            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
-        }
+        if(!BuildConfig.SINGLE_APK_TUN||!routingEditable())return;
         java.util.List<RoutingOffer> offers=app.routingOffers();
         java.util.List<String> titles=new java.util.ArrayList<>();
         titles.add("JSON / Base64 из буфера обмена");
@@ -1734,8 +1755,8 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Отмена",null).show();
     }
     AlertDialog previewRoutingOffer(RoutingOffer offer){
-        if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)
-            throw new IllegalStateException("Отключите VPN и завершите проверки");
+        if(!BuildConfig.SINGLE_APK_TUN||!canEditRoutingNow())
+            throw new IllegalStateException("Завершите проверки перед импортом");
         SettingsRepository repo=new SettingsRepository(this);
         RoutingOffer.Draft draft=offer.draft(repo.routing(),repo.dns(),repo.connection(),app.engines.mode());
         if(GeoStore.needed(draft.routing)&&!GeoStore.status(this).startsWith("Установлена"))
@@ -1744,14 +1765,14 @@ public final class MainActivity extends Activity {
             .setMessage(offer.preview(draft)).setNegativeButton("Отмена",null)
             .setPositiveButton("Применить",(dialog,which)->{
                 try{
-                    if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)throw new IllegalStateException();
+                    if(!canEditRoutingNow())throw new IllegalStateException();
                     // Re-evaluate the exact preview against current state; do
                     // not overwrite other edits made while the dialog is open.
                     RoutingOffer.Draft current=offer.draft(repo.routing(),repo.dns(),repo.connection(),app.engines.mode());
                     if(!current.routing.serialize().equals(draft.routing.serialize())||!current.dns.serialize().equals(draft.dns.serialize()))
                         throw new IllegalStateException();
                     repo.saveAll(repo.connection(),draft.routing,draft.dns);
-                    if(screen==3)renderRoutingScreen();render();
+                    routingChanged();
                     Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();
                 }catch(Exception error){Toast.makeText(this,"Настройки не изменены; проверьте совместимость",Toast.LENGTH_LONG).show();}
             }).show();
@@ -2768,7 +2789,7 @@ public final class MainActivity extends Activity {
         mode.setSelection(initialIndex); wrap.addView(mode);
         TextView countryHint=text("",13,MUTED,false);countryHint.setSingleLine(false);wrap.addView(countryHint);
         CheckBox directFallback=new CheckBox(this);directFallback.setText("Остальной трафик напрямую");wrap.addView(directFallback);
-        directFallback.setChecked(CountryRouting.isBlockedOnly(initial.mode));
+        directFallback.setChecked(initial.fallback()==RoutingSettings.Action.DIRECT);
         Button countryTest=button("Найти рабочие стратегии ByeDPI",BLUE,PANEL);
         countryTest.setVisibility(!CountryByeDpi.country(modes.get(initialIndex)).isEmpty()&&ByeDpiScanner.available(this)?View.VISIBLE:View.GONE);
         countryTest.setOnClickListener(v->showCountryByeDpi(modes.get(mode.getSelectedItemPosition())));
@@ -2828,7 +2849,7 @@ public final class MainActivity extends Activity {
                     RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
                     RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
                     ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
-                    !selectionChanged[0]&&directFallback.isChecked()==CountryRouting.isBlockedOnly(initial.mode)?initial.fallbackOverride:null,
+                    !selectionChanged[0]&&directFallback.isChecked()==(initial.fallback()==RoutingSettings.Action.DIRECT)?initial.fallbackOverride:null,
                     !selectionChanged[0]?initial.udpRules:java.util.Collections.emptyList()));
     }
 
@@ -2860,8 +2881,12 @@ public final class MainActivity extends Activity {
         wrap.addView(geoAuto);
     }
     private void chooseRoutingApps(EditText packages) {
+        chooseRoutingApps(new java.util.LinkedHashSet<>(RoutingSettings.lines(packages.getText().toString())),
+            selected->packages.setText(String.join("\n",selected)));
+    }
+    private void chooseRoutingApps(java.util.Set<String> initial,java.util.function.Consumer<java.util.Set<String>> done) {
         PackageManager pm=getPackageManager();
-        java.util.Set<String> selected=new java.util.LinkedHashSet<>(RoutingSettings.lines(packages.getText().toString()));
+        java.util.Set<String> selected=new java.util.LinkedHashSet<>(initial);
         java.util.Set<String> installed=new java.util.LinkedHashSet<>(selected);
         Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         for(android.content.pm.ResolveInfo info:pm.queryIntentActivities(launcher,0))
@@ -2902,7 +2927,7 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(Editable e){}
         });
         new AlertDialog.Builder(this).setTitle("Приложения").setView(content)
-            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(dialog,w)->packages.setText(String.join("\n",selected))).show();
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(dialog,w)->done.accept(new java.util.LinkedHashSet<>(selected))).show();
     }
 
     private void toggleGateway(){

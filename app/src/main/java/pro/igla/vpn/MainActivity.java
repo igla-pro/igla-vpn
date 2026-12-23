@@ -1577,13 +1577,11 @@ public final class MainActivity extends Activity {
         p.getMenu().add(0,2,1,"Сканировать QR-код");
         p.getMenu().add(0,3,2,"Импорт из файла");
         p.getMenu().add(0,6,3,"Ввести вручную");
-        p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
             case 6:if(importReady())showImport();break;
-            case 12:confirmRestore();break;
             default:return false;
         }return true;});p.show();
     }
@@ -2471,7 +2469,7 @@ public final class MainActivity extends Activity {
         if(!canChoose() || app.profiles.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle(all?"Очистить весь список?":"Удалить сервер?")
                 .setMessage((all?"Будут удалены все конфигурации.":"Будет удалена выбранная конфигурация.")
-                        +" Резервную копию можно вернуть через «Подписки → Восстановить список»."
+                        +""
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setNegativeButton("Отмена",null).setPositiveButton(all?"Очистить":"Удалить",(d,w)->{
                     if(!canChoose()) return;

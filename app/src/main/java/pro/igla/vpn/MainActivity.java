@@ -673,13 +673,24 @@ public final class MainActivity extends Activity {
             });
         }else {
             if(!blockedTab&&r.fallback()==action){
-                Button fallback=routingButton("Остальной трафик  ⋯",()->{
+                LinearLayout fallbackRow=box(false);fallbackRow.setGravity(Gravity.CENTER_VERTICAL);
+                flex(fallbackRow,routeNote("Остальной трафик"));
+                String currentLabel=action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.BYEDPI?"ByeDPI":"Direct";
+                Button fallback=routingButton(currentLabel+"  ▾",()->{
                     if(!routingEditable())return;
-                    List<RoutingSettings.Action> targets=new ArrayList<>(java.util.Arrays.asList(
-                        RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT));targets.remove(action);
-                    String[] labels=targets.stream().map(x->"Перенести в "+routeLabel(x)).toArray(String[]::new);
-                    showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(labels,(d,i)->saveRouteEdit(repo,r,all,targets.get(i))).setNegativeButton("Отмена",null));
-                });root.addView(fallback,-1,-2);
+                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT};
+                    String[] labels={"VPN","ByeDPI","Direct"};
+                    int selected=action==RoutingSettings.Action.PROXY?0:action==RoutingSettings.Action.BYEDPI?1:2;
+                    showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setSingleChoiceItems(labels,selected,(d,n)->{
+                        d.dismiss();if(targets[n]==action||!routingEditable())return;
+                        try{
+                            if(!repo.routing().serialize().equals(r.serialize()))throw new IllegalStateException("Правила изменились. Откройте список заново");
+                            repo.saveRouting(RoutingPresetEditor.change(r,all,targets[n]));
+                            routingTab=n+1;routingQuery="";routingChanged();
+                        }catch(Exception e){routeError(e);}
+                    }).setNegativeButton("Отмена",null));
+                });
+                fallbackRow.addView(fallback,-2,-2);routeSpace(root,fallbackRow);
             }
             add.setOnClickListener(v->addRouteRule(repo,r,all,action));
         }

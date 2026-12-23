@@ -24,24 +24,39 @@ public class DnsManagerTest {
                 assertTrue(dns.toString().contains("static.example"));
                 if(xray) {
                     JSONArray rules=j.getJSONObject("routing").getJSONArray("rules");
-                    assertEquals("proxy",rules.getJSONObject(0).getString("outboundTag"));
-                    assertEquals("direct",rules.getJSONObject(1).getString("outboundTag"));
+                    Map<String,String> targets=new HashMap<>();
+                    for(int k=0;k<2;k++){
+                        JSONObject rule=rules.getJSONObject(k);
+                        targets.put(rule.getJSONArray("inboundTag").getString(0),rule.getString("outboundTag"));
+                    }
+                    assertEquals("proxy",targets.get("dns-remote"));
+                    assertEquals("dns-source-direct",targets.get("dns-route-direct"));
                     assertEquals("vpn-dns",rules.getJSONObject(2).getString("outboundTag"));
                     JSONArray out=j.getJSONArray("outbounds");
-                    JSONObject dnsOutbound=out.getJSONObject(out.length()-1);
+                    JSONObject dnsOutbound=null;
+                    for(int k=0;k<out.length();k++)if("vpn-dns".equals(out.getJSONObject(k).optString("tag")))dnsOutbound=out.getJSONObject(k);
+                    assertNotNull(dnsOutbound);
                     assertEquals("dns",dnsOutbound.getString("protocol"));
                     // Native default hijacks A/AAAA. No catch-all rule may
                     // accidentally override that behavior.
                     assertFalse(dnsOutbound.has("settings"));
-                    assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-domestic":"dns-remote",dns.getJSONArray("servers").getJSONObject(1).getString("tag"));
+                    assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-route-direct":"dns-remote",dns.getJSONArray("servers").getJSONObject(1).getString("tag"));
                 } else {
-                    assertEquals(m==RoutingSettings.Mode.SELECTED?"domestic-dns":"vpn-dns",dns.getString("final"));
+                    assertEquals(m==RoutingSettings.Mode.SELECTED?"dns-route-direct":"vpn-dns",dns.getString("final"));
                     JSONArray servers=dns.getJSONArray("servers");
-                    JSONObject remote=servers.getJSONObject(0), domestic=servers.getJSONObject(1);
+                    JSONObject remote=null, domestic=null;
+                    for(int k=0;k<servers.length();k++){
+                        JSONObject server=servers.getJSONObject(k);
+                        if("vpn-dns".equals(server.optString("tag")))remote=server;
+                        if("dns-route-direct".equals(server.optString("tag")))domestic=server;
+                    }
+                    assertNotNull(remote);assertNotNull(domestic);
                     assertEquals("vpn-dns",remote.getString("tag"));
                     assertEquals("proxy",remote.getString("detour"));
-                    assertEquals("domestic-dns",domestic.getString("tag"));
+                    assertEquals("dns-route-direct",domestic.getString("tag"));
                     assertFalse("Native direct DNS dialer must not detour to empty direct",domestic.has("detour"));
+                    assertEquals("198.51.100.53",remote.getString("server"));
+                    assertEquals("10.0.2.2",domestic.getString("server"));
                     assertTrue(j.getJSONObject("route").getBoolean("auto_detect_interface"));
                 }
             }

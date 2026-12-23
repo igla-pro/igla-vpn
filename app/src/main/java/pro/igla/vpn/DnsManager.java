@@ -56,6 +56,8 @@ final class DnsManager {
             settings.validate(routing);
             return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable,true);
         }
+        if(settings.enabled&&settings.split)
+            return compileSelected(base,xray,routing,settings,geo,operatorDns,automaticSplitAllowed);
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
             settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
@@ -89,15 +91,16 @@ final class DnsManager {
             if(geo==null)throw new java.io.IOException("Установите геобазы для DNS");
             return geo.reference(r,true);
         }
-        return (r.kind==RoutingSettings.Kind.EXACT?"full:":"domain:")+r.value;
+        return RoutingSettings.xDomain(r);
     }
     private static JSONObject sdomain(RoutingSettings.Rule r)throws JSONException{
-        return new JSONObject().put(r.kind==RoutingSettings.Kind.GEOSITE?"rule_set":r.kind==RoutingSettings.Kind.EXACT?"domain":"domain_suffix",
-            arr(r.kind==RoutingSettings.Kind.GEOSITE?"geosite-"+r.value:r.value));
+        return new JSONObject().put(r.kind==RoutingSettings.Kind.GEOSITE?"rule_set":RoutingSettings.singDomainKey(r),
+            arr(r.kind==RoutingSettings.Kind.GEOSITE?"geosite-"+r.value:RoutingSettings.singDomainValue(r)));
     }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
         settings.validate(routing);
         if(!settings.enabled)return base;
+        if(settings.split)return compileSelected(base,xray,routing,settings,geo,null,true);
         if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает DoT или FakeDNS");
         JSONObject root=new JSONObject(base);
         String fallback=settings.split&&routing.mode==RoutingSettings.Mode.SELECTED?"domestic":"remote";
@@ -149,6 +152,143 @@ final class DnsManager {
             route.put("rules",rules);
         } else {
             return compileSing(base,routing,settings,settings.split,settings.domestic,false,false);
+        }
+        return root.toString();
+    }
+
+    // Per-route DNS choices are independent of the data route. Only explicit
+    // VPN DNS travels through the authenticated remote proxy; network DNS
+    // uses the ordinary network. Custom/public ByeDPI DNS uses the TCP hop.
+    private static final class Choice {
+        final DnsSettings.Endpoint endpoint; final String target;
+        Choice(DnsSettings.Endpoint endpoint,String target){this.endpoint=endpoint;this.target=target;}
+    }
+    private static Choice choice(DnsSettings settings,RoutingSettings.Action action,boolean vpn,
+                                 DnsSettings.Endpoint operator,boolean allowLocal,String byeTag,boolean xray)throws java.io.IOException{
+        if(action==RoutingSettings.Action.BLOCK)throw new java.io.IOException("DNS: маршрут по умолчанию заблокирован");
+        if(action==RoutingSettings.Action.PROXY){
+            if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
+            return new Choice(settings.remote,"proxy");
+        }
+        boolean bye=action==RoutingSettings.Action.BYEDPI;
+        DnsSettings.Source source=bye?settings.byeDpiSource:settings.directSource;
+        if(source==DnsSettings.Source.AUTO)source=vpn?DnsSettings.Source.VPN:DnsSettings.Source.NETWORK;
+        if(source==DnsSettings.Source.VPN){
+            if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
+            return new Choice(settings.remote,"proxy");
+        }
+        if(!allowLocal)throw new java.io.IOException("Локальный DNS недоступен в Lockdown");
+        DnsSettings.Endpoint endpoint;
+        String target;
+        if(source==DnsSettings.Source.NETWORK){
+            if(operator==null)throw new java.io.IOException("DNS текущей сети недоступен");
+            endpoint=operator;target="direct";
+        }else{
+            endpoint=source.endpoint(bye?settings.byeDpi:settings.domestic);
+            target=bye?byeTag:"direct";
+            if(bye&&(target==null||"udp".equals(endpoint.type)))
+                throw new java.io.IOException("DNS через ByeDPI требует TCP/HTTPS и активный TCP-переход");
+        }
+        if(xray&&"tls".equals(endpoint.type))
+            throw new java.io.IOException("DoT выбранного DNS требует sing-box");
+        return new Choice(endpoint,target);
+    }
+    private static boolean hasOutbound(JSONObject root,String tag)throws JSONException{
+        JSONArray out=root.getJSONArray("outbounds");
+        for(int i=0;i<out.length();i++)if(tag.equals(out.getJSONObject(i).optString("tag")))return true;
+        return false;
+    }
+    private static String tag(RoutingSettings.Action action,boolean xray){
+        if(action==RoutingSettings.Action.PROXY)return xray?"dns-remote":"vpn-dns";
+        return action==RoutingSettings.Action.DIRECT?"dns-route-direct":"dns-route-byedpi";
+    }
+    private static String addXTarget(JSONObject root,Choice choice)throws JSONException{
+        if(!"direct".equals(choice.target))return choice.target;
+        // Dedicated protected freedom outbound: DNS must not enter data rules.
+        if(!hasOutbound(root,"dns-source-direct"))
+            root.getJSONArray("outbounds").put(new JSONObject().put("protocol","freedom").put("tag","dns-source-direct"));
+        return "dns-source-direct";
+    }
+    private static DnsSettings unsplit(DnsSettings settings){
+        return new DnsSettings(true,false,settings.fake,settings.remote.address(),settings.domestic.address(),
+            settings.strategy,settings.hostText(),settings.directSource,settings.byeDpiSource,settings.byeDpi.address());
+    }
+    private static String compileSelected(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
+                                          GeoStore.Snapshot geo,DnsSettings.Endpoint operator,boolean allowLocal)
+            throws JSONException,java.io.IOException{
+        settings.validate(routing);
+        if(!settings.supports(xray))throw new java.io.IOException("DNS: выбранное ядро не поддерживает настройку");
+        // Keep existing DNS hijack, hosts, block and bootstrap configuration.
+        JSONObject root=new JSONObject(compile(base,xray,routing,unsplit(settings),geo));
+        JSONObject dns=root.getJSONObject("dns");
+        String byeTag=hasOutbound(root,"byedpi")?"byedpi":null;
+        List<RoutingSettings.Rule> domains=new ArrayList<>();
+        for(RoutingSettings.Rule rule:routing.effectiveRules()){
+            if(domainRule(rule)){if(rule.action!=RoutingSettings.Action.BLOCK)domains.add(rule);}
+            else if(rule.action!=RoutingSettings.Action.DIRECT)
+                throw new java.io.IOException("Раздельный DNS: IP/порт/приложение не определяют DNS-маршрут до разрешения имени");
+        }
+        Map<RoutingSettings.Action,Choice> choices=new LinkedHashMap<>();
+        Set<RoutingSettings.Action> actions=new LinkedHashSet<>();
+        for(RoutingSettings.Rule rule:domains)actions.add(rule.action);
+        actions.add(routing.fallback());
+        for(RoutingSettings.Action action:actions)
+            choices.put(action,choice(settings,action,true,operator,allowLocal,byeTag,xray));
+        if(xray){
+            JSONArray servers=new JSONArray(),routes=new JSONArray();
+            for(RoutingSettings.Rule rule:domains)
+                servers.put(xserver(choices.get(rule.action).endpoint,tag(rule.action,true))
+                    .put("domains",arr(xdomain(rule,geo))).put("skipFallback",true));
+            servers.put(xserver(choices.get(routing.fallback()).endpoint,tag(routing.fallback(),true)));
+            for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet())
+                routes.put(xroute(tag(entry.getKey(),true),addXTarget(root,entry.getValue())));
+            JSONObject routingConfig=root.getJSONObject("routing");
+            JSONArray previous=routingConfig.getJSONArray("rules");
+            for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                JSONArray inbound=rule.optJSONArray("inboundTag");
+                if(inbound!=null&&inbound.length()==1&&"dns-remote".equals(inbound.optString(0)))continue;
+                routes.put(rule);
+            }
+            routingConfig.put("rules",routes);dns.put("servers",servers);
+        }else{
+            JSONArray servers=dns.getJSONArray("servers"),rules=dns.getJSONArray("rules");
+            for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet()){
+                if(entry.getKey()==RoutingSettings.Action.PROXY)continue;
+                Choice c=entry.getValue();
+                servers.put(sserver(c.endpoint,tag(entry.getKey(),false),"direct".equals(c.target)?null:c.target));
+            }
+            for(RoutingSettings.Rule rule:domains)
+                rules.put(sdomain(rule).put("action","route").put("server",tag(rule.action,false)));
+            dns.put("final",tag(routing.fallback(),false));
+        }
+        return root.toString();
+    }
+    /** Local-only DNS: the VPN source is explicitly unavailable, not a
+     * fallback to operator DNS. Preserve block/Hosts and the selected family. */
+    static String compileLocal(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
+                               GeoStore.Snapshot geo,DnsSettings.Endpoint operator,RoutingSettings.Action action,
+                               String byeTag)throws JSONException,java.io.IOException{
+        if(!settings.enabled)return standaloneOperatorDns(base,xray,operator);
+        if(settings.fake)throw new java.io.IOException("FakeDNS недоступен в локальном режиме без VPN");
+        JSONObject root=new JSONObject(compile(base,xray,routing,unsplit(settings),geo));
+        Choice c=choice(settings,action,false,operator,true,
+            byeTag!=null&&hasOutbound(root,byeTag)?byeTag:null,xray);
+        JSONObject dns=root.getJSONObject("dns");
+        if(xray){
+            dns.put("servers",new JSONArray().put(xserver(c.endpoint,"dns-remote")));
+            JSONArray previous=root.getJSONObject("routing").getJSONArray("rules");
+            JSONArray rules=new JSONArray().put(xroute("dns-remote",addXTarget(root,c)));
+            for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
+            root.getJSONObject("routing").put("rules",rules);
+        }else{
+            JSONArray previous=dns.getJSONArray("servers"),servers=new JSONArray();
+            for(int i=0;i<previous.length();i++){
+                JSONObject server=previous.getJSONObject(i);
+                servers.put("vpn-dns".equals(server.optString("tag"))?
+                    sserver(c.endpoint,"vpn-dns","direct".equals(c.target)?null:c.target):server);
+            }
+            dns.put("servers",servers);
         }
         return root.toString();
     }
@@ -264,10 +404,11 @@ final class DnsManager {
     static String singPolicySummary(String config)throws JSONException{
         JSONObject dns=new JSONObject(config).getJSONObject("dns");
         JSONArray rules=dns.optJSONArray("rules");
-        int direct=0,remote=0,blocked=0;
+        int direct=0,bye=0,remote=0,blocked=0;
         if(rules!=null)for(int i=0;i<rules.length();i++){
             JSONObject rule=rules.getJSONObject(i);
-            if("domestic-dns".equals(rule.optString("server")))direct++;
+            if("domestic-dns".equals(rule.optString("server"))||"dns-route-direct".equals(rule.optString("server")))direct++;
+            else if("dns-route-byedpi".equals(rule.optString("server")))bye++;
             else if("vpn-dns".equals(rule.optString("server")))remote++;
             else if("reject".equals(rule.optString("action")))blocked++;
         }
@@ -276,12 +417,14 @@ final class DnsManager {
         if(servers!=null)for(int i=0;i<servers.length();i++){
             JSONObject server=servers.getJSONObject(i);
             String tag=server.optString("tag");
-            if(!"domestic-dns".equals(tag)&&!"vpn-dns".equals(tag))continue;
-            endpoints.append(" · ").append("domestic-dns".equals(tag)?"Local":"VPN").append(": ")
+            if(!Arrays.asList("domestic-dns","vpn-dns","dns-route-direct","dns-route-byedpi").contains(tag))continue;
+            endpoints.append(" · ").append("vpn-dns".equals(tag)?"VPN":"dns-route-byedpi".equals(tag)?"ByeDPI":"Direct").append(": ")
                 .append(server.optString("type")).append(" ").append(server.optString("server"))
                 .append(":").append(server.optInt("server_port")).append(" / ").append(server.optString("detour","Direct"));
         }
-        return "sing-box · DNS (конфигурация): Direct/ByeDPI "+direct+" · VPN "+remote+
-            " · запрет "+blocked+" · остальные "+("domestic-dns".equals(dns.optString("final"))?"Direct/ByeDPI":"VPN")+endpoints;
+        String fallback=dns.optString("final");
+        return "sing-box · DNS (конфигурация): Direct "+direct+" · ByeDPI "+bye+" · VPN "+remote+
+            " · запрет "+blocked+" · остальные "+("dns-route-byedpi".equals(fallback)?"ByeDPI":
+                Arrays.asList("domestic-dns","dns-route-direct").contains(fallback)?"Direct":"VPN")+endpoints;
     }
 }

@@ -46,6 +46,9 @@ final class ShareUpstream {
   in.put(gateway);
   if(old!=null)for(int i=0;i<old.length();i++){
    JSONObject rule=old.getJSONObject(i);
+   // App identities are meaningful only on the local TUN, not the
+   // authenticated SOCKS gateway (whose users are not Android packages).
+   if(xray&&rule.has("user")){rules.put(rule);continue;}
    String field=xray?"inboundTag":"inbound";Object match=rule.opt(field);
    if(match instanceof String&&"tun".equals(match))rule.put(field,new JSONArray().put("tun").put(GATEWAY_TAG));
    else if(match instanceof JSONArray){JSONArray tags=(JSONArray)match;boolean tun=false;for(int j=0;j<tags.length();j++)if("tun".equals(tags.optString(j)))tun=true;if(tun)tags.put(GATEWAY_TAG);}

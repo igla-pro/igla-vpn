@@ -13,10 +13,11 @@ final class XraySocketBridge {
     private XraySocketBridge(){}
     private static final class Stats {
         final java.util.concurrent.atomic.AtomicInteger dnsOk=new java.util.concurrent.atomic.AtomicInteger(), dnsFail=new java.util.concurrent.atomic.AtomicInteger(), protectOk=new java.util.concurrent.atomic.AtomicInteger(), protectFail=new java.util.concurrent.atomic.AtomicInteger(), bindFail=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicLong ownerOk=new java.util.concurrent.atomic.AtomicLong(),ownerUnknown=new java.util.concurrent.atomic.AtomicLong();
         volatile String last="—";
         java.util.Set<String> endpoints=java.util.Collections.emptySet();
         final java.util.Map<String,CachedAnswer> endpointCache=new java.util.HashMap<>();
-        String summary() { return "Xray socket: DNS ok="+dnsOk.get()+" fail="+dnsFail.get()+", protect+bind ok="+protectOk.get()+" protect fail="+protectFail.get()+" bind/network fail="+bindFail.get()+" · "+last; }
+        String summary() { return "Xray socket: DNS ok="+dnsOk.get()+" fail="+dnsFail.get()+", protect+bind ok="+protectOk.get()+" protect fail="+protectFail.get()+" bind/network fail="+bindFail.get()+", app owner ok="+ownerOk.get()+" unknown="+ownerUnknown.get()+" · "+last; }
     }
     private static volatile Stats stats=new Stats();
     static String diagnostic() { return stats.summary(); }
@@ -161,7 +162,68 @@ final class XraySocketBridge {
             throw new IllegalStateException("Protected Xray native library unavailable",e);
         }
     }
+    /** Installed only for a compiled app-routing configuration, before TUN reads. */
+    static void configureAppOwner(VpnService service,String config)throws org.json.JSONException{
+        boolean required=XrayAppRouting.required(config);
+        if(!XrayAppRouting.available()){
+            if(required)throw new IllegalStateException(XrayAppRouting.UNSUPPORTED);
+            return;
+        }
+        final Stats current=stats;
+        try{
+            Class<?> callback=Class.forName(PREFIX+"AppOwner");
+            Class<?> lib=Class.forName(PREFIX+"Libv2ray");
+            Object adapter=required?Proxy.newProxyInstance(callback.getClassLoader(),new Class<?>[]{callback},(p,m,args)->{
+                switch(m.getName()){
+                    case "resolveAppOwner":
+                        String pkg=resolveAppOwner((TunnelService)service,((Number)args[0]).intValue(),
+                            (String)args[1],((Number)args[2]).intValue(),(String)args[3],((Number)args[4]).intValue());
+                        if(pkg.isEmpty())current.ownerUnknown.incrementAndGet();
+                        else current.ownerOk.incrementAndGet();
+                        return pkg;
+                    case "toString":return "igLA Android app owner";
+                    case "hashCode":return System.identityHashCode(p);
+                    case "equals":return p==args[0];
+                    default:throw new UnsupportedOperationException(m.getName());
+                }
+            }):null;
+            lib.getMethod("setAppOwner",callback).invoke(null,new Object[]{adapter});
+        }catch(ReflectiveOperationException|LinkageError failure){
+            throw new IllegalStateException("Cannot register Xray application owner",failure);
+        }
+    }
+    @android.annotation.TargetApi(29)
+    private static String resolveAppOwner(TunnelService service,int protocol,String source,int sourcePort,String destination,int destinationPort){
+        if(!service.hasEngineTun()||(protocol!=6&&protocol!=17)||sourcePort<=0||sourcePort>65535||
+                destinationPort<=0||destinationPort>65535)return "";
+        try{
+            android.net.ConnectivityManager cm=service.getSystemService(android.net.ConnectivityManager.class);
+            if(cm==null)return "";
+            java.net.InetSocketAddress from=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(source),sourcePort);
+            java.net.InetSocketAddress to=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(destination),destinationPort);
+            int uid=cm.getConnectionOwnerUid(protocol,from,to);
+            if(uid<0)return "";
+            String[] packages=service.getPackageManager().getPackagesForUid(uid);
+            if(packages==null||packages.length!=1||packages[0]==null||
+                !("android".equals(packages[0])||packages[0].matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")))return "";
+            return packages[0];
+        }catch(RuntimeException unavailable){
+            return "";
+        }
+    }
     static void clear() {
+        try {
+            if(XrayAppRouting.available()){
+                Class<?> owner=Class.forName(PREFIX+"AppOwner");
+                Class.forName(PREFIX+"Libv2ray").getMethod("setAppOwner",owner).invoke(null,new Object[]{null});
+            }
+        }catch(ReflectiveOperationException|LinkageError failure){
+            throw new IllegalStateException("Cannot unregister Xray application owner",failure);
+        }finally{
+            clearSocketProtector();
+        }
+    }
+    private static void clearSocketProtector() {
         try {
             Class<?> callback=Class.forName(PREFIX+"SocketProtector");
             Class.forName(PREFIX+"Libv2ray").getMethod("setSocketProtector",callback).invoke(null,new Object[]{null});

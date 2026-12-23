@@ -39,6 +39,7 @@ final class ConnectionSettings {
         if(noise&&(fragment||keepAlive||tfo||mux))throw new IllegalArgumentException("Noise для UDP-транспорта несовместим с выбранными TCP/Mux/TLS-параметрами");
     }
     static ConnectionSettings defaults(){return new ConnectionSettings(XrayConfig.MTU,18,false);}
+    static ConnectionSettings liveDefaults(){return new ConnectionSettings(XrayConfig.MTU,18,false,false,60,15,false,false,false,false,IpMode.IPV4,true);}
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("mtu",mtu).put("probeSeconds",probeSeconds).put("sniff",sniff)
             .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux)

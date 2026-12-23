@@ -22,7 +22,7 @@ final class SubscriptionVault {
  }
  static String seal(String id,String url)throws Exception{
   Subscription.validateUrl(url);
-  if(!SubscriptionSources.id(url).equals(id))throw new IllegalArgumentException("Subscription identity mismatch");
+  if(id==null||!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Subscription identity mismatch");
   Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
   cipher.init(Cipher.ENCRYPT_MODE,key(true));cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
   return Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(url.getBytes(StandardCharsets.UTF_8)));
@@ -36,7 +36,8 @@ final class SubscriptionVault {
   cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,iv));cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
   String url=new String(cipher.doFinal(encrypted),StandardCharsets.UTF_8);
   Subscription.validateUrl(url);
-  if(!SubscriptionSources.id(url).equals(id))throw new java.security.GeneralSecurityException("Subscription identity mismatch");
+  if(id==null||!id.matches("[0-9a-f]{64}"))throw new java.security.GeneralSecurityException("Subscription identity mismatch");
   return url;
  }
 }
+

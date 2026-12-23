@@ -51,6 +51,12 @@ public final class MainActivity extends Activity {
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private int latencySort=0;
+    private boolean groupByIp;
+    private int serverPage;
+    private static final int PAGE_SIZE=300;
+    private LinearLayout pageBar;
+    private Button pagePrev,pageNext;
+    private TextView pageLabel;
     private String sourceFilter="",categorySignature="",categoryFilter="";
     private String renderedSourceRevision,renderedSourceFilter;
     private java.util.Set<String> sourceMembers=null;
@@ -58,6 +64,7 @@ public final class MainActivity extends Activity {
     private boolean readingImportFile;
     private VpnPowerButton power;
     private RatRunView brandLogo;
+    private String lastScanFocus="";
     private Button navHome,navServers,navRouting,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
@@ -71,7 +78,8 @@ public final class MainActivity extends Activity {
     private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, presetChoice;
     private Switch vpnSwitch,byeDpiSwitch;
     private View homeServerCard;
-    private TextView modeInfo, udpNotice;
+    private TextView modeInfo, udpNotice, subscriptionNotice;
+    private final Runnable hideSubscriptionNotice=()->{if(subscriptionNotice!=null)subscriptionNotice.setVisibility(View.GONE);};
     private final Runnable hideUdpNotice=()->{if(udpNotice!=null)udpNotice.setVisibility(View.GONE);};
     private final java.util.IdentityHashMap<Profile,Boolean> byeDpiCompatibility=new java.util.IdentityHashMap<>();
     private String compatibilityEngine="";
@@ -195,6 +203,8 @@ public final class MainActivity extends Activity {
         BG=palette.bg;PANEL=palette.panel;INK=palette.ink;MUTED=palette.muted;MINT=palette.accent;BLUE=palette.blue;PEACH=palette.warning;EDGE=palette.edge;SELECTED=palette.selected;
         palette.bars(this);
         screen=saved==null?0:IglaUiPolicy.screen(saved.getInt("screen",0));
+        groupByIp=getPreferences(MODE_PRIVATE).getBoolean("groupByIp",false);
+        serverPage=saved==null?0:saved.getInt("serverPage",0);
         categoryFilter=saved==null?"":saved.getString("categoryFilter","");
         sourceFilter=saved==null?getPreferences(MODE_PRIVATE).getString("selectedSubscription",""):saved.getString("sourceFilter","");
         checkOnly = saved != null && saved.getBoolean("checkOnly");
@@ -240,27 +250,34 @@ public final class MainActivity extends Activity {
         LinearLayout toolbarActions=stacked?box(false):toolbar;
         if(stacked)toolbarActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         LinearLayout brand = box(false);
-        brandLogo=new RatRunView(this,INK);
+        brandLogo=new RatRunView(this,MUTED);
+        brandLogo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        brandLogo.setContentDescription("Подключить VPN");
+        brandLogo.setOnClickListener(v->{if(app.state==State.IDLE&&power!=null&&power.isEnabled())power.performClick();});
         brandLogo.setTag("brand-rat");
         LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(narrow?84:98),dp(narrow?52:60));
         logoParams.bottomMargin=dp(6); // raise the logo 3dp without clipping its running animation
         brand.addView(brandLogo,logoParams);
         LinearLayout brandLabels = box(true);
-        brandLabels.setPadding(dp(narrow?14:16),0,dp(6),0);
+        brandLabels.setPadding(dp(narrow?18:20),0,dp(6),0);
         TextView brandTitle = text(getString(R.string.app_name),narrow?17:20,INK,true);
         brandTitle.setSingleLine(false);
         brandTitle.setMaxLines(2);
         brandLabels.addView(brandTitle,-1,-2);
-        TextView brandLink = text(getString(R.string.brand_website),12,MINT,false);
-        brandLink.setPaintFlags(brandLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        TextView brandLink = text("by igLa studio",12,MUTED,false);
+        SpannableStringBuilder byline=new SpannableStringBuilder("by igLa studio");
+        byline.setSpan(new android.text.style.ClickableSpan(){
+            @Override public void onClick(View view){openBrandWebsite();}
+            @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(MINT);ds.setUnderlineText(true);}
+        },3,7,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        brandLink.setText(byline);
+        brandLink.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         LinearLayout.LayoutParams brandLinkParams=new LinearLayout.LayoutParams(-1,-2);
         brandLinkParams.topMargin=dp(2);
         brandLabels.addView(brandLink,brandLinkParams);
         brand.addView(brandLabels,new LinearLayout.LayoutParams(0,-2,1));
         brand.setMinimumHeight(dp(48));
-        brand.setContentDescription(getString(R.string.app_name)+" · Открыть сайт "+getString(R.string.brand_website));
-        brand.setFocusable(true);
-        brand.setOnClickListener(v->openBrandWebsite());
+        brand.setFocusable(false);
         flex(toolbar,brand);
         load = button("Подписки ▾", MINT, SELECTED);
         load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
@@ -330,6 +347,14 @@ public final class MainActivity extends Activity {
         serverDragHost.addView(servers,new FrameLayout.LayoutParams(-1,-1));
         serverPane.addView(serverDragHost,new LinearLayout.LayoutParams(-1,0,1));
 
+        pageBar=box(false);
+        pagePrev=button("‹",BLUE,PANEL);pageNext=button("›",BLUE,PANEL);
+        pageLabel=text("",13,MUTED,true);pageLabel.setGravity(Gravity.CENTER);
+        pagePrev.setContentDescription("Предыдущая страница");pageNext.setContentDescription("Следующая страница");
+        pagePrev.setOnClickListener(v->{if(serverPage>0){serverPage--;adapter.rebuild();servers.setSelection(0);}});
+        pageNext.setOnClickListener(v->{serverPage++;adapter.rebuild();servers.setSelection(0);});
+        pageBar.addView(pagePrev,dp(48),dp(42));flex(pageBar,pageLabel);pageBar.addView(pageNext,dp(48),dp(42));
+        pageBar.setVisibility(View.GONE);serverPane.addView(pageBar,-1,-2);
         LinearLayout dock = box(true);
         dock.setPadding(0, dp(10), 0, 0);
         summary = text("", 14, INK, true);
@@ -379,6 +404,11 @@ public final class MainActivity extends Activity {
         udpNotice.setVisibility(View.GONE);
         FrameLayout.LayoutParams noticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         noticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(udpNotice,noticeParams);
+        subscriptionNotice=text("Остановите проверку для смены или обновления подписки",14,0xffffffff,false);
+        subscriptionNotice.setSingleLine(false);subscriptionNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
+        subscriptionNotice.setBackground(shape(0xff555555,12,0));subscriptionNotice.setVisibility(View.GONE);
+        FrameLayout.LayoutParams subscriptionNoticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        subscriptionNoticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(subscriptionNotice,subscriptionNoticeParams);
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
         navHome=button("",MINT,SELECTED);navServers=button("",INK,PANEL);navRouting=button("",INK,PANEL);navSettings=button("",INK,PANEL);
@@ -417,7 +447,7 @@ public final class MainActivity extends Activity {
             centered.setLayerGravity(1,Gravity.CENTER);centered.setLayerWidth(1,dp(24));centered.setLayerHeight(1,dp(24));
             b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x405588aa),centered,null));b.setSelected(i==screen);
         }
-        if(screen==1&&displayed!=null)render();
+        if(screen==1&&displayed!=null){lastScanFocus="";render();}
         if(screen==3)renderRoutingScreen();
     }
     @Override public void onBackPressed(){
@@ -430,6 +460,14 @@ public final class MainActivity extends Activity {
     private final java.util.Set<String> routingSelection=new java.util.LinkedHashSet<>();
     private String routingQuery="";
     private final java.util.Set<String> routingExpanded=new java.util.HashSet<>();
+    private boolean routingExpandedLoaded;
+    private String routingGroupScope="";
+    private boolean routeExpanded(String key){return !routingQuery.isEmpty()||routingExpanded.contains(routingGroupScope+key);}
+    private void toggleRouteFolder(String key){
+        String scoped=routingGroupScope+key;
+        if(!routingExpanded.add(scoped))routingExpanded.remove(scoped);
+        getPreferences(MODE_PRIVATE).edit().putStringSet("routing_folders_v1",new java.util.HashSet<>(routingExpanded)).apply();
+    }
     private boolean routingEditable(){
         if(!canEditRoutingNow()){
             Toast.makeText(this,"Завершите проверки или отключите системный VPN для изменения правил",Toast.LENGTH_SHORT).show();return false;
@@ -450,25 +488,61 @@ public final class MainActivity extends Activity {
         Button b=button(label,INK,PANEL);b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
         b.setOnClickListener(v->onClick.run());return b;
     }
+    private TextView routeNote(String value){
+        TextView t=text(value,13,MUTED,false);t.setSingleLine(false);t.setEllipsize(null);return t;
+    }
+    private LinearLayout routeCard(LinearLayout parent){
+        LinearLayout card=box(true);card.setPadding(dp(12),dp(12),dp(12),dp(12));
+        card.setBackground(shape(PANEL,16,EDGE));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);parent.addView(card,lp);return card;
+    }
+    private int routeTint(RoutingSettings.Action action){
+        return action==RoutingSettings.Action.PROXY?MINT:action==RoutingSettings.Action.BYEDPI?PEACH:
+            action==RoutingSettings.Action.DIRECT?BLUE:palette.light?0xffa42336:0xffff9ba8;
+    }
+    private TextView routePill(String label,int color){
+        TextView t=text(label,12,color,true);t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8),dp(4),dp(8),dp(4));t.setBackground(shape(BG,10,EDGE));return t;
+    }
+    private void routeHeading(LinearLayout parent,String label,String badge,int color){
+        LinearLayout header=box(false);TextView name=text(label,16,INK,true);name.setSingleLine(false);flex(header,name);
+        if(!badge.isEmpty())header.addView(routePill(badge,color),-2,-2);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);parent.addView(header,lp);
+    }
+    private void routeSpace(LinearLayout parent,View child){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(6);parent.addView(child,lp);
+    }
+    private AlertDialog showRouteDialog(AlertDialog.Builder builder){
+        AlertDialog dialog=builder.create();dialog.show();styleRouteDialog(dialog);return dialog;
+    }
+    private void styleRouteDialog(AlertDialog dialog){
+        Window window=dialog.getWindow();
+        if(window!=null)window.setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(shape(BG,22,EDGE),dp(12)));
+        for(int which:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL}){
+            Button b=dialog.getButton(which);if(b!=null){b.setAllCaps(false);b.setTextColor(which==AlertDialog.BUTTON_NEGATIVE?INK:MINT);}
+        }
+        ListView list=dialog.getListView();if(list!=null){list.setDivider(null);list.setDividerHeight(dp(2));}
+    }
     private void renderRoutingScreen(){
         LinearLayout root=(LinearLayout)routingScreen;root.removeAllViews();
         if(!BuildConfig.SINGLE_APK_TUN){root.addView(text("Маршрутизация недоступна в этой сборке",14,MUTED,false));return;}
         SettingsRepository repo=new SettingsRepository(this);
         final RoutingSettings r;
         try{r=repo.routing();}catch(Exception e){root.addView(text("Не удалось прочитать правила",14,PEACH,false));return;}
-        root.addView(text("Маршрутизация",24,INK,true));
+        TextView heading=text("Маршрутизация",24,INK,true);heading.setPadding(0,0,0,dp(10));root.addView(heading);
         String[] tabs={"Общие","VPN","ByeDPI","Direct","UDP","Adv"};
         if(r.mode==RoutingSettings.Mode.GLOBAL)routingTab=0;
         else {
             HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);
             LinearLayout tabRow=box(false);
             for(int i=0;i<tabs.length;i++){
-                final int tab=i;Button b=button(tabs[i],i==routingTab?MINT:INK,i==routingTab?SELECTED:PANEL);
+                final int tab=i;Button b=button(tabs[i],i==routingTab?palette.onAccent:INK,i==routingTab?MINT:PANEL);
                 b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
-                b.setOnClickListener(v->{routingTab=tab;routingSelection.clear();routingExpanded.clear();routingQuery="";renderRoutingScreen();});
+                b.setOnClickListener(v->{routingTab=tab;routingSelection.clear();routingQuery="";renderRoutingScreen();});
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMarginEnd(dp(4));tabRow.addView(b,lp);
             }
-            scroll.addView(tabRow);root.addView(scroll,-1,-2);
+            scroll.addView(tabRow);routeSpace(root,scroll);
+            scroll.post(()->{if(routingTab<tabRow.getChildCount()){View selected=tabRow.getChildAt(routingTab);scroll.smoothScrollTo(Math.max(0,selected.getLeft()-dp(12)),0);}});
         }
         if(routingTab==0){
             ScrollView generalScroll=new ScrollView(this);LinearLayout general=box(true);generalScroll.addView(general);
@@ -478,19 +552,32 @@ public final class MainActivity extends Activity {
                 RoutingSettings.Mode[] modes=RoutingPresetEditor.MODES;
                 String[] labels=new String[modes.length];int selected=-1;
                 for(int i=0;i<modes.length;i++){labels[i]=RoutingPresetEditor.label(modes[i]);if(modes[i]==RoutingPresetEditor.key(r.mode))selected=i;}
-                new AlertDialog.Builder(this).setTitle("Пресет").setSingleChoiceItems(labels,selected,(d,i)->{
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Пресет").setSingleChoiceItems(labels,selected,(d,i)->{
                     d.dismiss();if(!routingEditable())return;
                     selectRoutingPreset(repo,modes[i]);
-                }).setNegativeButton("Отмена",null).show();
+                }).setNegativeButton("Отмена",null));
             });
-            general.addView(select,-1,-2);
-            general.addView(routingButton("Импорт правил",this::showRoutingImport),-1,-2);
+            LinearLayout modeCard=routeCard(general);routeHeading(modeCard,"Режим маршрутизации","",MINT);
+            select.setSingleLine(false);routeSpace(modeCard,select);
+            if(RoutingPresetEditor.editable(r.mode)){
+                LinearLayout fallback=box(false);TextView label=routeNote("Остальной трафик");flex(fallback,label);
+                fallback.addView(routePill(routeLabel(r.fallback()),routeTint(r.fallback())));routeSpace(modeCard,fallback);
+            }
+            LinearLayout dnsCard=routeCard(general);routeHeading(dnsCard,"DNS","",BLUE);
+            try{
+                DnsSettings dns=repo.dns();
+                dnsCard.addView(routeNote(!dns.enabled?"Пользовательские DNS выключены":
+                    dns.split?"Раздельный DNS включён":"Раздельный DNS выключен"));
+            }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
+            routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}));
+            LinearLayout ruleCard=routeCard(general);routeHeading(ruleCard,"Правила","",MINT);
+            routeSpace(ruleCard,routingButton("Импорт правил",this::showRoutingImport));
             // Existing DNS, app split and Geo settings remain available until migrated.
             Button advanced=routingButton("Дополнительные настройки",()->{
                 android.app.Dialog d=showRouting();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});
             });
-            general.addView(advanced,-1,-2);
-            addGeoControls(general);
+            routeSpace(ruleCard,advanced);
+            LinearLayout geoCard=routeCard(general);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
             return;
         }
         if(routingTab==2){
@@ -505,19 +592,19 @@ public final class MainActivity extends Activity {
                 if(!routingEditable())return;
                 ByeDpiUdpPolicy[] all=ByeDpiUdpPolicy.values();String[] labels=new String[all.length];
                 for(int i=0;i<all.length;i++)labels[i]=all[i].label;
-                new AlertDialog.Builder(this).setTitle("Остальной UDP").setSingleChoiceItems(labels,ByeDpiUdpPolicy.read(prefs).ordinal(),(d,i)->{
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной UDP").setSingleChoiceItems(labels,ByeDpiUdpPolicy.read(prefs).ordinal(),(d,i)->{
                     d.dismiss();if(!routingEditable())return;all[i].save(prefs);routingChanged();
-                }).setNegativeButton("Отмена",null).show();
+                }).setNegativeButton("Отмена",null));
             }),-1,-2);
             TextView note=text("Исключения имеют приоритет над общей политикой UDP. DNS настраивается отдельно. Прежние режимы используют старую политику.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
             root.addView(routingButton("Стратегия UDP: "+ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(prefs))+"  ▾",()->{
                 if(!routingEditable())return;
                 String[] labels=new String[23];
                 for(int i=0;i<labels.length;i++)labels[i]=ByeDpiUdpStrategy.label(i-2);
-                new AlertDialog.Builder(this).setTitle("Стратегия локального UDP").setSingleChoiceItems(labels,ByeDpiUdpStrategy.read(prefs)+2,(d,i)->{
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Стратегия локального UDP").setSingleChoiceItems(labels,ByeDpiUdpStrategy.read(prefs)+2,(d,i)->{
                     d.dismiss();if(!routingEditable())return;
                     ByeDpiUdpStrategy.save(prefs,i-2);routingChanged();
-                }).setNegativeButton("Отмена",null).show();
+                }).setNegativeButton("Отмена",null));
             }),-1,-2);
             root.addView(text("Авто проверяет IPv4 STUN через локальный SOCKS до создания TUN. Только новая маршрутизация; поддержка других UDP-сервисов не гарантируется.",13,MUTED,false));
             root.addView(routingButton("Стратегии и проверка",this::showByeDpiLab),-1,-2);
@@ -527,6 +614,11 @@ public final class MainActivity extends Activity {
             root.addView(routingButton("Редактировать прежние правила",()->{android.app.Dialog d=showRouting();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}),-1,-2);
             return;
         }
+        if(!routingExpandedLoaded){
+            routingExpanded.addAll(getPreferences(MODE_PRIVATE).getStringSet("routing_folders_v1",Collections.emptySet()));
+            routingExpandedLoaded=true;
+        }
+        routingGroupScope=r.mode.name()+":"+routingTab+":";
         final boolean udpTab=routingTab==4;
         final List<RoutingSettings.Rule> all=udpTab?new ArrayList<>(r.udpRules):RoutingPresetEditor.entries(r);
         final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==5?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
@@ -536,7 +628,7 @@ public final class MainActivity extends Activity {
                 if(!routingEditable())return;
                 RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK};
                 String[] labels=java.util.Arrays.stream(targets).map(this::routeLabel).toArray(String[]::new);
-                new AlertDialog.Builder(this).setTitle("Маршрут UDP").setItems(labels,(d,i)->addRouteRule(repo,r,all,targets[i])).setNegativeButton("Отмена",null).show();
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Маршрут UDP").setItems(labels,(d,i)->addRouteRule(repo,r,all,targets[i])).setNegativeButton("Отмена",null));
             }),-1,-2);
         }else {
             if(!blockedTab&&r.fallback()==action){
@@ -545,14 +637,15 @@ public final class MainActivity extends Activity {
                     List<RoutingSettings.Action> targets=new ArrayList<>(java.util.Arrays.asList(
                         RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT));targets.remove(action);
                     String[] labels=targets.stream().map(x->"Перенести в "+routeLabel(x)).toArray(String[]::new);
-                    new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(labels,(d,i)->saveRouteEdit(repo,r,all,targets.get(i))).setNegativeButton("Отмена",null).show();
+                    showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(labels,(d,i)->saveRouteEdit(repo,r,all,targets.get(i))).setNegativeButton("Отмена",null));
                 });root.addView(fallback,-1,-2);
             }
-            root.addView(routingButton("+ Добавить",()->addRouteRule(repo,r,all,action)),-1,-2);
+            Button add=button("+ Добавить правило",palette.onAccent,MINT);add.setOnClickListener(v->addRouteRule(repo,r,all,action));routeSpace(root,add);
         }
-        EditText search=field("Поиск");search.setText(routingQuery);root.addView(search,-1,-2);
+        EditText search=field("Поиск правил");search.setText(routingQuery);routeSpace(root,search);
+        TextView count=routeNote("");count.setPadding(dp(4),dp(6),0,dp(4));root.addView(count,-1,-2);
         LinearLayout bulk=box(false);root.addView(bulk,-1,-2);
-        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(4));list.setClipToPadding(false);
+        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(6));list.setClipToPadding(false);
         root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         List<RoutingSettings.Rule> visible=new ArrayList<>();
         List<RouteRow> rows=new ArrayList<>();
@@ -570,24 +663,37 @@ public final class MainActivity extends Activity {
             public View getView(int pos,View convert,ViewGroup parent){
                 RouteRow entry=rows.get(pos);RoutingSettings.Rule item=entry.members.get(0);
                 java.util.Set<String> ids=routeIds(entry.members);
-                LinearLayout row=box(false);row.setPadding(dp(entry.child?24:10),dp(3),dp(4),dp(3));row.setBackground(shape(PANEL,12,EDGE));
+                LinearLayout row=box(false);row.setPadding(dp(10+entry.depth*10),dp(5),dp(4),dp(5));
+                row.setMinimumHeight(dp(60));row.setBackground(shape(routingSelection.containsAll(ids)?SELECTED:PANEL,14,EDGE));
                 if(!routingSelection.isEmpty()){
-                    CheckBox c=new CheckBox(MainActivity.this);c.setChecked(routingSelection.containsAll(ids));c.setContentDescription(entry.title);
+                    CheckBox c=new CheckBox(MainActivity.this);palette.check(c);c.setChecked(routingSelection.containsAll(ids));c.setContentDescription(entry.title);
                     c.setOnClickListener(v->{if(c.isChecked())routingSelection.addAll(ids);else routingSelection.removeAll(ids);notifyDataSetChanged();toolbar.run();});row.addView(c);
                 }
                 String pkg=entry.group?RoutingResourceGroups.packageFor(entry.title):item.kind==RoutingSettings.Kind.APP?item.value:"";
                 if(!pkg.isEmpty())addRoutingAppIcon(row,pkg);
-                String suffix=entry.group?" · "+entry.members.size()+"  "+(routingExpanded.contains(entry.title)||!routingQuery.isEmpty()?"▴":"▾"):
-                    (udpTab?" · "+routeLabel(item.action):"")+(item.strategy.isEmpty()?"":" · "+routeStrategyLabel(item.strategy));
-                TextView title=text(entry.title+suffix,14,INK,entry.group);
-                title.setPadding(0,dp(10),0,dp(10));flex(row,title);
+                else if(entry.group){
+                    TextView folder=routePill(routeExpanded(entry.key)?"▾":"▸",MINT);
+                    folder.setContentDescription(routeExpanded(entry.key)?"Свёрнуть папку":"Развернуть папку");
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(28),dp(32));lp.setMarginEnd(dp(8));row.addView(folder,lp);
+                }
+                LinearLayout title=box(true);TextView name=text(entry.title,15,INK,entry.group);
+                title.addView(name,-1,-2);
+                String detail=entry.group?entry.members.size()+" правил":item.kind==RoutingSettings.Kind.APP?item.value:
+                    item.kind==RoutingSettings.Kind.DOMAIN?"Домен и поддомены":item.kind==RoutingSettings.Kind.EXACT?"Точный домен":item.kind.name();
+                if(!entry.group&&!item.strategy.isEmpty())detail+=" · "+routeStrategyLabel(item.strategy);
+                title.addView(text(detail,12,MUTED,false),-1,-2);title.setPadding(0,dp(4),0,dp(4));flex(row,title);
+                if(!entry.group&&item.kind==RoutingSettings.Kind.APP)row.addView(routePill("App",BLUE),-2,-2);
+                if(udpTab){boolean mixed=entry.members.stream().anyMatch(rule->rule.action!=item.action);
+                    row.addView(routePill(mixed?"Разные":routeLabel(item.action),mixed?MUTED:routeTint(item.action)),-2,-2);}
+
                 View.OnLongClickListener longPress=v->{routingSelection.addAll(ids);notifyDataSetChanged();toolbar.run();return true;};
                 title.setOnLongClickListener(longPress);row.setOnLongClickListener(longPress);
-                title.setOnClickListener(v->{
+                View.OnClickListener open=v->{
                     if(!routingSelection.isEmpty()){if(routingSelection.containsAll(ids))routingSelection.removeAll(ids);else routingSelection.addAll(ids);notifyDataSetChanged();toolbar.run();}
-                    else if(entry.group){if(!routingExpanded.add(entry.title))routingExpanded.remove(entry.title);rebuildRouteRows(visible,rows);notifyDataSetChanged();}
+                    else if(entry.group){if(routingQuery.isEmpty()){toggleRouteFolder(entry.key);rebuildRouteRows(visible,rows);notifyDataSetChanged();}}
                     else routeActions(repo,r,all,ids,entry.title);
-                });
+                };
+                title.setOnClickListener(open);row.setOnClickListener(open);
                 Button menu=routingButton("⋯",()->routeActions(repo,r,all,ids,entry.title));menu.setContentDescription("Действия: "+entry.title);row.addView(menu,dp(42),dp(42));
                 return row;
             }
@@ -603,6 +709,7 @@ public final class MainActivity extends Activity {
             }
             for(RoutingSettings.Rule rule:category)if(routeMatches(rule,query)||matchingGroups.contains(RoutingResourceGroups.group(rule)))visible.add(rule);
             routingSelection.retainAll(routeIds(visible));
+            count.setText(visible.isEmpty()?(query.isEmpty()?"Нет правил. Добавьте первое правило.":"Ничего не найдено"):"Правил: "+visible.size()+(query.isEmpty()?"":" из "+category.size()));
             rebuildRouteRows(visible,rows);adapter.notifyDataSetChanged();toolbar.run();
         };
         search.addTextChangedListener(new TextWatcher(){
@@ -616,18 +723,18 @@ public final class MainActivity extends Activity {
             if(mode==RoutingPresetEditor.key(repo.routing().mode))return;
             if(CountryRouting.isPreset(mode)&&!repo.hasRoutingPreset(mode)){
                 LinearLayout content=box(true);content.setPadding(dp(20),dp(8),dp(20),dp(8));
-                CheckBox direct=new CheckBox(this);direct.setText("Остальной трафик через Direct");direct.setChecked(true);
+                CheckBox direct=new CheckBox(this);direct.setText("Остальной трафик через Direct");direct.setChecked(true);palette.check(direct);
                 content.addView(direct,-1,-2);
-                new AlertDialog.Builder(this).setTitle("Заблокированные в стране ресурсы").setView(content)
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Заблокированные в стране ресурсы").setView(content)
                     .setPositiveButton("VPN",(d,i)->applyRoutingPreset(repo,mode,RoutingSettings.Action.PROXY,direct.isChecked()))
                     .setNeutralButton("ByeDPI",(d,i)->applyRoutingPreset(repo,mode,RoutingSettings.Action.BYEDPI,direct.isChecked()))
-                    .setNegativeButton("Отмена",null).show();
+                    .setNegativeButton("Отмена",null));
             }else applyRoutingPreset(repo,mode,RoutingSettings.Action.PROXY,true);
         }catch(Exception e){routeError(e);}
     }
     private void applyRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode,RoutingSettings.Action destination,boolean directFallback){
         if(!routingEditable())return;
-        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingExpanded.clear();routingChanged();}
+        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingChanged();}
         catch(Exception e){routeError(e);}
     }
     private String routeLabel(RoutingSettings.Action action){
@@ -641,8 +748,10 @@ public final class MainActivity extends Activity {
         }catch(Exception e){routeError(e);}
     }
     private static final class RouteRow{
-        final String title;final List<RoutingSettings.Rule> members;final boolean group,child;
-        RouteRow(String title,List<RoutingSettings.Rule> members,boolean group,boolean child){this.title=title;this.members=members;this.group=group;this.child=child;}
+        final String title,key;final List<RoutingSettings.Rule> members;final boolean group;final int depth;
+        RouteRow(String title,String key,List<RoutingSettings.Rule> members,boolean group,int depth){
+            this.title=title;this.key=key;this.members=members;this.group=group;this.depth=depth;
+        }
     }
     private java.util.Set<String> routeIds(List<RoutingSettings.Rule> members){
         java.util.Set<String> ids=new java.util.LinkedHashSet<>();for(RoutingSettings.Rule rule:members)ids.add(RoutingPresetEditor.id(rule));return ids;
@@ -662,21 +771,51 @@ public final class MainActivity extends Activity {
             ||RoutingResourceGroups.group(rule).toLowerCase(Locale.ROOT).contains(query)
             ||rule.kind==RoutingSettings.Kind.APP&&routingAppName(rule.value).toLowerCase(Locale.ROOT).contains(query);
     }
+    private boolean isUrlRule(RoutingSettings.Rule rule){
+        return rule.kind==RoutingSettings.Kind.DOMAIN||rule.kind==RoutingSettings.Kind.EXACT;
+    }
+    private RouteRow routeLeaf(RoutingSettings.Rule rule,int depth){
+        String title=rule.kind==RoutingSettings.Kind.APP?routingAppName(rule.value):rule.value;
+        return new RouteRow(title,"",Collections.singletonList(rule),false,depth);
+    }
     private void rebuildRouteRows(List<RoutingSettings.Rule> visible,List<RouteRow> rows){
-        rows.clear();java.util.Map<String,List<RoutingSettings.Rule>> groups=new java.util.LinkedHashMap<>();
+        rows.clear();
+        List<RoutingSettings.Rule> apps=new ArrayList<>(),urls=new ArrayList<>(),ips=new ArrayList<>(),other=new ArrayList<>();
         for(RoutingSettings.Rule rule:visible){
-            String name=RoutingResourceGroups.group(rule);if(!name.isEmpty())groups.computeIfAbsent(name,k->new ArrayList<>()).add(rule);
+            if(rule.kind==RoutingSettings.Kind.APP)apps.add(rule);
+            else if(isUrlRule(rule))urls.add(rule);
+            else if(rule.kind==RoutingSettings.Kind.IP||rule.kind==RoutingSettings.Kind.IP_PORT)ips.add(rule);
+            else other.add(rule);
         }
-        java.util.Set<String> emitted=new java.util.HashSet<>();
-        for(RoutingSettings.Rule rule:visible){
-            String name=RoutingResourceGroups.group(rule);List<RoutingSettings.Rule> members=groups.get(name);
-            String title=rule.kind==RoutingSettings.Kind.APP?routingAppName(rule.value):rule.value;
-            if(members==null){rows.add(new RouteRow(title,Collections.singletonList(rule),false,false));continue;}
-            if(!emitted.add(name))continue;
-            rows.add(new RouteRow(name,members,true,false));
-            if(routingExpanded.contains(name)||!routingQuery.isEmpty())for(RoutingSettings.Rule member:members)
-                rows.add(new RouteRow(member.kind==RoutingSettings.Kind.APP?routingAppName(member.value):member.value,Collections.singletonList(member),false,true));
+        if(!apps.isEmpty()){
+            rows.add(new RouteRow("Приложения","apps",apps,true,0));
+            if(routeExpanded("apps"))for(RoutingSettings.Rule rule:apps)rows.add(routeLeaf(rule,1));
         }
+        if(!urls.isEmpty()){
+            rows.add(new RouteRow("URL и домены","domains",urls,true,0));
+            if(routeExpanded("domains")){
+                java.util.Map<String,List<RoutingSettings.Rule>> groups=new java.util.LinkedHashMap<>();
+                for(RoutingSettings.Rule rule:urls){
+                    String name=RoutingResourceGroups.group(rule);
+                    if(!name.isEmpty())groups.computeIfAbsent(name,k->new ArrayList<>()).add(rule);
+                }
+                java.util.Set<String> emitted=new java.util.HashSet<>();
+                for(RoutingSettings.Rule rule:urls){
+                    String name=RoutingResourceGroups.group(rule);
+                    if(name.isEmpty()){rows.add(routeLeaf(rule,1));continue;}
+                    if(!emitted.add(name))continue;
+                    String key="domains/"+name;
+                    List<RoutingSettings.Rule> members=groups.get(name);
+                    rows.add(new RouteRow(name,key,members,true,1));
+                    if(routeExpanded(key))for(RoutingSettings.Rule member:members)rows.add(routeLeaf(member,2));
+                }
+            }
+        }
+        if(!ips.isEmpty()){
+            rows.add(new RouteRow("IP-адреса и подсети","ips",ips,true,0));
+            if(routeExpanded("ips"))for(RoutingSettings.Rule rule:ips)rows.add(routeLeaf(rule,1));
+        }
+        for(RoutingSettings.Rule rule:other)rows.add(routeLeaf(rule,0));
     }
     private void routeActions(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids,String title){
         if(!routingEditable()||ids.isEmpty())return;
@@ -694,7 +833,7 @@ public final class MainActivity extends Activity {
             labels.add("Стратегия");actions.add(()->chooseRuleStrategy(repo,r,all,selected.get(0),ids));
         }
         labels.add("Удалить");actions.add(()->deleteRouteRules(repo,r,all,ids));
-        new AlertDialog.Builder(this).setTitle(title).setItems(labels.toArray(new String[0]),(d,n)->actions.get(n).run()).setNegativeButton("Отмена",null).show();
+        showRouteDialog(new AlertDialog.Builder(this).setTitle(title).setItems(labels.toArray(new String[0]),(d,n)->actions.get(n).run()).setNegativeButton("Отмена",null));
     }
     private String routeStrategyLabel(String value){
         if(value.isEmpty())return "По умолчанию";
@@ -712,7 +851,7 @@ public final class MainActivity extends Activity {
                 keys.add(key);labels.add(entry.name);
             }
         }catch(Exception e){routeError(e);return;}
-        new AlertDialog.Builder(this).setTitle("Стратегия (до 4 дополнительных на сеанс)").setSingleChoiceItems(labels.toArray(new String[0]),keys.indexOf(item.strategy),(d,i)->{
+        showRouteDialog(new AlertDialog.Builder(this).setTitle("Стратегия (до 4 дополнительных на сеанс)").setSingleChoiceItems(labels.toArray(new String[0]),keys.indexOf(item.strategy),(d,i)->{
             d.dismiss();if(!routingEditable())return;
             try{
                 List<RoutingSettings.Rule> updated=new ArrayList<>();
@@ -720,21 +859,24 @@ public final class MainActivity extends Activity {
                     new RoutingSettings.Rule(rule.action,rule.kind,rule.value,keys.get(i)):rule);
                 saveRouteEdit(repo,r,updated,null);
             }catch(Exception e){routeError(e);}
-        }).setNegativeButton("Отмена",null).show();
+        }).setNegativeButton("Отмена",null));
     }
     private void deleteRouteRules(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,java.util.Set<String> ids){
         if(!routingEditable()||ids.isEmpty())return;
-        new AlertDialog.Builder(this).setTitle("Удалить выбранные правила?").setMessage("Записей: "+ids.size())
+        AlertDialog confirm=showRouteDialog(new AlertDialog.Builder(this).setTitle("Удалить выбранные правила?").setMessage("Записей: "+ids.size())
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{
                 List<RoutingSettings.Rule> updated=new ArrayList<>(all);updated.removeIf(rule->ids.contains(RoutingPresetEditor.id(rule)));saveRouteEdit(repo,r,updated,null);
-            }).show();
+            }));
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(routeTint(RoutingSettings.Action.BLOCK));
     }
     private void addRouteRule(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Action action){
         if(!routingEditable())return;
         RoutingSettings.Kind[] kinds=RoutingSettings.Kind.values();
-        new AlertDialog.Builder(this).setTitle("Добавить").setItems(routingTab==4?new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
-            if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||!app.engines.available(EngineManager.SING))){
-                routeError(new IllegalArgumentException("Правила приложений требуют sing-box и Android 10+"));return;
+        showRouteDialog(new AlertDialog.Builder(this).setTitle("Тип правила").setItems(routingTab==4?new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
+            if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||
+                    (!app.engines.available(EngineManager.SING)&&
+                     !(app.engines.available(EngineManager.XRAY)&&XrayAppRouting.available())))){
+                routeError(new IllegalArgumentException("Правила приложений требуют Android 10+ и совместимое ядро Xray / sing-box"));return;
             }
             if(kinds[i]==RoutingSettings.Kind.APP){
                 chooseRoutingApps(Collections.emptySet(),selected->{
@@ -744,15 +886,17 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            EditText value=field("Значение");value.setSingleLine(false);value.setMinLines(2);
-            LinearLayout editor=box(true);editor.addView(value,-1,-2);
-            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Один элемент на строку").setView(editor).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
-            dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            EditText value=field(kinds[i]==RoutingSettings.Kind.DOMAIN?"*.yandex.ru":kinds[i]==RoutingSettings.Kind.EXACT?"example.org":"Значение");value.setSingleLine(false);value.setMinLines(2);
+            LinearLayout editor=box(true);editor.setPadding(dp(16),dp(8),dp(16),dp(8));
+            routeHeading(editor,"Маршрут",routeLabel(action),routeTint(action));
+            editor.addView(routeNote("Один элемент на строку"));routeSpace(editor,value);
+            AlertDialog dialog=showRouteDialog(new AlertDialog.Builder(this).setTitle("Новое правило").setView(editor).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null));
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
                     addRoutingValues(repo,r,all,action,kinds[i],RoutingSettings.lines(value.getText().toString()));dialog.dismiss();
                 }catch(Exception e){routeError(e);}
             });
-        }).setNegativeButton("Отмена",null).show();
+        }).setNegativeButton("Отмена",null));
     }
 
     private void addRoutingValues(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,
@@ -761,7 +905,8 @@ public final class MainActivity extends Activity {
         java.util.LinkedHashMap<String,RoutingSettings.Rule> map=new java.util.LinkedHashMap<>();
         for(RoutingSettings.Rule item:all)map.put(RoutingPresetEditor.id(item),item);
         for(String x:values){
-            RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kind,x);String id=RoutingPresetEditor.id(rule);
+            RoutingSettings.Kind actual=kind==RoutingSettings.Kind.EXACT&&x.trim().startsWith("*.")?RoutingSettings.Kind.DOMAIN:kind;
+            RoutingSettings.Rule rule=new RoutingSettings.Rule(action,actual,x);String id=RoutingPresetEditor.id(rule);
             RoutingSettings.Rule previous=map.get(id);if(previous==null||previous.action!=action)map.put(id,rule);
         }
         saveRouteEdit(repo,r,new ArrayList<>(map.values()),null);
@@ -1376,6 +1521,7 @@ public final class MainActivity extends Activity {
         filter.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         filter.setShowSoftInputOnFocus(true);
         filter.setOnClickListener(v->{
+            if(subscriptionScanLocked()&&app.scanProfileId!=null){lastScanFocus="";focusScanItem();}
             if(filter.requestFocus())filter.post(()->{
                 if(screen==1&&filter.hasFocus()&&filter.isShown()){
                     android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -1392,7 +1538,7 @@ public final class MainActivity extends Activity {
         filter.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            public void afterTextChanged(Editable s) { if(adapter!=null&&displayed!=null){renderSources();adapter.rebuild();} }
+            public void afterTextChanged(Editable s) { if(adapter!=null&&displayed!=null){serverPage=0;renderSources();adapter.rebuild();} }
         });
         searchRow.addView(filter,new LinearLayout.LayoutParams(0,dp(48),1));
         LinearLayout.LayoutParams typeParams=new LinearLayout.LayoutParams(dp(132),dp(48));
@@ -1404,9 +1550,8 @@ public final class MainActivity extends Activity {
 
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
-        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками","История подписок","Правила маршрутизации"};
+        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
-        p.getMenu().add(0,13,4,"Обновить текущую").setEnabled(!sourceFilter.isEmpty()&&canRefreshSource());
         p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
         p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
@@ -1414,24 +1559,14 @@ public final class MainActivity extends Activity {
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
-            case 4:refreshSourcePicker();break;
+            case 4:refreshCurrentSource();break;
             case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
-            case 7:showSubscriptionSources();break;
-            case 8:showSubscriptionHistory();break;
-            case 9:showRoutingImport();break;
             case 10:showExport();break;
             case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
-            case 13:refreshCurrentSource();break;
             default:return false;
         }return true;});p.show();
-    }
-    private void showSubscriptionHistory(){
-        new AlertDialog.Builder(this).setTitle("История подписок").setMessage(app.subscriptionHistory())
-            .setPositiveButton("Закрыть",null).setNegativeButton("Управление",(d,w)->showSubscriptionActions())
-            .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?").setMessage("Список серверов не изменится.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show();
     }
     private void spaceSubscriptionRows(AlertDialog dialog){
         android.widget.ListView list=dialog.getListView();
@@ -1439,18 +1574,39 @@ public final class MainActivity extends Activity {
         list.setDivider(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         list.setDividerHeight(dp(8));
     }
+    private boolean subscriptionScanLocked(){
+        return scanPending||scanAfterStop||app.checking||app.state==State.SCANNING||
+            (app.state==State.STOPPING&&scanProgressBar!=null&&scanProgressBar.getVisibility()==View.VISIBLE);
+    }
+    private boolean subscriptionChangeBlocked(){
+        if(!subscriptionScanLocked())return false;
+        if(subscriptionNotice!=null){themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3500L);}
+        return true;
+    }
     private void showSubscriptionPicker(){
+        if(subscriptionChangeBlocked())return;
         try{
-            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
-            String[] labels=new String[entries.size()+1];labels[0]="Все серверы";int checked=0;
-            for(int i=0;i<entries.size();i++){SubscriptionSources.Entry e=entries.get(i);labels[i+1]=e.title+" · "+e.members.size()+" серверов";if(e.id.equals(sourceFilter))checked=i+1;}
-            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setSingleChoiceItems(labels,checked,(d,i)->{
-                sourceFilter=i==0?"":entries.get(i-1).id;categoryFilter="";categoriesFrom=null;categorySignature="";
-                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
-                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}d.dismiss();showScreen(1);
-            }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources())
-                .setPositiveButton("Обновить текущую",(d,w)->refreshCurrentSource()).create();
-            picker.show();spaceSubscriptionRows(picker);picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked>0&&canRefreshSource());
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
+            ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
+            content.addView(scroll,-1,Math.min(dp(360),dp(48)*(entries.size()+1)));
+            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setView(content).setNegativeButton("Закрыть",null).create();
+            for(int i=0;i<=entries.size();i++){
+                final SubscriptionSources.Entry entry=i==0?null:entries.get(i-1);
+                String id=entry==null?"":entry.id;boolean selected=id.equals(sourceFilter);
+                Button row=button(entry==null?"Все серверы":entry.title+" · "+entry.members.size()+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
+                if(entry!=null){row.setContentDescription(row.getText()+", удерживайте для сведений");row.setOnLongClickListener(v->{if(!subscriptionChangeBlocked()){picker.dismiss();sourceActions(entry);}return true;});}
+                row.setOnClickListener(v->{
+                    if(subscriptionChangeBlocked())return;
+                    sourceFilter=id;serverPage=0;categoryFilter="";categoriesFrom=null;categorySignature="";
+                    getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
+                    renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
+                    picker.dismiss();showScreen(1);
+                });
+            }
+            picker.show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
     }
     private boolean importReady(){
@@ -1465,7 +1621,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));form.addView(clear,-1,-2);return form;
     }
     private void resetImportFilters(){
-        sourceFilter="";categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
+        sourceFilter="";serverPage=0;categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
         getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
         if(filter!=null)filter.setText("");
     }
@@ -1675,45 +1831,32 @@ public final class MainActivity extends Activity {
             }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
         }).setNegativeButton("Отмена",null).show();
     }
-    private void showSubscriptionActions(){
-        new AlertDialog.Builder(this).setTitle("Управление подписками")
-            .setItems(new String[]{"Правила маршрутизации","Сохранённые источники"},(d,i)->{if(i==0)showRoutingImport();else showSubscriptionSources();})
-            .setNegativeButton("Закрыть",null).show();
-    }
-    private void showSubscriptionSources(){
-        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
-            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
-        }
-        try{
-            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
-            java.util.List<String> titles=new java.util.ArrayList<>();
-            for(SubscriptionSources.Entry e:entries)titles.add(e.title+" · "+e.members.size()+" серверов · "+new java.util.Date(e.updatedAt));
-            AlertDialog sources=new AlertDialog.Builder(this).setTitle("Список подписок")
-                .setItems(titles.toArray(new String[0]),(d,i)->sourceActions(entries.get(i)))
-                .setPositiveButton("Добавить из буфера",(d,w)->registerSourceClipboard())
-                .setNegativeButton("Закрыть",null).show();
-            spaceSubscriptionRows(sources);
-        }catch(Exception e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_LONG).show();}
-    }
-    private void registerSourceClipboard(){
-        try{
-            android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-            android.content.ClipData clip=cm==null?null:cm.getPrimaryClip();
-            CharSequence raw=clip==null||clip.getItemCount()!=1?null:clip.getItemAt(0).getText();
-            if(raw==null)throw new IllegalArgumentException();
-            String url=raw.toString().trim();Subscription.validateUrl(url);
-            // Same default-checked replacement option as all other imports.
-            importPayload(url);
-        }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
-    }
     private void sourceActions(SubscriptionSources.Entry entry){
-        new AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено")+"\nРучное обновление добавляет отсутствующие серверы заново, не удаляя существующие. Запрос может идти напрямую.")
-            .setPositiveButton("Обновить",(d,w)->app.refreshSubscription(entry.id))
-            .setNegativeButton("Расписание",(d,w)->showSourceSchedule(entry))
-            .setNeutralButton("Удалить источник",(d,w)->new AlertDialog.Builder(this).setTitle("Удалить источник?")
-                .setMessage("Список серверов сохранится.").setNegativeButton("Отмена",null)
-                .setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show()).show();
+        if(subscriptionChangeBlocked())return;
+        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
+        TextView details=text("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено"),14,INK,false);
+        details.setSingleLine(false);wrap.addView(details,-1,-2);
+        try{
+            String url=SubscriptionVault.open(entry.id,entry.cipher);
+            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);wrap.addView(link,-1,-2);
+            Button copy=button("Копировать ссылку",MINT,PANEL);copy.setOnClickListener(v->{
+                android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Подписка",url));
+            });wrap.addView(copy,-1,-2);
+        }catch(Exception unavailable){wrap.addView(text("Ссылка недоступна",13,MUTED,false));}
+        Button history=button("История подписки ▾",BLUE,PANEL);wrap.addView(history,-1,-2);
+        TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
+        ScrollView scroll=new ScrollView(this);scroll.addView(records);wrap.addView(scroll,-1,dp(180));scroll.setVisibility(View.GONE);
+        history.setOnClickListener(v->{boolean expand=scroll.getVisibility()!=View.VISIBLE;scroll.setVisibility(expand?View.VISIBLE:View.GONE);records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
+        Button schedule=button("Расписание",BLUE,PANEL);wrap.addView(schedule,-1,-2);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(entry.title+" · Общий пул").setView(wrap)
+            .setPositiveButton("Закрыть",null).setNeutralButton("Удалить",(d,w)->{
+                if(subscriptionChangeBlocked())return;
+                new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show();
+            }).show();
+        schedule.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showSourceSchedule(entry);}});
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffd32f2f);
     }
     private void showSourceSchedule(SubscriptionSources.Entry entry){
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
@@ -2272,13 +2415,14 @@ public final class MainActivity extends Activity {
         sort.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Сортировка внутри групп")
             .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setTextColor(w==0?INK:BLUE);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
         wrap.addView(sort);
+        CheckBox ipGrouping=new CheckBox(this);ipGrouping.setText("Группировка по IP / адресу сервера");ipGrouping.setChecked(groupByIp);palette.check(ipGrouping);wrap.addView(ipGrouping);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
             .setNegativeButton("Отмена",null)
-            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;adapter.rebuild();render();})
+            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;serverPage=0;setIpGrouping(false);adapter.rebuild();render();})
             .setPositiveButton("Применить",(d,w)->{
                 protocolFilter=filterValue(protocol);securityFilter=filterValue(security);transportFilter=filterValue(transport);
-                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();adapter.rebuild();render();
+                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();serverPage=0;setIpGrouping(ipGrouping.isChecked());adapter.rebuild();render();
             }).show();
     }
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
@@ -2741,35 +2885,55 @@ public final class MainActivity extends Activity {
                 fragmentPackets.getText().toString(),fragmentLength.getText().toString(),fragmentInterval.getText().toString(),noiseLength.getText().toString(),noiseDelay.getText().toString()));
     }
 
+    private android.widget.Spinner dnsSourcePicker(LinearLayout wrap,String label,DnsSettings.Source current){
+        wrap.addView(routeNote(label));
+        android.widget.Spinner picker=new android.widget.Spinner(this);
+        String[] sources=java.util.Arrays.stream(DnsSettings.Source.values()).map(source->source.label).toArray(String[]::new);
+        picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,sources));
+        picker.setSelection(current.ordinal());palette.field(picker);routeSpace(wrap,picker);return picker;
+    }
     private SettingsPage<DnsSettings> dnsPage(SettingsRepository repo) {
         DnsSettings initial;
         try{initial=repo.dns();}catch(IllegalArgumentException e){initial=DnsSettings.defaults();}
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
-        CheckBox enabled=new CheckBox(this);enabled.setText("Пользовательские DNS");enabled.setChecked(initial.enabled);wrap.addView(enabled);
-        wrap.addView(text("Remote DNS (через VPN)",14,INK,false));
-        EditText remote=field("https://1.1.1.1/dns-query");remote.setText(initial.remote.address());wrap.addView(remote,-1,-2);
-        CheckBox split=new CheckBox(this);split.setText("Раздельный DNS по доменным правилам");split.setChecked(initial.split);wrap.addView(split);
-        wrap.addView(text("Domestic DNS (напрямую)",14,INK,false));
-        EditText domestic=field("https://1.0.0.1/dns-query");domestic.setText(initial.domestic.address());wrap.addView(domestic,-1,-2);
+        LinearLayout overview=routeCard(wrap);
+        CheckBox enabled=new CheckBox(this);enabled.setText("Пользовательские DNS");enabled.setChecked(initial.enabled);palette.check(enabled);overview.addView(enabled,-1,-2);
+        CheckBox split=new CheckBox(this);split.setText("Раздельный DNS по доменным правилам");split.setChecked(initial.split);palette.check(split);overview.addView(split,-1,-2);
+        overview.addView(routeNote("В смешанном режиме источники применяются по поддерживаемым доменным правилам."));
+        LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
+        vpnCard.addView(routeNote("Адрес DNS-сервера через VPN"));
+        EditText remote=field("https://1.1.1.1/dns-query");remote.setText(initial.remote.address());routeSpace(vpnCard,remote);
+        LinearLayout directCard=routeCard(wrap);routeHeading(directCard,"Обычный трафик","Direct",BLUE);
+        android.widget.Spinner directSource=dnsSourcePicker(directCard,"Источник DNS",initial.directSource);
+        directCard.addView(routeNote("Адрес для варианта «Свой DNS»"));
+        EditText domestic=field("Свой DNS Direct");domestic.setText(initial.domestic.address());routeSpace(directCard,domestic);
+        LinearLayout byeCard=routeCard(wrap);routeHeading(byeCard,"Трафик с ByeDPI","ByeDPI",PEACH);
+        android.widget.Spinner byeSource=dnsSourcePicker(byeCard,"Источник DNS",initial.byeDpiSource);
+        byeCard.addView(routeNote("Адрес для «Свой DNS» · через TCP-переход ByeDPI"));
+        EditText byeDns=field("Свой DNS ByeDPI");byeDns.setText(initial.byeDpi.address());routeSpace(byeCard,byeDns);
+        wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто выбирает VPN при активном подключении, иначе DNS сети."));
         Button preset=button("Пресет Google / Яндекс (обычный DNS)",BLUE,PANEL);
         preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
             .setMessage("8.8.8.8 через VPN и 77.88.8.8 напрямую при включённом split DNS. Обычный UDP DNS, без шифрования DNS-протоколом. Заменить адреса в черновике?")
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,w)->{
-                remote.setText("udp://8.8.8.8:53");domestic.setText("udp://77.88.8.8:53");
+                remote.setText("udp://8.8.8.8:53");domestic.setText("udp://77.88.8.8:53");directSource.setSelection(DnsSettings.Source.CUSTOM.ordinal());
             }).show());wrap.addView(preset);
         android.widget.Spinner strategy=new android.widget.Spinner(this);
         strategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));
-        strategy.setSelection(initial.strategy.ordinal());wrap.addView(strategy);
-        CheckBox fake=new CheckBox(this);fake.setText("FakeDNS (эксперимент, sing-box)");fake.setChecked(initial.fake);wrap.addView(fake);
-        wrap.addView(text("DNS Hosts: домен IP, по одному на строку",14,INK,false));
-        EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts,-1,-2);
+        LinearLayout protocolCard=routeCard(wrap);routeHeading(protocolCard,"IP-стратегия DNS","",MINT);
+        strategy.setSelection(initial.strategy.ordinal());palette.field(strategy);routeSpace(protocolCard,strategy);
+        CheckBox fake=new CheckBox(this);fake.setText("FakeDNS (эксперимент, sing-box)");fake.setChecked(initial.fake);palette.check(fake);routeSpace(protocolCard,fake);
+        LinearLayout hostsCard=routeCard(wrap);routeHeading(hostsCard,"DNS Hosts","",BLUE);
+        hostsCard.addView(routeNote("Домен IP, по одному на строку"));
+        EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());routeSpace(hostsCard,hosts);
         remote.setTag("settings-remote-dns");
         enabled.setTag("settings-dns-enabled");
         return new SettingsPage<>("DNS",
-            "Remote DNS — запросы через VPN.\n\nDomestic DNS — запросы напрямую. Раздельный DNS работает со списками сайтов и доменными/GeoSite-правилами. Запросы прямых сайтов выходят вне VPN. Приоритет Block, Proxy, Direct; неизвестные домены в пользовательских правилах используют VPN DNS. IP/порт не определяют DNS-сервер до разрешения имени.\n\nФормат: IP-адрес DNS, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. FakeDNS экспериментальный, только глобальный режим без блокировки; несовместим с раздельным DNS.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
+            "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. Раздельный DNS в смешанном режиме VPN работает по доменным/GeoSite-правилам; при неоднозначных правилах IP/порт/приложение он отклоняется. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
             wrap,()->new DnsSettings(enabled.isChecked(),split.isChecked(),fake.isChecked(),
-                    remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString()));
+                    remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
+                    DnsSettings.Source.values()[directSource.getSelectedItemPosition()],DnsSettings.Source.values()[byeSource.getSelectedItemPosition()],byeDns.getText().toString()));
     }
 
     private SettingsPage<RoutingSettings> routingPage(SettingsRepository repo) {
@@ -2896,23 +3060,25 @@ public final class MainActivity extends Activity {
         List<String> ordered=new ArrayList<>(installed);
         ordered.sort(java.util.Comparator.comparing((String pkg)->names.get(pkg).toLowerCase(Locale.ROOT)).thenComparing(pkg->pkg));
         List<String> visible=new ArrayList<>(ordered);
-        LinearLayout content=box(true);
+        LinearLayout content=box(true);content.setPadding(dp(14),dp(6),dp(14),dp(8));
         EditText search=field("Поиск приложений");content.addView(search,-1,-2);
-        ListView list=new ListView(this);
-        content.addView(list,new LinearLayout.LayoutParams(-1,dp(360)));
+        TextView selectedCount=routeNote("Выбрано: "+selected.size());routeSpace(content,selectedCount);
+        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(5));
+        content.addView(list,new LinearLayout.LayoutParams(-1,dp(320)));
         BaseAdapter adapter=new BaseAdapter(){
             public int getCount(){return visible.size();}
             public Object getItem(int position){return visible.get(position);}
             public long getItemId(int position){return position;}
             public View getView(int position,View convert,ViewGroup parent){
                 String pkg=visible.get(position);
-                LinearLayout row=box(false);row.setPadding(dp(12),dp(6),dp(8),dp(6));
+                LinearLayout row=box(false);row.setPadding(dp(10),dp(6),dp(6),dp(6));row.setBackground(shape(PANEL,14,EDGE));
                 addRoutingAppIcon(row,pkg);
                 LinearLayout label=box(true);label.addView(text(names.get(pkg),15,INK,true));label.addView(text(pkg,12,MUTED,false));flex(row,label);
-                CheckBox check=new CheckBox(MainActivity.this);check.setChecked(selected.contains(pkg));row.addView(check);
+                row.addView(routePill("App",BLUE));
+                CheckBox check=new CheckBox(MainActivity.this);palette.check(check);check.setChecked(selected.contains(pkg));row.addView(check);
                 check.setContentDescription(names.get(pkg));
-                check.setOnClickListener(v->{if(check.isChecked())selected.add(pkg);else selected.remove(pkg);});
-                label.setOnClickListener(v->{if(!selected.add(pkg))selected.remove(pkg);check.setChecked(selected.contains(pkg));});
+                check.setOnClickListener(v->{if(check.isChecked())selected.add(pkg);else selected.remove(pkg);selectedCount.setText("Выбрано: "+selected.size());});
+                row.setOnClickListener(v->{if(!selected.add(pkg))selected.remove(pkg);check.setChecked(selected.contains(pkg));selectedCount.setText("Выбрано: "+selected.size());});
                 return row;
             }
         };
@@ -2926,8 +3092,8 @@ public final class MainActivity extends Activity {
             }
             public void afterTextChanged(Editable e){}
         });
-        new AlertDialog.Builder(this).setTitle("Приложения").setView(content)
-            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(dialog,w)->done.accept(new java.util.LinkedHashSet<>(selected))).show();
+        showRouteDialog(new AlertDialog.Builder(this).setTitle("Приложения").setView(content)
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(dialog,w)->done.accept(new java.util.LinkedHashSet<>(selected))));
     }
 
     private void toggleGateway(){
@@ -3184,6 +3350,7 @@ public final class MainActivity extends Activity {
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
         app.pendingScanScope=currentScanScope();
+        app.scanSourceId=sourceFilter;
         if(app.pendingScanScope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
         app.hy2RetryTargets.clear();
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
@@ -3331,6 +3498,7 @@ public final class MainActivity extends Activity {
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
+        out.putInt("serverPage",serverPage);
         out.putString("protocolFilter",protocolFilter);out.putString("securityFilter",securityFilter);out.putString("transportFilter",transportFilter);out.putString("flowFilter",flowFilter);out.putString("byeDpiFilter",byeDpiFilter);
         if(screen==1&&exportSelection.active())out.putStringArrayList("exportSelection",exportSelection.save());
         out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
@@ -3462,7 +3630,8 @@ public final class MainActivity extends Activity {
             exportSelection.retain(displayed);
             adapter.names.clear();
             adapter.names.addAll(ProfileList.names(displayed));
-            if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
+            adapter.addressNames.clear();for(Profile p:displayed)adapter.addressNames.add(ProfileList.endpointGroup(p));
+            if(!categoryFilter.isEmpty()&&!groupingNames().stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             byeDpiCompatibility.clear();
             renderSources();
             adapter.rebuild();
@@ -3472,6 +3641,7 @@ public final class MainActivity extends Activity {
         lastRenderedState=app.state;
         updateSelectionBar();
         brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));
+        brandLogo.setColor(app.state==State.ACTIVE?INK:MUTED);
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -3606,6 +3776,9 @@ public final class MainActivity extends Activity {
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
+        if(!scanning)lastScanFocus="";
+        if(scanning&&scanStateChanged&&screen!=1){showScreen(1);return;}
+        if(screen==1&&scanning)focusScanItem();
         if(screen==1){
             if(latencySort!=0&&app.state!=State.SCANNING)adapter.rebuild();
             else if(scanStateChanged)adapter.notifyDataSetChanged();
@@ -3702,6 +3875,28 @@ public final class MainActivity extends Activity {
         return out;
     }
 
+    private void focusScanItem(){
+        String id=app.scanProfileId;
+        if(id==null||id.equals(lastScanFocus)||displayed==null)return;
+        if(app.scanSourceId!=null&&!app.scanSourceId.equals(sourceFilter)){
+            sourceFilter=app.scanSourceId;categoryFilter="";renderSources();
+        }
+        int index=-1;
+        for(int i=0;i<displayed.size();i++)if(ProfileList.identity(displayed.get(i)).equals(id)){index=i;break;}
+        if(index<0)return;
+        int ordered=adapter.allOrdered.indexOf(index);
+        if(ordered>=0){
+            serverPage=ordered/PAGE_SIZE;adapter.collapsed.remove(groupKey(index));adapter.rebuild();
+        }
+        int position=adapter.indices.indexOf(index);
+        if(position<0){
+            categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";
+            filter.setText("");adapter.collapsed.clear();adapter.rebuild();renderCategories();
+            ordered=adapter.allOrdered.indexOf(index);if(ordered>=0){serverPage=ordered/PAGE_SIZE;adapter.rebuild();}
+            position=adapter.indices.indexOf(index);
+        }
+        if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(position+servers.getHeaderViewsCount(),dp(8));}
+    }
     private void renderSources(){
         String revision=app.subscriptionRevision();
         if(java.util.Objects.equals(renderedSourceRevision,revision)&&java.util.Objects.equals(renderedSourceFilter,sourceFilter))return;
@@ -3714,7 +3909,7 @@ public final class MainActivity extends Activity {
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
-            if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&ProfileList.groupKey(adapter.names.get(i)).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
+            if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
             if(displayed!=null)adapter.rebuild();
         }
     }
@@ -3722,6 +3917,7 @@ public final class MainActivity extends Activity {
         return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);
     }
     private void refreshCurrentSource(){
+        if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
         try{
             SubscriptionSources.Entry current=sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);
@@ -3730,27 +3926,28 @@ public final class MainActivity extends Activity {
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источник подписки",Toast.LENGTH_SHORT).show();}
     }
     private void confirmRefreshSource(SubscriptionSources.Entry entry){
+        if(subscriptionChangeBlocked())return;
         new AlertDialog.Builder(this).setTitle(entry.title)
             .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
+                if(subscriptionChangeBlocked())return;
                 if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
                 app.refreshSubscription(entry.id);
             }).show();
     }
-    private void refreshSourcePicker(){
-        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
-        try{
-            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
-            if(entries.isEmpty()){Toast.makeText(this,"Сначала сохраните источник подписки",Toast.LENGTH_SHORT).show();return;}
-            String[] labels=new String[entries.size()];for(int i=0;i<entries.size();i++)labels[i]=entries.get(i).title;
-            new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->confirmRefreshSource(entries.get(i))).setNegativeButton("Отмена",null).show();
-        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_SHORT).show();}
+    private void setIpGrouping(boolean value){
+        if(groupByIp==value)return;
+        groupByIp=value;categoryFilter="";categoriesFrom=null;categorySignature="";
+        adapter.collapsed.clear();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("groupByIp",value).apply();
     }
+    private List<String> groupingNames(){return groupByIp?adapter.addressNames:adapter.names;}
+    private String groupKey(int index){return ProfileList.groupKey(groupingNames().get(index));}
     private void renderCategories(){
         if(categoriesFrom==displayed&&java.util.Objects.equals(lastCategoryFilter,categoryFilter))return;
         categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
         java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);
-        java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(adapter.names,all,app.groupOrder());
+        java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(groupingNames(),all,groupByIp?Collections.emptyList():app.groupOrder());
         groups.removeIf(g->g.indices.size()<2);
         StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
@@ -3759,7 +3956,7 @@ public final class MainActivity extends Activity {
         if(groups.size()>visible){Button more=button("Все категории  ›",BLUE,PANEL);more.setOnClickListener(v->{String[] labels=new String[groups.size()];for(int i=0;i<groups.size();i++)labels[i]=groups.get(i).name+" · "+groups.get(i).indices.size();new AlertDialog.Builder(this).setTitle("Категории").setItems(labels,(d,i)->selectCategory(groups.get(i).key)).setNegativeButton("Отмена",null).show();});categoryChips.addView(more);}
         if(!categoryFilter.isEmpty()&&groups.stream().skip(visible).anyMatch(g->g.key.equals(categoryFilter)))for(ProfileList.NameGroup g:groups)if(g.key.equals(categoryFilter)){categoryChip(g.name,g.key,g.indices.size());break;}
     }
-    private void selectCategory(String key){categoryFilter=key;adapter.collapsed.remove(key);adapter.rebuild();render();}
+    private void selectCategory(String key){serverPage=0;categoryFilter=key;adapter.collapsed.remove(key);adapter.rebuild();render();}
     private void categoryChip(String label,String key,int total){
         Button b=button(label+" · "+total,categoryFilter.equals(key)?palette.onAccent:INK,categoryFilter.equals(key)?MINT:PANEL);
         b.setTextSize(12);b.setOnClickListener(v->selectCategory(key));
@@ -3812,6 +4009,8 @@ public final class MainActivity extends Activity {
         // A header is represented by -1; actual profile indices are untouched.
         final List<Integer> indices = new ArrayList<>();
         final List<String> names = new ArrayList<>();
+        final List<String> addressNames = new ArrayList<>();
+        final List<Integer> allOrdered=new ArrayList<>();
         final java.util.Map<Integer,ProfileList.NameGroup> headers=new java.util.HashMap<>();
         final java.util.Set<String> collapsed=new java.util.HashSet<>();
 
@@ -3820,9 +4019,10 @@ public final class MainActivity extends Activity {
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
                 final int index=i;
-                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
+                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
+                        || addressNames.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
             return visible;
@@ -3844,7 +4044,7 @@ public final class MainActivity extends Activity {
             List<Integer> visible=matchingIndices();
             indices.clear(); headers.clear();
             List<ProfileList.NameGroup> groups;
-            if(latencySort==0&&(dragOrder!=null||app.hasManualProfileOrder())){
+            if(!groupByIp&&latencySort==0&&(dragOrder!=null||app.hasManualProfileOrder())){
                 // Preserve actual manual order even across names. Contiguous
                 // equal-name rows keep their usual collapsible heading.
                 groups=new ArrayList<>();
@@ -3857,24 +4057,38 @@ public final class MainActivity extends Activity {
                     if(run==null||!run.key.equals(key)){run=new ProfileList.NameGroup(key,label);groups.add(run);}
                     run.indices.add(i);
                 }
-            }else groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
+            }else groups=ProfileList.orderedGroups(groupingNames(),visible,groupByIp?Collections.emptyList():app.groupOrder());
             // Drop collapse state only when the group has disappeared from the
             // actual list, not when it is hidden by search or protocol filter.
             java.util.Set<String> existing=new java.util.HashSet<>();
-            for(String name:names) existing.add(ProfileList.groupKey(name));
+            for(String name:groupingNames()) existing.add(ProfileList.groupKey(name));
             collapsed.retainAll(existing);
-            for(ProfileList.NameGroup group:groups) {
+            allOrdered.clear();
+            for(ProfileList.NameGroup group:groups){
                 if(latencySort!=0)group.indices.sort(java.util.Comparator.comparingLong(i->{
                     Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);
                     return value==null||value<0?Long.MAX_VALUE:value;
                 }));
-                if(group.indices.size()>1) {
-                    headers.put(indices.size(),group);
-                    indices.add(-1);
-                    // Searching reveals matching rows even for collapsed groups.
-                    if(query.isEmpty() && collapsed.contains(group.key)) continue;
+                allOrdered.addAll(group.indices);
+            }
+            int pages=Math.max(1,(allOrdered.size()+PAGE_SIZE-1)/PAGE_SIZE);
+            serverPage=Math.max(0,Math.min(serverPage,pages-1));
+            int from=serverPage*PAGE_SIZE,to=Math.min(allOrdered.size(),from+PAGE_SIZE),offset=0;
+            for(ProfileList.NameGroup group:groups){
+                int end=offset+group.indices.size();
+                if(end>from&&offset<to){
+                    if(group.indices.size()>1){
+                        headers.put(indices.size(),group);indices.add(-1);
+                    }
+                    if(query.isEmpty()&&collapsed.contains(group.key)&&group.indices.size()>1){offset=end;continue;}
+                    indices.addAll(group.indices.subList(Math.max(0,from-offset),Math.min(group.indices.size(),to-offset)));
                 }
-                indices.addAll(group.indices);
+                offset=end;
+            }
+            if(pageBar!=null){
+                pageBar.setVisibility(pages>1?View.VISIBLE:View.GONE);
+                pageLabel.setText((serverPage+1)+" / "+pages+" · "+(from+1)+"–"+to+" из "+allOrdered.size());
+                pagePrev.setEnabled(serverPage>0);pageNext.setEnabled(serverPage+1<pages);
             }
             notifyDataSetChanged();
         }
@@ -3934,7 +4148,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canContinueServerDrag(){
-        return screen==1&&exportSelection.active()&&latencySort==0&&app.canReorder()
+        return screen==1&&!groupByIp&&exportSelection.active()&&latencySort==0&&app.canReorder()
                 &&dragList==app.profiles&&app.profiles.contains(draggedProfile);
     }
     private Row visibleServerRow(View child){
@@ -3952,7 +4166,7 @@ public final class MainActivity extends Activity {
             row.remove.getLocationOnScreen(handlePos);
             if(x<handlePos[0]||x>=handlePos[0]+row.remove.getWidth()
                     ||y<handlePos[1]||y>=handlePos[1]+row.remove.getHeight())continue;
-            if(latencySort!=0||!app.canReorder()){
+            if(groupByIp||latencySort!=0||!app.canReorder()){
                 Toast.makeText(this,latencySort!=0?"Выберите ручную сортировку":"Перемещение доступно после остановки VPN и проверок",Toast.LENGTH_SHORT).show();
                 return true;
             }
@@ -4108,7 +4322,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean startServerDrag(View handle,ServerDrag drag){
-        if(latencySort!=0||!app.canReorder()||drag==null||(drag.profile!=null&&!exportSelection.active())||(drag.profile==null&&exportSelection.active()))return false;
+        if(groupByIp||latencySort!=0||!app.canReorder()||drag==null||(drag.profile!=null&&!exportSelection.active())||(drag.profile==null&&exportSelection.active()))return false;
         return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
                 new View.DragShadowBuilder(handle),drag,0);
     }
@@ -4215,7 +4429,8 @@ public final class MainActivity extends Activity {
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING || (app.state==State.STOPPING&&app.pendingHandoffTarget!=null);
-            boolean chosen=pending ? index==app.selected : active;
+            boolean scanCurrent=app.state==State.SCANNING&&ProfileList.identity(item).equals(app.scanProfileId);
+            boolean chosen=scanCurrent||(pending ? index==app.selected : active);
             boolean selecting=exportSelection.active(), marked=selecting&&exportSelection.contains(item);
             card.setBackground(shape((selecting?marked:chosen)?SELECTED:PANEL,17,(selecting?marked:chosen)?MINT:0));
             check.setVisibility(selecting?View.VISIBLE:View.GONE);
@@ -4235,7 +4450,7 @@ public final class MainActivity extends Activity {
             ScanPolicy.Result measured=app.freshScanResult(index);
             boolean scanning=app.state==State.SCANNING;
             if(scanning&&measured==null)measured=app.scanResults.get(index);
-            restingAlpha=scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
+            restingAlpha=scanning&&!scanCurrent&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
             applyProfileDrag(sameRow&&dragMoved);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay="";
@@ -4364,6 +4579,7 @@ public final class MainActivity extends Activity {
         scanPending=false;
         if(batch&&pendingScanEngine!=null)app.engines.mode(pendingScanEngine);
         pendingScanEngine=null;
+        if(batch&&app.scanSourceId==null)app.scanSourceId=sourceFilter;
         app.update(batch ? State.SCANNING : State.STARTING, batch ? "Подготовка проверки списка…" : "Проверка сервера…");
         try {
             startForegroundService(new Intent(this, TunnelService.class)

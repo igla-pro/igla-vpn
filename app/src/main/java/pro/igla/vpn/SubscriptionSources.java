@@ -55,6 +55,11 @@ final class SubscriptionSources {
   result.sort(Comparator.comparingLong(e->e.schedule.nextAttemptAt));
   return result;
  }
+ static Entry findTitle(List<Entry> entries,String title){
+  String key=ProfileList.groupKey(title);
+  for(Entry e:entries)if(ProfileList.groupKey(e.title).equals(key))return e;
+  return null;
+ }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
   List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);
@@ -87,6 +92,6 @@ final class SubscriptionSources {
   Object interval=result.metadata.values.get("profile-update-interval");
   int provider=interval instanceof Number?((Number)interval).intValue():0;
   SubscriptionSchedule schedule=(previous==null?SubscriptionSchedule.defaults():previous.schedule).succeeded(provider,now);
-  return new Plan(new Entry(result.sourceId,cipher,title,seen,members,now,schedule),candidates);
+  return new Plan(new Entry(previous==null?result.sourceId:previous.id,cipher,title,seen,members,now,schedule),candidates);
  }
 }

@@ -98,7 +98,7 @@ final class RoutingSettings {
         return countryPreset()&&!CountryRouting.isAuto(mode)&&!countryRulesLoaded?CountryRouting.rules(mode):rules;
     }
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
-    boolean supports(boolean xray) { if(xray&&hasAppRules())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
+    boolean supports(boolean xray) { if(xray&&hasAppRules()&&!XrayAppRouting.available())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
     Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }
@@ -155,6 +155,19 @@ final class RoutingSettings {
         for(Rule r:rules) out.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value+(r.strategy.isEmpty()?"":"\tstrategy="+r.strategy));
         return String.join("\n",out);
     }
+    static boolean wildcard(Rule rule){return rule.kind==Kind.DOMAIN&&rule.value.startsWith("*.");}
+    static String wildcardRegex(String domain){
+        // Normalized ASCII domain; literal dots, at least one subdomain.
+        return "^([^.]+\\.)+"+domain.substring(2).replace(".","\\.")+"$";
+    }
+    static String xDomain(Rule rule){
+        return wildcard(rule)?"regexp:"+wildcardRegex(rule.value):
+            (rule.kind==Kind.EXACT?"full:":"domain:")+rule.value;
+    }
+    static String singDomainKey(Rule rule){
+        return wildcard(rule)?"domain_regex":rule.kind==Kind.EXACT?"domain":"domain_suffix";
+    }
+    static String singDomainValue(Rule rule){return wildcard(rule)?wildcardRegex(rule.value):rule.value;}
     private static List<String> normalized(Kind kind,List<String> items) {
         if(items.size()>1000) throw new IllegalArgumentException("Не более 1000 записей");
         Set<String> out=new LinkedHashSet<>(); for(String item:items) out.add(normalize(kind,item));
@@ -179,12 +192,16 @@ final class RoutingSettings {
                 throw new IllegalArgumentException("Некорректный пакет приложения");return pkg;}
         String v=raw.trim().toLowerCase(Locale.ROOT);
         if(kind==Kind.DOMAIN||kind==Kind.EXACT) {
-            if(v.startsWith("*.")) v=v.substring(2);
+            boolean wildcard=v.startsWith("*.");
+            if(wildcard){
+                if(kind==Kind.EXACT)throw new IllegalArgumentException("Маска *. требует типа Домен");
+                v=v.substring(2);
+            }
             if(v.endsWith(".")) v=v.substring(0,v.length()-1);
             v=IDN.toASCII(v,IDN.USE_STD3_ASCII_RULES);
             if(v.length()>253 || !v.contains(".") || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+") || v.matches("[0-9.]+"))
                 throw new IllegalArgumentException("Некорректный домен");
-            return v;
+            return wildcard?"*."+v:v;
         }
         if(kind==Kind.GEOIP||kind==Kind.GEOSITE) {
             if(!v.matches("[a-z0-9][a-z0-9-]{0,63}")||!GeoStore.supported(kind,v))

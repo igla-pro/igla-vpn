@@ -50,6 +50,30 @@ final class ProfileList {
         int separator=full.indexOf("  ·  ");
         return separator<0?full:full.substring(separator+5);
     }
+    static String endpointGroup(Profile profile){
+        try{
+            URI uri=URI.create(profile.raw);
+            String host=profile.isAwg()?profile.awg().host:uri.getHost();
+            if("ss".equals(profile.protocol)&&host==null){
+                String body=profile.raw.substring(5).split("[?#]",2)[0];
+                String decoded=new String(Subscription.decodeBase64(body),StandardCharsets.UTF_8);
+                int at=decoded.lastIndexOf('@');
+                if(at>=0)host=URI.create("tcp://"+decoded.substring(at+1)).getHost();
+            }
+            if("vmess".equals(profile.protocol)&&uri.getPort()<0){
+                String body=uri.getSchemeSpecificPart().substring(2).split("[?]",2)[0];
+                JSONObject json=new JSONObject(new String(Base64.getDecoder().decode(body.replace('-','+').replace('_','/')),StandardCharsets.UTF_8));
+                host=json.optString("add");
+            }
+            if(host!=null&&!host.isEmpty()){
+                host=host.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$","");
+                if(host.contains(":")&&host.matches("[0-9a-f:.]+")) host=java.net.InetAddress.getByName(host).getHostAddress();
+                if(host.endsWith("."))host=host.substring(0,host.length()-1);
+                return host;
+            }
+        }catch(Exception ignored){}
+        return displayName(profile);
+    }
     static List<String> names(List<Profile> profiles) {
         List<String> names=new ArrayList<>(profiles.size());
         for(Profile p:profiles) names.add(displayName(p));

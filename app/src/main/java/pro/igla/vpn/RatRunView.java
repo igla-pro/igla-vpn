@@ -23,16 +23,23 @@ final class RatRunView extends View {
     private final RectF imageBounds=new RectF(0,0,W,H);
     private final Path[][] poses={null,pose1(),pose2(),pose3()};
     private boolean running;
+    private int color;
     private long startedAt;
 
     RatRunView(Context context,int color){
         super(context);
         logo=BitmapFactory.decodeResource(getResources(),R.drawable.ic_rat_brand);
-        imagePaint.setColorFilter(new PorterDuffColorFilter(color,PorterDuff.Mode.SRC_IN));
-        legPaint.setColor(color);
+        setColor(color);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
+    void setColor(int value){
+        if(color==value)return;
+        color=value;
+        imagePaint.setColorFilter(new PorterDuffColorFilter(value,PorterDuff.Mode.SRC_IN));
+        legPaint.setColor(value);
+        invalidate();
+    }
     void setRunning(boolean value){
         if(running==value)return;
         running=value;

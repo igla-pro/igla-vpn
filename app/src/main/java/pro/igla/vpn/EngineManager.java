@@ -18,12 +18,13 @@ final class EngineManager {
     }
     private final List<VpnEngine> engines;
     private final Context context;
-    private final SharedPreferences prefs, trustPrefs;
+    private final SharedPreferences prefs;
+    private final ServerDatabase trustPrefs;
     EngineManager(Context context) {
         this.context=context.getApplicationContext();
         engines=EngineProvider.create(context);
         prefs=context.getSharedPreferences("engine_selection",Context.MODE_PRIVATE);
-        trustPrefs=context.getSharedPreferences("servers",Context.MODE_PRIVATE);
+        trustPrefs=ServerDatabase.get(context);
     }
     boolean dual() { return engines.size()>1; }
     boolean available(String name) {
@@ -164,7 +165,7 @@ final class EngineManager {
             return adapted;
         }
     }
-    Hy2TlsPolicy hy2Trust(Profile p){return Hy2TlsPolicy.read(trustPrefs,p);}
+    Hy2TlsPolicy hy2Trust(Profile p){return Hy2TlsPolicy.readStored(trustPrefs,p);}
     String hy2Notice(Profile p){return hy2Trust(p).notice(p);}
     String compileVerified(VpnEngine engine,Profile p,boolean tunnel) throws XrayConfig.InvalidProfile {
         return compileVerified(engine,p,tunnel,true);
@@ -220,3 +221,4 @@ final class EngineManager {
         return Checks.run(url->engine.probe(config,url),cancelled);
     }
 }
+

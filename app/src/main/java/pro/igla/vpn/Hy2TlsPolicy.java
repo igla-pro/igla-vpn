@@ -45,6 +45,14 @@ final class Hy2TlsPolicy {
             return of(parts[0],parts.length>1?parts[1]:"");
         }catch(RuntimeException invalid){return defaults();}
     }
+    static Hy2TlsPolicy readStored(ServerDatabase prefs,Profile p){
+        if(!applies(p))return defaults();
+        try{
+            String value=prefs.getString(key(p),DEFAULT+":");
+            String[] parts=value.split(":",2);
+            return of(parts[0],parts.length>1?parts[1]:"");
+        }catch(RuntimeException invalid){return defaults();}
+    }
     String notice(Profile profile){
         switch(mode){
             case INSECURE:return "HY2: проверка сертификата отключена с разрешения пользователя только для этого сервера (sing-box)";
@@ -88,3 +96,4 @@ final class Hy2TlsPolicy {
         }catch(JSONException bad){throw new XrayConfig.InvalidProfile("HY2: не удалось применить выбранную TLS-политику");}
     }
 }
+

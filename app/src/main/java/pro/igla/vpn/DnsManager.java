@@ -244,7 +244,12 @@ final class DnsManager {
                 routes.put(xroute(tag(entry.getKey(),true),addXTarget(root,entry.getValue())));
             JSONObject routingConfig=root.getJSONObject("routing");
             JSONArray previous=routingConfig.getJSONArray("rules");
-            for(int i=0;i<previous.length();i++)routes.put(previous.get(i));
+            for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                JSONArray inbound=rule.optJSONArray("inboundTag");
+                if(inbound!=null&&inbound.length()==1&&"dns-remote".equals(inbound.optString(0)))continue;
+                routes.put(rule);
+            }
             routingConfig.put("rules",routes);dns.put("servers",servers);
         }else{
             JSONArray servers=dns.getJSONArray("servers"),rules=dns.getJSONArray("rules");

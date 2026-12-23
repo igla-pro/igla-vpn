@@ -73,6 +73,10 @@ public final class MainActivity extends Activity {
     private VpnPowerButton power;
     private RatRunView brandLogo;
     private String lastScanFocus="";
+    private static final long SCAN_FOLLOW_IDLE_MS=5000L;
+    private long lastUserInteraction;
+    private boolean userTouchActive, userListScrolling;
+    private final Runnable resumeScanFollow=()->{if(screen==1&&subscriptionScanLocked())focusScanItem();};
     private Button navHome,navServers,navRouting,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
@@ -338,6 +342,13 @@ public final class MainActivity extends Activity {
         servers.setItemsCanFocus(true);
         servers.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         servers.setVerticalScrollBarEnabled(true);
+        servers.setOnScrollListener(new android.widget.AbsListView.OnScrollListener(){
+            public void onScrollStateChanged(android.widget.AbsListView view,int state){
+                userListScrolling=state!=SCROLL_STATE_IDLE;
+                if(userListScrolling||lastUserInteraction>0)markScanInteraction();
+            }
+            public void onScroll(android.widget.AbsListView view,int first,int visible,int total){}
+        });
         servers.setSelector(android.R.color.transparent);
         servers.addHeaderView(header(), null, false);
         adapter = new ServerList();
@@ -1549,7 +1560,7 @@ public final class MainActivity extends Activity {
         filter.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         filter.setShowSoftInputOnFocus(true);
         filter.setOnClickListener(v->{
-            if(subscriptionScanLocked()&&app.scanProfileId!=null){lastScanFocus="";focusScanItem();}
+            if(subscriptionScanLocked()&&app.scanProfileId!=null){lastScanFocus="";markScanInteraction();}
             if(filter.requestFocus())filter.post(()->{
                 if(screen==1&&filter.hasFocus()&&filter.isShown()){
                     android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -4012,8 +4023,15 @@ public final class MainActivity extends Activity {
         return out;
     }
 
+    private void markScanInteraction(){
+        lastUserInteraction=android.os.SystemClock.uptimeMillis();
+        themeHandler.removeCallbacks(resumeScanFollow);
+        themeHandler.postDelayed(resumeScanFollow,SCAN_FOLLOW_IDLE_MS);
+    }
     private void focusScanItem(){
-        if(displayed==null||adapter==null)return;
+        if(displayed==null||adapter==null||userTouchActive||userListScrolling||draggedProfile!=null||exportSelection.active())return;
+        if(android.os.SystemClock.uptimeMillis()-lastUserInteraction<SCAN_FOLLOW_IDLE_MS)return;
+        if(filter!=null&&filter.hasFocus())return;
         if(app.scanSourceId!=null&&!app.scanSourceId.equals(sourceFilter)){
             sourceFilter=app.scanSourceId;categoryFilter="";serverPage=0;lastScanFocus="";
             getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
@@ -4352,6 +4370,11 @@ public final class MainActivity extends Activity {
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event){
         int action=event.getActionMasked();
+        if(screen==1){
+            if(action==MotionEvent.ACTION_DOWN)userTouchActive=true;
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)userTouchActive=false;
+            markScanInteraction();
+        }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)userTouchActive=false;
         if(action==MotionEvent.ACTION_DOWN){
             finishProfileDrag(false);
             dragGesture=startProfileGesture(event);

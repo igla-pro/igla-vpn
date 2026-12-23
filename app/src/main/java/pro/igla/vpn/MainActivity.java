@@ -1555,6 +1555,7 @@ public final class MainActivity extends Activity {
         PopupMenu p=new PopupMenu(this,load);
         String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
+        p.getMenu().add(0,7,8,"Управление подписками");
         p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
         p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
@@ -1565,6 +1566,7 @@ public final class MainActivity extends Activity {
             case 4:refreshCurrentSource();break;
             case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
+            case 7:showSubscriptionManagement();break;
             case 10:showExport();break;
             case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
@@ -1585,6 +1587,25 @@ public final class MainActivity extends Activity {
         if(!subscriptionScanLocked())return false;
         if(subscriptionNotice!=null){themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3500L);}
         return true;
+    }
+    private void showSubscriptionManagement(){
+        if(subscriptionChangeBlocked())return;
+        try{
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
+            ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
+            content.addView(scroll,-1,Math.min(dp(360),dp(50)*Math.max(1,entries.size())));
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Управление подписками").setView(content).setNegativeButton("Закрыть",null).create();
+            for(SubscriptionSources.Entry entry:entries){
+                boolean selected=entry.id.equals(sourceFilter);
+                Button row=button(entry.title+" · "+entry.members.size()+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
+                row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
+            }
+            Button add=button("+ Добавить",MINT,PANEL);add.setEnabled(false);content.addView(add,-1,-2);
+            dialog.show();
+        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть управление подписками",Toast.LENGTH_SHORT).show();}
     }
     private void showSubscriptionPicker(){
         if(subscriptionChangeBlocked())return;

@@ -669,13 +669,15 @@ public final class MainActivity extends Activity {
         final List<RoutingSettings.Rule> all=udpTab?new ArrayList<>(r.udpRules):RoutingPresetEditor.entries(r);
         final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==4?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
         final boolean blockedTab=routingTab==4;
+        Button add=button("+",palette.onAccent,MINT);
+        add.setTextSize(24);add.setContentDescription(udpTab?"Добавить исключение UDP":"Добавить правило");
         if(udpTab){
-            root.addView(routingButton("+ Исключение UDP",()->{
+            add.setOnClickListener(v->{
                 if(!routingEditable())return;
                 RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK};
                 String[] labels=java.util.Arrays.stream(targets).map(this::routeLabel).toArray(String[]::new);
                 showRouteDialog(new AlertDialog.Builder(this).setTitle("Маршрут UDP").setItems(labels,(d,i)->addRouteRule(repo,r,all,targets[i])).setNegativeButton("Отмена",null));
-            }),-1,-2);
+            });
         }else {
             if(!blockedTab&&r.fallback()==action){
                 Button fallback=routingButton("Остальной трафик  ⋯",()->{
@@ -686,9 +688,12 @@ public final class MainActivity extends Activity {
                     showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setItems(labels,(d,i)->saveRouteEdit(repo,r,all,targets.get(i))).setNegativeButton("Отмена",null));
                 });root.addView(fallback,-1,-2);
             }
-            Button add=button("+ Добавить правило",palette.onAccent,MINT);add.setOnClickListener(v->addRouteRule(repo,r,all,action));routeSpace(root,add);
+            add.setOnClickListener(v->addRouteRule(repo,r,all,action));
         }
-        EditText search=field("Поиск правил");search.setText(routingQuery);routeSpace(root,search);
+        EditText search=field("Поиск правил");search.setText(routingQuery);
+        LinearLayout searchRow=box(false);searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchRow.addView(search,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams addParams=new LinearLayout.LayoutParams(dp(44),dp(44));addParams.setMarginStart(dp(8));searchRow.addView(add,addParams);routeSpace(root,searchRow);
         TextView count=routeNote("");count.setPadding(dp(4),dp(6),0,dp(4));root.addView(count,-1,-2);
         LinearLayout bulk=box(false);root.addView(bulk,-1,-2);
         ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(6));list.setClipToPadding(false);

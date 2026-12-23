@@ -588,6 +588,7 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMarginEnd(dp(4));tabRow.addView(b,lp);
             }
             scroll.addView(tabRow);routeSpace(root,scroll);
+            View tabGap=new View(this);root.addView(tabGap,new LinearLayout.LayoutParams(-1,dp(6)));
             scroll.post(()->{if(routingTab<tabRow.getChildCount()){View selected=tabRow.getChildAt(routingTab);scroll.smoothScrollTo(Math.max(0,selected.getLeft()-dp(12)),0);}});
         }
         if(routingTab==0){

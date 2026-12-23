@@ -180,7 +180,7 @@ final class DnsManager {
     }
     private static Choice choice(DnsSettings settings,RoutingSettings.Action action,boolean vpn,
                                  DnsSettings.Endpoint operator,boolean allowLocal,String byeTag,boolean xray)throws java.io.IOException{
-        if(action==RoutingSettings.Action.BLOCK)throw new java.io.IOException("DNS: маршрут по умолчанию заблокирован");
+        if(action==RoutingSettings.Action.BLOCK)action=RoutingSettings.Action.PROXY;
         if(action==RoutingSettings.Action.PROXY){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
             return new Choice(settings.vpnEndpoint(),"proxy");

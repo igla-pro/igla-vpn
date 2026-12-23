@@ -611,8 +611,8 @@ public final class MainActivity extends Activity {
                 fallback.setGravity(Gravity.CENTER_VERTICAL);
                 fallback.addView(routingButton(routeLabel(r.fallback())+"  ▾",()->{
                     if(!routingEditable())return;
-                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT};
-                    String[] labels={"VPN","ByeDPI","Direct"};
+                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK};
+                    String[] labels={"VPN","ByeDPI","Direct","Бан"};
                     int selected=java.util.Arrays.asList(targets).indexOf(r.fallback());
                     showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setSingleChoiceItems(labels,selected,(d,n)->{
                         d.dismiss();if(targets[n]!=r.fallback())saveRouteEdit(repo,r,RoutingPresetEditor.entries(r),targets[n]);
@@ -681,15 +681,15 @@ public final class MainActivity extends Activity {
                 showRouteDialog(new AlertDialog.Builder(this).setTitle("Маршрут UDP").setItems(labels,(d,i)->addRouteRule(repo,r,all,targets[i])).setNegativeButton("Отмена",null));
             });
         }else {
-            if(!blockedTab&&r.fallback()==action){
+            if(r.fallback()==action){
                 LinearLayout fallbackRow=box(false);fallbackRow.setGravity(Gravity.CENTER_VERTICAL);
                 flex(fallbackRow,routeNote("Остальной трафик"));
-                String currentLabel=action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.BYEDPI?"ByeDPI":"Direct";
+                String currentLabel=routeLabel(action);
                 Button fallback=routingButton(currentLabel+"  ▾",()->{
                     if(!routingEditable())return;
-                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT};
-                    String[] labels={"VPN","ByeDPI","Direct"};
-                    int selected=action==RoutingSettings.Action.PROXY?0:action==RoutingSettings.Action.BYEDPI?1:2;
+                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT,RoutingSettings.Action.BLOCK};
+                    String[] labels={"VPN","ByeDPI","Direct","Бан"};
+                    int selected=java.util.Arrays.asList(targets).indexOf(action);
                     showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setSingleChoiceItems(labels,selected,(d,n)->{
                         d.dismiss();if(targets[n]==action||!routingEditable())return;
                         try{

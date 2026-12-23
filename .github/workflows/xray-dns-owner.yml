@@ -1,0 +1,25 @@
+name: Xray DNS owner experiment
+on:
+  push:
+    branches: ['feature/subscriptions-sqlite-0.9.9.109']
+    paths: ['qa/xray-dns-owner.py', '.github/workflows/xray-dns-owner.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: XTLS/Xray-core
+          ref: 676eaf66f8f0
+          path: xray-core
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: xray-core/go.mod
+          cache: false
+      - run: cd xray-core && go build -o "$RUNNER_TEMP/xray" ./main
+      - run: python3 qa/xray-dns-owner.py "$RUNNER_TEMP/xray"

@@ -56,8 +56,8 @@ final class DnsManager {
             settings.validate(routing);
             return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable,true);
         }
-        if(settings.enabled&&settings.split)
-            return compileSelected(base,xray,routing,settings,geo,operatorDns,automaticSplitAllowed);
+        if(settings.enabled&&(settings.split||automaticSplitAllowed&&canAutoSplit(routing,settings,byeDpiAvailable)))
+            return compileSelected(base,xray,routing,settings.withSplit(true),geo,operatorDns,automaticSplitAllowed);
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
             settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
@@ -78,6 +78,20 @@ final class DnsManager {
         }
         root.getJSONObject("routing").put("rules",rules);
         return root.toString();
+    }
+    /** Only classify DNS when the destination domain determines the data route.
+     * App ownership and IP/port-only VPN/Block rules cannot safely select local DNS. */
+    static boolean canAutoSplit(RoutingSettings routing,DnsSettings settings,boolean byeDpiAvailable){
+        if(settings.fake||routing.hasAppRules()||routing.mode==RoutingSettings.Mode.GLOBAL)return false;
+        if(routing.activeUdpRules().stream().anyMatch(r->r.action!=RoutingSettings.Action.DIRECT))return false;
+        boolean local=localRoute(routing.fallback(),byeDpiAvailable);
+        for(RoutingSettings.Rule r:routing.effectiveRules()){
+            if(!domainRule(r)&&r.action!=RoutingSettings.Action.DIRECT)return false;
+            // Without an active ByeDPI path these rules are blocked by the data router.
+            if(r.action==RoutingSettings.Action.BYEDPI&&!byeDpiAvailable)return false;
+            if(domainRule(r)&&localRoute(r.action,byeDpiAvailable))local=true;
+        }
+        return local;
     }
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings) throws JSONException {
         try{return compile(base,xray,routing,settings,null);}
@@ -115,7 +129,7 @@ final class DnsManager {
         JSONObject hosts=new JSONObject();
         for(Map.Entry<String,List<String>> e:settings.hosts.entrySet())hosts.put(e.getKey(),new JSONArray(e.getValue()));
         if(xray) {
-            JSONObject remote=xserver(settings.remote,"dns-remote");
+            JSONObject remote=xserver(settings.vpnEndpoint(),"dns-remote");
             JSONObject domestic=xserver(settings.domestic,"dns-domestic");
             if(settings.split) {
                 if(remoteDomains.length()>0)servers.put(new JSONObject(remote.toString()).put("domains",remoteDomains).put("skipFallback",true));
@@ -168,14 +182,14 @@ final class DnsManager {
         if(action==RoutingSettings.Action.BLOCK)throw new java.io.IOException("DNS: маршрут по умолчанию заблокирован");
         if(action==RoutingSettings.Action.PROXY){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
-            return new Choice(settings.remote,"proxy");
+            return new Choice(settings.vpnEndpoint(),"proxy");
         }
         boolean bye=action==RoutingSettings.Action.BYEDPI;
         DnsSettings.Source source=bye?settings.byeDpiSource:settings.directSource;
         if(source==DnsSettings.Source.AUTO)source=vpn?DnsSettings.Source.VPN:DnsSettings.Source.NETWORK;
         if(source==DnsSettings.Source.VPN){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
-            return new Choice(settings.remote,"proxy");
+            return new Choice(settings.vpnEndpoint(),"proxy");
         }
         if(!allowLocal)throw new java.io.IOException("Локальный DNS недоступен в Lockdown");
         DnsSettings.Endpoint endpoint;
@@ -210,8 +224,7 @@ final class DnsManager {
         return "dns-source-direct";
     }
     private static DnsSettings unsplit(DnsSettings settings){
-        return new DnsSettings(true,false,settings.fake,settings.remote.address(),settings.domestic.address(),
-            settings.strategy,settings.hostText(),settings.directSource,settings.byeDpiSource,settings.byeDpi.address());
+        return settings.withSplit(false);
     }
     private static String compileSelected(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
                                           GeoStore.Snapshot geo,DnsSettings.Endpoint operator,boolean allowLocal)
@@ -309,7 +322,7 @@ final class DnsManager {
             JSONObject server=previous.getJSONObject(i);
             if("bootstrap".equals(server.optString("tag")))servers.put(server);
         }
-        servers.put(sserver(settings.remote,"vpn-dns","proxy"));
+        servers.put(sserver(settings.vpnEndpoint(),"vpn-dns","proxy"));
         JSONArray rules=new JSONArray();
         List<RoutingSettings.Rule> effective=routing.effectiveRules();
         for(RoutingSettings.Rule rule:effective)if(domainRule(rule)&&rule.action==RoutingSettings.Action.BLOCK)

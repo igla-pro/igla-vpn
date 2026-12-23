@@ -389,7 +389,7 @@ public final class TunnelService extends VpnService {
                     SettingsRepository settings=new SettingsRepository(this);
                     routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
                     requestedRouting=routing;countryNetwork=null;countryCode="";countryCheckedAt=0;countryNotice="";
-                    dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns();
+                    dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns().livePolicy();
                     connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
                     recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
                     chain=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
@@ -727,7 +727,7 @@ public final class TunnelService extends VpnService {
             SettingsRepository repo=new SettingsRepository(this);
             routing=repo.routing();requestedRouting=routing;
             if(!RoutingPresetEditor.editable(routing.mode))throw new IOException("Выберите пользовательский или страновой пресет");
-            connection=repo.connection();dns=repo.dns();
+            connection=repo.connection();dns=repo.dns().livePolicy();
             dns.validate(routing);connection.validateDns(dns);
             awaitOrdinary();
             android.net.Network network=coreUnderlyingNetwork();
@@ -829,7 +829,7 @@ public final class TunnelService extends VpnService {
         try{
             if(!HevTunSession.packaged())throw new IOException("Независимый tun2socks не включён в APK; Xray/sing-box не запускаются");
             SettingsRepository localSettings=new SettingsRepository(this);
-            routing=RoutingSettings.defaults();dns=localSettings.dns();connection=localSettings.connectionForPureByeDpi();
+            routing=RoutingSettings.defaults();dns=localSettings.dns().livePolicy();connection=localSettings.connectionForPureByeDpi();
             if(dns.enabled&&dns.byeDpiSource!=DnsSettings.Source.AUTO&&dns.byeDpiSource!=DnsSettings.Source.NETWORK)
                 throw new IOException("Независимый tun2socks поддерживает только DNS сети / Авто");
             if(!connection.allowUdp||connection.ipMode!=ConnectionSettings.IpMode.DUAL)
@@ -910,7 +910,7 @@ public final class TunnelService extends VpnService {
         String phase="ordinary network";
         try{
             // This experimental mode owns the full device TUN, independent of prior profiles.
-            routing=RoutingSettings.defaults();dns=new SettingsRepository(this).dns();connection=ConnectionSettings.defaults();
+            routing=RoutingSettings.defaults();dns=new SettingsRepository(this).dns().livePolicy();connection=ConnectionSettings.defaults();
             awaitOrdinary();
             if(!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась");
             android.net.Network network=coreUnderlyingNetwork();
@@ -1041,7 +1041,9 @@ public final class TunnelService extends VpnService {
             // bypass a user-configured routing policy or chained proxy.
             SettingsRepository settings=new SettingsRepository(this);
             ConnectionSettings transport=settings.connection();
-            if(!checkOnly&&(settings.routing().custom()||settings.dns().enabled||settings.chain().enabled
+            DnsSettings awgDns=settings.dns();
+            boolean customDns=awgDns.enabled&&(awgDns.vpnCustom||awgDns.split||awgDns.fake||!awgDns.hosts.isEmpty());
+            if(!checkOnly&&(settings.routing().custom()||customDns||settings.chain().enabled
                     ||transport.ipMode!=ConnectionSettings.IpMode.DUAL||!transport.allowUdp)){
                 app.main.post(()->stopTunnel("AmneziaWG: отключите пользовательскую маршрутизацию, DNS, цепочку прокси и ограничения IP/UDP"));return;
             }
@@ -2226,14 +2228,12 @@ public final class TunnelService extends VpnService {
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
-        final boolean automaticDns=!c.engine.usesHostTun()&&!dns.enabled&&routing.mode!=RoutingSettings.Mode.GLOBAL&&!systemLockdown();
+        final boolean automaticDns=dns.enabled&&!dns.split&&!systemLockdown()&&DnsManager.canAutoSplit(routing,dns,hybrid);
         final DnsSettings.Endpoint operatorDns=(automaticDns||dns.enabled&&dns.split&&!systemLockdown())?
             DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);
         if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){
-            final String dnsSummary=DnsManager.singPolicySummary(liveConfig)+(automaticDns?
-                (operatorDns==null?" · DNS оператора недоступен, защищённый DNS VPN":
-                    routing.hasAppRules()?" · правила приложений: DNS через VPN":" · DNS по доменам и маршруту по умолчанию; IP/порт только для трафика"):"");
+            final String dnsSummary=DnsManager.singPolicySummary(liveConfig)+(automaticDns?" · DNS автоматически по доменным маршрутам":"");
             android.util.Log.i("IglaConnect",dnsSummary);
             if(!stopping)app.main.post(()->{if(!stopping&&sessionGeneration==token)app.error(dnsSummary);});
         }

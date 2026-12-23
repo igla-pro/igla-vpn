@@ -300,6 +300,13 @@ public final class MainActivity extends Activity {
         toolbarActions.addView(themeToggle,dp(42),dp(42));
         root.addView(toolbar,-1,dp(narrow?62:66));
         if(stacked)root.addView(toolbarActions,-1,dp(44));
+        providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
+        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
+        providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
+        providerStatus.setEllipsize(TextUtils.TruncateAt.END);
+        providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
+        providerStatus.setVisibility(View.GONE);
+        root.addView(providerStatus,-1,-2);
 
         servers = new ListView(this);
         servers.setDivider(null);
@@ -441,6 +448,7 @@ public final class MainActivity extends Activity {
             clearExportSelection();
         }
         screen=next;
+        providerStatus.setVisibility(screen==1?View.VISIBLE:View.GONE);
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);routingScreen.setVisibility(screen==3?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings,navRouting};
         int[] icons={R.drawable.ic_nav_home,R.drawable.ic_nav_servers,R.drawable.ic_nav_settings,R.drawable.ic_nav_routing};
@@ -1495,17 +1503,11 @@ public final class MainActivity extends Activity {
         // Legacy manual proxy remains available from the sharing options menu.
         share=button("Прокси-раздача",MINT,PANEL);share.setTag("share-vpn");share.setOnClickListener(v->showSharing());
         LinearLayout serverHeading=box(true);
-        providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
-        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
-        providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
-        providerStatus.setEllipsize(TextUtils.TruncateAt.END);
-        providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
         HorizontalScrollView chipScroll=new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         categoryChips=box(false);
         chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));
         serverHeading.addView(chipScroll,-1,-2);
-        serverHeading.addView(providerStatus,-1,-2);
         LinearLayout.LayoutParams headingParams=new LinearLayout.LayoutParams(-1,-2);headingParams.topMargin=dp(8);headingParams.bottomMargin=dp(2);header.addView(serverHeading,headingParams);
         LinearLayout searchRow=box(false);
         protocolChoice=button("Тип: все ▾",BLUE,PANEL);

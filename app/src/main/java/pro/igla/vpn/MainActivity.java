@@ -311,15 +311,16 @@ public final class MainActivity extends Activity {
         subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
         subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
-        subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
         subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
         subscriptionSchedule=subscriptionIcon("clock","Расписание",BLUE,()->{if(subscriptionChangeBlocked())return;SubscriptionSources.Entry e=activeSubscription();if(e!=null&&e.hasSource())showSourceSchedule(e);});
         subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
+        subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
+        ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(6));
         subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmDelete(null,true);});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
             int width=right-l;int actionWidth=Math.min(dp(40),width/10);
-            int max=Math.max(0,Math.min(width/2,width-7*actionWidth));
+            int max=Math.max(0,Math.min(width/2,width-7*actionWidth-dp(6)));
             if(providerStatus.getMaxWidth()!=max)providerStatus.setMaxWidth(max);
             for(int i=2;i<subscriptionToolbar.getChildCount();i++){View child=subscriptionToolbar.getChildAt(i);if(child.getLayoutParams().width!=actionWidth){child.getLayoutParams().width=actionWidth;child.requestLayout();}}
         });

@@ -2991,9 +2991,6 @@ public final class MainActivity extends Activity {
         DnsSettings initial;
         try{initial=repo.dns().livePolicy();}catch(IllegalArgumentException e){initial=DnsSettings.liveDefaults();}
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
-        LinearLayout overview=routeCard(wrap);
-        CheckBox split=new CheckBox(this);split.setText("Требовать раздельный DNS");split.setChecked(initial.split);palette.check(split);overview.addView(split,-1,-2);
-        overview.addView(routeNote("Источники применяются автоматически по однозначным доменным маршрутам. Строгий режим отклоняет несовместимые правила."));
         LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
         android.widget.Spinner vpnSource=new android.widget.Spinner(this);
         vpnSource.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -3036,8 +3033,8 @@ public final class MainActivity extends Activity {
         remote.setTag("settings-remote-dns");
         vpnSource.setTag("settings-vpn-dns-source");
         return new SettingsPage<>("DNS",
-            "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение остаётся защищённый DNS VPN; строгий раздельный режим отклоняет такие правила. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
-            wrap,()->new DnsSettings(true,split.isChecked(),fake.isChecked(),
+            "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение остаётся защищённый DNS VPN. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
+            wrap,()->new DnsSettings(true,false,fake.isChecked(),
                     vpnSource.getSelectedItemPosition()==1?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
                     DnsSettings.Source.values()[directSource.getSelectedItemPosition()],DnsSettings.Source.values()[byeSource.getSelectedItemPosition()],byeDns.getText().toString(),vpnSource.getSelectedItemPosition()!=0,vpnChoices[vpnSource.getSelectedItemPosition()]));
     }

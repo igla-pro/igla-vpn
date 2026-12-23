@@ -45,6 +45,8 @@ public final class IglaApp extends Application {
     int selected;
     int active = -1;
     String activeEngine = "";
+    volatile DnsDiagnostics.Snapshot liveDnsSnapshot;
+    volatile DnsDiagnostics.Snapshot lastDnsAttempt;
     boolean activeHostTun;
     boolean systemAlwaysOn,systemLockdown;
     boolean speedChecking;
@@ -993,6 +995,7 @@ public final class IglaApp extends Application {
         }
         if(next==State.SCANNING&&state!=State.SCANNING){scanProfileId=null;scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
+            liveDnsSnapshot=null;
             cancelChecks();
             if (next == State.IDLE) { scanSourceId=null;scanProfileId=null; modeRestartPending=false; pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; pendingUdpRouteCheck=null; awgLatency=-1; }
         }

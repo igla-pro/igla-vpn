@@ -786,8 +786,11 @@ public final class TunnelService extends VpnService {
             }),code->{});
             stage(State.STARTING,request.mode.label+" · создание TUN");
             if(stopping)throw new IOException("Подключение отменено");
+            DnsDiagnostics.Snapshot dnsSnapshot=DnsDiagnostics.capture(config,xray,dns);
+            app.lastDnsAttempt=dnsSnapshot;
             core.start(config,xray?hostTun(true):-1);
             if(stopping||!core.isRunning()||tun==null)throw new IOException("TUN не установлен");
+            app.liveDnsSnapshot=dnsSnapshot;
             routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
             if(hop!=null){
                 hop.requireUnderlyingNetwork(network);
@@ -968,8 +971,11 @@ public final class TunnelService extends VpnService {
             if(stopping)throw new IOException("cancelled");
             if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("cancelled");
             phase="core start / TUN";
+            DnsDiagnostics.Snapshot dnsSnapshot=DnsDiagnostics.capture(config,xray,dns);
+            app.lastDnsAttempt=dnsSnapshot;
             core.start(config,xray?hostTun():-1);
             if(!core.isRunning()||tun==null)throw new IOException("ByeDPI: TUN не установлен");
+            app.liveDnsSnapshot=dnsSnapshot;
             phase="HTTPS through TUN";
             stage(State.STARTING,"ByeDPI · проверка HTTPS через TUN");
             long measured=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping),
@@ -1125,6 +1131,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void disposeCore() throws Exception {
+        app.liveDnsSnapshot=null;
         try{
             if(independentTun!=null){independentTun.close();independentTun=null;}
         }catch(Exception|LinkageError failure){cleanupFailed=true;throw new IOException("tun2socks cleanup failed",failure);}
@@ -2224,6 +2231,7 @@ public final class TunnelService extends VpnService {
         if(stopping) throw new IOException("cancelled");
         android.util.Log.i("IglaConnect","TUN_START_AFTER_PREFLIGHT engine="+engine);
         GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
+        app.lastDnsAttempt=null;
         String liveConfig=RoutingManager.compile(c.config,c.engine.usesHostTun(),routing,geo,parallelPort,hybridUdp,true,udpPort,ruleHops);
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
@@ -2261,8 +2269,11 @@ public final class TunnelService extends VpnService {
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         int fd=c.engine.usesHostTun()?hostTun(combined):-1;
         String afterHostTun=combined&&c.engine.usesHostTun()?combinedHop.liveDiagnostic():"TUN created by core";
+        DnsDiagnostics.Snapshot dnsSnapshot=DnsDiagnostics.capture(liveConfig,c.engine.usesHostTun(),dns);
+        app.lastDnsAttempt=dnsSnapshot;
         core.start(liveConfig,fd);
         if(stopping || !core.isRunning()) throw new IOException("cancelled or core not running");
+        app.liveDnsSnapshot=dnsSnapshot;
         if(connectionByeDpiUdp!=null){connectionByeDpiUdp.requireUnderlyingNetwork(coreUnderlyingNetwork());watchIndependentUdp(token);}
         watchRuleHops(token);
         String traffic;

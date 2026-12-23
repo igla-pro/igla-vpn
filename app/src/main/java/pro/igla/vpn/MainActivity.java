@@ -3097,6 +3097,9 @@ public final class MainActivity extends Activity {
         LinearLayout hostsCard=routeCard(wrap);routeHeading(hostsCard,"DNS Hosts","",BLUE);
         hostsCard.addView(routeNote("Домен IP, по одному на строку"));
         EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());routeSpace(hostsCard,hosts);
+        routeSpace(wrap,routingButton("Проверить DNS",()->showDnsDiagnostic(
+            "VPN: "+selectedDnsSource(vpnSource).label+" · Direct: "+selectedDnsSource(directSource).label
+            +" · ByeDPI: "+selectedDnsSource(byeSource).label)));
         remote.setTag("settings-remote-dns");
         vpnSource.setTag("settings-vpn-dns-source");
         return new SettingsPage<>("DNS",
@@ -3104,6 +3107,50 @@ public final class MainActivity extends Activity {
             wrap,()->new DnsSettings(true,false,fake.isChecked(),
                     selectedDnsSource(vpnSource)==DnsSettings.Source.CUSTOM?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
                     selectedDnsSource(directSource),selectedDnsSource(byeSource),byeDns.getText().toString(),selectedDnsSource(vpnSource)!=DnsSettings.Source.AUTO,selectedDnsSource(vpnSource)));
+    }
+
+    private void showDnsDiagnostic(String selectedSources) {
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout body=box(true);body.setPadding(dp(20),dp(8),dp(20),dp(16));scroll.addView(body);
+        body.addView(routeNote("Выбрано в форме: "+selectedSources+"\nПроверяется текущий сеанс, а не несохранённые настройки. После изменений сохраните и переподключите VPN."));
+        EditText domain=field("Домен");
+        domain.setSingleLine(true);domain.setText("example.org");routeSpace(body,domain);
+        body.addView(routeNote("Введите домен из нужного правила маршрутизации. Отправляются два DNS-запроса: точный домен и уникальный поддомен."));
+        TextView report=text("",14,INK,false);report.setSingleLine(false);report.setTextIsSelectable(true);routeSpace(body,report);
+        DnsDiagnostics.Snapshot current=app.state==IglaApp.State.ACTIVE?app.liveDnsSnapshot:null;
+        DnsDiagnostics.Snapshot last=app.lastDnsAttempt;
+        report.setText(current!=null?"Активный сеанс\n"+current.report:
+            (last!=null?"Последняя сохранённая попытка запуска (не активный сеанс)\n"+last.report:
+                "DNS-конфигурация активного ядра недоступна. Подключите Xray или sing-box."));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка DNS").setView(scroll)
+            .setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null).create();
+        java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+        dialog.setOnDismissListener(v->closed.set(true));dialog.show();
+        Button run=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        run.setOnClickListener(v->{
+            final DnsDiagnostics.Snapshot snapshot=app.liveDnsSnapshot;
+            if(app.state!=IglaApp.State.ACTIVE||snapshot==null){
+                DnsDiagnostics.Snapshot previous=app.lastDnsAttempt;
+                report.setText("Нет активного сеанса Xray/sing-box для DNS-проверки."+
+                    (previous==null?"":"\n\nПоследняя сохранённая попытка (не активна)\n"+previous.report));
+                return;
+            }
+            final String name;
+            try{name=DnsDiagnostics.domain(domain.getText().toString());}
+            catch(IllegalArgumentException invalid){domain.setError("Укажите корректный домен");return;}
+            run.setEnabled(false);domain.setEnabled(false);report.setText("Проверяем DNS через активный TUN…");
+            Thread worker=new Thread(()->{
+                String result=DnsDiagnostics.probe(getApplicationContext(),snapshot,name,
+                    ()->closed.get()||app.state!=IglaApp.State.ACTIVE||app.liveDnsSnapshot!=snapshot);
+                runOnUiThread(()->{
+                    if(closed.get()||isFinishing()||isDestroyed()||!dialog.isShowing())return;
+                    boolean changed=app.state!=IglaApp.State.ACTIVE||app.liveDnsSnapshot!=snapshot;
+                    report.setText(changed?"Сеанс изменился. Повторите проверку.":result+"\n\n"+snapshot.report);
+                    run.setEnabled(true);domain.setEnabled(true);
+                });
+            },"igla-dns-diagnostic");
+            worker.setDaemon(true);worker.start();
+        });
     }
 
     private SettingsPage<RoutingSettings> routingPage(SettingsRepository repo) {

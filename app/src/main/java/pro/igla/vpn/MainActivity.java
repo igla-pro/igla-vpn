@@ -279,7 +279,7 @@ public final class MainActivity extends Activity {
         byline.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),3,7,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         byline.setSpan(new android.text.style.ClickableSpan(){
             @Override public void onClick(View view){openBrandWebsite();}
-            @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(MINT);ds.setUnderlineText(true);}
+            @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(MINT);ds.setUnderlineText(false);}
         },3,7,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         brandLink.setText(byline);
         brandLink.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());

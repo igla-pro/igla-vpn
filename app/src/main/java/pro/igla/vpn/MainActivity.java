@@ -3003,17 +3003,24 @@ public final class MainActivity extends Activity {
                 fragmentPackets.getText().toString(),fragmentLength.getText().toString(),fragmentInterval.getText().toString(),noiseLength.getText().toString(),noiseDelay.getText().toString()));
     }
 
+    private static final DnsSettings.Source[] DNS_CHOICES={DnsSettings.Source.AUTO,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD,DnsSettings.Source.NETWORK,DnsSettings.Source.CUSTOM};
+    private static int dnsChoiceIndex(DnsSettings.Source source){
+        return Math.max(0,java.util.Arrays.asList(DNS_CHOICES).indexOf(source));
+    }
+    private static DnsSettings.Source selectedDnsSource(android.widget.Spinner picker){
+        return DNS_CHOICES[picker.getSelectedItemPosition()];
+    }
     private android.widget.Spinner dnsSourcePicker(LinearLayout wrap,String label,DnsSettings.Source current){
         wrap.addView(routeNote(label));
         android.widget.Spinner picker=new android.widget.Spinner(this);
-        String[] sources=java.util.Arrays.stream(DnsSettings.Source.values()).map(source->source.label).toArray(String[]::new);
-        picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,sources));
-        picker.setSelection(current.ordinal());palette.field(picker);routeSpace(wrap,picker);return picker;
+        picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Авто","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)","Пользовательский"}));
+        picker.setSelection(dnsChoiceIndex(current));palette.field(picker);routeSpace(wrap,picker);return picker;
     }
     private void bindCustomDnsField(android.widget.Spinner picker,EditText address){
-        address.setVisibility(picker.getSelectedItemPosition()==DnsSettings.Source.CUSTOM.ordinal()?View.VISIBLE:View.GONE);
+        address.setVisibility(selectedDnsSource(picker)==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);
         picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){address.setVisibility(position==DnsSettings.Source.CUSTOM.ordinal()?View.VISIBLE:View.GONE);}
+            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){address.setVisibility(DNS_CHOICES[position]==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);}
             public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });
     }
@@ -3022,20 +3029,10 @@ public final class MainActivity extends Activity {
         try{initial=repo.dns().livePolicy();}catch(IllegalArgumentException e){initial=DnsSettings.liveDefaults();}
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
         LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
-        android.widget.Spinner vpnSource=new android.widget.Spinner(this);
-        vpnSource.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Авто","Свой DNS","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)"}));
-        final DnsSettings.Source[] vpnChoices={DnsSettings.Source.AUTO,DnsSettings.Source.CUSTOM,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD,DnsSettings.Source.NETWORK};
-        vpnSource.setSelection(Math.max(0,java.util.Arrays.asList(vpnChoices).indexOf(initial.vpnSource)));palette.field(vpnSource);routeSpace(vpnCard,vpnSource);
+        android.widget.Spinner vpnSource=dnsSourcePicker(vpnCard,"Источник DNS",initial.vpnSource);
         final String savedRemote=initial.remote.address();
-        EditText remote=field(DnsSettings.DEFAULT_VPN_DNS);remote.setText(savedRemote);routeSpace(vpnCard,remote);
-        remote.setVisibility(initial.vpnSource==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);
-        vpnSource.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
-                remote.setVisibility(position==1?View.VISIBLE:View.GONE);
-            }
-            public void onNothingSelected(android.widget.AdapterView<?> parent){}
-        });
+        EditText remote=field("Адрес");remote.setText(savedRemote);routeSpace(vpnCard,remote);
+        bindCustomDnsField(vpnSource,remote);
         LinearLayout directCard=routeCard(wrap);routeHeading(directCard,"Обычный трафик","Direct",BLUE);
         android.widget.Spinner directSource=dnsSourcePicker(directCard,"Источник DNS",initial.directSource);
         EditText domestic=field("Адрес");domestic.setText(initial.domestic.address());routeSpace(directCard,domestic);
@@ -3049,7 +3046,7 @@ public final class MainActivity extends Activity {
         preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
             .setMessage("8.8.8.8 через VPN и 77.88.8.8 напрямую для однозначных прямых маршрутов. Обычный UDP DNS, без шифрования DNS-протоколом. Заменить адреса в черновике?")
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,w)->{
-                vpnSource.setSelection(1);remote.setText("udp://8.8.8.8:53");domestic.setText("udp://77.88.8.8:53");directSource.setSelection(DnsSettings.Source.CUSTOM.ordinal());
+                vpnSource.setSelection(dnsChoiceIndex(DnsSettings.Source.CUSTOM));remote.setText("udp://8.8.8.8:53");domestic.setText("udp://77.88.8.8:53");directSource.setSelection(dnsChoiceIndex(DnsSettings.Source.CUSTOM));
             }).show());wrap.addView(preset);
         android.widget.Spinner strategy=new android.widget.Spinner(this);
         strategy.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -3065,8 +3062,8 @@ public final class MainActivity extends Activity {
         return new SettingsPage<>("DNS",
             "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение остаётся защищённый DNS VPN. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
             wrap,()->new DnsSettings(true,false,fake.isChecked(),
-                    vpnSource.getSelectedItemPosition()==1?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
-                    DnsSettings.Source.values()[directSource.getSelectedItemPosition()],DnsSettings.Source.values()[byeSource.getSelectedItemPosition()],byeDns.getText().toString(),vpnSource.getSelectedItemPosition()!=0,vpnChoices[vpnSource.getSelectedItemPosition()]));
+                    selectedDnsSource(vpnSource)==DnsSettings.Source.CUSTOM?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
+                    selectedDnsSource(directSource),selectedDnsSource(byeSource),byeDns.getText().toString(),selectedDnsSource(vpnSource)!=DnsSettings.Source.AUTO,selectedDnsSource(vpnSource)));
     }
 
     private SettingsPage<RoutingSettings> routingPage(SettingsRepository repo) {

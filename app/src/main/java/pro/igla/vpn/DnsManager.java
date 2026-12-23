@@ -50,6 +50,13 @@ final class DnsManager {
                               GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed,
                               DnsSettings.Endpoint operatorDns,boolean byeDpiAvailable) throws JSONException,java.io.IOException {
         settings=settings.resolveVpnNetwork(operatorDns);
+        // The pinned sing-box DNS hijacker preserves TUN process metadata.
+        // DNS rules for apps and ambiguous transport/destination rules need
+        // their own compiler; Xray continues using the existing policy.
+        if(!xray&&!settings.fake&&(routing.hasAppRules()||hasTransportDnsRules(routing)))
+            return compileSingOwnerPolicy(base,routing,settings.enabled?settings:settings.livePolicy(),
+                operatorDns,automaticSplitAllowed);
+
         // Default sing-box DNS follows unambiguous domain routing. A disabled
         // custom DNS switch must not keep all direct traffic on VPN DNS.
         // Do not alter full VPN, preflight, or explicitly configured DNS.
@@ -295,6 +302,109 @@ final class DnsManager {
         }
         return root.toString();
     }
+    private static boolean destinationOnly(RoutingSettings.Rule rule){
+        return !domainRule(rule)&&rule.kind!=RoutingSettings.Kind.APP;
+    }
+    private static boolean hasTransportDnsRules(RoutingSettings routing){
+        return !routing.activeUdpRules().isEmpty()||routing.effectiveRules().stream().anyMatch(DnsManager::destinationOnly);
+    }
+    private static JSONObject appMatch(RoutingSettings.Rule rule)throws JSONException{
+        return new JSONObject().put("package_name",arr(rule.value)).put("inbound","tun");
+    }
+    private static JSONObject dnsRoute(JSONObject match,String server)throws JSONException{
+        return match.put("action","route").put("server",server);
+    }
+    private static String ownerServer(JSONObject root,JSONArray servers,DnsSettings settings,
+                                      RoutingSettings.Action action,DnsSettings.Endpoint operator,boolean localAllowed,
+                                      boolean ambiguous,Map<RoutingSettings.Action,String> tags)throws JSONException,java.io.IOException{
+        if(action==RoutingSettings.Action.PROXY||!localAllowed||ambiguous)return "vpn-dns";
+        if(tags.containsKey(action))return tags.get(action);
+        String byeTag=hasOutbound(root,"byedpi")?"byedpi":null;
+        // Custom ByeDPI DNS needs an active TCP hop. If only per-rule hops
+        // exist, retain VPN DNS rather than silently choosing ordinary DNS.
+        if(action==RoutingSettings.Action.BYEDPI&&byeTag==null&&
+            settings.byeDpiSource!=DnsSettings.Source.NETWORK&&settings.byeDpiSource!=DnsSettings.Source.AUTO&&
+            settings.byeDpiSource!=DnsSettings.Source.VPN)return "vpn-dns";
+        Choice selected=choice(settings,action,true,operator,true,byeTag,false);
+        String selectedTag="proxy".equals(selected.target)&&selected.endpoint.address().equals(settings.vpnEndpoint().address())
+            ?"vpn-dns":tag(action,false);
+        if(!"vpn-dns".equals(selectedTag))
+            servers.put(sserver(selected.endpoint,selectedTag,"direct".equals(selected.target)?null:selected.target));
+        tags.put(action,selectedTag);
+        return selectedTag;
+    }
+    /** Only the TUN owner can select per-app DNS. A DNS packet cannot reveal
+     * the port, IP or protocol of a subsequent application connection. */
+    private static String compileSingOwnerPolicy(String base,RoutingSettings routing,DnsSettings settings,
+                                                 DnsSettings.Endpoint operator,boolean localAllowed)
+            throws JSONException,java.io.IOException{
+        settings.withSplit(false).validate(routing);
+        JSONObject root=new JSONObject(compileSing(base,routing,settings,false,operator,false,false));
+        JSONObject dns=root.getJSONObject("dns");
+        JSONArray servers=dns.getJSONArray("servers"),oldRules=dns.getJSONArray("rules"),rules=new JSONArray();
+        List<RoutingSettings.Rule> effective=routing.effectiveRules();
+        boolean appRules=routing.hasAppRules();
+        Map<RoutingSettings.Action,String> tags=new EnumMap<>(RoutingSettings.Action.class);
+        // Global domain bans and application bans precede Hosts and DNS routing.
+        for(RoutingSettings.Rule rule:effective){
+            if(rule.action!=RoutingSettings.Action.BLOCK)continue;
+            if(domainRule(rule))rules.put(sdomain(rule).put("action","reject"));
+        }
+        if(appRules){
+            // Android's shared/system resolver is not the calling app.
+            // The platform bridge omits ambiguous UIDs; these well-known
+            // resolver identities must not be mistaken for a known owner.
+            rules.put(dnsRoute(new JSONObject().put("inbound","tun").put("package_name_regex",
+                arr("^(android|com[.](android|google[.]android)[.](networkstack|resolv)([.].*)?)$")),"vpn-dns"));
+            for(RoutingSettings.Rule rule:routing.appRules())
+                if(rule.action==RoutingSettings.Action.BLOCK)rules.put(appMatch(rule).put("action","reject"));
+        }
+        for(int i=0;i<oldRules.length();i++){
+            JSONObject rule=oldRules.getJSONObject(i);
+            if("user-hosts".equals(rule.optString("server")))rules.put(rule);
+        }
+        boolean udpDestination=false;
+        for(RoutingSettings.Rule rule:routing.activeUdpRules()){
+            // A UDP-only ban is not a domain ban: TCP may still be allowed.
+            // Any transport-dependent route may disagree with the normal
+            // route. Never infer a later data transport from DNS over UDP.
+            if(destinationOnly(rule)){udpDestination=true;continue;}
+            JSONObject match=rule.kind==RoutingSettings.Kind.APP?appMatch(rule):sdomain(rule);
+            rules.put(dnsRoute(match,"vpn-dns"));
+        }
+        boolean blockedDestination=effective.stream().anyMatch(r->destinationOnly(r)&&r.action==RoutingSettings.Action.BLOCK);
+        boolean ambiguousDestination=udpDestination||effective.stream().anyMatch(DnsManager::destinationOnly);
+        if(appRules){
+            for(RoutingSettings.Rule rule:routing.appRules()){
+                if(rule.action==RoutingSettings.Action.BLOCK)continue;
+                rules.put(dnsRoute(appMatch(rule),ownerServer(root,servers,settings,rule.action,operator,localAllowed,
+                    udpDestination||blockedDestination,tags)));
+            }
+        }
+        for(RoutingSettings.Rule rule:effective){
+            if(!domainRule(rule)||rule.action==RoutingSettings.Action.BLOCK)continue;
+            JSONObject match=sdomain(rule);
+            if(appRules)match.put("inbound","tun").put("package_name_regex",arr(".+"));
+            rules.put(dnsRoute(match,ownerServer(root,servers,settings,rule.action,operator,localAllowed,
+                ambiguousDestination,tags)));
+        }
+        RoutingSettings.Action fallback=routing.fallback();
+        if(appRules){
+            JSONObject known=new JSONObject().put("inbound","tun").put("package_name_regex",arr(".+"));
+            if(fallback==RoutingSettings.Action.BLOCK)rules.put(known.put("action","reject"));
+            else rules.put(dnsRoute(known,ownerServer(root,servers,settings,fallback,operator,localAllowed,
+                ambiguousDestination,tags)));
+            // Missing owner, internal DNS and system requests stay on VPN.
+            dns.put("final","vpn-dns");
+        }else if(fallback==RoutingSettings.Action.BLOCK){
+            rules.put(new JSONObject().put("inbound","tun").put("action","reject"));
+            dns.put("final","vpn-dns");
+        }else dns.put("final",ownerServer(root,servers,settings,fallback,operator,localAllowed,ambiguousDestination,tags));
+        // In the pinned 1.14 core DNS cache keys already include transport tag.
+        dns.put("rules",rules);
+        return root.toString();
+    }
+
     /** Local-only DNS: the VPN source is explicitly unavailable, not a
      * fallback to operator DNS. Preserve block/Hosts and the selected family. */
     static String compileLocal(String base,boolean xray,RoutingSettings routing,DnsSettings settings,

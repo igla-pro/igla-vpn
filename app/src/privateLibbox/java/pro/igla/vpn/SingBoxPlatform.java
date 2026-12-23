@@ -287,7 +287,9 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
             java.net.InetSocketAddress from=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(source),sourcePort);
             java.net.InetSocketAddress to=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(destination),destinationPort);
             int uid=connectivity.getConnectionOwnerUid(protocol,from,to);
-            if(uid<0)return result;
+            // DNS emitted by Android system services may represent a different
+            // caller. Never assign a system UID's port-53 queries to an app.
+            if(uid<0||(destinationPort==53&&uid%100000<10000))return result;
             String[] packages=service.getPackageManager().getPackagesForUid(uid);
             // Shared UIDs cannot reliably be separated into individual apps.
             if(packages==null||packages.length!=1||packages[0]==null||packages[0].isEmpty())return result;

@@ -576,7 +576,7 @@ public final class MainActivity extends Activity {
         final RoutingSettings r;
         try{r=repo.routing();}catch(Exception e){root.addView(text("Не удалось прочитать правила",14,PEACH,false));return;}
         TextView heading=text("Маршрутизация",24,INK,true);heading.setPadding(0,0,0,dp(10));root.addView(heading);
-        String[] tabs={"Общие","VPN","ByeDPI","Direct","Бан","UDP Траффик"};
+        String[] tabs={"Общие","VPN","ByeDPI","Direct","Бан","UDP Трафик"};
         if(r.mode==RoutingSettings.Mode.GLOBAL)routingTab=0;
         else {
             HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);

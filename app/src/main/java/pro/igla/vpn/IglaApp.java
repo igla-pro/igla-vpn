@@ -482,16 +482,8 @@ public final class IglaApp extends Application {
     String createLocalSubscription(String rawTitle){
         if(importing||checking||speedChecking||state!=State.IDLE)
             throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
-        String title=rawTitle.trim();
-        String key=ProfileList.groupKey(title);
-        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
-        if(key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
-            throw new IllegalArgumentException("Это название зарезервировано");
         java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
-        if(SubscriptionSources.findTitle(entries,title)!=null)
-            throw new IllegalArgumentException("Подписка с таким названием уже существует");
-        if(entries.size()>=SubscriptionSources.MAX_SOURCES)
-            throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
+        String title=checkedLocalTitle(rawTitle,entries);
         String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
         SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,Collections.emptySet(),Collections.emptySet(),0);
         try{
@@ -500,6 +492,18 @@ public final class IglaApp extends Application {
         }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить подписку");}
         refresh();
         return id;
+    }
+    private String checkedLocalTitle(String rawTitle,List<SubscriptionSources.Entry> entries){
+        String title=rawTitle.trim();
+        String key=ProfileList.groupKey(title);
+        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
+        if(key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
+            throw new IllegalArgumentException("Это название зарезервировано");
+        if(SubscriptionSources.findTitle(entries,title)!=null)
+            throw new IllegalArgumentException("Подписка с таким названием уже существует");
+        if(entries.size()>=SubscriptionSources.MAX_SOURCES)
+            throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
+        return title;
     }
     void removeSubscriptionSource(String id){
         if(importing||checking||speedChecking||state!=State.IDLE)return;
@@ -518,6 +522,7 @@ public final class IglaApp extends Application {
     interface ImportResultListener {
         void onImported(String selectedId);
         void onExisting(SubscriptionSources.Entry entry);
+        void onUnnamed(Subscription.Result result);
     }
     void importIntoSubscription(String input,String selectedId,ImportResultListener listener){
         runImport(input,null,false,null,false,selectedId,listener);
@@ -527,12 +532,22 @@ public final class IglaApp extends Application {
     }
     private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear,
                            String selectedId,ImportResultListener listener) {
+        runImport(input,sourceId,register,ticket,clear,selectedId,listener,null,null);
+    }
+    void completeUnnamedImport(Subscription.Result prepared,String selectedId,String rawTitle,ImportResultListener listener){
+        if(GatewaySharingService.blocksVpn(this)||importing||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
+            throw new IllegalStateException("Завершите текущую операцию");
+        String title=rawTitle==null?null:checkedLocalTitle(rawTitle,subscriptionSources());
+        runImport("",null,false,null,false,selectedId,listener,prepared,title);
+    }
+    private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear,
+                           String selectedId,ImportResultListener listener,Subscription.Result prepared,String localTitle) {
         final boolean interactive=listener!=null;
         if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
         if((register||sourceId!=null||clear)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
         if(interactive&&checking)return;
         final String value=input.trim();
-        if(value.isEmpty()&&sourceId==null){finishAuto(ticket);return;}
+        if(value.isEmpty()&&sourceId==null&&prepared==null){finishAuto(ticket);return;}
         final SubscriptionSources.Entry previous;
         final android.net.Network autoNetwork;
         try{
@@ -558,8 +573,8 @@ public final class IglaApp extends Application {
                 }
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
                 boolean urlImport=ServerImportPolicy.isUrl(source);
-                Subscription.Result imported=savedSource||(interactive?urlImport:(source.startsWith("https://")&&!source.contains("\n")))
-                        ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
+                Subscription.Result imported=prepared!=null?prepared:(savedSource||(interactive?urlImport:(source.startsWith("https://")&&!source.contains("\n")))
+                        ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null));
                 SubscriptionSources.Entry existing=previous;
                 if(register&&existing==null){
                     Object title=imported.metadata.values.get("profile-title");
@@ -573,7 +588,22 @@ public final class IglaApp extends Application {
                     List<SubscriptionSources.Entry> entries=subscriptionSources();
                     Object metadataTitle=imported.metadata.values.get("profile-title");
                     String title=metadataTitle instanceof String?((String)metadataTitle).trim():"";
-                    if(!ProfileList.groupKey(title).isEmpty()){
+                    if(prepared==null&&ProfileList.groupKey(title).isEmpty()){
+                        main.post(()->{
+                            importing=false;
+                            String message="Выберите список для импорта";
+                            if(state==State.IMPORTING)update(State.IDLE,message);else{report=message;refresh();}
+                            listener.onUnnamed(imported);
+                        });
+                        return;
+                    }
+                    if(prepared!=null&&localTitle!=null){
+                        String name=checkedLocalTitle(localTitle,entries);
+                        targetId=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
+                        identified=imported.withSourceId(targetId);
+                        SubscriptionSources.Entry empty=new SubscriptionSources.Entry(targetId,"",name,Collections.emptySet(),Collections.emptySet(),0);
+                        plan=SubscriptionSources.appendTo(empty,identified,System.currentTimeMillis());
+                    }else if(prepared==null&&!ProfileList.groupKey(title).isEmpty()){
                         SubscriptionSources.Entry duplicate=SubscriptionSources.findTitle(entries,title);
                         if(duplicate==null&&urlImport)duplicate=registeredSource(source);
                         if(duplicate!=null){
@@ -652,7 +682,7 @@ public final class IglaApp extends Application {
                         if(!edit.commit())throw new IllegalStateException("Не удалось записать импорт");
                     } catch(Exception e){
                         importing=false;error("Не удалось сохранить импорт");
-                        if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else refresh();
+                        if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else{report="Ошибка сохранения импорта";refresh();}
                         finishAuto(ticket);return;
                     }
                     if(replace){

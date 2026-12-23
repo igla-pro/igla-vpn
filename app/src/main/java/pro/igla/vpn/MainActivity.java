@@ -1728,6 +1728,10 @@ public final class MainActivity extends Activity {
                 renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
                 showScreen(1);
             }
+            @Override public void onUnnamed(Subscription.Result result){
+                if(isFinishing()||isDestroyed())return;
+                showUnnamedImportChoice(result,sourceFilter,this);
+            }
             @Override public void onExisting(SubscriptionSources.Entry entry){
                 if(isFinishing()||isDestroyed()||subscriptionChangeBlocked())return;
                 if(!entry.hasSource()){
@@ -1744,6 +1748,32 @@ public final class MainActivity extends Activity {
                     }).show();
             }
         });
+    }
+    private void showUnnamedImportChoice(Subscription.Result result,String currentId,IglaApp.ImportResultListener listener){
+        new AlertDialog.Builder(this).setTitle("Импорт серверов")
+            .setItems(new String[]{"Добавить в текущую подписку","Создать новую подписку"},(d,which)->{
+                if(which==1){showUnnamedImportName(result,listener);return;}
+                try{
+                    if(subscriptionChangeBlocked()||!importReady())return;
+                    app.completeUnnamedImport(result,currentId,null,listener);
+                }catch(IllegalArgumentException|IllegalStateException e){importNotice(e.getMessage());}
+            }).setNegativeButton("Отмена",(d,w)->importNotice("Импорт отменён"))
+            .setOnCancelListener(d->importNotice("Импорт отменён")).show();
+    }
+    private void showUnnamedImportName(Subscription.Result result,IglaApp.ImportResultListener listener){
+        LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));
+        EditText name=field("Название подписки");form.addView(name,-1,-2);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Новая подписка").setView(form)
+            .setNegativeButton("Отмена",(d,w)->importNotice("Импорт отменён"))
+            .setOnCancelListener(d->importNotice("Импорт отменён")).setPositiveButton("Создать",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            if(subscriptionChangeBlocked()||!importReady())return;
+            try{
+                app.completeUnnamedImport(result,"",name.getText().toString(),listener);
+                dialog.dismiss();
+            }catch(IllegalArgumentException|IllegalStateException e){name.setError(e.getMessage());}
+        }));
+        dialog.show();
     }
     private void scanImportQr(){
         if(!importReady())return;
@@ -3843,7 +3873,7 @@ public final class MainActivity extends Activity {
         // Keep the full scan panel until the scan actually stops; idle (including
         // a saved/resumable scan) only needs the action row.
         boolean importBusy=app.importing||readingImportFile;
-        if(wasImporting&&!app.importing){String result=app.state==State.ACTIVE?app.report:app.detail;if(result!=null&&!result.isEmpty())importNotice(result);}
+        if(wasImporting&&!app.importing){String result=app.state==State.ACTIVE?app.report:app.detail;if(result!=null&&!result.isEmpty()&&!"Выберите список для импорта".equals(result))importNotice(result);}
         wasImporting=app.importing;
         boolean scanStatus=scanning||(stopping&&!scanProgressBar.isIndeterminate()&&scanProgressBar.getVisibility()==View.VISIBLE);
         boolean showStatus=scanStatus||connected||pending||stopping||app.specialVpn();

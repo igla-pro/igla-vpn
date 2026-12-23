@@ -3790,8 +3790,15 @@ public final class MainActivity extends Activity {
     private boolean connectionPending(State state){
         return state==State.PERMISSION||state==State.STARTING||state==State.SWITCHING;
     }
+    private boolean suppressScanConnectionNotice;
     private void renderConnectionNotice(State previous,State current){
-        if(subscriptionNotice==null||previous==current)return;
+        if(subscriptionNotice==null)return;
+        if(scanPending||scanAfterStop||current==State.SCANNING||previous==State.SCANNING) suppressScanConnectionNotice=true;
+        if(suppressScanConnectionNotice){
+            if(current==State.IDLE&&!scanPending&&!scanAfterStop)suppressScanConnectionNotice=false;
+            return;
+        }
+        if(previous==current)return;
         String message=null;
         boolean persistent=false;
         if(connectionPending(current)){message="Подключение к серверу…";persistent=true;}

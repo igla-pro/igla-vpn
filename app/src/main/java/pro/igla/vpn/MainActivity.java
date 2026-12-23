@@ -1573,15 +1573,15 @@ public final class MainActivity extends Activity {
 
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
-        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную"};
-        for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
+        p.getMenu().add(0,1,0,"Вставить из буфера");
+        p.getMenu().add(0,2,1,"Сканировать QR-код");
+        p.getMenu().add(0,3,2,"Импорт из файла");
+        p.getMenu().add(0,6,3,"Ввести вручную");
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
-            case 4:refreshCurrentSource();break;
-            case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
             case 12:confirmRestore();break;
             default:return false;

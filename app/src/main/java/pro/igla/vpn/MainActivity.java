@@ -323,7 +323,7 @@ public final class MainActivity extends Activity {
         ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(6));
         subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmDelete(null,true);});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
-            int width=right-l;int actionWidth=Math.min(dp(40),width/10);
+            int width=right-l;int actionWidth=Math.min(dp(36),width/11);
             int max=Math.max(0,Math.min(width/2,width-7*actionWidth-dp(6)));
             if(providerStatus.getMaxWidth()!=max)providerStatus.setMaxWidth(max);
             for(int i=2;i<subscriptionToolbar.getChildCount();i++){View child=subscriptionToolbar.getChildAt(i);if(child.getLayoutParams().width!=actionWidth){child.getLayoutParams().width=actionWidth;child.requestLayout();}}
@@ -1625,8 +1625,8 @@ public final class MainActivity extends Activity {
             @Override public void setColorFilter(android.graphics.ColorFilter f){p.setColorFilter(f);}
             @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
         };
-        icon.setBounds(0,0,dp(20),dp(20));b.setCompoundDrawables(null,icon,null,null);b.setGravity(Gravity.CENTER);
-        b.setOnClickListener(v->action.run());subscriptionToolbar.addView(b,dp(36),dp(42));return b;
+        icon.setBounds(0,0,dp(18),dp(18));android.graphics.drawable.LayerDrawable centered=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{icon});centered.setLayerSize(0,dp(18),dp(18));centered.setLayerGravity(0,Gravity.CENTER);b.setBackground(centered);b.setGravity(Gravity.CENTER);
+        b.setOnClickListener(v->action.run());subscriptionToolbar.addView(b,dp(33),dp(42));return b;
     }
     private SubscriptionSources.Entry activeSubscription(){return sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);}
     private void confirmSubscriptionDelete(SubscriptionSources.Entry entry){

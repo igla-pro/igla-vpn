@@ -49,6 +49,8 @@ public final class MainActivity extends Activity {
     private FrameLayout screens;
     private View homeScreen,serverScreen,routingScreen,settingsScreen;
     private int screen;
+    private LinearLayout subscriptionToolbar;
+    private Button subscriptionRefresh,subscriptionDelete,subscriptionSchedule,subscriptionInfo;
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private int latencySort=0;
@@ -305,8 +307,21 @@ public final class MainActivity extends Activity {
         providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
         providerStatus.setEllipsize(TextUtils.TruncateAt.END);
         providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
-        providerStatus.setVisibility(View.GONE);
-        root.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
+        subscriptionToolbar=box(false);subscriptionToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
+        subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
+        subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
+        subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
+        subscriptionSchedule=subscriptionIcon("clock","Расписание",BLUE,()->{if(subscriptionChangeBlocked())return;SubscriptionSources.Entry e=activeSubscription();if(e!=null&&e.hasSource())showSourceSchedule(e);});
+        subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
+        subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
+            int width=right-l;int actionWidth=Math.min(dp(40),width/10);
+            int max=Math.max(0,Math.min(width/2,width-5*actionWidth));
+            if(providerStatus.getMaxWidth()!=max)providerStatus.setMaxWidth(max);
+            for(int i=2;i<subscriptionToolbar.getChildCount();i++){View child=subscriptionToolbar.getChildAt(i);if(child.getLayoutParams().width!=actionWidth){child.getLayoutParams().width=actionWidth;child.requestLayout();}}
+        });
+        subscriptionToolbar.setVisibility(View.GONE);root.addView(subscriptionToolbar,-1,-2);
 
         servers = new ListView(this);
         servers.setDivider(null);
@@ -448,7 +463,7 @@ public final class MainActivity extends Activity {
             clearExportSelection();
         }
         screen=next;
-        providerStatus.setVisibility(screen==1?View.VISIBLE:View.GONE);
+        subscriptionToolbar.setVisibility(screen==1?View.VISIBLE:View.GONE);
         homeScreen.setVisibility(screen==0?View.VISIBLE:View.GONE);serverScreen.setVisibility(screen==1?View.VISIBLE:View.GONE);settingsScreen.setVisibility(screen==2?View.VISIBLE:View.GONE);routingScreen.setVisibility(screen==3?View.VISIBLE:View.GONE);
         Button[] buttons={navHome,navServers,navSettings,navRouting};
         int[] icons={R.drawable.ic_nav_home,R.drawable.ic_nav_servers,R.drawable.ic_nav_settings,R.drawable.ic_nav_routing};
@@ -1557,7 +1572,6 @@ public final class MainActivity extends Activity {
         PopupMenu p=new PopupMenu(this,load);
         String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
-        p.getMenu().add(0,7,8,"Управление подписками");
         p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
         p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
@@ -1568,7 +1582,6 @@ public final class MainActivity extends Activity {
             case 4:refreshCurrentSource();break;
             case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
-            case 7:showSubscriptionManagement();break;
             case 10:showExport();break;
             case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
@@ -1589,6 +1602,35 @@ public final class MainActivity extends Activity {
         if(!subscriptionScanLocked())return false;
         if(subscriptionNotice!=null){themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3500L);}
         return true;
+    }
+    private Button subscriptionIcon(String symbol,String label,int color,Runnable action){
+        Button b=button("",color,0x00000000);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setContentDescription(label);b.setTooltipText(label);
+        android.graphics.drawable.Drawable icon=new android.graphics.drawable.Drawable(){
+            final android.graphics.Paint p=new android.graphics.Paint(3);
+            @Override public void draw(android.graphics.Canvas c){
+                c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);
+                p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStyle(android.graphics.Paint.Style.STROKE);
+                if(symbol.equals("trash")){c.drawLine(4,6,20,6,p);c.drawLine(9,3,15,3,p);c.drawRoundRect(6,6,18,21,2,2,p);c.drawLine(10,10,10,17,p);c.drawLine(14,10,14,17,p);}
+                else if(symbol.equals("clock")){c.drawCircle(12,12,9,p);c.drawLine(12,6,12,12,p);c.drawLine(12,12,16,14,p);}
+                else if(symbol.equals("+")){c.drawLine(5,12,19,12,p);c.drawLine(12,5,12,19,p);}
+                else if(symbol.equals("↻")){c.drawArc(4,4,20,20,-45,300,false,p);c.drawLine(20,3,20,9,p);c.drawLine(20,9,14,9,p);}
+                else{c.drawCircle(12,12,9,p);c.drawLine(12,11,12,17,p);c.drawPoint(12,7,p);}
+                c.restore();
+            }
+            @Override public void setAlpha(int a){p.setAlpha(a);}
+            @Override public void setColorFilter(android.graphics.ColorFilter f){p.setColorFilter(f);}
+            @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+        };
+        icon.setBounds(0,0,dp(20),dp(20));b.setCompoundDrawables(null,icon,null,null);b.setGravity(Gravity.CENTER);
+        b.setOnClickListener(v->action.run());subscriptionToolbar.addView(b,dp(36),dp(42));return b;
+    }
+    private SubscriptionSources.Entry activeSubscription(){return sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);}
+    private void confirmSubscriptionDelete(SubscriptionSources.Entry entry){
+        if(subscriptionChangeBlocked())return;
+        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;}
+        new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{if(!subscriptionChangeBlocked()&&canRefreshSource())app.removeSubscriptionSource(entry.id);}).show();
     }
     private void showSubscriptionManagement(){
         if(subscriptionChangeBlocked())return;
@@ -1893,16 +1935,7 @@ public final class MainActivity extends Activity {
         TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
         ScrollView scroll=new ScrollView(this);scroll.addView(records);wrap.addView(scroll,-1,dp(180));scroll.setVisibility(View.GONE);
         history.setOnClickListener(v->{boolean expand=scroll.getVisibility()!=View.VISIBLE;scroll.setVisibility(expand?View.VISIBLE:View.GONE);records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
-        Button schedule=button("Расписание",BLUE,PANEL);if(entry.hasSource())wrap.addView(schedule,-1,-2);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(entry.title+" · Общий пул").setView(wrap)
-            .setPositiveButton("Закрыть",null).setNeutralButton("Удалить",(d,w)->{
-                if(subscriptionChangeBlocked())return;
-                if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;}
-                new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(confirm,which)->{if(!subscriptionChangeBlocked()&&canRefreshSource())app.removeSubscriptionSource(entry.id);}).show();
-            }).show();
-        schedule.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showSourceSchedule(entry);}});
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffd32f2f);
+        new AlertDialog.Builder(this).setTitle(entry.title).setView(wrap).setPositiveButton("Закрыть",null).show();
     }
     private void showSourceSchedule(SubscriptionSources.Entry entry){
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
@@ -3978,6 +4011,7 @@ public final class MainActivity extends Activity {
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
+        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionSchedule.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null);subscriptionInfo.setEnabled(selected!=null);
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
             if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}

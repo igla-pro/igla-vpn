@@ -663,7 +663,7 @@ public final class MainActivity extends Activity {
         final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==4?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
         final boolean blockedTab=routingTab==4;
         Button add=button("+",palette.onAccent,MINT);
-        add.setTextSize(24);add.setContentDescription(udpTab?"Добавить исключение UDP":"Добавить правило");
+        add.setTextSize(24);add.setPadding(0,0,0,0);add.setIncludeFontPadding(false);add.setGravity(Gravity.CENTER);add.setContentDescription(udpTab?"Добавить исключение UDP":"Добавить правило");
         if(udpTab){
             add.setOnClickListener(v->{
                 if(!routingEditable())return;

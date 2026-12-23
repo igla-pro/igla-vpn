@@ -58,7 +58,7 @@ final class DnsManager {
             return compileSing(base,routing,DnsSettings.defaults(),true,operatorDns,byeDpiAvailable,true);
         }
         if(settings.enabled&&(settings.split||automaticSplitAllowed&&canAutoSplit(routing,settings,byeDpiAvailable)))
-            return compileSelected(base,xray,routing,settings.withSplit(true),geo,operatorDns,automaticSplitAllowed);
+            return compileSelected(base,xray,routing,settings,geo,operatorDns,automaticSplitAllowed);
         boolean defaultDoh=combinedDefaultDoh(combined,xray,settings);
         if(defaultDoh)
             settings=new DnsSettings(true,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",
@@ -83,13 +83,13 @@ final class DnsManager {
     /** Only classify DNS when the destination domain determines the data route.
      * App ownership and IP/port-only VPN/Block rules cannot safely select local DNS. */
     static boolean canAutoSplit(RoutingSettings routing,DnsSettings settings,boolean byeDpiAvailable){
-        if(settings.fake||routing.hasAppRules()||routing.mode==RoutingSettings.Mode.GLOBAL)return false;
+        if(settings.fake||routing.hasAppRules())return false;
         if(routing.activeUdpRules().stream().anyMatch(r->r.action!=RoutingSettings.Action.DIRECT))return false;
         boolean local=localRoute(routing.fallback(),byeDpiAvailable);
         for(RoutingSettings.Rule r:routing.effectiveRules()){
             if(!domainRule(r)&&r.action!=RoutingSettings.Action.DIRECT)return false;
             // Without an active ByeDPI path these rules are blocked by the data router.
-            if(r.action==RoutingSettings.Action.BYEDPI&&!byeDpiAvailable)return false;
+            if(r.action==RoutingSettings.Action.BYEDPI&&!byeDpiAvailable)continue;
             if(domainRule(r)&&localRoute(r.action,byeDpiAvailable))local=true;
         }
         return local;
@@ -247,7 +247,7 @@ final class DnsManager {
         for(RoutingSettings.Rule rule:domains)actions.add(rule.action);
         actions.add(routing.fallback());
         for(RoutingSettings.Action action:actions)
-            choices.put(action,choice(settings,action,true,operator,allowLocal,byeTag,xray));
+            choices.put(action,choice(settings,action==RoutingSettings.Action.BYEDPI&&byeTag==null?RoutingSettings.Action.PROXY:action,true,operator,allowLocal,byeTag,xray));
         if(xray){
             JSONArray servers=new JSONArray(),routes=new JSONArray();
             for(RoutingSettings.Rule rule:domains)

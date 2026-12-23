@@ -1173,7 +1173,7 @@ public final class TunnelService extends VpnService {
         boolean xray = candidate.engine.usesHostTun();
         final boolean combined=connectionByeDpi!=null;
         if(combined){
-            config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,true);
+            config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,true,false,DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()),false);
             config=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE)).applyCombined(config,xray);
             config=ConnectionSettings.compile(config,xray,connection);
         }
@@ -2228,8 +2228,7 @@ public final class TunnelService extends VpnService {
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
-        final boolean automaticDns=dns.enabled&&!dns.split&&!systemLockdown()&&DnsManager.canAutoSplit(routing,dns,hybrid);
-        final DnsSettings.Endpoint operatorDns=(dns.vpnSource==DnsSettings.Source.NETWORK||automaticDns||dns.enabled&&dns.split&&!systemLockdown())?
+        final DnsSettings.Endpoint operatorDns=(dns.vpnSource==DnsSettings.Source.NETWORK||dns.enabled&&!systemLockdown())?
             DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);
         if(!c.engine.usesHostTun()&&routing.mode!=RoutingSettings.Mode.GLOBAL){

@@ -515,9 +515,22 @@ public final class IglaApp extends Application {
         }
         return null;
     }
+    interface ImportResultListener {
+        void onImported(String selectedId);
+        void onExisting(SubscriptionSources.Entry entry);
+    }
+    void importIntoSubscription(String input,String selectedId,ImportResultListener listener){
+        runImport(input,null,false,null,false,selectedId,listener);
+    }
     private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear) {
+        runImport(input,sourceId,register,ticket,clear,"",null);
+    }
+    private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear,
+                           String selectedId,ImportResultListener listener) {
+        final boolean interactive=listener!=null;
         if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
         if((register||sourceId!=null||clear)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
+        if(interactive&&checking)return;
         final String value=input.trim();
         if(value.isEmpty()&&sourceId==null){finishAuto(ticket);return;}
         final SubscriptionSources.Entry previous;
@@ -544,7 +557,8 @@ public final class IglaApp extends Application {
                     }
                 }
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
-                Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
+                boolean urlImport=ServerImportPolicy.isUrl(source);
+                Subscription.Result imported=savedSource||(interactive?urlImport:(source.startsWith("https://")&&!source.contains("\n")))
                         ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
                 SubscriptionSources.Entry existing=previous;
                 if(register&&existing==null){
@@ -552,10 +566,43 @@ public final class IglaApp extends Application {
                     if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title);
                 }
                 final boolean replace=clear&&existing==null;
-                String stableId=existing==null?imported.sourceId:existing.id;
-                Subscription.Result identified=stableId.equals(imported.sourceId)?imported:imported.withSourceId(stableId);
-                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(existing,!register&&existing!=null?existing.cipher:
-                    SubscriptionVault.seal(stableId,source),identified,System.currentTimeMillis(),ticket==null):null;
+                final Subscription.Result identified;
+                final SubscriptionSources.Plan plan;
+                final String targetId;
+                if(interactive){
+                    List<SubscriptionSources.Entry> entries=subscriptionSources();
+                    Object metadataTitle=imported.metadata.values.get("profile-title");
+                    String title=metadataTitle instanceof String?((String)metadataTitle).trim():"";
+                    if(!ProfileList.groupKey(title).isEmpty()){
+                        SubscriptionSources.Entry duplicate=SubscriptionSources.findTitle(entries,title);
+                        if(duplicate==null&&urlImport)duplicate=registeredSource(source);
+                        if(duplicate!=null){
+                            final SubscriptionSources.Entry found=duplicate;
+                            main.post(()->{
+                                importing=false;
+                                if(state==State.IMPORTING)update(State.IDLE,"Подписка уже существует");else refresh();
+                                listener.onExisting(found);
+                            });
+                            return;
+                        }
+                        targetId=urlImport?imported.sourceId:SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
+                        identified=imported.withSourceId(targetId);
+                        String cipher=urlImport?SubscriptionVault.seal(targetId,source):"";
+                        plan=SubscriptionSources.plan(null,cipher,identified,System.currentTimeMillis(),true);
+                    }else{
+                        targetId=selectedId;
+                        SubscriptionSources.Entry target=targetId.isEmpty()?null:SubscriptionSources.find(entries,targetId);
+                        if(!targetId.isEmpty()&&target==null)throw new IllegalArgumentException("Подписка недоступна");
+                        identified=target==null?imported:imported.withSourceId(targetId);
+                        plan=target==null?null:SubscriptionSources.appendTo(target,identified,System.currentTimeMillis());
+                    }
+                }else{
+                    String stableId=existing==null?imported.sourceId:existing.id;
+                    targetId=stableId;
+                    identified=stableId.equals(imported.sourceId)?imported:imported.withSourceId(stableId);
+                    plan=savedSource?SubscriptionSources.plan(existing,!register&&existing!=null?existing.cipher:
+                        SubscriptionVault.seal(stableId,source),identified,System.currentTimeMillis(),ticket==null):null;
+                }
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
                     if(ticket!=null&&ticket.cancellation.cancelled()){
@@ -565,9 +612,22 @@ public final class IglaApp extends Application {
                     List<Profile> base=replace?Collections.emptyList():profiles;
                     List<Profile> merged=ProfileList.append(base,plan==null?result:plan.candidates);
                     int added=merged.size()-base.size();
+                    int listAdded=added,listTotal=merged.size();
                     ServerDatabase.Editor edit=prefs.edit();
                     if(added>0||replace)edit.putProfiles("profiles",merged).putInt("index",replace?0:selected);
                     try {
+                        if(interactive&&plan!=null){
+                            SubscriptionSources.Entry before=SubscriptionSources.find(subscriptionSources(),targetId);
+                            java.util.Set<String> known=new java.util.HashSet<>();
+                            if(before!=null)for(Profile p:profiles){
+                                String id=ProfileList.identity(p);if(before.members.contains(id))known.add(id);
+                            }
+                            listAdded=0;listTotal=0;
+                            for(Profile p:merged){
+                                String id=ProfileList.identity(p);
+                                if(plan.entry.members.contains(id)){listTotal++;if(!known.contains(id))listAdded++;}
+                            }
+                        }
                         // Replace only after a successful non-empty import. Keep a
                         // recoverable copy and atomically reset the old scan.
                         if(replace){
@@ -586,7 +646,7 @@ public final class IglaApp extends Application {
                         edit.putString("subscription_receipts_v1",SubscriptionMetadata.store(
                             prefs.getString("subscription_receipts_v1","[]"),identified.metadata.receipt(identified,added,System.currentTimeMillis())));
                         if(plan!=null){
-                            edit.putString("subscription_events_v1",subscriptionEvent(plan.entry.id,"Успешно",result.size(),added));
+                            edit.putString("subscription_events_v1",subscriptionEvent(plan.entry.id,"Успешно",result.size(),interactive?listAdded:added));
                             edit.putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),plan.entry,null));
                         }
                         if(!edit.commit())throw new IllegalStateException("Не удалось записать импорт");
@@ -601,10 +661,12 @@ public final class IglaApp extends Application {
                     }else if(added>0){profiles=merged;groupOrder();}
                     importing=false;
                     String message=(replace?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
+                    if(interactive&&plan!=null)message="Добавлено в подписку: "+listAdded+" · всего в списке: "+listTotal;
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();
                     finishAuto(ticket);
+                    if(interactive)listener.onImported(targetId);
                 });
             } catch (Exception e) {
                 main.post(() -> {

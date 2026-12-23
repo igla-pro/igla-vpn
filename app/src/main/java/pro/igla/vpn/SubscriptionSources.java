@@ -73,6 +73,17 @@ final class SubscriptionSources {
   final Entry entry;final List<Profile> candidates;
   Plan(Entry entry,List<Profile> candidates){this.entry=entry;this.candidates=Collections.unmodifiableList(candidates);}
  }
+ /** Unnamed imports extend the chosen list without changing its source or schedule. */
+ static Plan appendTo(Entry previous,Subscription.Result result,long now){
+  Set<String> members=new LinkedHashSet<>(previous.members),seen=new LinkedHashSet<>(previous.seen);
+  Set<String> imported=new LinkedHashSet<>();List<Profile> candidates=new ArrayList<>();
+  for(Profile p:result.profiles){
+   String id=ProfileList.identity(p);members.add(id);
+   if(imported.add(id))candidates.add(p);
+  }
+  seen.addAll(members);
+  return new Plan(new Entry(previous.id,previous.cipher,previous.title,seen,members,now,previous.schedule),candidates);
+ }
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now){
   return plan(previous,cipher,result,now,false);
  }

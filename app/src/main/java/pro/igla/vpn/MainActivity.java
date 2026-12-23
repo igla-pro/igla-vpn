@@ -1662,45 +1662,40 @@ public final class MainActivity extends Activity {
         if(canChoose()&&!app.speedChecking&&!readingImportFile)return true;
         Toast.makeText(this,"Завершите текущую операцию",Toast.LENGTH_SHORT).show();return false;
     }
-    private CheckBox importClearOption(){
-        CheckBox clear=new CheckBox(this);clear.setText("Очистить список перед добавлением");clear.setChecked(true);
-        clear.setTag("import-clear-list");return clear;
-    }
-    private LinearLayout importOptionView(CheckBox clear){
-        LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));form.addView(clear,-1,-2);return form;
-    }
     private void resetImportFilters(){
         sourceFilter="";serverPage=0;categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
         getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
         if(filter!=null)filter.setText("");
     }
-    private boolean applyImport(String payload,boolean save,boolean clear){
-        if(!importReady())return false;
-        if((save||clear)&&(app.state!=State.IDLE||app.checking)){
-            Toast.makeText(this,"Отключите VPN для очистки списка или снимите галочку для разового добавления",Toast.LENGTH_LONG).show();return false;
-        }
-        if(save||clear)resetImportFilters();
-        if(save)app.registerSubscription(payload,clear);else app.importServers(payload,clear);
-        showScreen(1);return true;
-    }
     private void importPayload(String value){
-        if(!importReady())return;
+        if(subscriptionChangeBlocked()||!importReady())return;
         try{value=ServerImportPolicy.checked(value);}catch(Exception e){Toast.makeText(this,"Пустые, слишком большие или некорректные данные",Toast.LENGTH_LONG).show();return;}
-        final String payload=value;
-        boolean url=ServerImportPolicy.isUrl(payload);
-        if(url)try{Subscription.validateUrl(payload);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
-        boolean canSave=url&&app.state==State.IDLE&&!app.checking;
-        CheckBox clear=importClearOption();
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(url?"Добавить подписку":"Добавить сервера")
-            .setMessage(canSave?"Сохранить HTTPS-источник для обновлений? Ссылка будет зашифрована в Android Keystore. При очистке прежний список сохранится в резервной копии.":url?"Разовый импорт без сохранения ссылки. Отключите VPN для очистки списка.":"При очистке прежний список сохранится в резервной копии."+(Profile.isAwgQuick(payload)||payload.startsWith("amneziawg://")?"\nКлюч AWG сохраняется в закрытом хранилище приложения вместе с сервером и включается в экспорт.":""))
-            .setView(importOptionView(clear)).setNegativeButton("Отмена",null).setPositiveButton(canSave?"Сохранить":"Добавить",null);
-        if(canSave)builder.setNeutralButton("Разовый импорт",null);
-        AlertDialog dialog=builder.create();
-        dialog.setOnShowListener(v->{
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{if(applyImport(payload,canSave,clear.isChecked()))dialog.dismiss();});
-            if(canSave)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(w->{if(applyImport(payload,false,clear.isChecked()))dialog.dismiss();});
+        if(ServerImportPolicy.isUrl(value))try{Subscription.validateUrl(value);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
+        app.importIntoSubscription(value,sourceFilter,new IglaApp.ImportResultListener(){
+            @Override public void onImported(String selectedId){
+                if(isFinishing()||isDestroyed())return;
+                clearExportSelection();
+                resetImportFilters();sourceFilter=selectedId;
+                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",selectedId).apply();
+                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
+                showScreen(1);
+            }
+            @Override public void onExisting(SubscriptionSources.Entry entry){
+                if(isFinishing()||isDestroyed()||subscriptionChangeBlocked())return;
+                if(!entry.hasSource()){
+                    Toast.makeText(MainActivity.this,"Подписка с таким названием уже существует, но у неё нет источника",Toast.LENGTH_LONG).show();return;
+                }
+                new AlertDialog.Builder(MainActivity.this).setTitle(entry.title)
+                    .setMessage("Подписка уже существует. Обновить подписку из сохранённого источника?")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
+                        if(subscriptionChangeBlocked())return;
+                        if(!canRefreshSource()){
+                            Toast.makeText(MainActivity.this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+                        }
+                        app.refreshSubscription(entry.id);
+                    }).show();
+            }
         });
-        dialog.show();
     }
     private void scanImportQr(){
         if(!importReady())return;
@@ -1974,7 +1969,7 @@ public final class MainActivity extends Activity {
         if(!importReady()) return;
         android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
         android.content.ClipData clip=clipboard==null?null:clipboard.getPrimaryClip();
-        if(clip==null || clip.getItemCount()==0) { showImport(); return; }
+        if(clip==null || clip.getItemCount()==0) { Toast.makeText(this,"Буфер обмена пуст",Toast.LENGTH_SHORT).show(); return; }
         StringBuilder value=new StringBuilder();
         for(int i=0;i<clip.getItemCount();i++) {
             CharSequence text=clip.getItemAt(i).coerceToText(this);
@@ -1983,7 +1978,7 @@ public final class MainActivity extends Activity {
                 value.append(text);
             }
         }
-        if(value.toString().trim().isEmpty()) { showImport(); return; }
+        if(value.toString().trim().isEmpty()) { Toast.makeText(this,"Буфер обмена пуст",Toast.LENGTH_SHORT).show(); return; }
         importPayload(value.toString());
     }
 
@@ -2547,7 +2542,7 @@ public final class MainActivity extends Activity {
         wrap.setPadding(dp(20), dp(12), dp(20), 0);
         wrap.addView(input, -1, -2);
         new AlertDialog.Builder(this).setTitle("Импорт серверов")
-                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. На следующем шаге выберите, очистить список или добавить без дубликатов.")
+                .setMessage("Вставьте HTTPS-ссылку, профили или Base64. Серверы будут добавлены без очистки списка.")
                 .setView(wrap).setNegativeButton("Отмена", null)
                 .setPositiveButton(R.string.import_servers, (d, which) -> {
                     String value = input.getText().toString().trim();

@@ -306,7 +306,7 @@ public final class MainActivity extends Activity {
         providerStatus.setEllipsize(TextUtils.TruncateAt.END);
         providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
         providerStatus.setVisibility(View.GONE);
-        root.addView(providerStatus,-1,-2);
+        root.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
 
         servers = new ListView(this);
         servers.setDivider(null);

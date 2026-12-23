@@ -1530,7 +1530,7 @@ public final class MainActivity extends Activity {
         categoryChips=box(false);
         chipScroll.addView(categoryChips,new HorizontalScrollView.LayoutParams(-2,-2));
         serverHeading.addView(chipScroll,-1,-2);
-        LinearLayout.LayoutParams headingParams=new LinearLayout.LayoutParams(-1,-2);headingParams.topMargin=dp(8);headingParams.bottomMargin=dp(2);header.addView(serverHeading,headingParams);
+        LinearLayout.LayoutParams headingParams=new LinearLayout.LayoutParams(-1,-2);headingParams.topMargin=dp(8);headingParams.bottomMargin=dp(8);header.addView(serverHeading,headingParams);
         LinearLayout searchRow=box(false);
         protocolChoice=button("Тип: все ▾",BLUE,PANEL);
         protocolChoice.setTag("server-protocol-choice");protocolChoice.setOnClickListener(v->showProtocolChoice());
@@ -4092,7 +4092,7 @@ public final class MainActivity extends Activity {
         groups.removeIf(g->g.indices.size()<2);
         StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
-        categoryChip("Все сервера", "",all.size());
+        categoryChip("Все Сервера", "",all.size());
         int visible=Math.min(12,groups.size());for(int i=0;i<visible;i++){ProfileList.NameGroup g=groups.get(i);categoryChip(g.name,g.key,g.indices.size());}
         if(groups.size()>visible){Button more=button("Все категории  ›",BLUE,PANEL);more.setOnClickListener(v->{String[] labels=new String[groups.size()];for(int i=0;i<groups.size();i++)labels[i]=groups.get(i).name+" · "+groups.get(i).indices.size();new AlertDialog.Builder(this).setTitle("Категории").setItems(labels,(d,i)->selectCategory(groups.get(i).key)).setNegativeButton("Отмена",null).show();});categoryChips.addView(more);}
         if(!categoryFilter.isEmpty()&&groups.stream().skip(visible).anyMatch(g->g.key.equals(categoryFilter)))for(ProfileList.NameGroup g:groups)if(g.key.equals(categoryFilter)){categoryChip(g.name,g.key,g.indices.size());break;}

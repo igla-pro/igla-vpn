@@ -607,7 +607,16 @@ public final class MainActivity extends Activity {
             select.setSingleLine(false);routeSpace(modeCard,select);
             if(RoutingPresetEditor.editable(r.mode)){
                 LinearLayout fallback=box(false);TextView label=routeNote("Остальной трафик");flex(fallback,label);
-                fallback.addView(routePill(routeLabel(r.fallback()),routeTint(r.fallback())));routeSpace(modeCard,fallback);
+                fallback.setGravity(Gravity.CENTER_VERTICAL);
+                fallback.addView(routingButton(routeLabel(r.fallback())+"  ▾",()->{
+                    if(!routingEditable())return;
+                    RoutingSettings.Action[] targets={RoutingSettings.Action.PROXY,RoutingSettings.Action.BYEDPI,RoutingSettings.Action.DIRECT};
+                    String[] labels={"VPN","ByeDPI","Direct"};
+                    int selected=java.util.Arrays.asList(targets).indexOf(r.fallback());
+                    showRouteDialog(new AlertDialog.Builder(this).setTitle("Остальной трафик").setSingleChoiceItems(labels,selected,(d,n)->{
+                        d.dismiss();if(targets[n]!=r.fallback())saveRouteEdit(repo,r,RoutingPresetEditor.entries(r),targets[n]);
+                    }).setNegativeButton("Отмена",null));
+                }),-2,-2);routeSpace(modeCard,fallback);
             }
             LinearLayout dnsCard=routeCard(general);routeHeading(dnsCard,"DNS","",BLUE);
             try{

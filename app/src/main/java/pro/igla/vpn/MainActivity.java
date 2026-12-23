@@ -313,6 +313,7 @@ public final class MainActivity extends Activity {
         if(stacked)root.addView(toolbarActions,-1,dp(44));
         providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
         providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
+        providerStatus.setTranslationY(-dp(2));
         providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
         providerStatus.setEllipsize(TextUtils.TruncateAt.END);
         providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);

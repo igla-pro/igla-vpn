@@ -2228,6 +2228,7 @@ public final class TunnelService extends VpnService {
         final ByeDpiScanner combinedHop=connectionByeDpi;
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
+        final boolean automaticDns=dns.enabled&&!dns.split&&!systemLockdown()&&DnsManager.canAutoSplit(routing,dns,hybrid);
         final DnsSettings.Endpoint operatorDns=(dns.vpnSource==DnsSettings.Source.NETWORK||dns.enabled&&!systemLockdown())?
             DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);

@@ -315,9 +315,11 @@ public final class MainActivity extends Activity {
         subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
         subscriptionSchedule=subscriptionIcon("clock","Расписание",BLUE,()->{if(subscriptionChangeBlocked())return;SubscriptionSources.Entry e=activeSubscription();if(e!=null&&e.hasSource())showSourceSchedule(e);});
         subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
+        subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
+        subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmDelete(null,true);});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
             int width=right-l;int actionWidth=Math.min(dp(40),width/10);
-            int max=Math.max(0,Math.min(width/2,width-5*actionWidth));
+            int max=Math.max(0,Math.min(width/2,width-7*actionWidth));
             if(providerStatus.getMaxWidth()!=max)providerStatus.setMaxWidth(max);
             for(int i=2;i<subscriptionToolbar.getChildCount();i++){View child=subscriptionToolbar.getChildAt(i);if(child.getLayoutParams().width!=actionWidth){child.getLayoutParams().width=actionWidth;child.requestLayout();}}
         });
@@ -1572,8 +1574,6 @@ public final class MainActivity extends Activity {
         PopupMenu p=new PopupMenu(this,load);
         String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
-        p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
-        p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:importClipboard();break;
@@ -1582,8 +1582,6 @@ public final class MainActivity extends Activity {
             case 4:refreshCurrentSource();break;
             case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
-            case 10:showExport();break;
-            case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
             default:return false;
         }return true;});p.show();
@@ -1612,6 +1610,8 @@ public final class MainActivity extends Activity {
                 c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);
                 p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStyle(android.graphics.Paint.Style.STROKE);
                 if(symbol.equals("trash")){c.drawLine(4,6,20,6,p);c.drawLine(9,3,15,3,p);c.drawRoundRect(6,6,18,21,2,2,p);c.drawLine(10,10,10,17,p);c.drawLine(14,10,14,17,p);}
+                else if(symbol.equals("export")){c.drawLine(12,3,12,15,p);c.drawLine(7,8,12,3,p);c.drawLine(12,3,17,8,p);c.drawLine(4,14,4,21,p);c.drawLine(4,21,20,21,p);c.drawLine(20,21,20,14,p);}
+                else if(symbol.equals("clear")){c.drawLine(4,5,20,5,p);c.drawLine(4,10,20,10,p);c.drawLine(4,15,12,15,p);c.drawLine(4,20,12,20,p);c.drawLine(15,14,21,20,p);c.drawLine(21,14,15,20,p);}
                 else if(symbol.equals("clock")){c.drawCircle(12,12,9,p);c.drawLine(12,6,12,12,p);c.drawLine(12,12,16,14,p);}
                 else if(symbol.equals("+")){c.drawLine(5,12,19,12,p);c.drawLine(12,5,12,19,p);}
                 else if(symbol.equals("↻")){c.drawArc(4,4,20,20,-45,300,false,p);c.drawLine(20,3,20,9,p);c.drawLine(20,9,14,9,p);}

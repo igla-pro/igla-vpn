@@ -576,7 +576,7 @@ public final class MainActivity extends Activity {
         final RoutingSettings r;
         try{r=repo.routing();}catch(Exception e){root.addView(text("Не удалось прочитать правила",14,PEACH,false));return;}
         TextView heading=text("Маршрутизация",24,INK,true);heading.setPadding(0,0,0,dp(10));root.addView(heading);
-        String[] tabs={"Общие","VPN","ByeDPI","Direct","UDP","Adv"};
+        String[] tabs={"Общие","VPN","ByeDPI","Direct","Бан","UDP Траффик"};
         if(r.mode==RoutingSettings.Mode.GLOBAL)routingTab=0;
         else {
             HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);
@@ -632,7 +632,7 @@ public final class MainActivity extends Activity {
             if(!CountryByeDpi.country(r.mode).isEmpty())root.addView(routingButton("Поиск стратегий страны",()->showCountryByeDpi(r.mode)),-1,-2);
             TextView note=text("ByeDPI включается автоматически в выборочном пресете.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
         }
-        if(routingTab==4){
+        if(routingTab==5){
             android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
             root.addView(routingButton(ByeDpiUdpPolicy.read(prefs).label+"  ▾",()->{
                 if(!routingEditable())return;
@@ -665,10 +665,10 @@ public final class MainActivity extends Activity {
             routingExpandedLoaded=true;
         }
         routingGroupScope=r.mode.name()+":"+routingTab+":";
-        final boolean udpTab=routingTab==4;
+        final boolean udpTab=routingTab==5;
         final List<RoutingSettings.Rule> all=udpTab?new ArrayList<>(r.udpRules):RoutingPresetEditor.entries(r);
-        final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==5?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
-        final boolean blockedTab=routingTab==5;
+        final RoutingSettings.Action action=routingTab==1?RoutingSettings.Action.PROXY:routingTab==2?RoutingSettings.Action.BYEDPI:routingTab==4?RoutingSettings.Action.BLOCK:RoutingSettings.Action.DIRECT;
+        final boolean blockedTab=routingTab==4;
         if(udpTab){
             root.addView(routingButton("+ Исключение UDP",()->{
                 if(!routingEditable())return;
@@ -790,7 +790,7 @@ public final class MainActivity extends Activity {
         if(!routingEditable())return;
         try{
             if(!repo.routing().serialize().equals(old.serialize()))throw new IllegalStateException("Правила изменились. Откройте список заново");
-            repo.saveRouting(routingTab==4?old.withUdpRules(rules):RoutingPresetEditor.change(old,rules,fallback));routingChanged();
+            repo.saveRouting(routingTab==5?old.withUdpRules(rules):RoutingPresetEditor.change(old,rules,fallback));routingChanged();
         }catch(Exception e){routeError(e);}
     }
     private static final class RouteRow{
@@ -889,7 +889,7 @@ public final class MainActivity extends Activity {
         if(!routingEditable())return;
         List<String> keys=new ArrayList<>(),labels=new ArrayList<>();keys.add("");labels.add("По умолчанию");
         try{
-            if(routingTab==4){for(int n=0;n<=20;n++){keys.add("udp:"+n);labels.add(ByeDpiUdpStrategy.label(n));}}
+            if(routingTab==5){for(int n=0;n<=20;n++){keys.add("udp:"+n);labels.add(ByeDpiUdpStrategy.label(n));}}
             else for(ByeDpiPresets.Entry entry:ByeDpiPresets.entries(ByeDpiCatalog.prefs(this))){
                 if(entry.strategy==null)continue;
                 String key="tcp:"+entry.key();
@@ -918,7 +918,7 @@ public final class MainActivity extends Activity {
     private void addRouteRule(SettingsRepository repo,RoutingSettings r,List<RoutingSettings.Rule> all,RoutingSettings.Action action){
         if(!routingEditable())return;
         RoutingSettings.Kind[] kinds=RoutingSettings.Kind.values();
-        showRouteDialog(new AlertDialog.Builder(this).setTitle("Тип правила").setItems(routingTab==4?new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
+        showRouteDialog(new AlertDialog.Builder(this).setTitle("Тип правила").setItems(routingTab==5?new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение","IPv4:порт"}:new String[]{"Домен / маска *.","Точный домен","IP / CIDR","Порт","GeoIP","GeoSite","Приложение"},(d,i)->{
             if(kinds[i]==RoutingSettings.Kind.APP&&(android.os.Build.VERSION.SDK_INT<29||
                     (!app.engines.available(EngineManager.SING)&&
                      !(app.engines.available(EngineManager.XRAY)&&XrayAppRouting.available())))){

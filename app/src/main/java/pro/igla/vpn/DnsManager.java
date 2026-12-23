@@ -248,14 +248,31 @@ final class DnsManager {
         actions.add(routing.fallback());
         for(RoutingSettings.Action action:actions)
             choices.put(action,choice(settings,action==RoutingSettings.Action.BYEDPI&&byeTag==null?RoutingSettings.Action.PROXY:action,true,operator,allowLocal,byeTag,xray));
+        // Share the VPN resolver when a local data route explicitly selects it.
+        Map<RoutingSettings.Action,String> tags=new EnumMap<>(RoutingSettings.Action.class);
+        for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet()){
+            Choice c=entry.getValue();
+            tags.put(entry.getKey(),"proxy".equals(c.target)&&c.endpoint.address().equals(settings.vpnEndpoint().address())
+                ?tag(RoutingSettings.Action.PROXY,xray):tag(entry.getKey(),xray));
+        }
         if(xray){
             JSONArray servers=new JSONArray(),routes=new JSONArray();
-            for(RoutingSettings.Rule rule:domains)
-                servers.put(xserver(choices.get(rule.action).endpoint,tag(rule.action,true))
-                    .put("domains",arr(xdomain(rule,geo))).put("skipFallback",true));
-            servers.put(xserver(choices.get(routing.fallback()).endpoint,tag(routing.fallback(),true)));
+            String finalTag=tags.get(routing.fallback());
+            Map<String,Choice> unique=new LinkedHashMap<>();
             for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet())
-                routes.put(xroute(tag(entry.getKey(),true),addXTarget(root,entry.getValue())));
+                unique.put(tags.get(entry.getKey()),entry.getValue());
+            // Preserve domain rule priority; only merge adjacent-equivalent VPN
+            // choices when every route uses the same resolver.
+            if(unique.size()==1){
+                servers.put(xserver(unique.get(finalTag).endpoint,finalTag));
+            }else{
+                for(RoutingSettings.Rule rule:domains)
+                    servers.put(xserver(choices.get(rule.action).endpoint,tags.get(rule.action))
+                        .put("domains",arr(xdomain(rule,geo))).put("skipFallback",true));
+                servers.put(xserver(choices.get(routing.fallback()).endpoint,finalTag));
+            }
+            for(Map.Entry<String,Choice> entry:unique.entrySet())
+                routes.put(xroute(entry.getKey(),addXTarget(root,entry.getValue())));
             JSONObject routingConfig=root.getJSONObject("routing");
             JSONArray previous=routingConfig.getJSONArray("rules");
             for(int i=0;i<previous.length();i++){
@@ -268,13 +285,13 @@ final class DnsManager {
         }else{
             JSONArray servers=dns.getJSONArray("servers"),rules=dns.getJSONArray("rules");
             for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet()){
-                if(entry.getKey()==RoutingSettings.Action.PROXY)continue;
+                if("vpn-dns".equals(tags.get(entry.getKey())))continue;
                 Choice c=entry.getValue();
-                servers.put(sserver(c.endpoint,tag(entry.getKey(),false),"direct".equals(c.target)?null:c.target));
+                servers.put(sserver(c.endpoint,tags.get(entry.getKey()),"direct".equals(c.target)?null:c.target));
             }
             for(RoutingSettings.Rule rule:domains)
-                rules.put(sdomain(rule).put("action","route").put("server",tag(rule.action,false)));
-            dns.put("final",tag(routing.fallback(),false));
+                rules.put(sdomain(rule).put("action","route").put("server",tags.get(rule.action)));
+            dns.put("final",tags.get(routing.fallback()));
         }
         return root.toString();
     }

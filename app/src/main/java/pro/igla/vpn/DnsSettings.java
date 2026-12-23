@@ -66,7 +66,7 @@ final class DnsSettings {
     }
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
                 Source directSource,Source byeDpiSource,String byeDpi,boolean vpnCustom){
-        this(enabled,split,fake,remote,domestic,strategy,hostText,directSource,byeDpiSource,byeDpi,vpnCustom,vpnCustom?Source.CUSTOM:Source.VPN);
+        this(enabled,split,fake,remote,domestic,strategy,hostText,directSource,byeDpiSource,byeDpi,vpnCustom,vpnCustom?Source.CUSTOM:Source.AUTO);
     }
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
                 Source directSource,Source byeDpiSource,String byeDpi,boolean vpnCustom,Source vpnSource){
@@ -96,6 +96,10 @@ final class DnsSettings {
     DnsSettings resolveVpnNetwork(Endpoint operator) throws java.io.IOException {
         if(vpnSource!=Source.NETWORK)return this;
         if(operator==null)throw new java.io.IOException("DNS текущей сети недоступен");
+        java.net.InetAddress address=java.net.InetAddress.getByName(operator.host);
+        if(address.isSiteLocalAddress()||address.isLinkLocalAddress()||address.isLoopbackAddress()|| (address instanceof java.net.Inet6Address && (address.getAddress()[0]&0xfe)==0xfc))
+            android.util.Log.w("igLA-DNS","DNS сети через VPN: "+operator.address()+" — локальный адрес, может быть недоступен на удалённом сервере");
+        else android.util.Log.i("igLA-DNS","DNS сети через VPN: "+operator.address()+"; требуется поддержка UDP");
         return new DnsSettings(enabled,split,fake,operator.address(),domestic.address(),strategy,hostText(),directSource,byeDpiSource,byeDpi.address(),true,Source.CUSTOM);
     }
     // Only live sessions activate the DNS policy. Scan/preflight defaults remain unchanged.

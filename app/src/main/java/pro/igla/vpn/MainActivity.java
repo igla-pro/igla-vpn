@@ -694,6 +694,7 @@ public final class MainActivity extends Activity {
         LinearLayout searchRow=box(false);searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchRow.addView(search,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout.LayoutParams addParams=new LinearLayout.LayoutParams(dp(44),dp(44));addParams.setMarginStart(dp(8));searchRow.addView(add,addParams);routeSpace(root,searchRow);
+        View searchGap=new View(this);root.addView(searchGap,new LinearLayout.LayoutParams(-1,dp(6)));
         TextView count=routeNote("");count.setPadding(dp(4),dp(6),0,dp(4));root.addView(count,-1,-2);
         LinearLayout bulk=box(false);root.addView(bulk,-1,-2);
         ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(6));list.setClipToPadding(false);

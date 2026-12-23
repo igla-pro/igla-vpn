@@ -51,6 +51,12 @@ public final class MainActivity extends Activity {
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private int latencySort=0;
+    private boolean groupByIp;
+    private int serverPage;
+    private static final int PAGE_SIZE=300;
+    private LinearLayout pageBar;
+    private Button pagePrev,pageNext;
+    private TextView pageLabel;
     private String sourceFilter="",categorySignature="",categoryFilter="";
     private String renderedSourceRevision,renderedSourceFilter;
     private java.util.Set<String> sourceMembers=null;
@@ -58,6 +64,7 @@ public final class MainActivity extends Activity {
     private boolean readingImportFile;
     private VpnPowerButton power;
     private RatRunView brandLogo;
+    private String lastScanFocus="";
     private Button navHome,navServers,navRouting,navSettings;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
@@ -195,6 +202,8 @@ public final class MainActivity extends Activity {
         BG=palette.bg;PANEL=palette.panel;INK=palette.ink;MUTED=palette.muted;MINT=palette.accent;BLUE=palette.blue;PEACH=palette.warning;EDGE=palette.edge;SELECTED=palette.selected;
         palette.bars(this);
         screen=saved==null?0:IglaUiPolicy.screen(saved.getInt("screen",0));
+        groupByIp=getPreferences(MODE_PRIVATE).getBoolean("groupByIp",false);
+        serverPage=saved==null?0:saved.getInt("serverPage",0);
         categoryFilter=saved==null?"":saved.getString("categoryFilter","");
         sourceFilter=saved==null?getPreferences(MODE_PRIVATE).getString("selectedSubscription",""):saved.getString("sourceFilter","");
         checkOnly = saved != null && saved.getBoolean("checkOnly");
@@ -240,27 +249,34 @@ public final class MainActivity extends Activity {
         LinearLayout toolbarActions=stacked?box(false):toolbar;
         if(stacked)toolbarActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         LinearLayout brand = box(false);
-        brandLogo=new RatRunView(this,INK);
+        brandLogo=new RatRunView(this,MUTED);
+        brandLogo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        brandLogo.setContentDescription("Подключить VPN");
+        brandLogo.setOnClickListener(v->{if(app.state==State.IDLE&&power!=null&&power.isEnabled())power.performClick();});
         brandLogo.setTag("brand-rat");
         LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(narrow?84:98),dp(narrow?52:60));
         logoParams.bottomMargin=dp(6); // raise the logo 3dp without clipping its running animation
         brand.addView(brandLogo,logoParams);
         LinearLayout brandLabels = box(true);
-        brandLabels.setPadding(dp(narrow?14:16),0,dp(6),0);
+        brandLabels.setPadding(dp(narrow?18:20),0,dp(6),0);
         TextView brandTitle = text(getString(R.string.app_name),narrow?17:20,INK,true);
         brandTitle.setSingleLine(false);
         brandTitle.setMaxLines(2);
         brandLabels.addView(brandTitle,-1,-2);
-        TextView brandLink = text(getString(R.string.brand_website),12,MINT,false);
-        brandLink.setPaintFlags(brandLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        TextView brandLink = text("by igLa studio",12,MUTED,false);
+        SpannableStringBuilder byline=new SpannableStringBuilder("by igLa studio");
+        byline.setSpan(new android.text.style.ClickableSpan(){
+            @Override public void onClick(View view){openBrandWebsite();}
+            @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(MINT);ds.setUnderlineText(true);}
+        },3,7,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        brandLink.setText(byline);
+        brandLink.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         LinearLayout.LayoutParams brandLinkParams=new LinearLayout.LayoutParams(-1,-2);
         brandLinkParams.topMargin=dp(2);
         brandLabels.addView(brandLink,brandLinkParams);
         brand.addView(brandLabels,new LinearLayout.LayoutParams(0,-2,1));
         brand.setMinimumHeight(dp(48));
-        brand.setContentDescription(getString(R.string.app_name)+" · Открыть сайт "+getString(R.string.brand_website));
-        brand.setFocusable(true);
-        brand.setOnClickListener(v->openBrandWebsite());
+        brand.setFocusable(false);
         flex(toolbar,brand);
         load = button("Подписки ▾", MINT, SELECTED);
         load.setTag("subscriptions-menu");load.setContentDescription("Подписки, импорт и обновление");
@@ -330,6 +346,14 @@ public final class MainActivity extends Activity {
         serverDragHost.addView(servers,new FrameLayout.LayoutParams(-1,-1));
         serverPane.addView(serverDragHost,new LinearLayout.LayoutParams(-1,0,1));
 
+        pageBar=box(false);
+        pagePrev=button("‹",BLUE,PANEL);pageNext=button("›",BLUE,PANEL);
+        pageLabel=text("",13,MUTED,true);pageLabel.setGravity(Gravity.CENTER);
+        pagePrev.setContentDescription("Предыдущая страница");pageNext.setContentDescription("Следующая страница");
+        pagePrev.setOnClickListener(v->{if(serverPage>0){serverPage--;adapter.rebuild();servers.setSelection(0);}});
+        pageNext.setOnClickListener(v->{serverPage++;adapter.rebuild();servers.setSelection(0);});
+        pageBar.addView(pagePrev,dp(48),dp(42));flex(pageBar,pageLabel);pageBar.addView(pageNext,dp(48),dp(42));
+        pageBar.setVisibility(View.GONE);serverPane.addView(pageBar,-1,-2);
         LinearLayout dock = box(true);
         dock.setPadding(0, dp(10), 0, 0);
         summary = text("", 14, INK, true);
@@ -417,7 +441,7 @@ public final class MainActivity extends Activity {
             centered.setLayerGravity(1,Gravity.CENTER);centered.setLayerWidth(1,dp(24));centered.setLayerHeight(1,dp(24));
             b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x405588aa),centered,null));b.setSelected(i==screen);
         }
-        if(screen==1&&displayed!=null)render();
+        if(screen==1&&displayed!=null){lastScanFocus="";render();}
         if(screen==3)renderRoutingScreen();
     }
     @Override public void onBackPressed(){
@@ -750,10 +774,11 @@ public final class MainActivity extends Activity {
     }
     private void rebuildRouteRows(List<RoutingSettings.Rule> visible,List<RouteRow> rows){
         rows.clear();
-        List<RoutingSettings.Rule> apps=new ArrayList<>(),urls=new ArrayList<>(),other=new ArrayList<>();
+        List<RoutingSettings.Rule> apps=new ArrayList<>(),urls=new ArrayList<>(),ips=new ArrayList<>(),other=new ArrayList<>();
         for(RoutingSettings.Rule rule:visible){
             if(rule.kind==RoutingSettings.Kind.APP)apps.add(rule);
             else if(isUrlRule(rule))urls.add(rule);
+            else if(rule.kind==RoutingSettings.Kind.IP||rule.kind==RoutingSettings.Kind.IP_PORT)ips.add(rule);
             else other.add(rule);
         }
         if(!apps.isEmpty()){
@@ -779,6 +804,10 @@ public final class MainActivity extends Activity {
                     if(routeExpanded(key))for(RoutingSettings.Rule member:members)rows.add(routeLeaf(member,2));
                 }
             }
+        }
+        if(!ips.isEmpty()){
+            rows.add(new RouteRow("IP-адреса и подсети","ips",ips,true,0));
+            if(routeExpanded("ips"))for(RoutingSettings.Rule rule:ips)rows.add(routeLeaf(rule,1));
         }
         for(RoutingSettings.Rule rule:other)rows.add(routeLeaf(rule,0));
     }
@@ -1502,7 +1531,7 @@ public final class MainActivity extends Activity {
         filter.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            public void afterTextChanged(Editable s) { if(adapter!=null&&displayed!=null){renderSources();adapter.rebuild();} }
+            public void afterTextChanged(Editable s) { if(adapter!=null&&displayed!=null){serverPage=0;renderSources();adapter.rebuild();} }
         });
         searchRow.addView(filter,new LinearLayout.LayoutParams(0,dp(48),1));
         LinearLayout.LayoutParams typeParams=new LinearLayout.LayoutParams(dp(132),dp(48));
@@ -1514,9 +1543,8 @@ public final class MainActivity extends Activity {
 
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
-        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками","История подписок","Правила маршрутизации"};
+        String[] items={"Вставить из буфера","Сканировать QR-код","Импорт из файла","Обновить подписку","Список подписок","Ввести вручную","Управление источниками"};
         for(int i=0;i<items.length;i++)p.getMenu().add(0,i+1,i<4?i:i+1,items[i]);
-        p.getMenu().add(0,13,4,"Обновить текущую").setEnabled(!sourceFilter.isEmpty()&&canRefreshSource());
         p.getMenu().add(0,10,10,"Экспорт").setEnabled(canExport());
         p.getMenu().add(0,11,11,"Очистить список").setEnabled(canChoose()&&!app.profiles.isEmpty());
         p.getMenu().add(0,12,12,"Восстановить список").setEnabled(app.state==State.IDLE&&!app.importing&&app.hasBackup());
@@ -1524,24 +1552,15 @@ public final class MainActivity extends Activity {
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
-            case 4:refreshSourcePicker();break;
+            case 4:if(sourceFilter.isEmpty())refreshSourcePicker();else refreshCurrentSource();break;
             case 5:showSubscriptionPicker();break;
             case 6:if(importReady())showImport();break;
             case 7:showSubscriptionSources();break;
-            case 8:showSubscriptionHistory();break;
-            case 9:showRoutingImport();break;
             case 10:showExport();break;
             case 11:confirmDelete(null,true);break;
             case 12:confirmRestore();break;
-            case 13:refreshCurrentSource();break;
             default:return false;
         }return true;});p.show();
-    }
-    private void showSubscriptionHistory(){
-        new AlertDialog.Builder(this).setTitle("История подписок").setMessage(app.subscriptionHistory())
-            .setPositiveButton("Закрыть",null).setNegativeButton("Управление",(d,w)->showSubscriptionActions())
-            .setNeutralButton("Очистить",(d,w)->new AlertDialog.Builder(this).setTitle("Очистить историю?").setMessage("Список серверов не изменится.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(confirm,which)->app.clearSubscriptionHistory()).show()).show();
     }
     private void spaceSubscriptionRows(AlertDialog dialog){
         android.widget.ListView list=dialog.getListView();
@@ -1549,18 +1568,42 @@ public final class MainActivity extends Activity {
         list.setDivider(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
         list.setDividerHeight(dp(8));
     }
+    private boolean subscriptionScanLocked(){
+        return scanPending||scanAfterStop||app.state==State.SCANNING||
+            (app.state==State.STOPPING&&scanProgressBar.getVisibility()==View.VISIBLE);
+    }
+    private boolean subscriptionChangeBlocked(){
+        if(!subscriptionScanLocked())return false;
+        Toast.makeText(this,"Остановите проверку для смены или обновления подписки",Toast.LENGTH_SHORT).show();
+        return true;
+    }
     private void showSubscriptionPicker(){
+        if(subscriptionChangeBlocked())return;
         try{
-            java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
-            String[] labels=new String[entries.size()+1];labels[0]="Все серверы";int checked=0;
-            for(int i=0;i<entries.size();i++){SubscriptionSources.Entry e=entries.get(i);labels[i+1]=e.title+" · "+e.members.size()+" серверов";if(e.id.equals(sourceFilter))checked=i+1;}
-            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setSingleChoiceItems(labels,checked,(d,i)->{
-                sourceFilter=i==0?"":entries.get(i-1).id;categoryFilter="";categoriesFrom=null;categorySignature="";
-                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
-                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}d.dismiss();showScreen(1);
-            }).setNegativeButton("Закрыть",null).setNeutralButton("Управление",(d,w)->showSubscriptionSources())
-                .setPositiveButton("Обновить текущую",(d,w)->refreshCurrentSource()).create();
-            picker.show();spaceSubscriptionRows(picker);picker.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked>0&&canRefreshSource());
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
+            CheckBox refresh=new CheckBox(this);refresh.setText("Обновить при загрузке");refresh.setChecked(false);palette.check(refresh);
+            content.addView(refresh,-1,-2);
+            ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
+            content.addView(scroll,-1,Math.min(dp(360),dp(48)*(entries.size()+1)));
+            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setView(content).setNegativeButton("Закрыть",null).create();
+            for(int i=0;i<=entries.size();i++){
+                final SubscriptionSources.Entry entry=i==0?null:entries.get(i-1);
+                String id=entry==null?"":entry.id;boolean selected=id.equals(sourceFilter);
+                Button row=button(entry==null?"Все серверы":entry.title+" · "+entry.members.size()+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
+                row.setOnClickListener(v->{
+                    if(subscriptionChangeBlocked())return;
+                    boolean update=entry!=null&&refresh.isChecked();
+                    if(update&&!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+                    sourceFilter=id;serverPage=0;categoryFilter="";categoriesFrom=null;categorySignature="";
+                    getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
+                    renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
+                    picker.dismiss();showScreen(1);if(update)confirmRefreshSource(entry);
+                });
+            }
+            picker.show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
     }
     private boolean importReady(){
@@ -1575,7 +1618,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));form.addView(clear,-1,-2);return form;
     }
     private void resetImportFilters(){
-        sourceFilter="";categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
+        sourceFilter="";serverPage=0;categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
         getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
         if(filter!=null)filter.setText("");
     }
@@ -1785,12 +1828,8 @@ public final class MainActivity extends Activity {
             }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
         }).setNegativeButton("Отмена",null).show();
     }
-    private void showSubscriptionActions(){
-        new AlertDialog.Builder(this).setTitle("Управление подписками")
-            .setItems(new String[]{"Правила маршрутизации","Сохранённые источники"},(d,i)->{if(i==0)showRoutingImport();else showSubscriptionSources();})
-            .setNegativeButton("Закрыть",null).show();
-    }
     private void showSubscriptionSources(){
+        if(subscriptionChangeBlocked())return;
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
             Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
         }
@@ -1817,13 +1856,29 @@ public final class MainActivity extends Activity {
         }catch(Exception e){Toast.makeText(this,"Скопируйте корректную HTTPS-ссылку подписки",Toast.LENGTH_LONG).show();}
     }
     private void sourceActions(SubscriptionSources.Entry entry){
-        new AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено")+"\nРучное обновление добавляет отсутствующие серверы заново, не удаляя существующие. Запрос может идти напрямую.")
-            .setPositiveButton("Обновить",(d,w)->app.refreshSubscription(entry.id))
-            .setNegativeButton("Расписание",(d,w)->showSourceSchedule(entry))
-            .setNeutralButton("Удалить источник",(d,w)->new AlertDialog.Builder(this).setTitle("Удалить источник?")
-                .setMessage("Список серверов сохранится.").setNegativeButton("Отмена",null)
-                .setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show()).show();
+        if(subscriptionChangeBlocked())return;
+        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
+        TextView details=text("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено"),14,INK,false);
+        details.setSingleLine(false);wrap.addView(details,-1,-2);
+        try{
+            String url=SubscriptionVault.open(entry.id,entry.cipher);
+            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);wrap.addView(link,-1,-2);
+            Button copy=button("Копировать ссылку",MINT,PANEL);copy.setOnClickListener(v->{
+                android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Подписка",url));
+            });wrap.addView(copy,-1,-2);
+        }catch(Exception unavailable){wrap.addView(text("Ссылка недоступна",13,MUTED,false));}
+        Button history=button("История подписки ▾",BLUE,PANEL);wrap.addView(history,-1,-2);
+        TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
+        ScrollView scroll=new ScrollView(this);scroll.addView(records);wrap.addView(scroll,-1,dp(180));scroll.setVisibility(View.GONE);
+        history.setOnClickListener(v->{boolean expand=scroll.getVisibility()!=View.VISIBLE;scroll.setVisibility(expand?View.VISIBLE:View.GONE);records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(entry.title+" · Общий пул").setView(wrap)
+            .setPositiveButton("Закрыть",null).setNeutralButton("Удалить",(d,w)->{
+                if(subscriptionChangeBlocked())return;
+                new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show();
+            }).setNegativeButton("Расписание",(d,w)->showSourceSchedule(entry)).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffd32f2f);
     }
     private void showSourceSchedule(SubscriptionSources.Entry entry){
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
@@ -2382,13 +2437,14 @@ public final class MainActivity extends Activity {
         sort.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Сортировка внутри групп")
             .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setTextColor(w==0?INK:BLUE);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
         wrap.addView(sort);
+        CheckBox ipGrouping=new CheckBox(this);ipGrouping.setText("Группировка по IP / адресу сервера");ipGrouping.setChecked(groupByIp);palette.check(ipGrouping);wrap.addView(ipGrouping);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
             .setNegativeButton("Отмена",null)
-            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;adapter.rebuild();render();})
+            .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;serverPage=0;setIpGrouping(false);adapter.rebuild();render();})
             .setPositiveButton("Применить",(d,w)->{
                 protocolFilter=filterValue(protocol);securityFilter=filterValue(security);transportFilter=filterValue(transport);
-                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();adapter.rebuild();render();
+                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();serverPage=0;setIpGrouping(ipGrouping.isChecked());adapter.rebuild();render();
             }).show();
     }
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
@@ -3316,6 +3372,7 @@ public final class MainActivity extends Activity {
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
         app.pendingScanScope=currentScanScope();
+        app.scanSourceId=sourceFilter;
         if(app.pendingScanScope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
         app.hy2RetryTargets.clear();
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
@@ -3463,6 +3520,7 @@ public final class MainActivity extends Activity {
         out.putBoolean("scanDeleteBad",scanDeleteBad);
         out.putString("pendingScanEngine",pendingScanEngine);
         out.putBoolean("scanAfterStop",scanAfterStop);
+        out.putInt("serverPage",serverPage);
         out.putString("protocolFilter",protocolFilter);out.putString("securityFilter",securityFilter);out.putString("transportFilter",transportFilter);out.putString("flowFilter",flowFilter);out.putString("byeDpiFilter",byeDpiFilter);
         if(screen==1&&exportSelection.active())out.putStringArrayList("exportSelection",exportSelection.save());
         out.putInt("screen",screen);out.putString("categoryFilter",categoryFilter);out.putString("sourceFilter",sourceFilter);
@@ -3594,7 +3652,8 @@ public final class MainActivity extends Activity {
             exportSelection.retain(displayed);
             adapter.names.clear();
             adapter.names.addAll(ProfileList.names(displayed));
-            if(!categoryFilter.isEmpty()&&!adapter.names.stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
+            adapter.addressNames.clear();for(Profile p:displayed)adapter.addressNames.add(ProfileList.endpointGroup(p));
+            if(!categoryFilter.isEmpty()&&!groupingNames().stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             byeDpiCompatibility.clear();
             renderSources();
             adapter.rebuild();
@@ -3604,6 +3663,7 @@ public final class MainActivity extends Activity {
         lastRenderedState=app.state;
         updateSelectionBar();
         brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));
+        brandLogo.setColor(app.state==State.ACTIVE?INK:MUTED);
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();
@@ -3738,6 +3798,9 @@ public final class MainActivity extends Activity {
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
+        if(!scanning)lastScanFocus="";
+        if(scanning&&scanStateChanged&&screen!=1){showScreen(1);return;}
+        if(screen==1&&scanning)focusScanItem();
         if(screen==1){
             if(latencySort!=0&&app.state!=State.SCANNING)adapter.rebuild();
             else if(scanStateChanged)adapter.notifyDataSetChanged();
@@ -3834,6 +3897,28 @@ public final class MainActivity extends Activity {
         return out;
     }
 
+    private void focusScanItem(){
+        String id=app.scanProfileId;
+        if(id==null||id.equals(lastScanFocus)||displayed==null)return;
+        if(app.scanSourceId!=null&&!app.scanSourceId.equals(sourceFilter)){
+            sourceFilter=app.scanSourceId;categoryFilter="";renderSources();
+        }
+        int index=-1;
+        for(int i=0;i<displayed.size();i++)if(ProfileList.identity(displayed.get(i)).equals(id)){index=i;break;}
+        if(index<0)return;
+        int ordered=adapter.allOrdered.indexOf(index);
+        if(ordered>=0){
+            serverPage=ordered/PAGE_SIZE;adapter.collapsed.remove(groupKey(index));adapter.rebuild();
+        }
+        int position=adapter.indices.indexOf(index);
+        if(position<0){
+            categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";
+            filter.setText("");adapter.collapsed.clear();adapter.rebuild();renderCategories();
+            ordered=adapter.allOrdered.indexOf(index);if(ordered>=0){serverPage=ordered/PAGE_SIZE;adapter.rebuild();}
+            position=adapter.indices.indexOf(index);
+        }
+        if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(position+servers.getHeaderViewsCount(),dp(8));}
+    }
     private void renderSources(){
         String revision=app.subscriptionRevision();
         if(java.util.Objects.equals(renderedSourceRevision,revision)&&java.util.Objects.equals(renderedSourceFilter,sourceFilter))return;
@@ -3846,7 +3931,7 @@ public final class MainActivity extends Activity {
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
-            if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&ProfileList.groupKey(adapter.names.get(i)).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
+            if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
             if(displayed!=null)adapter.rebuild();
         }
     }
@@ -3854,6 +3939,7 @@ public final class MainActivity extends Activity {
         return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);
     }
     private void refreshCurrentSource(){
+        if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
         try{
             SubscriptionSources.Entry current=sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);
@@ -3862,6 +3948,7 @@ public final class MainActivity extends Activity {
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источник подписки",Toast.LENGTH_SHORT).show();}
     }
     private void confirmRefreshSource(SubscriptionSources.Entry entry){
+        if(subscriptionChangeBlocked())return;
         new AlertDialog.Builder(this).setTitle(entry.title)
             .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
@@ -3870,6 +3957,7 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private void refreshSourcePicker(){
+        if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
         try{
             java.util.List<SubscriptionSources.Entry> entries=app.subscriptionSources();
@@ -3878,11 +3966,19 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Какую подписку обновить?").setItems(labels,(d,i)->confirmRefreshSource(entries.get(i))).setNegativeButton("Отмена",null).show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источники",Toast.LENGTH_SHORT).show();}
     }
+    private void setIpGrouping(boolean value){
+        if(groupByIp==value)return;
+        groupByIp=value;categoryFilter="";categoriesFrom=null;categorySignature="";
+        adapter.collapsed.clear();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("groupByIp",value).apply();
+    }
+    private List<String> groupingNames(){return groupByIp?adapter.addressNames:adapter.names;}
+    private String groupKey(int index){return ProfileList.groupKey(groupingNames().get(index));}
     private void renderCategories(){
         if(categoriesFrom==displayed&&java.util.Objects.equals(lastCategoryFilter,categoryFilter))return;
         categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
         java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);
-        java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(adapter.names,all,app.groupOrder());
+        java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(groupingNames(),all,groupByIp?Collections.emptyList():app.groupOrder());
         groups.removeIf(g->g.indices.size()<2);
         StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
         if(sig.toString().equals(categorySignature))return;categorySignature=sig.toString();categoryChips.removeAllViews();
@@ -3891,7 +3987,7 @@ public final class MainActivity extends Activity {
         if(groups.size()>visible){Button more=button("Все категории  ›",BLUE,PANEL);more.setOnClickListener(v->{String[] labels=new String[groups.size()];for(int i=0;i<groups.size();i++)labels[i]=groups.get(i).name+" · "+groups.get(i).indices.size();new AlertDialog.Builder(this).setTitle("Категории").setItems(labels,(d,i)->selectCategory(groups.get(i).key)).setNegativeButton("Отмена",null).show();});categoryChips.addView(more);}
         if(!categoryFilter.isEmpty()&&groups.stream().skip(visible).anyMatch(g->g.key.equals(categoryFilter)))for(ProfileList.NameGroup g:groups)if(g.key.equals(categoryFilter)){categoryChip(g.name,g.key,g.indices.size());break;}
     }
-    private void selectCategory(String key){categoryFilter=key;adapter.collapsed.remove(key);adapter.rebuild();render();}
+    private void selectCategory(String key){serverPage=0;categoryFilter=key;adapter.collapsed.remove(key);adapter.rebuild();render();}
     private void categoryChip(String label,String key,int total){
         Button b=button(label+" · "+total,categoryFilter.equals(key)?palette.onAccent:INK,categoryFilter.equals(key)?MINT:PANEL);
         b.setTextSize(12);b.setOnClickListener(v->selectCategory(key));
@@ -3944,6 +4040,8 @@ public final class MainActivity extends Activity {
         // A header is represented by -1; actual profile indices are untouched.
         final List<Integer> indices = new ArrayList<>();
         final List<String> names = new ArrayList<>();
+        final List<String> addressNames = new ArrayList<>();
+        final List<Integer> allOrdered=new ArrayList<>();
         final java.util.Map<Integer,ProfileList.NameGroup> headers=new java.util.HashMap<>();
         final java.util.Set<String> collapsed=new java.util.HashSet<>();
 
@@ -3952,9 +4050,10 @@ public final class MainActivity extends Activity {
             List<Integer> visible=new ArrayList<>();
             for(int i=0;i<names.size();i++) {
                 final int index=i;
-                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||ProfileList.groupKey(names.get(i)).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
+                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
                         && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
+                        || addressNames.get(i).toLowerCase(Locale.ROOT).contains(query)
                         || displayed.get(i).protocol.contains(query))) visible.add(i);
             }
             return visible;
@@ -3976,7 +4075,7 @@ public final class MainActivity extends Activity {
             List<Integer> visible=matchingIndices();
             indices.clear(); headers.clear();
             List<ProfileList.NameGroup> groups;
-            if(latencySort==0&&(dragOrder!=null||app.hasManualProfileOrder())){
+            if(!groupByIp&&latencySort==0&&(dragOrder!=null||app.hasManualProfileOrder())){
                 // Preserve actual manual order even across names. Contiguous
                 // equal-name rows keep their usual collapsible heading.
                 groups=new ArrayList<>();
@@ -3989,24 +4088,38 @@ public final class MainActivity extends Activity {
                     if(run==null||!run.key.equals(key)){run=new ProfileList.NameGroup(key,label);groups.add(run);}
                     run.indices.add(i);
                 }
-            }else groups=ProfileList.orderedGroups(names,visible,app.groupOrder());
+            }else groups=ProfileList.orderedGroups(groupingNames(),visible,groupByIp?Collections.emptyList():app.groupOrder());
             // Drop collapse state only when the group has disappeared from the
             // actual list, not when it is hidden by search or protocol filter.
             java.util.Set<String> existing=new java.util.HashSet<>();
-            for(String name:names) existing.add(ProfileList.groupKey(name));
+            for(String name:groupingNames()) existing.add(ProfileList.groupKey(name));
             collapsed.retainAll(existing);
-            for(ProfileList.NameGroup group:groups) {
+            allOrdered.clear();
+            for(ProfileList.NameGroup group:groups){
                 if(latencySort!=0)group.indices.sort(java.util.Comparator.comparingLong(i->{
                     Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);
                     return value==null||value<0?Long.MAX_VALUE:value;
                 }));
-                if(group.indices.size()>1) {
-                    headers.put(indices.size(),group);
-                    indices.add(-1);
-                    // Searching reveals matching rows even for collapsed groups.
-                    if(query.isEmpty() && collapsed.contains(group.key)) continue;
+                allOrdered.addAll(group.indices);
+            }
+            int pages=Math.max(1,(allOrdered.size()+PAGE_SIZE-1)/PAGE_SIZE);
+            serverPage=Math.max(0,Math.min(serverPage,pages-1));
+            int from=serverPage*PAGE_SIZE,to=Math.min(allOrdered.size(),from+PAGE_SIZE),offset=0;
+            for(ProfileList.NameGroup group:groups){
+                int end=offset+group.indices.size();
+                if(end>from&&offset<to){
+                    if(group.indices.size()>1){
+                        headers.put(indices.size(),group);indices.add(-1);
+                    }
+                    if(query.isEmpty()&&collapsed.contains(group.key)&&group.indices.size()>1){offset=end;continue;}
+                    indices.addAll(group.indices.subList(Math.max(0,from-offset),Math.min(group.indices.size(),to-offset)));
                 }
-                indices.addAll(group.indices);
+                offset=end;
+            }
+            if(pageBar!=null){
+                pageBar.setVisibility(pages>1?View.VISIBLE:View.GONE);
+                pageLabel.setText((serverPage+1)+" / "+pages+" · "+(from+1)+"–"+to+" из "+allOrdered.size());
+                pagePrev.setEnabled(serverPage>0);pageNext.setEnabled(serverPage+1<pages);
             }
             notifyDataSetChanged();
         }
@@ -4066,7 +4179,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canContinueServerDrag(){
-        return screen==1&&exportSelection.active()&&latencySort==0&&app.canReorder()
+        return screen==1&&!groupByIp&&exportSelection.active()&&latencySort==0&&app.canReorder()
                 &&dragList==app.profiles&&app.profiles.contains(draggedProfile);
     }
     private Row visibleServerRow(View child){
@@ -4084,7 +4197,7 @@ public final class MainActivity extends Activity {
             row.remove.getLocationOnScreen(handlePos);
             if(x<handlePos[0]||x>=handlePos[0]+row.remove.getWidth()
                     ||y<handlePos[1]||y>=handlePos[1]+row.remove.getHeight())continue;
-            if(latencySort!=0||!app.canReorder()){
+            if(groupByIp||latencySort!=0||!app.canReorder()){
                 Toast.makeText(this,latencySort!=0?"Выберите ручную сортировку":"Перемещение доступно после остановки VPN и проверок",Toast.LENGTH_SHORT).show();
                 return true;
             }
@@ -4240,7 +4353,7 @@ public final class MainActivity extends Activity {
         });
     }
     private boolean startServerDrag(View handle,ServerDrag drag){
-        if(latencySort!=0||!app.canReorder()||drag==null||(drag.profile!=null&&!exportSelection.active())||(drag.profile==null&&exportSelection.active()))return false;
+        if(groupByIp||latencySort!=0||!app.canReorder()||drag==null||(drag.profile!=null&&!exportSelection.active())||(drag.profile==null&&exportSelection.active()))return false;
         return handle.startDragAndDrop(android.content.ClipData.newPlainText("igla-order",""),
                 new View.DragShadowBuilder(handle),drag,0);
     }
@@ -4347,7 +4460,8 @@ public final class MainActivity extends Activity {
             remove.setAlpha(remove.isEnabled()?1:.4f);
             boolean active=index==app.active;
             boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING || (app.state==State.STOPPING&&app.pendingHandoffTarget!=null);
-            boolean chosen=pending ? index==app.selected : active;
+            boolean scanCurrent=app.state==State.SCANNING&&ProfileList.identity(item).equals(app.scanProfileId);
+            boolean chosen=scanCurrent||(pending ? index==app.selected : active);
             boolean selecting=exportSelection.active(), marked=selecting&&exportSelection.contains(item);
             card.setBackground(shape((selecting?marked:chosen)?SELECTED:PANEL,17,(selecting?marked:chosen)?MINT:0));
             check.setVisibility(selecting?View.VISIBLE:View.GONE);
@@ -4367,7 +4481,7 @@ public final class MainActivity extends Activity {
             ScanPolicy.Result measured=app.freshScanResult(index);
             boolean scanning=app.state==State.SCANNING;
             if(scanning&&measured==null)measured=app.scanResults.get(index);
-            restingAlpha=scanning&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
+            restingAlpha=scanning&&!scanCurrent&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
             applyProfileDrag(sameRow&&dragMoved);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
             String delay="";
@@ -4496,6 +4610,7 @@ public final class MainActivity extends Activity {
         scanPending=false;
         if(batch&&pendingScanEngine!=null)app.engines.mode(pendingScanEngine);
         pendingScanEngine=null;
+        if(batch&&app.scanSourceId==null)app.scanSourceId=sourceFilter;
         app.update(batch ? State.SCANNING : State.STARTING, batch ? "Подготовка проверки списка…" : "Проверка сервера…");
         try {
             startForegroundService(new Intent(this, TunnelService.class)

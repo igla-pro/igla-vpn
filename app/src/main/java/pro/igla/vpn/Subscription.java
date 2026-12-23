@@ -19,6 +19,10 @@ public final class Subscription {
    Set<String> ids=new TreeSet<>();for(Profile p:profiles)ids.add(ProfileList.identity(p));
    sourceId=SubscriptionMetadata.hash(source==null?"paste:"+String.join(",",ids):"url:"+source);
   }
+  private Result(List<Profile> profiles,SubscriptionMetadata metadata,String sourceId,boolean stable){
+   this.profiles=profiles;this.metadata=metadata;this.sourceId=sourceId;
+  }
+  Result withSourceId(String id){return new Result(profiles,metadata,id,true);}
  }
  public static List<Profile> decode(String body){return new ArrayList<>(decodeInternal(body,Collections.emptyMap(),null,false).profiles);}
  static Result decodeResult(String body,Map<String,List<String>> headers,String source){return decodeInternal(body,headers,source,true);}

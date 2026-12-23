@@ -1426,6 +1426,9 @@ public final class TunnelService extends VpnService {
                 scanProgress=item.progress();
                 if (prepare(this) != null) throw new SecurityException("VPN permission revoked");
                 if (stopping) break;
+                app.main.post(()->{
+                    if(!stopping&&app.state==State.SCANNING){app.scanProfileId=ProfileList.identity(original.get(index));app.refresh();}
+                });
                 scanStage("Проверка");
                 android.util.Log.i("IglaScan","GROUP_SCAN_START source_index="+index+" position="+item.totalPosition+"/"+item.totalSize+" group_position="+item.groupPosition+"/"+item.groupSize);
                 final ScanPayload payload=new ScanPayload();interrupted=payload;

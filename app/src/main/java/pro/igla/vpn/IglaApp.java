@@ -94,6 +94,7 @@ public final class IglaApp extends Application {
     private final java.util.Set<String> verifiedIds=new java.util.HashSet<>();
     private ScanCheckpoint checkpoint;
     java.util.Set<String> pendingScanScope;
+    String scanSourceId,scanProfileId;
     private boolean checkpointCompatible(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&checkpoint.networkMatches(ScanNetwork.current(this));}
     String checkpointNetwork(){return checkpoint==null?"":checkpoint.network();}
     boolean checkpointNetworkChanged(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&!checkpoint.networkMatches(ScanNetwork.current(this));}
@@ -493,6 +494,13 @@ public final class IglaApp extends Application {
             reconcileSubscriptionWork();report="Источник удалён; серверы сохранены";refresh();
         }catch(Exception e){error("Не удалось удалить источник");refresh();}
     }
+    private SubscriptionSources.Entry registeredSource(String url)throws Exception{
+        for(SubscriptionSources.Entry e:subscriptionSources()){
+            if(e.id.equals(SubscriptionSources.id(url)))return e;
+            if(SubscriptionVault.open(e.id,e.cipher).equals(url))return e;
+        }
+        return null;
+    }
     private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear) {
         if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
         if((register||sourceId!=null||clear)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
@@ -502,9 +510,9 @@ public final class IglaApp extends Application {
         final android.net.Network autoNetwork;
         try{
             previous=sourceId!=null?SubscriptionSources.find(subscriptionSources(),sourceId):
-                register?SubscriptionSources.find(subscriptionSources(),SubscriptionSources.id(value)):null;
+                register?registeredSource(value):null;
             if(sourceId!=null&&previous==null)throw new IllegalArgumentException();
-            if(register){Subscription.validateUrl(value);if(previous==null&&subscriptionSources().size()>=SubscriptionSources.MAX_SOURCES)throw new IllegalArgumentException();}
+            if(register)Subscription.validateUrl(value);
             autoNetwork=ticket==null?null:SubscriptionRefreshWorker.eligibleNetwork(this,previous.schedule);
             if(ticket!=null&&(ticket.cancellation.cancelled()||!previous.schedule.due(System.currentTimeMillis())||autoNetwork==null)){finishAuto(ticket);return;}
         }catch(Exception invalid){error("Некорректный или недоступный источник подписки");refresh();finishAuto(ticket);return;}
@@ -524,23 +532,31 @@ public final class IglaApp extends Application {
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
                 Subscription.Result imported=savedSource||(source.startsWith("https://")&&!source.contains("\n"))
                         ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null);
-                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(previous,!register&&previous!=null?previous.cipher:
-                    SubscriptionVault.seal(imported.sourceId,source),imported,System.currentTimeMillis(),ticket==null):null;
+                SubscriptionSources.Entry existing=previous;
+                if(register&&existing==null){
+                    Object title=imported.metadata.values.get("profile-title");
+                    if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title);
+                }
+                final boolean replace=clear&&existing==null;
+                String stableId=existing==null?imported.sourceId:existing.id;
+                Subscription.Result identified=stableId.equals(imported.sourceId)?imported:imported.withSourceId(stableId);
+                SubscriptionSources.Plan plan=savedSource?SubscriptionSources.plan(existing,!register&&existing!=null?existing.cipher:
+                    SubscriptionVault.seal(stableId,source),identified,System.currentTimeMillis(),ticket==null):null;
                 List<Profile> result=imported.profiles;
                 main.post(() -> {
                     if(ticket!=null&&ticket.cancellation.cancelled()){
                         importing=false;if(state==State.IMPORTING)update(State.IDLE,"Автообновление отменено");else refresh();
                         finishAuto(ticket);return;
                     }
-                    List<Profile> base=clear?Collections.emptyList():profiles;
+                    List<Profile> base=replace?Collections.emptyList():profiles;
                     List<Profile> merged=ProfileList.append(base,plan==null?result:plan.candidates);
                     int added=merged.size()-base.size();
                     SharedPreferences.Editor edit=prefs.edit();
-                    if(added>0||clear)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",clear?0:selected);
+                    if(added>0||replace)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",replace?0:selected);
                     try {
                         // Replace only after a successful non-empty import. Keep a
                         // recoverable copy and atomically reset the old scan.
-                        if(clear){
+                        if(replace){
                             if(merged.isEmpty())throw new IllegalStateException("Нет серверов для замены");
                             if(!profiles.isEmpty()){
                                 List<Profile> backup=profiles;
@@ -554,8 +570,9 @@ public final class IglaApp extends Application {
                             edit.remove(ScanCheckpoint.KEY).remove("verified_ids");
                         }
                         edit.putString("subscription_receipts_v1",SubscriptionMetadata.store(
-                            prefs.getString("subscription_receipts_v1","[]"),imported.metadata.receipt(imported,added,System.currentTimeMillis())));
+                            prefs.getString("subscription_receipts_v1","[]"),identified.metadata.receipt(identified,added,System.currentTimeMillis())));
                         if(plan!=null){
+                            edit.putString("subscription_events_v1",subscriptionEvent(plan.entry.id,"Успешно",result.size(),added));
                             edit.putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),plan.entry,null));
                         }
                         if(!edit.commit())throw new IllegalStateException("Не удалось записать импорт");
@@ -564,12 +581,12 @@ public final class IglaApp extends Application {
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else refresh();
                         finishAuto(ticket);return;
                     }
-                    if(clear){
+                    if(replace){
                         checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();
                         latency.clear();scanResults.clear();connectedSpeeds.clear();verifiedIds.clear();
                     }else if(added>0){profiles=merged;groupOrder();}
                     importing=false;
-                    String message=(clear?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
+                    String message=(replace?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();
@@ -588,6 +605,7 @@ public final class IglaApp extends Application {
                                     error("Не удалось сохранить задержку повтора");
                         }catch(Exception unavailable){error("Не удалось сохранить задержку повтора");}
                     }
+                    if(previous!=null&&!cancelled)try{prefs.edit().putString("subscription_events_v1",subscriptionEvent(previous.id,"Ошибка обновления",0,0)).apply();}catch(Exception ignored){}
                     String message=cancelled?"Автообновление отменено":"Ошибка импорта · "+diagnostic(e);
                     if(!cancelled)error(message);
                     if(state==State.IMPORTING) update(State.IDLE,message);
@@ -598,6 +616,30 @@ public final class IglaApp extends Application {
         });
     }
 
+    private String subscriptionEvent(String id,String status,int profiles,int added)throws org.json.JSONException{
+        org.json.JSONArray old=new org.json.JSONArray(prefs.getString("subscription_events_v1",prefs.getString("subscription_receipts_v1","[]")));
+        org.json.JSONArray next=new org.json.JSONArray().put(new org.json.JSONObject().put("sourceId",id).put("time",System.currentTimeMillis()).put("status",status).put("profiles",profiles).put("added",added));
+        for(int i=0;i<old.length()&&next.length()<100;i++){
+            org.json.JSONObject event=old.optJSONObject(i);
+            if(event!=null)next.put(new org.json.JSONObject().put("sourceId",event.optString("sourceId")).put("time",event.optLong("time")).put("status",event.optString("status","Успешно")).put("profiles",event.optInt("profiles")).put("added",event.optInt("added")));
+        }
+        return next.toString();
+    }
+    String subscriptionHistory(String id){
+        try{
+            org.json.JSONArray all=new org.json.JSONArray(prefs.getString("subscription_events_v1",prefs.getString("subscription_receipts_v1","[]")));
+            StringBuilder out=new StringBuilder();
+            for(int i=0;i<all.length();i++){
+                org.json.JSONObject row=all.optJSONObject(i);
+                if(row==null||!id.equals(row.optString("sourceId")))continue;
+                if(out.length()>0)out.append("\n\n");
+                out.append(new java.util.Date(row.optLong("time"))).append(" · ")
+                    .append(row.optString("status","Успешно")).append(" · серверов: ").append(row.optInt("profiles"))
+                    .append(" · добавлено: ").append(row.optInt("added"));
+            }
+            return out.length()==0?"История пока пуста":out.toString();
+        }catch(Exception e){return "Не удалось прочитать историю";}
+    }
     String subscriptionHistory(){return SubscriptionMetadata.display(prefs.getString("subscription_receipts_v1","[]"));}
     void clearSubscriptionHistory(){prefs.edit().remove("subscription_receipts_v1").apply();}
     java.util.List<RoutingOffer> routingOffers(){
@@ -843,10 +885,10 @@ public final class IglaApp extends Application {
         if(next==State.PERMISSION||next==State.STARTING||next==State.SWITCHING||next==State.IMPORTING){
             hy2ConnectOffer=null;hy2ScanOfferReady=false;
         }
-        if(next==State.SCANNING&&state!=State.SCANNING){scanProgressTotal=profiles.size();scanProgressDone=0;}
+        if(next==State.SCANNING&&state!=State.SCANNING){scanProfileId=null;scanProgressTotal=profiles.size();scanProgressDone=0;}
         if (next == State.STOPPING || next == State.IDLE) {
             cancelChecks();
-            if (next == State.IDLE) { modeRestartPending=false; pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; pendingUdpRouteCheck=null; awgLatency=-1; }
+            if (next == State.IDLE) { scanSourceId=null;scanProfileId=null; modeRestartPending=false; pendingHandoffTarget=null; active = -1; activeEngine = ""; activeHostTun = false; awgMode=false; byeDpiMode=false; actualConnectionMode=""; byeDpiUdpNoticePending=false; pendingAwg=null; pendingByeDpi=null; pendingByeDpiComparison=null; pendingUdpRouteCheck=null; awgLatency=-1; }
         }
         state = next;
         detail = text;

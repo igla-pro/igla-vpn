@@ -803,7 +803,7 @@ public final class MainActivity extends Activity {
         catch(Exception e){routeError(e);}
     }
     private String routeLabel(RoutingSettings.Action action){
-        return action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.BYEDPI?"ByeDPI":action==RoutingSettings.Action.DIRECT?"Direct":"Adv";
+        return action==RoutingSettings.Action.PROXY?"VPN":action==RoutingSettings.Action.BYEDPI?"ByeDPI":action==RoutingSettings.Action.DIRECT?"Direct":"Бан";
     }
     private void saveRouteEdit(SettingsRepository repo,RoutingSettings old,List<RoutingSettings.Rule> rules,RoutingSettings.Action fallback){
         if(!routingEditable())return;

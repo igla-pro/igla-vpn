@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
     private View homeScreen,serverScreen,routingScreen,settingsScreen;
     private int screen;
     private LinearLayout subscriptionToolbar;
-    private Button subscriptionRefresh,subscriptionDelete,subscriptionSchedule,subscriptionInfo;
+    private Button subscriptionRefresh,subscriptionDelete,subscriptionInfo;
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private int latencySort=0;
@@ -321,7 +321,6 @@ public final class MainActivity extends Activity {
         subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
         subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
-        subscriptionSchedule=subscriptionIcon("clock","Расписание",BLUE,()->{if(subscriptionChangeBlocked())return;SubscriptionSources.Entry e=activeSubscription();if(e!=null&&e.hasSource())showSourceSchedule(e);});
         subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
         subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
@@ -1978,42 +1977,50 @@ public final class MainActivity extends Activity {
     }
     private void sourceActions(SubscriptionSources.Entry entry){
         if(subscriptionChangeBlocked())return;
-        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        TextView details=text("Последний успешный импорт: "+(entry.updatedAt>0?new java.util.Date(entry.updatedAt).toString():"не было")+"\nСерверов в подписке: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено"),14,INK,false);
-        details.setSingleLine(false);wrap.addView(details,-1,-2);
-        if(!entry.hasSource())wrap.addView(text("Источник не задан",13,MUTED,false));
+        ScrollView body=new ScrollView(this);body.setFillViewport(false);
+        LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));body.addView(wrap);
+        LinearLayout info=routeCard(wrap);
+        info.addView(text("Информация",16,INK,true));
+        info.addView(text("Серверов: "+entry.members.size(),14,INK,false));
+        java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
+        info.addView(routeNote("Последнее обновление: "+(entry.updatedAt>0?date.format(new java.util.Date(entry.updatedAt)):"не было")));
+        if(!entry.hasSource())info.addView(routeNote("Локальная подписка · без источника"));
         else try{
             String url=SubscriptionVault.open(entry.id,entry.cipher);
-            LinearLayout sourceRow=box(false);sourceRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);sourceRow.addView(link,new LinearLayout.LayoutParams(0,-2,1f));
-            Button copy=button("Копировать",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));sourceRow.addView(copy,-2,-2);wrap.addView(sourceRow,-1,-2);
-        }catch(Exception unavailable){wrap.addView(text("Ссылка недоступна",13,MUTED,false));}
-        Button history=button("История подписки ▾",BLUE,PANEL);wrap.addView(history,-1,-2);
-        TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
-        ScrollView scroll=new ScrollView(this);scroll.addView(records);wrap.addView(scroll,-1,dp(180));scroll.setVisibility(View.GONE);
-        history.setOnClickListener(v->{boolean expand=scroll.getVisibility()!=View.VISIBLE;scroll.setVisibility(expand?View.VISIBLE:View.GONE);records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
-        new AlertDialog.Builder(this).setTitle(entry.title).setView(wrap).setPositiveButton("Закрыть",null).show();
-    }
-    private void showSourceSchedule(SubscriptionSources.Entry entry){
-        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)return;
-        LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        wrap.addView(text("Интервал в часах: 0 — выключено, -1 — как у провайдера",14,INK,false));
-        EditText hours=field("0");hours.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);
-        hours.setText(String.valueOf(entry.schedule.choiceHours));wrap.addView(hours,-1,-2);
-        wrap.addView(text("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан; обновите вручную"),13,MUTED,false));
-        CheckBox wifi=new CheckBox(this);wifi.setText("Только Wi-Fi");wifi.setChecked(entry.schedule.wifiOnly);wrap.addView(wifi);
-        CheckBox consent=new CheckBox(this);consent.setText("Разрешаю фоновые запросы без igLA VPN");consent.setChecked(entry.schedule.directAllowed);wrap.addView(consent);
-        wrap.addView(text("Фоновые загрузки выполняются только без активного igLA VPN и других проверок. Используется обычная активная сеть. Android может отложить выполнение; при ошибке старый список сохраняется.",13,MUTED,false));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Автообновление подписки").setView(wrap)
-            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            info.addView(routeNote("Источник"));
+            LinearLayout sourceRow=box(false);sourceRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setMaxLines(3);link.setEllipsize(TextUtils.TruncateAt.END);
+            sourceRow.addView(link,new LinearLayout.LayoutParams(0,-2,1f));
+            Button copy=button("Копировать",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));sourceRow.addView(copy,-2,-2);info.addView(sourceRow,-1,-2);
+        }catch(Exception unavailable){info.addView(routeNote("Ссылка недоступна"));}
+        EditText hours=field("Интервал, ч");
+        CheckBox wifi=new CheckBox(this),consent=new CheckBox(this);
+        boolean editable=entry.hasSource()&&app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking;
+        if(entry.hasSource()){
+            LinearLayout schedule=routeCard(wrap);schedule.addView(text("Автообновление",16,INK,true));
+            schedule.addView(routeNote(entry.schedule.enabled()?"Следующее: "+date.format(new java.util.Date(entry.schedule.nextAttemptAt)):"Выключено"));
+            schedule.addView(routeNote("Интервал в часах · 0 — выключено, −1 — по провайдеру"));
+            hours.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);hours.setText(String.valueOf(entry.schedule.choiceHours));schedule.addView(hours,-1,-2);
+            schedule.addView(routeNote("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан")));
+            wifi.setText("Только Wi-Fi");wifi.setTextColor(INK);wifi.setChecked(entry.schedule.wifiOnly);schedule.addView(wifi);
+            consent.setText("Разрешить фоновые запросы без igLA VPN");consent.setTextColor(INK);consent.setChecked(entry.schedule.directAllowed);schedule.addView(consent);
+            schedule.addView(routeNote("Обновление выполняется без активного VPN и проверок. При ошибке старый список сохраняется."));
+            hours.setEnabled(editable);wifi.setEnabled(editable);consent.setEnabled(editable);
+        }
+        LinearLayout historyCard=routeCard(wrap);
+        Button history=button("История подписки ▾",BLUE,PANEL);historyCard.addView(history,-1,-2);
+        TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);historyCard.addView(records,-1,-2);
+        history.setOnClickListener(v->{boolean expand=records.getVisibility()!=View.VISIBLE;records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(entry.title).setView(body).setNegativeButton("Закрыть",null);
+        if(editable)builder.setPositiveButton("Сохранить",null);
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(v->{if(editable)dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
             try{
                 int interval=Integer.parseInt(hours.getText().toString().trim());
-                if(!app.configureSubscriptionSource(entry.id,interval,wifi.isChecked(),consent.isChecked()))
-                    throw new IllegalArgumentException();
+                if(!app.configureSubscriptionSource(entry.id,interval,wifi.isChecked(),consent.isChecked()))throw new IllegalArgumentException();
                 dialog.dismiss();
-            }catch(Exception invalid){hours.setError("Введите -1, 0 или 1–8760 и разрешите фоновые запросы");}
-        }));
+            }catch(Exception invalid){hours.setError("Введите −1, 0 или 1–8760 и разрешите фоновые запросы");}
+        });});
         dialog.show();
     }
     private void showRoutingImport(){
@@ -4096,7 +4103,7 @@ public final class MainActivity extends Activity {
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
-        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionSchedule.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null);subscriptionInfo.setEnabled(selected!=null);
+        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null);subscriptionInfo.setEnabled(selected!=null);
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
             if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}

@@ -65,7 +65,11 @@ public final class MainActivity extends Activity {
     private String renderedSourceRevision,renderedSourceFilter;
     private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
-    private boolean readingImportFile;
+    private boolean readingImportFile,wasImporting;
+    private void importNotice(String message){
+        if(subscriptionNotice==null)return;
+        themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setText(message);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,4500L);
+    }
     private VpnPowerButton power;
     private RatRunView brandLogo;
     private String lastScanFocus="";
@@ -1597,7 +1601,7 @@ public final class MainActivity extends Activity {
     }
     private boolean subscriptionChangeBlocked(){
         if(!subscriptionScanLocked())return false;
-        if(subscriptionNotice!=null){themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3500L);}
+        importNotice("Остановите проверку для смены или обновления подписки");
         return true;
     }
     private Button subscriptionIcon(String symbol,String label,int color,Runnable action){
@@ -1712,8 +1716,9 @@ public final class MainActivity extends Activity {
     }
     private void importPayload(String value){
         if(subscriptionChangeBlocked()||!importReady())return;
-        try{value=ServerImportPolicy.checked(value);}catch(Exception e){Toast.makeText(this,"Пустые, слишком большие или некорректные данные",Toast.LENGTH_LONG).show();return;}
-        if(ServerImportPolicy.isUrl(value))try{Subscription.validateUrl(value);}catch(Exception bad){Toast.makeText(this,"Некорректная HTTPS-ссылка подписки",Toast.LENGTH_LONG).show();return;}
+        try{value=ServerImportPolicy.checked(value);}catch(Exception e){importNotice("Пустые, слишком большие или некорректные данные");return;}
+        if(ServerImportPolicy.isUrl(value))try{Subscription.validateUrl(value);}catch(Exception bad){importNotice("Некорректная HTTPS-ссылка подписки");return;}
+        showScreen(1);
         app.importIntoSubscription(value,sourceFilter,new IglaApp.ImportResultListener(){
             @Override public void onImported(String selectedId){
                 if(isFinishing()||isDestroyed())return;
@@ -1735,7 +1740,7 @@ public final class MainActivity extends Activity {
                         if(!canRefreshSource()){
                             Toast.makeText(MainActivity.this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
                         }
-                        app.refreshSubscription(entry.id);
+                        showScreen(1);app.refreshSubscription(entry.id);
                     }).show();
             }
         });
@@ -1745,21 +1750,21 @@ public final class MainActivity extends Activity {
         try{new com.google.zxing.integration.android.IntentIntegrator(this)
             .setRequestCode(IMPORT_QR).setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
             .setPrompt("Наведите камеру на QR-код подписки или сервера").setBeepEnabled(false).setOrientationLocked(false).initiateScan();}
-        catch(RuntimeException e){Toast.makeText(this,"Камера недоступна",Toast.LENGTH_SHORT).show();}
+        catch(RuntimeException e){importNotice("Камера недоступна");}
     }
     private void pickImportFile(){
         if(!importReady())return;
         try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),IMPORT_FILE);}
-        catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть выбор файла",Toast.LENGTH_SHORT).show();}
+        catch(RuntimeException e){importNotice("Не удалось открыть выбор файла");}
     }
     private void readImportFile(android.net.Uri uri){
         if(!importReady())return;
-        if(!"content".equals(uri.getScheme())){Toast.makeText(this,"Выберите файл через системный диалог",Toast.LENGTH_SHORT).show();return;}
-        readingImportFile=true;
+        if(!"content".equals(uri.getScheme())){importNotice("Выберите файл через системный диалог");return;}
+        readingImportFile=true;showScreen(1);render();
         new Thread(()->{
             String value=null;try(java.io.InputStream in=getContentResolver().openInputStream(uri)){if(in!=null)value=ServerImportPolicy.read(in);}catch(Exception ignored){}
             final String payload=value;
-            runOnUiThread(()->{readingImportFile=false;if(isFinishing()||isDestroyed())return;if(payload==null)Toast.makeText(this,"Не удалось прочитать текстовый файл (UTF-8, до 2 МиБ)",Toast.LENGTH_LONG).show();else importPayload(payload);});
+            runOnUiThread(()->{readingImportFile=false;if(isFinishing()||isDestroyed())return;if(payload==null){render();importNotice("Не удалось прочитать текстовый файл (UTF-8, до 2 МиБ)");}else importPayload(payload);});
         },"igla-import-file").start();
     }
     private boolean canPowerConnect(){
@@ -2003,7 +2008,7 @@ public final class MainActivity extends Activity {
         if(!importReady()) return;
         android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
         android.content.ClipData clip=clipboard==null?null:clipboard.getPrimaryClip();
-        if(clip==null || clip.getItemCount()==0) { Toast.makeText(this,"Буфер обмена пуст",Toast.LENGTH_SHORT).show(); return; }
+        if(clip==null || clip.getItemCount()==0) { importNotice("Буфер обмена пуст"); return; }
         StringBuilder value=new StringBuilder();
         for(int i=0;i<clip.getItemCount();i++) {
             CharSequence text=clip.getItemAt(i).coerceToText(this);
@@ -2012,7 +2017,7 @@ public final class MainActivity extends Activity {
                 value.append(text);
             }
         }
-        if(value.toString().trim().isEmpty()) { Toast.makeText(this,"Буфер обмена пуст",Toast.LENGTH_SHORT).show(); return; }
+        if(value.toString().trim().isEmpty()) { importNotice("Буфер обмена пуст"); return; }
         importPayload(value.toString());
     }
 
@@ -3840,11 +3845,15 @@ public final class MainActivity extends Activity {
         // The weighted ListView takes back the space when the status is hidden.
         // Keep the full scan panel until the scan actually stops; idle (including
         // a saved/resumable scan) only needs the action row.
-        boolean scanStatus=scanning||(stopping&&scanProgressBar.getVisibility()==View.VISIBLE);
+        boolean importBusy=app.importing||readingImportFile;
+        if(wasImporting&&!app.importing){String result=app.state==State.ACTIVE?app.report:app.detail;if(result!=null&&!result.isEmpty())importNotice(result);}
+        wasImporting=app.importing;
+        boolean scanStatus=scanning||(stopping&&!scanProgressBar.isIndeterminate()&&scanProgressBar.getVisibility()==View.VISIBLE);
         boolean showStatus=scanStatus||connected||pending||stopping||app.specialVpn();
         summary.setVisibility(showStatus?View.VISIBLE:View.GONE);
         report.setTextColor(app.unconfirmed ? PEACH : MUTED);
         report.setMinLines(scanStatus?4:1);report.setMaxLines(4);
+        scanProgressBar.setIndeterminate(importBusy&&!scanStatus);
         if(scanStatus){
             report.setVisibility(View.VISIBLE);
             int percent=total>0?(int)Math.min(100,(long)done*100/total):0;
@@ -3874,6 +3883,7 @@ public final class MainActivity extends Activity {
                 summary.setText("");report.setText("");report.setVisibility(View.GONE);
             }
         }
+        if(importBusy&&!scanStatus){scanProgressBar.setContentDescription("Импорт серверов");scanProgressBar.setVisibility(View.VISIBLE);}
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);
@@ -4037,7 +4047,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
                 if(subscriptionChangeBlocked())return;
                 if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
-                app.refreshSubscription(entry.id);
+                showScreen(1);app.refreshSubscription(entry.id);
             }).show();
     }
     private void setIpGrouping(boolean value){

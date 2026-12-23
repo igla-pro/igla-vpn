@@ -616,13 +616,6 @@ public final class MainActivity extends Activity {
                 dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.AUTO?"Авто":dns.vpnSource.label)+" · источники по маршрутам"));
             }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
             routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}));
-            LinearLayout ruleCard=routeCard(general);routeHeading(ruleCard,"Правила","",MINT);
-            routeSpace(ruleCard,routingButton("Импорт правил",this::showRoutingImport));
-            // Existing DNS, app split and Geo settings remain available until migrated.
-            Button advanced=routingButton("Дополнительные настройки",()->{
-                android.app.Dialog d=showRouting();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});
-            });
-            routeSpace(ruleCard,advanced);
             LinearLayout geoCard=routeCard(general);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
             return;
         }

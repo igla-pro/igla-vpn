@@ -570,7 +570,7 @@ public final class MainActivity extends Activity {
             LinearLayout dnsCard=routeCard(general);routeHeading(dnsCard,"DNS","",BLUE);
             try{
                 DnsSettings dns=repo.dns();
-                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.VPN?"По умолчанию":dns.vpnSource.label)+" · источники по маршрутам"));
+                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.AUTO?"Авто":dns.vpnSource.label)+" · источники по маршрутам"));
             }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
             routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}));
             LinearLayout ruleCard=routeCard(general);routeHeading(ruleCard,"Правила","",MINT);
@@ -2958,8 +2958,8 @@ public final class MainActivity extends Activity {
         LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
         android.widget.Spinner vpnSource=new android.widget.Spinner(this);
         vpnSource.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"По умолчанию","Свой DNS","Cloudflare","Google","Quad9","AdGuard"}));
-        final DnsSettings.Source[] vpnChoices={DnsSettings.Source.VPN,DnsSettings.Source.CUSTOM,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD};
+            new String[]{"Авто","Свой DNS","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)"}));
+        final DnsSettings.Source[] vpnChoices={DnsSettings.Source.AUTO,DnsSettings.Source.CUSTOM,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD,DnsSettings.Source.NETWORK};
         vpnSource.setSelection(Math.max(0,java.util.Arrays.asList(vpnChoices).indexOf(initial.vpnSource)));palette.field(vpnSource);routeSpace(vpnCard,vpnSource);
         final String savedRemote=initial.remote.address();
         EditText remote=field(DnsSettings.DEFAULT_VPN_DNS);remote.setText(savedRemote);routeSpace(vpnCard,remote);
@@ -2978,7 +2978,7 @@ public final class MainActivity extends Activity {
         android.widget.Spinner byeSource=dnsSourcePicker(byeCard,"Источник DNS",initial.byeDpiSource);
         EditText byeDns=field("Адрес");byeDns.setText(initial.byeDpi.address());routeSpace(byeCard,byeDns);
         bindCustomDnsField(byeSource,byeDns);
-        wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто выбирает VPN при активном подключении, иначе DNS сети."));
+        wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто для VPN использует защищённый DNS через туннель, для Direct и ByeDPI — DNS сети. DNS сети в разделе VPN направляется через VPN."));
         Button preset=button("Пресет Google / Яндекс (обычный DNS)",BLUE,PANEL);
         preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
             .setMessage("8.8.8.8 через VPN и 77.88.8.8 напрямую для однозначных прямых маршрутов. Обычный UDP DNS, без шифрования DNS-протоколом. Заменить адреса в черновике?")

@@ -49,6 +49,7 @@ final class DnsManager {
     static String compileLive(String base,boolean xray,RoutingSettings routing,DnsSettings settings,
                               GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed,
                               DnsSettings.Endpoint operatorDns,boolean byeDpiAvailable) throws JSONException,java.io.IOException {
+        settings=settings.resolveVpnNetwork(operatorDns);
         // Default sing-box DNS follows unambiguous domain routing. A disabled
         // custom DNS switch must not keep all direct traffic on VPN DNS.
         // Do not alter full VPN, preflight, or explicitly configured DNS.
@@ -186,7 +187,7 @@ final class DnsManager {
         }
         boolean bye=action==RoutingSettings.Action.BYEDPI;
         DnsSettings.Source source=bye?settings.byeDpiSource:settings.directSource;
-        if(source==DnsSettings.Source.AUTO)source=vpn?DnsSettings.Source.VPN:DnsSettings.Source.NETWORK;
+        if(source==DnsSettings.Source.AUTO)source=DnsSettings.Source.NETWORK;
         if(source==DnsSettings.Source.VPN){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
             return new Choice(settings.vpnEndpoint(),"proxy");

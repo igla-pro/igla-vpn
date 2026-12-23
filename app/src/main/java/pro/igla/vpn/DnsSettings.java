@@ -54,7 +54,7 @@ final class DnsSettings {
     static final String DEFAULT_VPN_DNS="https://1.1.1.1/dns-query";
     final boolean enabled,split,fake,vpnCustom;
     final Endpoint remote,domestic,byeDpi;
-    final Source directSource,byeDpiSource;
+    final Source directSource,byeDpiSource,vpnSource;
     final Strategy strategy;
     final Map<String,List<String>> hosts;
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText) {
@@ -66,7 +66,11 @@ final class DnsSettings {
     }
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
                 Source directSource,Source byeDpiSource,String byeDpi,boolean vpnCustom){
-        this.enabled=enabled;this.split=split;this.fake=fake;this.vpnCustom=vpnCustom;
+        this(enabled,split,fake,remote,domestic,strategy,hostText,directSource,byeDpiSource,byeDpi,vpnCustom,vpnCustom?Source.CUSTOM:Source.VPN);
+    }
+    DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
+                Source directSource,Source byeDpiSource,String byeDpi,boolean vpnCustom,Source vpnSource){
+        this.enabled=enabled;this.split=split;this.fake=fake;this.vpnSource=Objects.requireNonNull(vpnSource);this.vpnCustom=vpnSource!=Source.VPN;
         this.remote=new Endpoint(remote);this.domestic=new Endpoint(domestic);this.byeDpi=new Endpoint(byeDpi);
         this.directSource=Objects.requireNonNull(directSource);this.byeDpiSource=Objects.requireNonNull(byeDpiSource);
         this.strategy=Objects.requireNonNull(strategy);
@@ -88,15 +92,15 @@ final class DnsSettings {
     }
     static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,""); }
     static DnsSettings liveDefaults(){return new DnsSettings(true,false,false,DEFAULT_VPN_DNS,"https://1.0.0.1/dns-query",Strategy.IPV4,"",Source.CUSTOM,Source.AUTO,"https://1.0.0.1/dns-query",false);}
-    Endpoint vpnEndpoint(){return vpnCustom?remote:new Endpoint(DEFAULT_VPN_DNS);}
+    Endpoint vpnEndpoint(){return vpnSource==Source.VPN?new Endpoint(DEFAULT_VPN_DNS):vpnSource.endpoint(remote);}
     // Only live sessions activate the DNS policy. Scan/preflight defaults remain unchanged.
     DnsSettings livePolicy(){
         return enabled?this:new DnsSettings(true,split,fake,remote.address(),domestic.address(),strategy,hostText(),
-            directSource,byeDpiSource,byeDpi.address(),false);
+            directSource,byeDpiSource,byeDpi.address(),vpnCustom,vpnSource);
     }
     DnsSettings withSplit(boolean value){
         return new DnsSettings(enabled,value,fake,remote.address(),domestic.address(),strategy,hostText(),
-            directSource,byeDpiSource,byeDpi.address(),vpnCustom);
+            directSource,byeDpiSource,byeDpi.address(),vpnCustom,vpnSource);
     }
     boolean supports(boolean xray) {return !enabled||!xray||(!vpnEndpoint().type.equals("tls")&&(!split||((directSource!=Source.CUSTOM||!domestic.type.equals("tls"))&&(byeDpiSource!=Source.CUSTOM||!byeDpi.type.equals("tls"))))&&!fake);}
     void validate(RoutingSettings routing) {
@@ -125,7 +129,7 @@ final class DnsSettings {
     }
     String serialize() throws JSONException {
         return new JSONObject().put("version",1).put("enabled",enabled).put("split",split).put("fake",fake)
-            .put("vpnCustom",vpnCustom).put("remote",remote.address()).put("domestic",domestic.address()).put("strategy",strategy.name()).put("hosts",hostText())
+            .put("vpnSource",vpnSource.name()).put("vpnCustom",vpnCustom).put("remote",remote.address()).put("domestic",domestic.address()).put("strategy",strategy.name()).put("hosts",hostText())
             .put("directSource",directSource.name()).put("byeDpiSource",byeDpiSource.name()).put("byeDpi",byeDpi.address()).toString();
     }
     static DnsSettings deserialize(String text) throws JSONException {
@@ -133,6 +137,6 @@ final class DnsSettings {
         if(j.getInt("version")!=1)throw new JSONException("DNS version");
         return new DnsSettings(j.getBoolean("enabled"),j.getBoolean("split"),j.getBoolean("fake"),
             j.getString("remote"),j.getString("domestic"),Strategy.valueOf(j.getString("strategy")),j.getString("hosts"),
-            Source.valueOf(j.optString("directSource","CUSTOM")),Source.valueOf(j.optString("byeDpiSource","AUTO")),j.optString("byeDpi",j.getString("domestic")),j.optBoolean("vpnCustom",j.getBoolean("enabled")&&!new Endpoint(j.getString("remote")).address().equals(new Endpoint(DEFAULT_VPN_DNS).address())));
+            Source.valueOf(j.optString("directSource","CUSTOM")),Source.valueOf(j.optString("byeDpiSource","AUTO")),j.optString("byeDpi",j.getString("domestic")),j.optBoolean("vpnCustom",j.getBoolean("enabled")&&!new Endpoint(j.getString("remote")).address().equals(new Endpoint(DEFAULT_VPN_DNS).address())), Source.valueOf(j.optString("vpnSource",j.optBoolean("vpnCustom",j.getBoolean("enabled")&&!new Endpoint(j.getString("remote")).address().equals(new Endpoint(DEFAULT_VPN_DNS).address()))?"CUSTOM":"VPN")));
     }
 }

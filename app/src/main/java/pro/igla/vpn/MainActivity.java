@@ -570,7 +570,7 @@ public final class MainActivity extends Activity {
             LinearLayout dnsCard=routeCard(general);routeHeading(dnsCard,"DNS","",BLUE);
             try{
                 DnsSettings dns=repo.dns();
-                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnCustom?"Пользовательский":"По умолчанию")+" · источники по маршрутам"));
+                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.VPN?"По умолчанию":dns.vpnSource.label)+" · источники по маршрутам"));
             }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
             routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}));
             LinearLayout ruleCard=routeCard(general);routeHeading(ruleCard,"Правила","",MINT);
@@ -2941,6 +2941,13 @@ public final class MainActivity extends Activity {
         picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,sources));
         picker.setSelection(current.ordinal());palette.field(picker);routeSpace(wrap,picker);return picker;
     }
+    private void bindCustomDnsField(android.widget.Spinner picker,EditText address){
+        address.setVisibility(picker.getSelectedItemPosition()==DnsSettings.Source.CUSTOM.ordinal()?View.VISIBLE:View.GONE);
+        picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){address.setVisibility(position==DnsSettings.Source.CUSTOM.ordinal()?View.VISIBLE:View.GONE);}
+            public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+    }
     private SettingsPage<DnsSettings> dnsPage(SettingsRepository repo) {
         DnsSettings initial;
         try{initial=repo.dns().livePolicy();}catch(IllegalArgumentException e){initial=DnsSettings.liveDefaults();}
@@ -2951,11 +2958,12 @@ public final class MainActivity extends Activity {
         LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
         android.widget.Spinner vpnSource=new android.widget.Spinner(this);
         vpnSource.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"По умолчанию","Пользовательский"}));
-        vpnSource.setSelection(initial.vpnCustom?1:0);palette.field(vpnSource);routeSpace(vpnCard,vpnSource);
+            new String[]{"По умолчанию","Свой DNS","Cloudflare","Google","Quad9","AdGuard"}));
+        final DnsSettings.Source[] vpnChoices={DnsSettings.Source.VPN,DnsSettings.Source.CUSTOM,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD};
+        vpnSource.setSelection(Math.max(0,java.util.Arrays.asList(vpnChoices).indexOf(initial.vpnSource)));palette.field(vpnSource);routeSpace(vpnCard,vpnSource);
         final String savedRemote=initial.remote.address();
         EditText remote=field(DnsSettings.DEFAULT_VPN_DNS);remote.setText(savedRemote);routeSpace(vpnCard,remote);
-        remote.setVisibility(initial.vpnCustom?View.VISIBLE:View.GONE);
+        remote.setVisibility(initial.vpnSource==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);
         vpnSource.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
                 remote.setVisibility(position==1?View.VISIBLE:View.GONE);
@@ -2964,12 +2972,12 @@ public final class MainActivity extends Activity {
         });
         LinearLayout directCard=routeCard(wrap);routeHeading(directCard,"Обычный трафик","Direct",BLUE);
         android.widget.Spinner directSource=dnsSourcePicker(directCard,"Источник DNS",initial.directSource);
-        directCard.addView(routeNote("Адрес для варианта «Свой DNS»"));
-        EditText domestic=field("Свой DNS Direct");domestic.setText(initial.domestic.address());routeSpace(directCard,domestic);
+        EditText domestic=field("Адрес");domestic.setText(initial.domestic.address());routeSpace(directCard,domestic);
+        bindCustomDnsField(directSource,domestic);
         LinearLayout byeCard=routeCard(wrap);routeHeading(byeCard,"Трафик с ByeDPI","ByeDPI",PEACH);
         android.widget.Spinner byeSource=dnsSourcePicker(byeCard,"Источник DNS",initial.byeDpiSource);
-        byeCard.addView(routeNote("Адрес для «Свой DNS» · через TCP-переход ByeDPI"));
-        EditText byeDns=field("Свой DNS ByeDPI");byeDns.setText(initial.byeDpi.address());routeSpace(byeCard,byeDns);
+        EditText byeDns=field("Адрес");byeDns.setText(initial.byeDpi.address());routeSpace(byeCard,byeDns);
+        bindCustomDnsField(byeSource,byeDns);
         wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто выбирает VPN при активном подключении, иначе DNS сети."));
         Button preset=button("Пресет Google / Яндекс (обычный DNS)",BLUE,PANEL);
         preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
@@ -2992,7 +3000,7 @@ public final class MainActivity extends Activity {
             "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение остаётся защищённый DNS VPN; строгий раздельный режим отклоняет такие правила. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
             wrap,()->new DnsSettings(true,split.isChecked(),fake.isChecked(),
                     vpnSource.getSelectedItemPosition()==1?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
-                    DnsSettings.Source.values()[directSource.getSelectedItemPosition()],DnsSettings.Source.values()[byeSource.getSelectedItemPosition()],byeDns.getText().toString(),vpnSource.getSelectedItemPosition()==1));
+                    DnsSettings.Source.values()[directSource.getSelectedItemPosition()],DnsSettings.Source.values()[byeSource.getSelectedItemPosition()],byeDns.getText().toString(),vpnSource.getSelectedItemPosition()!=0,vpnChoices[vpnSource.getSelectedItemPosition()]));
     }
 
     private SettingsPage<RoutingSettings> routingPage(SettingsRepository repo) {

@@ -3760,6 +3760,26 @@ public final class MainActivity extends Activity {
 
     private String name(int index) { return adapter.names.get(index); }
 
+    private boolean connectionPending(State state){
+        return state==State.PERMISSION||state==State.STARTING||state==State.SWITCHING;
+    }
+    private void renderConnectionNotice(State previous,State current){
+        if(subscriptionNotice==null||previous==current)return;
+        String message=null;
+        boolean persistent=false;
+        if(connectionPending(current)){message="Подключение к серверу…";persistent=true;}
+        else if(current==State.ACTIVE){message="VPN подключён";}
+        else if(current==State.STOPPING){message="Отключение VPN…";persistent=true;}
+        else if(current==State.IDLE&&(connectionPending(previous)||previous==State.STOPPING||previous==State.ACTIVE)){
+            message=app.connectionFailed?"Ошибка подключения: "+app.detail:connectionPending(previous)?"Подключение отменено":"VPN отключён";
+        }
+        if(message==null)return;
+        themeHandler.removeCallbacks(hideSubscriptionNotice);
+        subscriptionNotice.setText(message);
+        subscriptionNotice.setVisibility(View.VISIBLE);
+        if(!persistent)themeHandler.postDelayed(hideSubscriptionNotice,4000L);
+    }
+
     private void render() {
         if(draggedProfile!=null&&!canContinueServerDrag())finishProfileDrag(false);
         if(scanAfterStop && resumed && app.state==State.IDLE) {
@@ -3780,6 +3800,7 @@ public final class MainActivity extends Activity {
         }else renderSources();
         if(screen==1)renderCategories();
         boolean scanStateChanged=(lastRenderedState==State.SCANNING)!=(app.state==State.SCANNING);
+        renderConnectionNotice(lastRenderedState,app.state);
         lastRenderedState=app.state;
         updateSelectionBar();
         brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));

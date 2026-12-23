@@ -3014,7 +3014,7 @@ public final class MainActivity extends Activity {
         wrap.addView(routeNote(label));
         android.widget.Spinner picker=new android.widget.Spinner(this);
         picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Авто","DNS VPN","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)","Пользовательский"}));
+            new String[]{"Авто","DNS VPN","Cloudflare","Google","Quad9","AdGuard","DNS сети","Пользовательский"}));
         picker.setSelection(dnsChoiceIndex(current));palette.field(picker);routeSpace(wrap,picker);return picker;
     }
     private void bindCustomDnsField(android.widget.Spinner picker,EditText address){

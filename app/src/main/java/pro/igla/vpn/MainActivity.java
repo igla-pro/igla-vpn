@@ -3003,7 +3003,7 @@ public final class MainActivity extends Activity {
                 fragmentPackets.getText().toString(),fragmentLength.getText().toString(),fragmentInterval.getText().toString(),noiseLength.getText().toString(),noiseDelay.getText().toString()));
     }
 
-    private static final DnsSettings.Source[] DNS_CHOICES={DnsSettings.Source.AUTO,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD,DnsSettings.Source.NETWORK,DnsSettings.Source.CUSTOM};
+    private static final DnsSettings.Source[] DNS_CHOICES={DnsSettings.Source.AUTO,DnsSettings.Source.VPN,DnsSettings.Source.CLOUDFLARE,DnsSettings.Source.GOOGLE,DnsSettings.Source.QUAD9,DnsSettings.Source.ADGUARD,DnsSettings.Source.NETWORK,DnsSettings.Source.CUSTOM};
     private static int dnsChoiceIndex(DnsSettings.Source source){
         return Math.max(0,java.util.Arrays.asList(DNS_CHOICES).indexOf(source));
     }
@@ -3014,7 +3014,7 @@ public final class MainActivity extends Activity {
         wrap.addView(routeNote(label));
         android.widget.Spinner picker=new android.widget.Spinner(this);
         picker.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Авто","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)","Пользовательский"}));
+            new String[]{"Авто","DNS VPN","Cloudflare","Google","Quad9","AdGuard","DNS сети (Wi-Fi / оператор)","Пользовательский"}));
         picker.setSelection(dnsChoiceIndex(current));palette.field(picker);routeSpace(wrap,picker);return picker;
     }
     private void bindCustomDnsField(android.widget.Spinner picker,EditText address){

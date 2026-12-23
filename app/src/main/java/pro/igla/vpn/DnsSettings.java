@@ -70,7 +70,7 @@ final class DnsSettings {
     }
     DnsSettings(boolean enabled,boolean split,boolean fake,String remote,String domestic,Strategy strategy,String hostText,
                 Source directSource,Source byeDpiSource,String byeDpi,boolean vpnCustom,Source vpnSource){
-        this.enabled=enabled;this.split=split;this.fake=fake;this.vpnSource=vpnSource==Source.VPN?Source.AUTO:Objects.requireNonNull(vpnSource);this.vpnCustom=this.vpnSource!=Source.AUTO;
+        this.enabled=enabled;this.split=split;this.fake=fake;this.vpnSource=Objects.requireNonNull(vpnSource);this.vpnCustom=this.vpnSource!=Source.AUTO;
         this.remote=new Endpoint(remote);this.domestic=new Endpoint(domestic);this.byeDpi=new Endpoint(byeDpi);
         this.directSource=Objects.requireNonNull(directSource);this.byeDpiSource=Objects.requireNonNull(byeDpiSource);
         this.strategy=Objects.requireNonNull(strategy);
@@ -92,7 +92,7 @@ final class DnsSettings {
     }
     static DnsSettings defaults() { return new DnsSettings(false,false,false,"https://1.1.1.1/dns-query","https://1.0.0.1/dns-query",Strategy.AUTO,"",Source.AUTO,Source.AUTO,"https://1.0.0.1/dns-query",false); }
     static DnsSettings liveDefaults(){return new DnsSettings(true,false,false,DEFAULT_VPN_DNS,"https://1.0.0.1/dns-query",Strategy.IPV4,"",Source.AUTO,Source.AUTO,"https://1.0.0.1/dns-query",false);}
-    Endpoint vpnEndpoint(){return vpnSource==Source.AUTO||vpnSource==Source.NETWORK?new Endpoint(DEFAULT_VPN_DNS):vpnSource.endpoint(remote);}
+    Endpoint vpnEndpoint(){return vpnSource==Source.AUTO||vpnSource==Source.VPN||vpnSource==Source.NETWORK?new Endpoint(DEFAULT_VPN_DNS):vpnSource.endpoint(remote);}
     DnsSettings resolveVpnNetwork(Endpoint operator) throws java.io.IOException {
         if(vpnSource!=Source.NETWORK)return this;
         if(operator==null)throw new java.io.IOException("DNS текущей сети недоступен");

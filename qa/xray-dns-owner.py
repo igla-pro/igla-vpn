@@ -6,12 +6,24 @@ def read(s,n):
         if not c: raise EOFError()
         b+=c
     return b
+hits=[]
+def answer(q,ip):
+    hits.append(ip)
+    return q[:2]+bytes.fromhex('81800001000100000000')+q[12:]+bytes.fromhex('c00c000100010000003c0004')+socket.inet_aton(ip)
+def udp_fixture(port,ip):
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            q,s=self.request
+            s.sendto(answer(q,ip),self.client_address)
+    server=socketserver.ThreadingUDPServer(('127.0.0.1',port),Handler)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    return server
 def fixture(port, ip):
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
             s=self.request
             q=read(s,struct.unpack('!H',read(s,2))[0])
-            a=q[:2]+bytes.fromhex('81800001000100000000')+q[12:]+bytes.fromhex('c00c000100010000003c0004')+socket.inet_aton(ip)
+            a=answer(q,ip)
             s.sendall(struct.pack('!H',len(a))+a)
     server=socketserver.ThreadingTCPServer(('127.0.0.1',port),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -27,10 +39,10 @@ def query(user):
         s.sendall(struct.pack('!H',len(q))+q)
         a=read(s,struct.unpack('!H',read(s,2))[0])
         return socket.inet_ntoa(a[-4:])
-servers=[fixture(15301,'192.0.2.1'),fixture(15302,'192.0.2.2')]
-def outbound(tag,port):
-    return {'tag':tag,'protocol':'dns','settings':{'rewriteNetwork':'tcp','rewriteAddress':'127.0.0.1','rewritePort':port,'rules':[{'action':'direct'}]}}
-config={'log':{'loglevel':'debug'},'dns':{'servers':['localhost']},'inbounds':[{'tag':'tun','listen':'127.0.0.1','port':10809,'protocol':'socks','settings':{'auth':'password','accounts':[{'user':u,'pass':'p'} for u in ['igla-app:com.android.chrome','igla-app:unknown']]}}],'outbounds':[outbound('dns-vpn',15301),outbound('dns-direct',15302)],'routing':{'rules':[{'type':'field','inboundTag':['tun'],'user':['igla-app:com.android.chrome'],'port':'53','network':'tcp,udp','outboundTag':'dns-direct'},{'type':'field','inboundTag':['tun'],'port':'53','outboundTag':'dns-vpn'}]}}
+servers=[fixture(15301,'192.0.2.1'),fixture(15302,'192.0.2.2'),udp_fixture(15303,'192.0.2.3')]
+def outbound(tag,port,network='tcp'):
+    return {'tag':tag,'protocol':'dns','settings':{'rewriteNetwork':network,'rewriteAddress':'127.0.0.1','rewritePort':port,'rules':[{'action':'direct'}]}}
+config={'log':{'loglevel':'debug'},'dns':{'servers':['localhost']},'inbounds':[{'tag':'tun','listen':'127.0.0.1','port':10809,'protocol':'socks','settings':{'auth':'password','accounts':[{'user':u,'pass':'p'} for u in ['igla-app:com.android.chrome','igla-app:unknown','igla-app:udp','igla-app:unavailable']]}}],'outbounds':[outbound('dns-vpn',15301),outbound('dns-direct',15302),outbound('dns-udp',15303,'udp'),outbound('dns-unavailable',15304,'udp')],'routing':{'rules':[{'type':'field','user':['igla-app:udp'],'port':'53','outboundTag':'dns-udp'},{'type':'field','user':['igla-app:unavailable'],'port':'53','outboundTag':'dns-unavailable'},{'type':'field','inboundTag':['tun'],'user':['igla-app:com.android.chrome'],'port':'53','network':'tcp,udp','outboundTag':'dns-direct'},{'type':'field','inboundTag':['tun'],'port':'53','outboundTag':'dns-vpn'}]}}
 with tempfile.TemporaryDirectory() as d:
     p=d+'/config.json'
     with open(p,'w') as f: json.dump(config,f)
@@ -42,6 +54,17 @@ with tempfile.TemporaryDirectory() as d:
             actual=query(user)
             print(user,actual,flush=True)
             assert actual==expected,(user,actual,expected)
+        assert query('igla-app:udp')=='192.0.2.3'
+        print('PASS: TCP DNS input rewritten to UDP resolver',flush=True)
+        before=len(hits)
+        try:
+            result=query('igla-app:unavailable')
+        except (OSError,EOFError):
+            pass
+        else:
+            raise AssertionError(('unexpected DNS response',result))
+        assert len(hits)==before, 'unexpected fallback to another fixture'
+        print('PASS: unavailable resolver did not fall back to another local fixture',flush=True)
         print('PASS: independent DNS forwarding with synthetic user metadata')
     finally:
         proc.terminate()

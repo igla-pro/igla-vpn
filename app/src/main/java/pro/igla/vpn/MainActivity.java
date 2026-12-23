@@ -1603,9 +1603,34 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
             }
-            Button add=button("+ Добавить",MINT,PANEL);add.setEnabled(false);content.addView(add,-1,-2);
+            Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
+            add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
         }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть управление подписками",Toast.LENGTH_SHORT).show();}
+    }
+    private void showAddSubscription(){
+        if(subscriptionChangeBlocked())return;
+        if(!canRefreshSource()||readingImportFile){
+            Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;
+        }
+        if(!ConnectionMode.read(this).vpnEnabled()){
+            Toast.makeText(this,"Включите режим VPN для работы со списками серверов",Toast.LENGTH_SHORT).show();return;
+        }
+        LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));
+        EditText name=field("Название подписки");form.addView(name,-1,-2);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить подписку").setView(form)
+            .setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            if(subscriptionChangeBlocked()||!canRefreshSource()||readingImportFile)return;
+            try{
+                String id=app.createLocalSubscription(name.getText().toString());
+                clearExportSelection();resetImportFilters();sourceFilter=id;
+                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).apply();
+                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
+                dialog.dismiss();showScreen(1);
+            }catch(IllegalArgumentException|IllegalStateException e){name.setError(e.getMessage());}
+        }));
+        dialog.show();
     }
     private void showSubscriptionPicker(){
         if(subscriptionChangeBlocked())return;
@@ -1858,9 +1883,10 @@ public final class MainActivity extends Activity {
     private void sourceActions(SubscriptionSources.Entry entry){
         if(subscriptionChangeBlocked())return;
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        TextView details=text("Последний успешный импорт: "+new java.util.Date(entry.updatedAt)+"\nСерверов в ответе: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено"),14,INK,false);
+        TextView details=text("Последний успешный импорт: "+(entry.updatedAt>0?new java.util.Date(entry.updatedAt).toString():"не было")+"\nСерверов в подписке: "+entry.members.size()+"\nАвтообновление: "+(entry.schedule.enabled()?entry.schedule.hours()+" ч; следующее не раньше "+new java.util.Date(entry.schedule.nextAttemptAt):"выключено"),14,INK,false);
         details.setSingleLine(false);wrap.addView(details,-1,-2);
-        try{
+        if(!entry.hasSource())wrap.addView(text("Источник не задан",13,MUTED,false));
+        else try{
             String url=SubscriptionVault.open(entry.id,entry.cipher);
             LinearLayout sourceRow=box(false);sourceRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
             TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);sourceRow.addView(link,new LinearLayout.LayoutParams(0,-2,1f));
@@ -1870,12 +1896,13 @@ public final class MainActivity extends Activity {
         TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
         ScrollView scroll=new ScrollView(this);scroll.addView(records);wrap.addView(scroll,-1,dp(180));scroll.setVisibility(View.GONE);
         history.setOnClickListener(v->{boolean expand=scroll.getVisibility()!=View.VISIBLE;scroll.setVisibility(expand?View.VISIBLE:View.GONE);records.setVisibility(expand?View.VISIBLE:View.GONE);history.setText(expand?"История подписки ▴":"История подписки ▾");});
-        Button schedule=button("Расписание",BLUE,PANEL);wrap.addView(schedule,-1,-2);
+        Button schedule=button("Расписание",BLUE,PANEL);if(entry.hasSource())wrap.addView(schedule,-1,-2);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(entry.title+" · Общий пул").setView(wrap)
             .setPositiveButton("Закрыть",null).setNeutralButton("Удалить",(d,w)->{
                 if(subscriptionChangeBlocked())return;
+                if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;}
                 new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(confirm,which)->app.removeSubscriptionSource(entry.id)).show();
+                    .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(confirm,which)->{if(!subscriptionChangeBlocked()&&canRefreshSource())app.removeSubscriptionSource(entry.id);}).show();
             }).show();
         schedule.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showSourceSchedule(entry);}});
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffd32f2f);
@@ -3966,6 +3993,7 @@ public final class MainActivity extends Activity {
     }
     private void confirmRefreshSource(SubscriptionSources.Entry entry){
         if(subscriptionChangeBlocked())return;
+        if(!entry.hasSource()){Toast.makeText(this,"У подписки нет источника",Toast.LENGTH_SHORT).show();return;}
         new AlertDialog.Builder(this).setTitle(entry.title)
             .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{

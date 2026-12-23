@@ -16,7 +16,7 @@ final class SubscriptionSources {
    this(id,cipher,title,seen,members,updatedAt,SubscriptionSchedule.defaults());
   }
   Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt,SubscriptionSchedule schedule){
-   if(!id.matches("[0-9a-f]{64}")||cipher.isEmpty()||cipher.length()>24000||title.length()>100||seen.size()>MAX_IDS||members.size()>MAX_IDS||!seen.containsAll(members))
+   if(!id.matches("[0-9a-f]{64}")||(cipher.isEmpty()&&schedule.choiceHours!=0)||cipher.length()>24000||title.length()>100||seen.size()>MAX_IDS||members.size()>MAX_IDS||!seen.containsAll(members))
     throw new IllegalArgumentException("Invalid subscription source");
    this.id=id;this.cipher=cipher;this.title=title;
    this.seen=Collections.unmodifiableSet(new LinkedHashSet<>(seen));
@@ -30,6 +30,7 @@ final class SubscriptionSources {
   static Entry parse(JSONObject j)throws JSONException{
    return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"),SubscriptionSchedule.parse(j.optJSONObject("schedule")));
   }
+  boolean hasSource(){return !cipher.isEmpty();}
   Entry withSchedule(SubscriptionSchedule s){return new Entry(id,cipher,title,seen,members,updatedAt,s);}
   private static Set<String> ids(JSONArray a)throws JSONException{
    if(a.length()>MAX_IDS)throw new JSONException("Too many source members");
@@ -51,7 +52,7 @@ final class SubscriptionSources {
  }
  static List<SubscriptionSources.Entry> due(List<SubscriptionSources.Entry> entries,long now){
   List<SubscriptionSources.Entry> result=new ArrayList<>();
-  for(SubscriptionSources.Entry e:entries)if(e.schedule.due(now))result.add(e);
+  for(SubscriptionSources.Entry e:entries)if(e.hasSource()&&e.schedule.due(now))result.add(e);
   result.sort(Comparator.comparingLong(e->e.schedule.nextAttemptAt));
   return result;
  }

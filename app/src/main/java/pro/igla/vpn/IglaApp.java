@@ -464,7 +464,7 @@ public final class IglaApp extends Application {
         try{
             java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
             SubscriptionSources.Entry entry=SubscriptionSources.find(entries,id);
-            if(entry==null)return false;
+            if(entry==null||!entry.hasSource())return false;
             SubscriptionSchedule schedule=entry.schedule.configure(hours,wifi,consent,entry.updatedAt,System.currentTimeMillis());
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry.withSchedule(schedule),null)).commit())return false;
             reconcileSubscriptionWork();refresh();return true;
@@ -479,6 +479,28 @@ public final class IglaApp extends Application {
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
     }
+    String createLocalSubscription(String rawTitle){
+        if(importing||checking||speedChecking||state!=State.IDLE)
+            throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
+        String title=rawTitle.trim();
+        String key=ProfileList.groupKey(title);
+        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
+        if(key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
+            throw new IllegalArgumentException("Это название зарезервировано");
+        java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
+        if(SubscriptionSources.findTitle(entries,title)!=null)
+            throw new IllegalArgumentException("Подписка с таким названием уже существует");
+        if(entries.size()>=SubscriptionSources.MAX_SOURCES)
+            throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
+        String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
+        SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,Collections.emptySet(),Collections.emptySet(),0);
+        try{
+            if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null)).commit())
+                throw new IllegalStateException();
+        }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить подписку");}
+        refresh();
+        return id;
+    }
     void removeSubscriptionSource(String id){
         if(importing||checking||speedChecking||state!=State.IDLE)return;
         try{
@@ -489,7 +511,7 @@ public final class IglaApp extends Application {
     }
     private SubscriptionSources.Entry registeredSource(String url)throws Exception{
         for(SubscriptionSources.Entry e:subscriptionSources()){
-            if(SubscriptionVault.open(e.id,e.cipher).equals(url))return e;
+            if(e.hasSource()&&SubscriptionVault.open(e.id,e.cipher).equals(url))return e;
         }
         return null;
     }
@@ -503,7 +525,7 @@ public final class IglaApp extends Application {
         try{
             previous=sourceId!=null?SubscriptionSources.find(subscriptionSources(),sourceId):
                 register?registeredSource(value):null;
-            if(sourceId!=null&&previous==null)throw new IllegalArgumentException();
+            if(sourceId!=null&&(previous==null||!previous.hasSource()))throw new IllegalArgumentException();
             if(register)Subscription.validateUrl(value);
             autoNetwork=ticket==null?null:SubscriptionRefreshWorker.eligibleNetwork(this,previous.schedule);
             if(ticket!=null&&(ticket.cancellation.cancelled()||!previous.schedule.due(System.currentTimeMillis())||autoNetwork==null)){finishAuto(ticket);return;}

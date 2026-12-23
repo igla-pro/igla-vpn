@@ -1841,8 +1841,9 @@ public final class MainActivity extends Activity {
         details.setSingleLine(false);wrap.addView(details,-1,-2);
         try{
             String url=SubscriptionVault.open(entry.id,entry.cipher);
-            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);wrap.addView(link,-1,-2);
-            Button copy=button("Копировать ссылку",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));wrap.addView(copy,-1,-2);
+            LinearLayout sourceRow=box(false);sourceRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);sourceRow.addView(link,new LinearLayout.LayoutParams(0,-2,1f));
+            Button copy=button("Копировать",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));sourceRow.addView(copy,-2,-2);wrap.addView(sourceRow,-1,-2);
         }catch(Exception unavailable){wrap.addView(text("Ссылка недоступна",13,MUTED,false));}
         Button history=button("История подписки ▾",BLUE,PANEL);wrap.addView(history,-1,-2);
         TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);

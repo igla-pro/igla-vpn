@@ -199,7 +199,7 @@ final class RoutingSettings {
             }
             if(v.endsWith(".")) v=v.substring(0,v.length()-1);
             v=IDN.toASCII(v,IDN.USE_STD3_ASCII_RULES);
-            if(v.length()>253 || !v.contains(".") || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+") || v.matches("[0-9.]+"))
+            if(v.length()>253 || (!wildcard && !v.contains(".")) || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)*") || v.matches("[0-9.]+"))
                 throw new IllegalArgumentException("Некорректный домен");
             return wildcard?"*."+v:v;
         }

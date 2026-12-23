@@ -17,9 +17,9 @@ final class DnsSettings {
         Endpoint endpoint(Endpoint custom){
             switch(this){
                 case CLOUDFLARE:return new Endpoint("https://1.1.1.1/dns-query");
-                case GOOGLE:return new Endpoint("tcp://8.8.8.8:53");
-                case QUAD9:return new Endpoint("tcp://9.9.9.9:53");
-                case ADGUARD:return new Endpoint("tcp://94.140.14.14:53");
+                case GOOGLE:return new Endpoint("https://8.8.8.8/dns-query");
+                case QUAD9:return new Endpoint("https://9.9.9.9/dns-query");
+                case ADGUARD:return new Endpoint("https://dns.adguard-dns.com/dns-query");
                 case CUSTOM:return custom;
                 default:throw new IllegalStateException("DNS-источник требует активную сеть");
             }

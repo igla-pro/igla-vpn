@@ -274,8 +274,9 @@ public final class MainActivity extends Activity {
         brandTitle.setSingleLine(false);
         brandTitle.setMaxLines(2);
         brandLabels.addView(brandTitle,-1,-2);
-        TextView brandLink = text("by igLa studio",12,MUTED,false);
-        SpannableStringBuilder byline=new SpannableStringBuilder("by igLa studio");
+        TextView brandLink = text("by igLA Studio",12,MUTED,false);
+        SpannableStringBuilder byline=new SpannableStringBuilder("by igLA Studio");
+        byline.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),3,7,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         byline.setSpan(new android.text.style.ClickableSpan(){
             @Override public void onClick(View view){openBrandWebsite();}
             @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(MINT);ds.setUnderlineText(true);}

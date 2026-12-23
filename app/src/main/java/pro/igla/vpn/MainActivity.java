@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import static pro.igla.vpn.IglaApp.State;
 
@@ -53,7 +54,8 @@ public final class MainActivity extends Activity {
     private int latencySort=0;
     private boolean groupByIp;
     private int serverPage;
-    private static final int PAGE_SIZE=300;
+    private static final int DEFAULT_PAGE_SIZE=300;
+    private int pageSize=DEFAULT_PAGE_SIZE;
     private LinearLayout pageBar;
     private Button pagePrev,pageNext;
     private TextView pageLabel;
@@ -204,6 +206,8 @@ public final class MainActivity extends Activity {
         palette.bars(this);
         screen=saved==null?0:IglaUiPolicy.screen(saved.getInt("screen",0));
         groupByIp=getPreferences(MODE_PRIVATE).getBoolean("groupByIp",false);
+        pageSize=getPreferences(MODE_PRIVATE).getInt("serverPageSize",DEFAULT_PAGE_SIZE);
+        if(pageSize!=50&&pageSize!=100&&pageSize!=200&&pageSize!=300)pageSize=DEFAULT_PAGE_SIZE;
         serverPage=saved==null?0:saved.getInt("serverPage",0);
         categoryFilter=saved==null?"":saved.getString("categoryFilter","");
         sourceFilter=saved==null?getPreferences(MODE_PRIVATE).getString("selectedSubscription",""):saved.getString("sourceFilter","");
@@ -351,8 +355,8 @@ public final class MainActivity extends Activity {
         pagePrev=button("‹",BLUE,PANEL);pageNext=button("›",BLUE,PANEL);
         pageLabel=text("",13,MUTED,true);pageLabel.setGravity(Gravity.CENTER);
         pagePrev.setContentDescription("Предыдущая страница");pageNext.setContentDescription("Следующая страница");
-        pagePrev.setOnClickListener(v->{if(serverPage>0){serverPage--;adapter.rebuild();servers.setSelection(0);}});
-        pageNext.setOnClickListener(v->{serverPage++;adapter.rebuild();servers.setSelection(0);});
+        pagePrev.setOnClickListener(v->{if(serverPage>0){if(draggedProfile!=null)finishProfileDrag(false);serverPage--;adapter.renderPage();servers.setSelection(0);}});
+        pageNext.setOnClickListener(v->{if(draggedProfile!=null)finishProfileDrag(false);serverPage++;adapter.renderPage();servers.setSelection(0);});
         pageBar.addView(pagePrev,dp(48),dp(42));flex(pageBar,pageLabel);pageBar.addView(pageNext,dp(48),dp(42));
         pageBar.setVisibility(View.GONE);serverPane.addView(pageBar,-1,-2);
         LinearLayout dock = box(true);
@@ -1839,10 +1843,7 @@ public final class MainActivity extends Activity {
         try{
             String url=SubscriptionVault.open(entry.id,entry.cipher);
             TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setTextIsSelectable(true);wrap.addView(link,-1,-2);
-            Button copy=button("Копировать ссылку",MINT,PANEL);copy.setOnClickListener(v->{
-                android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-                if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Подписка",url));
-            });wrap.addView(copy,-1,-2);
+            Button copy=button("Копировать ссылку",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));wrap.addView(copy,-1,-2);
         }catch(Exception unavailable){wrap.addView(text("Ссылка недоступна",13,MUTED,false));}
         Button history=button("История подписки ▾",BLUE,PANEL);wrap.addView(history,-1,-2);
         TextView records=text(app.subscriptionHistory(entry.id),13,INK,false);records.setSingleLine(false);records.setVisibility(View.GONE);
@@ -2416,13 +2417,18 @@ public final class MainActivity extends Activity {
             .setSingleChoiceItems(sortLabels,(Integer)sort.getTag(),(d,w)->{sort.setTag(w);sort.setTextColor(w==0?INK:BLUE);sort.setText("Сортировка: "+sortLabels[w]);d.dismiss();}).show());
         wrap.addView(sort);
         CheckBox ipGrouping=new CheckBox(this);ipGrouping.setText("Группировка по IP / адресу сервера");ipGrouping.setChecked(groupByIp);palette.check(ipGrouping);wrap.addView(ipGrouping);
+        Button pageChoice=button("Серверов на странице: "+pageSize,INK,0x00000000);pageChoice.setTag(pageSize);
+        int[] sizes={50,100,200,300};String[] sizeLabels={"50","100","200","300"};
+        pageChoice.setOnClickListener(v->{int selected=0;for(int i=0;i<sizes.length;i++)if(sizes[i]==(Integer)pageChoice.getTag())selected=i;
+            new AlertDialog.Builder(this).setTitle("Серверов на странице").setSingleChoiceItems(sizeLabels,selected,(d,w)->{pageChoice.setTag(sizes[w]);pageChoice.setText("Серверов на странице: "+sizes[w]);d.dismiss();}).setNegativeButton("Отмена",null).show();
+        });wrap.addView(pageChoice);
         ScrollView scroll=new ScrollView(this);scroll.addView(wrap);
         new AlertDialog.Builder(this).setTitle("Фильтры серверов").setView(scroll)
             .setNegativeButton("Отмена",null)
             .setNeutralButton("Сбросить",(d,w)->{protocolFilter=securityFilter=transportFilter=flowFilter=byeDpiFilter="";latencySort=0;serverPage=0;setIpGrouping(false);adapter.rebuild();render();})
             .setPositiveButton("Применить",(d,w)->{
                 protocolFilter=filterValue(protocol);securityFilter=filterValue(security);transportFilter=filterValue(transport);
-                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();serverPage=0;setIpGrouping(ipGrouping.isChecked());adapter.rebuild();render();
+                flowFilter=filterValue(flow);byeDpiFilter=filterValue(bye);latencySort=(Integer)sort.getTag();pageSize=(Integer)pageChoice.getTag();getPreferences(MODE_PRIVATE).edit().putInt("serverPageSize",pageSize).apply();serverPage=0;setIpGrouping(ipGrouping.isChecked());adapter.rebuild();render();
             }).show();
     }
     private Button filterMultiChoice(LinearLayout wrap,String title,String[] labels,String[] values,String current){
@@ -2475,12 +2481,12 @@ public final class MainActivity extends Activity {
         return names.size()>2?"Выбрано: "+names.size():String.join(", ",names);
     }
     private String filterValue(Button button){return (String)button.getTag();}
-    private boolean matchesAdvancedFilters(Profile profile){
-        java.util.List<String> tokens=java.util.Arrays.asList(XrayConfig.connectionLabel(profile).split(" · "));
+    private boolean matchesAdvancedFilters(int index){
+        java.util.List<String> tokens=java.util.Arrays.asList(ProfileList.connectionAt(displayed,index).split(" · "));
         if(!ServerFilters.security(securityFilter,tokens))return false;
         if(!ServerFilters.any(transportFilter,tokens::contains))return false;
         if(!ServerFilters.flow(flowFilter,tokens))return false;
-        return byeDpiFilter.isEmpty()||ServerFilters.byeDpi(byeDpiFilter,supportsByeDpi(profile));
+        return byeDpiFilter.isEmpty()||ServerFilters.byeDpi(byeDpiFilter,supportsByeDpi(displayed.get(index)));
     }
 
     private void showImport() {
@@ -3225,7 +3231,7 @@ public final class MainActivity extends Activity {
 
     private java.util.Set<String> currentScanScope(){
         java.util.Set<String> ids=new java.util.LinkedHashSet<>();
-        if(adapter!=null&&displayed!=null)for(int i:adapter.matchingIndices()){Profile p=displayed.get(i);if(!exportSelection.active()||exportSelection.contains(p))ids.add(ProfileList.identity(p));}
+        if(adapter!=null&&displayed!=null)for(int i:adapter.matchingIndices()){if(!exportSelection.active()||exportSelection.contains(displayed.get(i)))ids.add(ProfileList.identityAt(displayed,i));}
         return ids;
     }
     private void showScan() {
@@ -3630,7 +3636,7 @@ public final class MainActivity extends Activity {
             exportSelection.retain(displayed);
             adapter.names.clear();
             adapter.names.addAll(ProfileList.names(displayed));
-            adapter.addressNames.clear();for(Profile p:displayed)adapter.addressNames.add(ProfileList.endpointGroup(p));
+            adapter.addressNames.clear();adapter.addressNames.addAll(ProfileList.endpoints(displayed));
             if(!categoryFilter.isEmpty()&&!groupingNames().stream().anyMatch(n->ProfileList.groupKey(n).equals(categoryFilter)))categoryFilter="";
             byeDpiCompatibility.clear();
             renderSources();
@@ -3876,23 +3882,25 @@ public final class MainActivity extends Activity {
     }
 
     private void focusScanItem(){
-        String id=app.scanProfileId;
-        if(id==null||id.equals(lastScanFocus)||displayed==null)return;
+        if(displayed==null||adapter==null)return;
         if(app.scanSourceId!=null&&!app.scanSourceId.equals(sourceFilter)){
-            sourceFilter=app.scanSourceId;categoryFilter="";renderSources();
+            sourceFilter=app.scanSourceId;categoryFilter="";serverPage=0;lastScanFocus="";
+            getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",sourceFilter).apply();
+            renderSources();adapter.rebuild();renderCategories();
         }
-        int index=-1;
-        for(int i=0;i<displayed.size();i++)if(ProfileList.identity(displayed.get(i)).equals(id)){index=i;break;}
+        String id=app.scanProfileId;
+        if(id==null||id.equals(lastScanFocus))return;
+        int index=ProfileList.indexOfIdentity(displayed,id);
         if(index<0)return;
         int ordered=adapter.allOrdered.indexOf(index);
         if(ordered>=0){
-            serverPage=ordered/PAGE_SIZE;adapter.collapsed.remove(groupKey(index));adapter.rebuild();
+            serverPage=ordered/pageSize;adapter.collapsed.remove(groupKey(index));adapter.renderPage();
         }
         int position=adapter.indices.indexOf(index);
         if(position<0){
             categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";
             filter.setText("");adapter.collapsed.clear();adapter.rebuild();renderCategories();
-            ordered=adapter.allOrdered.indexOf(index);if(ordered>=0){serverPage=ordered/PAGE_SIZE;adapter.rebuild();}
+            ordered=adapter.allOrdered.indexOf(index);if(ordered>=0){serverPage=ordered/pageSize;adapter.renderPage();}
             position=adapter.indices.indexOf(index);
         }
         if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(position+servers.getHeaderViewsCount(),dp(8));}
@@ -3946,7 +3954,8 @@ public final class MainActivity extends Activity {
     private void renderCategories(){
         if(categoriesFrom==displayed&&java.util.Objects.equals(lastCategoryFilter,categoryFilter))return;
         categoriesFrom=displayed;lastCategoryFilter=categoryFilter;
-        java.util.List<Integer> all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);
+        java.util.List<Integer> all=app.searchProfiles(displayed,sourceFilter,"",groupByIp,"","");
+        if(all==null){all=new java.util.ArrayList<>();for(int i=0;i<adapter.names.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i)))all.add(i);}
         java.util.List<ProfileList.NameGroup> groups=ProfileList.orderedGroups(groupingNames(),all,groupByIp?Collections.emptyList():app.groupOrder());
         groups.removeIf(g->g.indices.size()<2);
         StringBuilder sig=new StringBuilder(categoryFilter).append('|').append(all.size()).append('|');for(ProfileList.NameGroup g:groups)sig.append(g.key).append(':').append(g.indices.size()).append(';');
@@ -4014,17 +4023,34 @@ public final class MainActivity extends Activity {
         final java.util.Map<Integer,ProfileList.NameGroup> headers=new java.util.HashMap<>();
         final java.util.Set<String> collapsed=new java.util.HashSet<>();
 
+        List<Profile> candidateSnapshot;
+        Set<String> candidateMembership;
+        List<Integer> candidateIndices=Collections.emptyList();
+        String candidateQuery,candidateSource,candidateCategory,candidateProtocol;
+        boolean candidateByIp;
+        List<ProfileList.NameGroup> pageGroups=Collections.emptyList();
+        int[] pageGroupStarts={0};
         List<Integer> matchingIndices() {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
-            List<Integer> visible=new ArrayList<>();
-            for(int i=0;i<names.size();i++) {
-                final int index=i;
-                if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))&&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))&&matchesAdvancedFilters(displayed.get(i))
-                        && (names.get(i).toLowerCase(Locale.ROOT).contains(query)
-                        || XrayConfig.connectionLabel(displayed.get(i)).toLowerCase(Locale.ROOT).contains(query)
-                        || addressNames.get(i).toLowerCase(Locale.ROOT).contains(query)
-                        || displayed.get(i).protocol.contains(query))) visible.add(i);
+            if(candidateSnapshot!=displayed||candidateMembership!=sourceMembers||!query.equals(candidateQuery)||!sourceFilter.equals(candidateSource)
+                    ||!categoryFilter.equals(candidateCategory)||!protocolFilter.equals(candidateProtocol)||groupByIp!=candidateByIp){
+                List<Integer> base=app.searchProfiles(displayed,sourceFilter,categoryFilter,groupByIp,protocolFilter,query);
+                if(base==null){
+                    base=new ArrayList<>();
+                    for(int i=0;i<names.size();i++){
+                        final int index=i;Profile p=displayed.get(i);
+                        if(ServerImportPolicy.includes(sourceMembers,p)&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))
+                                &&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))
+                                &&(names.get(i).toLowerCase(Locale.ROOT).contains(query)||ProfileList.connectionLabel(p).toLowerCase(Locale.ROOT).contains(query)
+                                ||addressNames.get(i).toLowerCase(Locale.ROOT).contains(query)||p.protocol.contains(query)))base.add(i);
+                    }
+                }
+                candidateSnapshot=displayed;candidateMembership=sourceMembers;candidateQuery=query;candidateSource=sourceFilter;
+                candidateCategory=categoryFilter;candidateProtocol=protocolFilter;candidateByIp=groupByIp;candidateIndices=base;
             }
+            if(securityFilter.isEmpty()&&transportFilter.isEmpty()&&flowFilter.isEmpty()&&byeDpiFilter.isEmpty())return new ArrayList<>(candidateIndices);
+            List<Integer> visible=new ArrayList<>();
+            for(int i:candidateIndices)if(matchesAdvancedFilters(i))visible.add(i);
             return visible;
         }
         List<Integer> completeManualOrder(){
@@ -4064,30 +4090,37 @@ public final class MainActivity extends Activity {
             for(String name:groupingNames()) existing.add(ProfileList.groupKey(name));
             collapsed.retainAll(existing);
             allOrdered.clear();
+            long[] values=latencySort==0?null:new long[displayed.size()];
+            if(values!=null)for(int i:visible){Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);values[i]=value==null||value<0?Long.MAX_VALUE:value;}
             for(ProfileList.NameGroup group:groups){
-                if(latencySort!=0)group.indices.sort(java.util.Comparator.comparingLong(i->{
-                    Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);
-                    return value==null||value<0?Long.MAX_VALUE:value;
-                }));
+                if(values!=null)group.indices.sort(java.util.Comparator.comparingLong(i->values[i]));
                 allOrdered.addAll(group.indices);
             }
-            int pages=Math.max(1,(allOrdered.size()+PAGE_SIZE-1)/PAGE_SIZE);
+            pageGroups=groups;pageGroupStarts=new int[groups.size()+1];
+            for(int i=0;i<groups.size();i++)pageGroupStarts[i+1]=pageGroupStarts[i]+groups.get(i).indices.size();
+            renderPage();
+        }
+        void renderPage(){
+            String query=filter.getText().toString().trim();
+            indices.clear();headers.clear();
+            int pages=Math.max(1,(allOrdered.size()+pageSize-1)/pageSize);
             serverPage=Math.max(0,Math.min(serverPage,pages-1));
-            int from=serverPage*PAGE_SIZE,to=Math.min(allOrdered.size(),from+PAGE_SIZE),offset=0;
-            for(ProfileList.NameGroup group:groups){
-                int end=offset+group.indices.size();
+            int from=serverPage*pageSize,to=Math.min(allOrdered.size(),from+pageSize);
+            int first=java.util.Arrays.binarySearch(pageGroupStarts,from);
+            if(first<0)first=-first-2;
+            for(int g=Math.max(0,first);g<pageGroups.size()&&pageGroupStarts[g]<to;g++){
+                ProfileList.NameGroup group=pageGroups.get(g);int offset=pageGroupStarts[g],end=pageGroupStarts[g+1];
                 if(end>from&&offset<to){
                     if(group.indices.size()>1){
                         headers.put(indices.size(),group);indices.add(-1);
                     }
-                    if(query.isEmpty()&&collapsed.contains(group.key)&&group.indices.size()>1){offset=end;continue;}
+                    if(query.isEmpty()&&collapsed.contains(group.key)&&group.indices.size()>1)continue;
                     indices.addAll(group.indices.subList(Math.max(0,from-offset),Math.min(group.indices.size(),to-offset)));
                 }
-                offset=end;
             }
             if(pageBar!=null){
                 pageBar.setVisibility(pages>1?View.VISIBLE:View.GONE);
-                pageLabel.setText((serverPage+1)+" / "+pages+" · "+(from+1)+"–"+to+" из "+allOrdered.size());
+                pageLabel.setText(allOrdered.isEmpty()?"0 серверов":(serverPage+1)+" / "+pages+" · "+(from+1)+"–"+to+" из "+allOrdered.size());
                 pagePrev.setEnabled(serverPage>0);pageNext.setEnabled(serverPage+1<pages);
             }
             notifyDataSetChanged();
@@ -4095,7 +4128,7 @@ public final class MainActivity extends Activity {
 
         void toggle(ProfileList.NameGroup group) {
             if(!collapsed.add(group.key)) collapsed.remove(group.key);
-            rebuild();
+            renderPage();
         }
 
         void activate(int position) {

@@ -73,12 +73,12 @@ final class ScanCheckpoint {
  }
  boolean good(String id,long now){return fresh(id,now)&&entries.get(id).result.verdict==ScanPolicy.Verdict.GOOD;}
  void retain(List<Profile> profiles,long now){
-  Set<String> live=new HashSet<>();for(Profile p:profiles)live.add(ProfileList.identity(p));
+  Set<String> live=new HashSet<>();for(int i=0;i<profiles.size();i++)live.add(ProfileList.identityAt(profiles,i));
   entries.entrySet().removeIf(e->!live.contains(e.getKey())||!e.getValue().recent(now));
  }
  Map<String,ScanPolicy.Result> completed(List<Profile> profiles,long now){
   Map<String,ScanPolicy.Result> map=new HashMap<>();
-  for(Profile p:profiles){String id=ProfileList.identity(p);if(fresh(id,now))map.put(id,entries.get(id).result);}
+  for(int i=0;i<profiles.size();i++){String id=ProfileList.identityAt(profiles,i);if(fresh(id,now))map.put(id,entries.get(id).result);}
   return Collections.unmodifiableMap(map);
  }
  int count(List<Profile> profiles,long now){return completed(profiles,now).size();}

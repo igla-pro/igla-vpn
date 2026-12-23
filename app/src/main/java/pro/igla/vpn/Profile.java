@@ -11,6 +11,8 @@ public final class Profile {
     public final String protocol;
     public final String raw;
     private final AwgProfile nativeAwg;
+    // Profile is immutable; derived metadata is shared by storage, lists and scans.
+    volatile String identityCache, nameCache, endpointCache, connectionCache;
 
     private Profile(String protocol, String raw) {
         this(protocol,raw,null);

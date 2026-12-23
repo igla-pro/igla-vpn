@@ -22,13 +22,26 @@ final class ServerDatabase extends SQLiteOpenHelper {
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)");
-        db.execSQL("CREATE TABLE profile_rows (kind TEXT NOT NULL, identity TEXT NOT NULL, position INTEGER NOT NULL, raw TEXT NOT NULL, name TEXT NOT NULL, protocol TEXT NOT NULL, PRIMARY KEY(kind,identity))");
+        db.execSQL("CREATE TABLE profile_rows (kind TEXT NOT NULL, identity TEXT NOT NULL, position INTEGER NOT NULL, raw TEXT NOT NULL, name TEXT NOT NULL, endpoint TEXT NOT NULL, connection_label TEXT NOT NULL, protocol TEXT NOT NULL, name_key TEXT NOT NULL, endpoint_key TEXT NOT NULL, search_name TEXT NOT NULL, search_connection TEXT NOT NULL, search_endpoint TEXT NOT NULL, PRIMARY KEY(kind,identity))");
         db.execSQL("CREATE INDEX profile_position ON profile_rows(kind,position)");
         db.execSQL("CREATE INDEX profile_protocol ON profile_rows(kind,protocol,position)");
-        db.execSQL("CREATE INDEX profile_name ON profile_rows(kind,name COLLATE NOCASE,position)");
+        db.execSQL("CREATE INDEX profile_name ON profile_rows(kind,name_key,position)");
+        db.execSQL("CREATE INDEX profile_endpoint ON profile_rows(kind,endpoint_key,position)");
+        // FTS5/trigram is optional across Android SQLite builds. Exact substring
+        // queries below always work without this index.
+        try{
+            db.execSQL("CREATE VIRTUAL TABLE profile_fts USING fts5(search_name,search_connection,search_endpoint,protocol,tokenize='trigram')");
+            db.execSQL("CREATE TRIGGER profile_fts_insert AFTER INSERT ON profile_rows WHEN new.kind='profiles' BEGIN INSERT INTO profile_fts(rowid,search_name,search_connection,search_endpoint,protocol) VALUES(new.rowid,new.search_name,new.search_connection,new.search_endpoint,new.protocol); END");
+            db.execSQL("CREATE TRIGGER profile_fts_delete AFTER DELETE ON profile_rows WHEN old.kind='profiles' BEGIN DELETE FROM profile_fts WHERE rowid=old.rowid; END");
+            db.execSQL("CREATE TRIGGER profile_fts_update AFTER UPDATE OF search_name,search_connection,search_endpoint,protocol ON profile_rows WHEN old.kind='profiles' BEGIN DELETE FROM profile_fts WHERE rowid=old.rowid; INSERT INTO profile_fts(rowid,search_name,search_connection,search_endpoint,protocol) VALUES(new.rowid,new.search_name,new.search_connection,new.search_endpoint,new.protocol); END");
+        }catch(android.database.sqlite.SQLiteException unavailable){
+            db.execSQL("DROP TRIGGER IF EXISTS profile_fts_insert");db.execSQL("DROP TRIGGER IF EXISTS profile_fts_delete");db.execSQL("DROP TRIGGER IF EXISTS profile_fts_update");
+            db.execSQL("DROP TABLE IF EXISTS profile_fts");
+        }
         db.execSQL("CREATE TABLE sources (id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL, name_key TEXT NOT NULL UNIQUE, metadata TEXT NOT NULL)");
         db.execSQL("CREATE TABLE source_members (source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, identity TEXT NOT NULL, current_member INTEGER NOT NULL, PRIMARY KEY(source_id,identity))");
         db.execSQL("CREATE INDEX source_member_lookup ON source_members(identity,source_id,current_member)");
+        db.execSQL("CREATE INDEX source_current_members ON source_members(source_id,current_member,identity)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){throw new IllegalStateException("Unsupported server database version");}
     private static boolean profileKey(String key){return PROFILES.equals(key)||BACKUP.equals(key);}
@@ -42,6 +55,53 @@ final class ServerDatabase extends SQLiteOpenHelper {
         try(Cursor c=getReadableDatabase().query("state",new String[]{"value"},"key=?",new String[]{key},null,null,null)){
             return c.moveToFirst()?c.getString(0):fallback;
         }
+    }
+    private Boolean ftsAvailable;
+    private boolean hasFts(SQLiteDatabase db){
+        if(ftsAvailable==null)try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_fts'",null)){ftsAvailable=c.moveToFirst();}
+        return ftsAvailable;
+    }
+    synchronized List<Integer> search(List<Profile> profiles,String source,String category,boolean byIp,String protocols,String query){
+        try{
+            SQLiteDatabase db=getReadableDatabase();
+            boolean useFts=query.matches("[\\p{L}\\p{N}]{3,}")&&hasFts(db);
+            try{return search(db,profiles,source,category,byIp,protocols,query,useFts);}
+            catch(android.database.sqlite.SQLiteException failure){if(!useFts)throw failure;return search(db,profiles,source,category,byIp,protocols,query,false);}
+        }catch(RuntimeException failure){return null;} // Preserve the old exact matcher if the store is unavailable.
+    }
+    private List<Integer> search(SQLiteDatabase db,List<Profile> profiles,String source,String category,boolean byIp,String protocols,String query,boolean useFts){
+        StringBuilder sql=new StringBuilder("SELECT p.position,p.identity FROM profile_rows p WHERE p.kind='profiles'");
+        List<String> args=new ArrayList<>();
+        if(!source.isEmpty()){sql.append(" AND EXISTS(SELECT 1 FROM source_members m WHERE m.source_id=? AND m.current_member=1 AND m.identity=p.identity)");args.add(source);}
+        if(!category.isEmpty()){sql.append(byIp?" AND p.endpoint_key=?":" AND p.name_key=?");args.add(category);}
+        Set<String> selected=ServerFilters.values(protocols);
+        if(!selected.isEmpty()){
+            if(selected.contains("hysteria2"))selected.add("hy2");
+            sql.append(" AND p.protocol IN (");
+            boolean first=true;for(String protocol:selected){if(!first)sql.append(',');sql.append('?');args.add(protocol.toLowerCase(Locale.ROOT));first=false;}sql.append(')');
+        }
+        if(!query.isEmpty()){
+            if(useFts){sql.append(" AND p.rowid IN (SELECT rowid FROM profile_fts WHERE profile_fts MATCH ?)");args.add("\""+query+"\"");}
+            sql.append(" AND (instr(p.search_name,?)>0 OR instr(p.search_connection,?)>0 OR instr(p.search_endpoint,?)>0 OR instr(p.protocol,?)>0)");
+            for(int i=0;i<4;i++)args.add(query);
+        }
+        sql.append(" ORDER BY p.position");
+        List<Integer> indices=new ArrayList<>();
+        try(Cursor c=db.rawQuery(sql.toString(),args.toArray(new String[0]))){
+            while(c.moveToNext()){
+                int position=c.getInt(0);
+                if(position<0||position>=profiles.size()||!c.getString(1).equals(ProfileList.identityAt(profiles,position)))return null;
+                indices.add(position);
+            }
+        }
+        return indices;
+    }
+    synchronized List<Profile> loadProfiles(){
+        List<ProfileList.StoredProfile> result=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().query("profile_rows",new String[]{"raw","identity","name","endpoint","connection_label"},"kind=?",new String[]{PROFILES},null,null,"position")){
+            while(c.moveToNext())result.add(new ProfileList.StoredProfile(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4)));
+        }
+        return new ProfileList.StoredSnapshot(result);
     }
     private String readProfiles(String key){
         StringBuilder out=new StringBuilder();
@@ -86,65 +146,89 @@ final class ServerDatabase extends SQLiteOpenHelper {
     Editor edit(){return new Editor();}
     final class Editor {
         private final Map<String,String> changes=new LinkedHashMap<>();
-        Editor putString(String key,String value){changes.put(key,value);return this;}
+        private final Map<String,List<Profile>> lists=new LinkedHashMap<>();
+        Editor putString(String key,String value){lists.remove(key);changes.put(key,value);return this;}
+        Editor putProfiles(String key,List<Profile> value){if(!profileKey(key))throw new IllegalArgumentException("Not a profile list");changes.remove(key);lists.put(key,new ArrayList<>(value));return this;}
         Editor putInt(String key,int value){return putString(key,Integer.toString(value));}
         Editor putBoolean(String key,boolean value){return putString(key,Boolean.toString(value));}
         Editor putStringSet(String key,Set<String> value){return putString(key,value==null?null:new JSONArray(value).toString());}
         Editor remove(String key){return putString(key,null);}
-        boolean commit(){return write(changes);}
+        boolean commit(){return write(changes,lists);}
         void apply(){if(!commit())Log.e("IglaStorage","Server state write failed");}
     }
-    private synchronized boolean write(Map<String,String> changes){
+    private synchronized boolean write(Map<String,String> changes,Map<String,List<Profile>> lists){
         SQLiteDatabase db;
         try{db=getWritableDatabase();db.beginTransaction();}
         catch(RuntimeException e){return false;}
         boolean successful=false;
         try{
+            for(Map.Entry<String,List<Profile>> e:lists.entrySet())writeProfiles(db,e.getKey(),e.getValue());
             for(Map.Entry<String,String> e:changes.entrySet()){
                 String key=e.getKey(),value=e.getValue();
-                if(profileKey(key))writeProfiles(db,key,value);
+                if(profileKey(key))writeProfiles(db,key,value==null||value.isEmpty()?Collections.emptyList():Subscription.decode(value));
                 else if(sourceKey(key))writeSources(db,value);
                 else if(value==null)db.delete("state","key=?",new String[]{key});
-                else{ContentValues row=new ContentValues();row.put("key",key);row.put("value",value);db.insertWithOnConflict("state",null,row,SQLiteDatabase.CONFLICT_REPLACE);}
+                else{ContentValues row=new ContentValues();row.put("key",key);row.put("value",value);if(db.insertWithOnConflict("state",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IllegalStateException("State write failed");}
             }
             db.setTransactionSuccessful();successful=true;
         }catch(Exception e){Log.e("IglaStorage","Server transaction rejected");}
         finally{try{db.endTransaction();}catch(RuntimeException failed){successful=false;}}
-        if(successful)for(Map.Entry<String,String> e:changes.entrySet())if(profileKey(e.getKey())||sourceKey(e.getKey()))snapshots.put(e.getKey(),e.getValue());
+        if(successful){for(String key:lists.keySet())snapshots.remove(key);for(Map.Entry<String,String> e:changes.entrySet())if(profileKey(e.getKey())||sourceKey(e.getKey()))snapshots.remove(e.getKey());}
         return successful;
     }
-    private static void writeProfiles(SQLiteDatabase db,String kind,String raw){
-        if(raw==null||raw.isEmpty()){db.delete("profile_rows","kind=?",new String[]{kind});return;}
+    private static void writeProfiles(SQLiteDatabase db,String kind,List<Profile> profiles){
+        if(profiles.isEmpty()){db.delete("profile_rows","kind=?",new String[]{kind});return;}
         Map<String,String> before=new HashMap<>();Map<String,Integer> positions=new HashMap<>();
         try(Cursor c=db.query("profile_rows",new String[]{"identity","raw","position"},"kind=?",new String[]{kind},null,null,null)){
             while(c.moveToNext()){before.put(c.getString(0),c.getString(1));positions.put(c.getString(0),c.getInt(2));}
         }
         int pos=0;
-        for(String line:raw.split("\\n")){
-            if(line.isEmpty())continue;
-            Profile p=Profile.parse(line);String id=ProfileList.identity(p);
+        Set<String> seen=new HashSet<>();
+        for(Profile p:profiles){
+            String id=ProfileList.identity(p);
+            if(!seen.add(id))throw new IllegalArgumentException("Duplicate profile identity");
             String old=before.remove(id);Integer oldPos=positions.remove(id);
-            if(!line.equals(old)||oldPos==null||oldPos!=pos){
-                ContentValues row=new ContentValues();row.put("kind",kind);row.put("identity",id);row.put("position",pos);row.put("raw",line);
-                row.put("name",ProfileList.displayName(p));row.put("protocol",p.protocol);
-                if(db.insertWithOnConflict("profile_rows",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IllegalStateException("Profile write failed");
-            }
+            ContentValues row=new ContentValues();row.put("position",pos);
+            if(!p.raw.equals(old)){
+                String name=ProfileList.displayName(p),endpoint=ProfileList.endpointGroup(p);
+                row.put("raw",p.raw);row.put("name",name);row.put("endpoint",endpoint);row.put("connection_label",ProfileList.connectionLabel(p));row.put("protocol",p.protocol);
+                row.put("name_key",ProfileList.groupKey(name));row.put("endpoint_key",ProfileList.groupKey(endpoint));
+                row.put("search_name",name.toLowerCase(Locale.ROOT));row.put("search_endpoint",endpoint.toLowerCase(Locale.ROOT));row.put("search_connection",ProfileList.connectionLabel(p).toLowerCase(Locale.ROOT));
+                if(old==null){row.put("kind",kind);row.put("identity",id);db.insertOrThrow("profile_rows",null,row);}
+                else if(db.update("profile_rows",row,"kind=? AND identity=?",new String[]{kind,id})!=1)throw new IllegalStateException("Profile update failed");
+            }else if(oldPos==null||oldPos!=pos){if(db.update("profile_rows",row,"kind=? AND identity=?",new String[]{kind,id})!=1)throw new IllegalStateException("Profile reorder failed");}
             pos++;
         }
         for(String id:before.keySet())db.delete("profile_rows","kind=? AND identity=?",new String[]{kind,id});
     }
     private static void writeSources(SQLiteDatabase db,String raw)throws Exception{
         List<SubscriptionSources.Entry> entries=SubscriptionSources.read(raw==null?"[]":raw);
-        db.delete("sources",null,null);
+        Map<String,String> metadata=new HashMap<>();Map<String,Integer> positions=new HashMap<>();
+        try(Cursor c=db.query("sources",new String[]{"id","position","metadata"},null,null,null,null,null)){
+            while(c.moveToNext()){metadata.put(c.getString(0),c.getString(2));positions.put(c.getString(0),c.getInt(1));}
+        }
+        Set<String> requested=new HashSet<>();for(SubscriptionSources.Entry e:entries)requested.add(e.id);
+        for(String id:metadata.keySet())if(!requested.contains(id))db.delete("sources","id=?",new String[]{id});
         int pos=0;
         for(SubscriptionSources.Entry e:entries){
             JSONObject meta=e.serialize();meta.remove("seen");meta.remove("members");
-            ContentValues source=new ContentValues();source.put("id",e.id);source.put("position",pos++);source.put("name_key",ProfileList.groupKey(e.title));source.put("metadata",meta.toString());
-            db.insertOrThrow("sources",null,source);
-            for(String id:e.seen){
-                ContentValues member=new ContentValues();member.put("source_id",e.id);member.put("identity",id);member.put("current_member",e.members.contains(id)?1:0);
-                db.insertOrThrow("source_members",null,member);
+            String json=meta.toString();boolean existing=metadata.containsKey(e.id);
+            if(!existing||!json.equals(metadata.get(e.id))||positions.get(e.id)!=pos){
+                ContentValues source=new ContentValues();source.put("position",pos);source.put("name_key",ProfileList.groupKey(e.title));source.put("metadata",json);
+                if(!existing){source.put("id",e.id);db.insertOrThrow("sources",null,source);}
+                else if(db.update("sources",source,"id=?",new String[]{e.id})!=1)throw new IllegalStateException("Source update failed");
             }
+            pos++;
+            Map<String,Integer> previous=new HashMap<>();
+            try(Cursor c=db.query("source_members",new String[]{"identity","current_member"},"source_id=?",new String[]{e.id},null,null,null)){
+                while(c.moveToNext())previous.put(c.getString(0),c.getInt(1));
+            }
+            for(String id:e.seen){
+                int current=e.members.contains(id)?1:0;Integer old=previous.remove(id);
+                if(old==null){ContentValues member=new ContentValues();member.put("source_id",e.id);member.put("identity",id);member.put("current_member",current);db.insertOrThrow("source_members",null,member);}
+                else if(old!=current){ContentValues member=new ContentValues();member.put("current_member",current);if(db.update("source_members",member,"source_id=? AND identity=?",new String[]{e.id,id})!=1)throw new IllegalStateException("Membership update failed");}
+            }
+            for(String id:previous.keySet())db.delete("source_members","source_id=? AND identity=?",new String[]{e.id,id});
         }
     }
 }

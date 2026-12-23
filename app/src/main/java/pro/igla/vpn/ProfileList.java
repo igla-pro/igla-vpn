@@ -11,6 +11,44 @@ import java.util.Locale;
 
 final class ProfileList {
     private ProfileList() {}
+    /** A stable immutable snapshot: raw URI and safe metadata are read once;
+     * individual profiles are parsed only when actually needed. A scan can retain
+     * this list even while rows are removed from the live database. */
+    static final class StoredProfile {
+        final String raw,id,name,endpoint,connection;
+        private volatile Profile parsed;
+        StoredProfile(String raw,String id,String name,String endpoint,String connection){
+            this.raw=raw;this.id=id;this.name=name;this.endpoint=endpoint;this.connection=connection;
+        }
+        synchronized Profile profile(){
+            if(parsed==null){
+                Profile p=Profile.parse(raw);p.identityCache=id;p.nameCache=name;p.endpointCache=endpoint;p.connectionCache=connection;parsed=p;
+            }
+            return parsed;
+        }
+    }
+    static final class StoredSnapshot extends AbstractList<Profile> implements RandomAccess{
+        final List<StoredProfile> rows;
+        StoredSnapshot(List<StoredProfile> rows){this.rows=Collections.unmodifiableList(new ArrayList<>(rows));}
+        @Override public int size(){return rows.size();}
+        @Override public Profile get(int index){return rows.get(index).profile();}
+    }
+    static String identityAt(List<Profile> profiles,int index){
+        return profiles instanceof StoredSnapshot?((StoredSnapshot)profiles).rows.get(index).id:identity(profiles.get(index));
+    }
+    static String connectionAt(List<Profile> profiles,int index){
+        return profiles instanceof StoredSnapshot?((StoredSnapshot)profiles).rows.get(index).connection:connectionLabel(profiles.get(index));
+    }
+    static List<String> endpoints(List<Profile> profiles){
+        List<String> result=new ArrayList<>(profiles.size());
+        if(profiles instanceof StoredSnapshot){for(StoredProfile row:((StoredSnapshot)profiles).rows)result.add(row.endpoint);}
+        else for(Profile p:profiles)result.add(endpointGroup(p));
+        return result;
+    }
+    static int indexOfIdentity(List<Profile> profiles,String id){
+        for(int i=0;i<profiles.size();i++)if(id.equals(identityAt(profiles,i)))return i;
+        return -1;
+    }
     static List<Profile> append(List<Profile> current,List<Profile> imported) {
         // Existing indices and order remain stable, including the active VPN.
         List<Profile> result=new ArrayList<>(current);
@@ -46,11 +84,17 @@ final class ProfileList {
         return new ArrayList<>(groups.values());
     }
     static String displayName(Profile profile) {
+        String cached=profile.nameCache;if(cached!=null)return cached;
         String full=XrayConfig.label(profile);
         int separator=full.indexOf("  ·  ");
-        return separator<0?full:full.substring(separator+5);
+        return profile.nameCache=separator<0?full:full.substring(separator+5);
     }
     static String endpointGroup(Profile profile){
+        String cached=profile.endpointCache;if(cached!=null)return cached;
+        return profile.endpointCache=computeEndpointGroup(profile);
+    }
+    static String connectionLabel(Profile profile){String cached=profile.connectionCache;return cached!=null?cached:(profile.connectionCache=XrayConfig.connectionLabel(profile));}
+    private static String computeEndpointGroup(Profile profile){
         try{
             URI uri=URI.create(profile.raw);
             String host=profile.isAwg()?profile.awg().host:uri.getHost();
@@ -76,7 +120,8 @@ final class ProfileList {
     }
     static List<String> names(List<Profile> profiles) {
         List<String> names=new ArrayList<>(profiles.size());
-        for(Profile p:profiles) names.add(displayName(p));
+        if(profiles instanceof StoredSnapshot){for(StoredProfile row:((StoredSnapshot)profiles).rows)names.add(row.name);}
+        else for(Profile p:profiles) names.add(displayName(p));
         return names;
     }
     // Keep the relative order of surviving groups, even when their first
@@ -114,7 +159,7 @@ final class ProfileList {
     }
     static List<ScanItem> scanPlan(List<Profile> original,List<String> order,Set<String> scope) {
         List<Integer> all=new ArrayList<>(original.size());
-        for(int i=0;i<original.size();i++) if(scope==null||scope.contains(identity(original.get(i)))) all.add(i);
+        for(int i=0;i<original.size();i++) if(scope==null||scope.contains(identityAt(original,i))) all.add(i);
         List<ScanItem> plan=new ArrayList<>(original.size());
         for(NameGroup group:orderedGroups(names(original),all,order)) {
             for(int i=0;i<group.indices.size();i++)
@@ -125,6 +170,10 @@ final class ProfileList {
     // Ignore display-only names, but preserve credentials and transport settings.
     // Hash the normalized identity; never store a second copy of credentials.
     static String identity(Profile profile) {
+        String cached=profile.identityCache;if(cached!=null)return cached;
+        return profile.identityCache=computeIdentity(profile);
+    }
+    private static String computeIdentity(Profile profile) {
         String raw=profile.raw.split("#",2)[0];
         String normalized=raw;
         try {
@@ -175,7 +224,7 @@ final class ProfileList {
     }
     static List<Profile> verified(List<Profile> current,Set<String> checked) {
         List<Profile> result=new ArrayList<>();
-        for(Profile p:current) if(checked.contains(identity(p))) result.add(p);
+        for(int i=0;i<current.size();i++)if(checked.contains(identityAt(current,i)))result.add(current.get(i));
         return result;
     }
     static boolean matchesProtocol(Profile profile,String protocol) {

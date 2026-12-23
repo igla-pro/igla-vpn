@@ -103,7 +103,7 @@ public final class IglaApp extends Application {
         List<Profile> good=new java.util.ArrayList<>();if(checkpoint!=null&&!checkpointCompatible())return "";long now=System.currentTimeMillis();for(Profile p:profiles){String id=ProfileList.identity(p);if(checkpoint==null?verifiedIds.contains(id):checkpoint.good(id,now))good.add(p);}
         return ScanPolicy.serialize(good);
     }
-    int verifiedCount(){if(checkpoint!=null&&!checkpointCompatible())return 0;long now=System.currentTimeMillis();int n=0;for(Profile p:profiles){String id=ProfileList.identity(p);if(checkpoint==null?verifiedIds.contains(id):checkpoint.good(id,now))n++;}return n;}
+    int verifiedCount(){if(checkpoint!=null&&!checkpointCompatible())return 0;long now=System.currentTimeMillis();int n=0;for(int i=0;i<profiles.size();i++){String id=ProfileList.identityAt(profiles,i);if(checkpoint==null?verifiedIds.contains(id):checkpoint.good(id,now))n++;}return n;}
     boolean isVerified(Profile p){
         String id=ProfileList.identity(p);
         return checkpoint==null?verifiedIds.contains(id):checkpointCompatible()&&checkpoint.good(id,System.currentTimeMillis());
@@ -119,7 +119,7 @@ public final class IglaApp extends Application {
         if(checkpoint==null)return new HashMap<>(scanResults);
         if(!checkpointCompatible())return result;
         long now=System.currentTimeMillis();
-        for(int i=0;i<profiles.size();i++){String id=ProfileList.identity(profiles.get(i));if(checkpoint.fresh(id,now))result.put(i,checkpoint.entry(id).result);}
+        for(int i=0;i<profiles.size();i++){String id=ProfileList.identityAt(profiles,i);if(checkpoint.fresh(id,now))result.put(i,checkpoint.entry(id).result);}
         return result;
     }
     ScanCheckpoint resumableScan(){
@@ -142,7 +142,7 @@ public final class IglaApp extends Application {
         scanResults.clear();latency.clear();verifiedIds.clear();
         for(Map.Entry<Integer,ScanPolicy.Result> item:freshScanResults().entrySet()){
             int i=item.getKey();ScanPolicy.Result r=item.getValue();scanResults.put(i,r);latency.put(i,r.ms);
-            if(r.verdict==ScanPolicy.Verdict.GOOD)verifiedIds.add(ProfileList.identity(profiles.get(i)));
+            if(r.verdict==ScanPolicy.Verdict.GOOD)verifiedIds.add(ProfileList.identityAt(profiles,i));
         }
     }
     void restoreScanCheckpoint(){
@@ -164,7 +164,7 @@ public final class IglaApp extends Application {
         if (state != State.IDLE || importing || !hasBackup()) return;
         try {
             List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
-            if(!prefs.edit().putString("profiles", ScanPolicy.serialize(restored)).putInt("index", 0)
+            if(!prefs.edit().putProfiles("profiles",restored).putInt("index", 0)
                     .remove("scan_backup").remove(ScanCheckpoint.KEY).remove("verified_ids").commit())
                 throw new IllegalStateException("Не удалось записать восстановление");
             checkpoint=null;profiles = restored; resetGroupOrder(); selected = 0; latency.clear(); scanResults.clear(); connectedSpeeds.clear();
@@ -276,8 +276,8 @@ public final class IglaApp extends Application {
                 if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
                 backup=ProfileList.append(Subscription.decode(raw),original);
             }
-            edit.putString("scan_backup",ScanPolicy.serialize(backup))
-                .putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
+            edit.putProfiles("scan_backup",backup)
+                .putProfiles("profiles",next).putInt("index",chosen);
         }
         int previousCount=checkpoint.removed();
         long previousBytes=checkpoint.payloadBytes();
@@ -422,20 +422,10 @@ public final class IglaApp extends Application {
             groupOrder=order;
         }catch(org.json.JSONException ignored){}
         verifiedIds.addAll(prefs.getStringSet("verified_ids",Collections.emptySet()));
-        String saved = prefs.getString("profiles", "");
-        if (!saved.isEmpty()) {
-            try {
-                List<Profile> restored=Subscription.decode(saved);
-                int oldIndex=Math.max(0,Math.min(prefs.getInt("index",0),restored.size()-1));
-                String oldKey=ProfileList.identity(restored.get(oldIndex));
-                profiles=ProfileList.append(Collections.emptyList(),restored);
-                selected=0;
-                for(int i=0;i<profiles.size();i++) if(oldKey.equals(ProfileList.identity(profiles.get(i)))) { selected=i; break; }
-                if(profiles.size()!=restored.size()) prefs.edit().putString("profiles",ScanPolicy.serialize(profiles)).putInt("index",selected).apply();
-            } catch (IllegalArgumentException e) {
-                error("Не удалось восстановить список серверов");
-            }
-        }
+        try {
+            profiles=prefs.loadProfiles();
+            selected=profiles.isEmpty()?0:Math.max(0,Math.min(prefs.getInt("index",0),profiles.size()-1));
+        }catch(RuntimeException e){error("Не удалось восстановить список серверов");}
         restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());
@@ -479,6 +469,10 @@ public final class IglaApp extends Application {
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry.withSchedule(schedule),null)).commit())return false;
             reconcileSubscriptionWork();refresh();return true;
         }catch(Exception invalid){return false;}
+    }
+    List<Integer> searchProfiles(List<Profile> snapshot,String source,String category,boolean byIp,String protocols,String query){
+        if(snapshot!=profiles)return null;
+        return prefs.search(snapshot,source,category,byIp,protocols,query);
     }
     String subscriptionRevision(){return prefs.getString(SubscriptionSources.KEY,"[]");}
     java.util.List<SubscriptionSources.Entry> subscriptionSources(){
@@ -550,7 +544,7 @@ public final class IglaApp extends Application {
                     List<Profile> merged=ProfileList.append(base,plan==null?result:plan.candidates);
                     int added=merged.size()-base.size();
                     ServerDatabase.Editor edit=prefs.edit();
-                    if(added>0||replace)edit.putString("profiles",ScanPolicy.serialize(merged)).putInt("index",replace?0:selected);
+                    if(added>0||replace)edit.putProfiles("profiles",merged).putInt("index",replace?0:selected);
                     try {
                         // Replace only after a successful non-empty import. Keep a
                         // recoverable copy and atomically reset the old scan.
@@ -563,7 +557,7 @@ public final class IglaApp extends Application {
                                     if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
                                     backup=ProfileList.append(Subscription.decode(raw),profiles);
                                 }
-                                edit.putString("scan_backup",ScanPolicy.serialize(backup));
+                                edit.putProfiles("scan_backup",backup);
                             }
                             edit.remove(ScanCheckpoint.KEY).remove("verified_ids");
                         }
@@ -710,8 +704,8 @@ public final class IglaApp extends Application {
                 if(raw.isEmpty())return false;
                 backup=ProfileList.append(Subscription.decode(raw),profiles);
             }
-            ServerDatabase.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next))
-                .putInt("index",selected).putString("scan_backup",ScanPolicy.serialize(backup))
+            ServerDatabase.Editor edit=prefs.edit().putProfiles("profiles",next)
+                .putInt("index",selected).putProfiles("scan_backup",backup)
                 .putStringSet("verified_ids",verifiedNext);
             if(Hy2TlsPolicy.applies(before))edit.remove(Hy2TlsPolicy.key(before));
             if(Hy2TlsPolicy.applies(after))edit.remove(Hy2TlsPolicy.key(after));
@@ -759,7 +753,7 @@ public final class IglaApp extends Application {
         if(clear) next.clear(); else next.removeAll(targets);
         if(next.size()==previous.size()) return;
         int chosen=remappedSelection(previous,next,selected);
-        ServerDatabase.Editor edit=prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen);
+        ServerDatabase.Editor edit=prefs.edit().putProfiles("profiles",next).putInt("index",chosen);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(clear){
             verifiedNext.clear();
@@ -776,7 +770,7 @@ public final class IglaApp extends Application {
                 if(raw.isEmpty())throw new IllegalStateException("Нет резервной копии");
                 backup=ProfileList.append(Subscription.decode(raw),previous);
             }
-            edit.putString("scan_backup",ScanPolicy.serialize(backup));
+            edit.putProfiles("scan_backup",backup);
             if(checkpoint!=null){
                 if(clear){checkpointNext=null;edit.remove(ScanCheckpoint.KEY);}
                 else{
@@ -827,7 +821,7 @@ public final class IglaApp extends Application {
         }
         int chosen=remappedSelection(snapshot,next,selected);
         List<String> groups=ProfileList.reconcileGroupOrder(Collections.emptyList(),ProfileList.names(next));
-        if(!prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen)
+        if(!prefs.edit().putProfiles("profiles",next).putInt("index",chosen)
             .putBoolean("manual_profile_order",true).putString("group_order",new org.json.JSONArray(groups).toString()).commit())return false;
         profiles=next;selected=chosen;groupOrder=groups;groupOrderSource=next;
         remapMeasurements(snapshot,next,latency);remapMeasurements(snapshot,next,scanResults);
@@ -843,7 +837,7 @@ public final class IglaApp extends Application {
         List<Profile> old=profiles,next=new java.util.ArrayList<>(old);
         int target=next.indexOf(to);next.remove(from);next.add(target,from);
         int chosen=remappedSelection(old,next,selected);
-        if(!prefs.edit().putString("profiles",ScanPolicy.serialize(next)).putInt("index",chosen).commit())return false;
+        if(!prefs.edit().putProfiles("profiles",next).putInt("index",chosen).commit())return false;
         profiles=next;selected=chosen;
         remapMeasurements(old,next,latency);remapMeasurements(old,next,scanResults);
         remapMeasurements(old,next,connectedSpeeds);refresh();return true;

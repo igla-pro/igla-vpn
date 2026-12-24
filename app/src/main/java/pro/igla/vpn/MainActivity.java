@@ -272,7 +272,18 @@ public final class MainActivity extends Activity {
         brandLogo=new RatRunView(this,MUTED);
         brandLogo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         brandLogo.setContentDescription("Подключить VPN");
-        brandLogo.setOnClickListener(v->{if(app.state==State.ACTIVE)disconnect();else if(app.state==State.IDLE&&power!=null&&power.isEnabled())power.performClick();});
+        brandLogo.setOnClickListener(v->{
+            if(app.state==State.SCANNING){
+                if(scan!=null&&scan.isEnabled())scan.performClick();
+                return;
+            }
+            if(app.state==State.STARTING||app.state==State.SWITCHING){
+                if(power!=null&&power.isEnabled())power.performClick();
+                return;
+            }
+            if(app.state==State.ACTIVE)disconnect();
+            else if(app.state==State.IDLE&&power!=null&&power.isEnabled())power.performClick();
+        });
         brandLogo.setTag("brand-rat");
         LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(narrow?84:98),dp(narrow?52:60));
         logoParams.bottomMargin=dp(6); // raise the logo 3dp without clipping its running animation
@@ -3882,7 +3893,9 @@ public final class MainActivity extends Activity {
         updateSelectionBar();
         brandLogo.setRunning(RatMotionPolicy.running(app.state.name(),app.checking,resumed));
         brandLogo.setColor(app.state==State.ACTIVE?INK:MUTED);
-        brandLogo.setContentDescription(app.state==State.ACTIVE?"Отключить VPN":"Подключить VPN");
+        brandLogo.setContentDescription(app.state==State.SCANNING?"Остановить проверку серверов":
+                app.state==State.STARTING||app.state==State.SWITCHING?"Отменить подключение VPN":
+                app.state==State.ACTIVE?"Отключить VPN":"Подключить VPN");
         boolean connected = app.active >= 0;
         boolean idle = app.state == State.IDLE;
         boolean empty = displayed.isEmpty();

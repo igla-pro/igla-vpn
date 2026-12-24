@@ -202,7 +202,7 @@ final class XraySocketBridge {
             java.net.InetSocketAddress from=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(source),sourcePort);
             java.net.InetSocketAddress to=new java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(destination),destinationPort);
             int uid=cm.getConnectionOwnerUid(protocol,from,to);
-            if(uid<0)return "";
+            // Android UIDs encode the user in blocks of 100000; shared/system\n            // resolver sockets do not identify the requesting application.\n            if(uid<0||(destinationPort==53&&uid%100000<10000))return "";
             String[] packages=service.getPackageManager().getPackagesForUid(uid);
             if(packages==null||packages.length!=1||packages[0]==null||
                 !("android".equals(packages[0])||packages[0].matches("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")))return "";

@@ -225,13 +225,13 @@ final class ConnectionSettings {
             // The custom DNS synthetic resolver is IPv4 even in IPv6 mode.
             if(previous!=null)for(int i=0;i<previous.length();i++){
                 JSONObject rule=previous.getJSONObject(i);
-                if("53".equals(rule.optString("port"))&&"vpn-dns".equals(rule.optString("outboundTag")))rules.put(rule);
+                if(DnsManager.xrayDnsRoute(rule))rules.put(rule);
             }
             if(o.ipMode!=IpMode.DUAL)rules.put(xBlock().put("ip",new JSONArray().put(o.ipMode==IpMode.IPV4?"::/0":"0.0.0.0/0")));
             if(!o.allowUdp)rules.put(xBlock().put("network","udp").put("port","1-52,54-65535"));
             if(previous!=null)for(int i=0;i<previous.length();i++){
                 JSONObject rule=previous.getJSONObject(i);
-                if(!("53".equals(rule.optString("port"))&&"vpn-dns".equals(rule.optString("outboundTag"))))rules.put(rule);
+                if(!(DnsManager.xrayDnsRoute(rule)))rules.put(rule);
             }
         }else{
             // Port 53 stays hijacked by the configured DNS engine, not direct.

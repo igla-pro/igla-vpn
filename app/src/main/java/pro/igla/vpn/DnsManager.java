@@ -50,9 +50,11 @@ final class DnsManager {
                               GeoStore.Snapshot geo,boolean combined,boolean automaticSplitAllowed,
                               DnsSettings.Endpoint operatorDns,boolean byeDpiAvailable) throws JSONException,java.io.IOException {
         settings=settings.resolveVpnNetwork(operatorDns);
+        // Xray's TUN owner can select a dedicated raw DNS outbound. Its
+        // shared native DNS client remains responsible for encrypted DNS.
+        if(xray&&settings.enabled&&!settings.fake&&routing.hasAppRules())
+            return compileXrayOwnerPolicy(base,routing,settings,geo,operatorDns,automaticSplitAllowed);
         // The pinned sing-box DNS hijacker preserves TUN process metadata.
-        // DNS rules for apps and ambiguous transport/destination rules need
-        // their own compiler; Xray continues using the existing policy.
         if(!xray&&!settings.fake&&(routing.hasAppRules()||hasTransportDnsRules(routing)))
             return compileSingOwnerPolicy(base,routing,settings.enabled?settings:settings.livePolicy(),
                 operatorDns,automaticSplitAllowed);
@@ -300,6 +302,105 @@ final class DnsManager {
                 rules.put(sdomain(rule).put("action","route").put("server",tags.get(rule.action)));
             dns.put("final",tags.get(routing.fallback()));
         }
+        return root.toString();
+    }
+    /** Dedicated Xray DNS handlers are ordered before the catch-all TUN
+     * DNS hijack. The native DNS client has no per-request owner context:
+     * use the verified wire-format handler only for UDP/TCP upstreams. */
+    static boolean xrayDnsRoute(JSONObject rule){
+        String target=rule.optString("outboundTag");
+        return "53".equals(rule.optString("port"))&&
+            ("vpn-dns".equals(target)||target.startsWith("dns-owner-"));
+    }
+    private static JSONObject xdnsAction(String action,String domain)throws JSONException{
+        JSONObject result=new JSONObject().put("action",action);
+        if(domain!=null)result.put("domain",arr(domain));
+        return result;
+    }
+    private static boolean systemDnsOwner(String pkg){
+        return pkg.equals("android")||pkg.matches("com[.](android|google[.]android)[.](networkstack|resolv)([.].*)?");
+    }
+    private static String xrayOwnerServer(JSONObject root,RoutingSettings routing,DnsSettings settings,
+                                           RoutingSettings.Action action,DnsSettings.Endpoint operator,
+                                           boolean allowLocal,GeoStore.Snapshot geo,
+                                           Map<RoutingSettings.Action,String> tags)throws JSONException,java.io.IOException{
+        if(action==RoutingSettings.Action.PROXY||action!=RoutingSettings.Action.BLOCK&&!allowLocal)return "vpn-dns";
+        if(tags.containsKey(action))return tags.get(action);
+        String target="vpn-dns";
+        if(action==RoutingSettings.Action.BLOCK){
+            target="dns-owner-block";
+            root.getJSONArray("outbounds").put(new JSONObject().put("protocol","dns").put("tag",target)
+                .put("settings",new JSONObject().put("rules",new JSONArray()
+                    .put(xdnsAction("return",null).put("rCode",5)))));
+        }else if(allowLocal){
+            Choice selected=null;
+            try{
+                selected=choice(settings,action,true,operator,true,hasOutbound(root,"byedpi")?"byedpi":null,true);
+            }catch(java.io.IOException unavailable){
+                android.util.Log.w("igLA-DNS","Xray DNS приложения: "+action+" — "+unavailable.getMessage()+"; используется DNS VPN");
+            }
+            if(selected!=null&&!"proxy".equals(selected.target)){
+                DnsSettings.Endpoint endpoint=selected.endpoint;
+                if("udp".equals(endpoint.type)||"tcp".equals(endpoint.type)){
+                    target=action==RoutingSettings.Action.DIRECT?"dns-owner-direct":"dns-owner-byedpi";
+                    JSONArray rules=new JSONArray();
+                    // Ban and Hosts must still apply before raw forwarding.
+                    for(RoutingSettings.Rule rule:routing.effectiveRules())
+                        if(domainRule(rule)&&rule.action==RoutingSettings.Action.BLOCK)
+                            rules.put(xdnsAction("return",xdomain(rule,geo)).put("rCode",3));
+                    for(String name:settings.hosts.keySet())
+                        rules.put(xdnsAction("hijack","full:"+name));
+                    // A domain's later UDP route cannot be known at DNS time.
+                    for(RoutingSettings.Rule rule:routing.activeUdpRules())
+                        if(domainRule(rule))rules.put(xdnsAction("hijack",xdomain(rule,geo)));
+                    switch(settings.strategy){
+                        case IPV4:rules.put(xdnsAction("direct",null).put("qType","1"));break;
+                        case IPV6:rules.put(xdnsAction("direct",null).put("qType","28"));break;
+                        default:rules.put(xdnsAction("direct",null).put("qType","1,28"));break;
+                    }
+                    // Keep native behavior for non-address queries.
+                    rules.put(xdnsAction("return",null));
+                    // dialerProxy dispatches to the requested outbound for
+                    // both UDP and TCP, with no ordinary-network fallback.
+                    String detour=addXTarget(root,selected);
+                    root.getJSONArray("outbounds").put(new JSONObject().put("protocol","dns").put("tag",target)
+                        .put("settings",new JSONObject().put("rewriteAddress",endpoint.host)
+                            .put("rewritePort",endpoint.port).put("rewriteNetwork",endpoint.type).put("rules",rules))
+                        .put("streamSettings",new JSONObject().put("sockopt",new JSONObject().put("dialerProxy",detour))));
+                }else android.util.Log.w("igLA-DNS","Xray DNS приложения: "+action+
+                    " — отдельный DoH пока недоступен; используется DNS VPN без понижения протокола");
+            }
+        }
+        tags.put(action,target);
+        return target;
+    }
+    private static String compileXrayOwnerPolicy(String base,RoutingSettings routing,DnsSettings settings,
+                                                 GeoStore.Snapshot geo,DnsSettings.Endpoint operator,
+                                                 boolean allowLocal)throws JSONException,java.io.IOException{
+        settings=settings.withSplit(false);
+        JSONObject root=new JSONObject(compile(base,true,routing,settings,geo));
+        JSONObject route=root.getJSONObject("routing");
+        JSONArray old=route.getJSONArray("rules"),rules=new JSONArray();
+        Map<RoutingSettings.Action,String> tags=new EnumMap<>(RoutingSettings.Action.class);
+        List<RoutingSettings.Rule> udp=routing.activeUdpRules();
+        boolean ambiguous=udp.stream().anyMatch(DnsManager::destinationOnly)||
+            routing.effectiveRules().stream().anyMatch(r->destinationOnly(r)&&r.action==RoutingSettings.Action.BLOCK);
+        Set<String> udpApps=new HashSet<>();
+        for(RoutingSettings.Rule rule:udp)if(rule.kind==RoutingSettings.Kind.APP)udpApps.add(rule.value);
+        // Only explicit, positively identified application rules can select
+        // local DNS. Unknown, system and unmatched owners retain VPN DNS.
+        Set<String> seen=new HashSet<>();
+        List<RoutingSettings.Rule> apps=routing.appRules();
+        apps.sort(Comparator.comparingInt(r->r.action==RoutingSettings.Action.BLOCK?0:1));
+        for(RoutingSettings.Rule rule:apps){
+            if(systemDnsOwner(rule.value)||!seen.add(rule.value))continue;
+            String selected=xrayOwnerServer(root,routing,settings,rule.action,operator,
+                allowLocal&&!ambiguous&&!udpApps.contains(rule.value),geo,tags);
+            if(!"vpn-dns".equals(selected))
+                rules.put(xroute("tun",selected).put("port","53").put("user",arr(XrayAppRouting.PREFIX+rule.value)));
+        }
+        for(int i=0;i<old.length();i++)rules.put(old.getJSONObject(i));
+        route.put("rules",rules);
         return root.toString();
     }
     private static boolean destinationOnly(RoutingSettings.Rule rule){

@@ -134,3 +134,11 @@ Codex выполняет только разработку. Все поруче�
 - Separate persisted HTTPS / strict CDN + ECH subscription transport for manual URL imports and scheduled refresh; default ordinary HTTPS. Reuses connection ECH DoH setting and shared Go AAR; no VPN/TUN/service start.
 - Native source: igla-vpn-private commit 93d2ebf200085e135e61e406507be85da3fc635d; publish a new immutable native artifact and pin it before APK QA. Existing artifact reports unavailable in strict mode.
 - Acceptance: build/binding, successful ECH on compatible endpoint with VPN stopped, rejection without ECH, certificate controls, redirect/public-IP restrictions, cancellation, scheduled network selection, metadata/import, ordinary HTTPS regression. No guarantee against IP filtering or strict allowlists.
+
+## CDN-TRANSPORT — explicit HTTP version / Domain Fronting (source only)
+- Per-profile selector for VLESS/Trojan HTTP transports: imported settings, explicit HTTP/2, or HTTP/3 (locked Xray XHTTP); explicit Domain Fronting requires distinct configured DNS names for Host and SNI and TLS. No provider is assumed compatible. Explicit HTTP version overrides imported ALPN. Existing profiles without new keys are unchanged. VMess UI selection remains pending.
+- HTTP/2: Xray XHTTP or sing-box HTTP; HTTP/3: Xray XHTTP only; unsupported combinations fail rather than downgrade. HTTP/3 profile-level ECH / masks / fragmentation are conservatively rejected pending validation. Runtime NOT RUN.
+- Verify native config, actual negotiation h2/h3, endpoint certificates, permitted CDN Host routing, loss of UDP, failure without fallback, and unchanged legacy imports.
+## CLOUD-TRANSPORT / DNS-TUNNEL / ICMP-TUNNEL / TURN-WEBRTC — pending
+- Cloud transports group CDN/Serverless and API/S3/queues; existing HTTPS subscription source is usable for hosted files. A bidirectional VPN relay needs an authenticated controlled server, framing, connection lifecycle, quota and backpressure; no provider compatibility assumed.
+- DNS/ICMP need explicit interoperable client and server implementations and Android network/permission checks. Existing DNS masks or DoH are not tunnels. TURN/STUN diagnostics do not implement WebRTC data transport. Do not expose unfinished modes as connectable.

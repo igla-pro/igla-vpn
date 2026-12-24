@@ -2528,6 +2528,34 @@ public final class MainActivity extends Activity {
         String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECH (auto / Base64)","Xray Fragment · maxSplit","sing-box TLS fragment","sing-box TLS record fragment","sing-box TLS fallback delay","TCP Fast Open","TCP Multipath","TCP Keep Alive · idle (с)","TCP Keep Alive · interval (с)"};
         String[] placeholders={"tlshello / all / диапазон","","","","","","2-4","true / false","true / false","500ms","true / false","true / false","60","30"};
         java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
+        // VMess stores the transport inside its Base64 document; keep existing
+        // VMess editor behavior until a dedicated native profile editor is available.
+        String cdnType=existing.getOrDefault("type",existing.getOrDefault("network","tcp")).toLowerCase(Locale.ROOT);
+        boolean cdnEligible=Arrays.asList("vless","trojan").contains(profile.protocol)&&CdnTransport.httpTransport(cdnType);
+        Spinner cdnHttp=new Spinner(this),cdnMode=new Spinner(this);
+        EditText cdnHost=null,cdnSni=null;
+        if(cdnEligible){
+            panel.addView(text("CDN · версия HTTP",14,INK,false));
+            cdnHttp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По параметрам сервера","HTTP/2","HTTP/3 (Xray XHTTP)"}));
+            String savedHttp=existing.getOrDefault("cdnHttp","");
+            cdnHttp.setSelection("h2".equals(savedHttp)?1:"h3".equals(savedHttp)?2:0);
+            panel.addView(cdnHttp,-1,-2);
+            panel.addView(text("CDN · маршрутизация",14,INK,false));
+            cdnMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По параметрам сервера","Domain Fronting"}));
+            cdnMode.setSelection("fronting".equals(existing.get("cdnMode"))?1:0);
+            panel.addView(cdnMode,-1,-2);
+            cdnHost=dpiField(panel,"HTTP Host","Домен назначения",existing.getOrDefault("host",""));
+            cdnSni=dpiField(panel,"TLS SNI","Имя TLS-сертификата",existing.getOrDefault("sni",existing.getOrDefault("serverName","")));
+            final EditText hostField=cdnHost,sniField=cdnSni;
+            hostField.setEnabled(cdnMode.getSelectedItemPosition()==1);
+            sniField.setEnabled(cdnMode.getSelectedItemPosition()==1);
+            cdnMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){hostField.setEnabled(position==1);sniField.setEnabled(position==1);}
+                public void onNothingSelected(android.widget.AdapterView<?> parent){hostField.setEnabled(false);sniField.setEnabled(false);}
+            });
+            panel.addView(text("Используйте только совместимый CDN и настроенные у провайдера домены. HTTP/3 требует UDP и XHTTP. Проверка TLS обязательна.",13,MUTED,false));
+        }
+        final EditText selectedCdnHost=cdnHost,selectedCdnSni=cdnSni;
         final String savedEch=existing.getOrDefault("ech","");
         final Spinner serverEchMode=new Spinner(this);
         serverEchMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
@@ -2560,6 +2588,16 @@ public final class MainActivity extends Activity {
                 if(selectedEch==0)values.put("ech","");
                 else if(selectedEch==1)values.put("ech","auto");
                 else if(values.get("ech").isEmpty())throw new IllegalArgumentException("Введите ECHConfigList");
+                if(cdnEligible){
+                    int http=cdnHttp.getSelectedItemPosition();
+                    values.put("cdnHttp",http==1?"h2":http==2?"h3":"");
+                    values.put("cdnMode",cdnMode.getSelectedItemPosition()==1?"fronting":"");
+                    if(cdnMode.getSelectedItemPosition()==1){
+                        values.put("host",selectedCdnHost.getText().toString().trim());
+                        values.put("sni",selectedCdnSni.getText().toString().trim());
+                        if(existing.containsKey("serverName"))values.put("serverName","");
+                    }
+                }
                 Profile edited=DpiOptions.edit(profile,values);
                 boolean compatible=false;
                 String reason="Параметры несовместимы с доступными ядрами";

@@ -91,3 +91,6 @@ Default: Xray preferred for existing profiles; auto only among verified compatib
 
 ## Standalone subscription ECH transport (experimental)
 The subscription manager selects ordinary HTTPS (default) or strict CDN + ECH. The common import path passes the chosen mode, existing ECH DoH endpoint and scheduled network/cancellation to a shared Go AAR downloader. Native TLS 1.3 requires ECHAccepted and certificate verification; DoH supplies HTTPS and address records. No VPN service is started. Same-origin redirects and a 2 MiB body limit remain mandatory; no plaintext-SNI fallback. A compatible public subscription origin and reachable DoH are prerequisites. Source implemented; build and live verification pending.
+
+## CDN transport controls
+Explicit per-profile cdnHttp (h2/h3) and cdnMode (fronting) compile into the existing transport's ALPN and separately configured TLS SNI/HTTP Host; never alter the address or disable certificate checks. Runtime support depends on the configured origin and CDN. Keep other planned transport families behind real client/server integration; do not equate diagnostics with data transport.

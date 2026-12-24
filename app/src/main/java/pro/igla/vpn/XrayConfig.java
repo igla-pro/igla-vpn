@@ -234,6 +234,7 @@ final class XrayConfig {
         if(!"none".equals(q.getOrDefault("obfs","none"))&&!("hysteria".equals(protocol)&&"salamander".equals(q.get("obfs"))))
             throw new InvalidProfile("Параметр obfs не поддерживается для этого транспорта");
         TransportCompatibility.checkSecurityFields(q,q.getOrDefault("security",security),true);
+        CdnTransport.apply(q,q.getOrDefault("security",security),q.getOrDefault("type","tcp"),true);
         JSONObject stream=stream(q,q.getOrDefault("security",security));
         SocketOptions.apply(stream,q,protocol,stream.optString("network"),true);
         if("wireguard".equals(protocol)&&(q.containsKey("fm")||DpiOptions.hasFragment(q)||DpiOptions.hasNoise(q)||q.containsKey("ech")))

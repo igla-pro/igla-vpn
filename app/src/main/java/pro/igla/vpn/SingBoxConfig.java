@@ -50,6 +50,7 @@ final class SingBoxConfig {
             boolean domain=!host.matches("[0-9]+(?:\\.[0-9]+){3}")&&!host.contains(":");
             if(domain) out.put("domain_resolver","bootstrap");
             String network=q.getOrDefault("type","tcp").toLowerCase(Locale.ROOT);
+            CdnTransport.apply(q,q.getOrDefault("security","trojan".equals(kind)?"tls":"none"),network,false);
             if(hasTlsFragment(q))require(Arrays.asList("vless","vmess","trojan").contains(kind)
                 &&Arrays.asList("tcp","raw","ws","websocket","grpc","http","h2","httpupgrade").contains(network),
                 "TLS fragment: требуется TLS поверх TCP");

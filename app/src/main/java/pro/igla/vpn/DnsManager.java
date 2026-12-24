@@ -367,8 +367,26 @@ final class DnsManager {
                         .put("settings",new JSONObject().put("rewriteAddress",endpoint.host)
                             .put("rewritePort",endpoint.port).put("rewriteNetwork",endpoint.type).put("rules",rules))
                         .put("streamSettings",new JSONObject().put("sockopt",new JSONObject().put("dialerProxy",detour))));
-                }else android.util.Log.w("igLA-DNS","Xray DNS приложения: "+action+
-                    " — отдельный DoH пока недоступен; используется DNS VPN без понижения протокола");
+                }else if("https".equals(endpoint.type)){
+                    target=action==RoutingSettings.Action.DIRECT?"dns-owner-direct":"dns-owner-byedpi";
+                    String upstream=target+"-upstream";
+                    JSONObject dedicated=new JSONObject(root.getJSONObject("dns").toString());
+                    dedicated.put("servers",new JSONArray().put(xserver(endpoint,upstream)));
+                    dedicated.put("disableFallback",true);
+                    dedicated.put("disableFallbackIfMatch",true);
+                    JSONArray policy=new JSONArray();
+                    for(RoutingSettings.Rule rule:routing.effectiveRules())
+                        if(domainRule(rule)&&rule.action==RoutingSettings.Action.BLOCK)
+                            policy.put(xdnsAction("return",xdomain(rule,geo)).put("rCode",3));
+                    policy.put(xdnsAction("hijack",null).put("qType","1,28"));
+                    policy.put(xdnsAction("return",null));
+                    root.getJSONArray("outbounds").put(new JSONObject().put("protocol","dns").put("tag",target)
+                        .put("settings",new JSONObject().put("dnsConfig",dedicated).put("rules",policy)));
+                    JSONArray prior=root.getJSONObject("routing").getJSONArray("rules");
+                    JSONArray updated=new JSONArray().put(xroute(upstream,addXTarget(root,selected)));
+                    for(int i=0;i<prior.length();i++)updated.put(prior.getJSONObject(i));
+                    root.getJSONObject("routing").put("rules",updated);
+                }
             }
         }
         tags.put(action,target);
@@ -380,7 +398,7 @@ final class DnsManager {
         settings=settings.withSplit(false);
         JSONObject root=new JSONObject(compile(base,true,routing,settings,geo));
         JSONObject route=root.getJSONObject("routing");
-        JSONArray old=route.getJSONArray("rules"),rules=new JSONArray();
+        JSONArray rules=new JSONArray();
         Map<RoutingSettings.Action,String> tags=new EnumMap<>(RoutingSettings.Action.class);
         List<RoutingSettings.Rule> udp=routing.activeUdpRules();
         boolean ambiguous=udp.stream().anyMatch(DnsManager::destinationOnly)||
@@ -390,7 +408,7 @@ final class DnsManager {
         // Only explicit, positively identified application rules can select
         // local DNS. Unknown, system and unmatched owners retain VPN DNS.
         Set<String> seen=new HashSet<>();
-        List<RoutingSettings.Rule> apps=routing.appRules();
+        List<RoutingSettings.Rule> apps=new ArrayList<>(routing.appRules());
         apps.sort(Comparator.comparingInt(r->r.action==RoutingSettings.Action.BLOCK?0:1));
         for(RoutingSettings.Rule rule:apps){
             if(systemDnsOwner(rule.value)||!seen.add(rule.value))continue;
@@ -399,6 +417,7 @@ final class DnsManager {
             if(!"vpn-dns".equals(selected))
                 rules.put(xroute("tun",selected).put("port","53").put("user",arr(XrayAppRouting.PREFIX+rule.value)));
         }
+        JSONArray old=route.getJSONArray("rules");
         for(int i=0;i<old.length();i++)rules.put(old.getJSONObject(i));
         route.put("rules",rules);
         return root.toString();

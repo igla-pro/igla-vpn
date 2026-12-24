@@ -2,7 +2,7 @@ name: Xray DNS owner experiment
 on:
   push:
     branches: ['feature/subscriptions-sqlite-0.9.9.109']
-    paths: ['qa/xray-dns-owner.py', '.github/workflows/xray-dns-owner.yml']
+    paths: ['qa/xray-dns-owner.py', 'qa/patch-xray-dedicated-dns.py', '.github/workflows/xray-dns-owner.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,5 +21,16 @@ jobs:
         with:
           go-version-file: xray-core/go.mod
           cache: false
+      - name: Apply dedicated DNS patch
+        run: python3 qa/patch-xray-dedicated-dns.py xray-core
+      - name: Regenerate protobuf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          cd xray-core
+          go install google.golang.org/protobuf/cmd/protoc-gen-go
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          protoc -I . --go_out=. --go_opt=paths=source_relative proxy/dns/config.proto
+          gofmt -w proxy/dns/dns.go infra/conf/dns_proxy.go
       - run: cd xray-core && go build -o "$RUNNER_TEMP/xray" ./main
       - run: python3 qa/xray-dns-owner.py "$RUNNER_TEMP/xray"

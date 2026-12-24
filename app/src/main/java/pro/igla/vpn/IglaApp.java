@@ -547,6 +547,44 @@ public final class IglaApp extends Application {
             throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
         return title;
     }
+    // Membership-only edit: preserve the shared profile, its measurements and active VPN.
+    boolean transferSubscriptionProfile(Profile profile,String fromId,String toId,boolean move){
+        if(importing||checking||speedChecking||GatewaySharingService.blocksVpn(this)||(state!=State.IDLE&&state!=State.ACTIVE))
+            throw new IllegalStateException("Завершите текущую операцию");
+        if(!profiles.contains(profile))throw new IllegalArgumentException("Сервер больше не доступен");
+        if(toId==null||toId.isEmpty()||toId.equals(fromId))
+            throw new IllegalArgumentException("Выберите другую подписку");
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
+        SubscriptionSources.Entry from=fromId==null||fromId.isEmpty()?null:SubscriptionSources.find(entries,fromId);
+        SubscriptionSources.Entry to=SubscriptionSources.find(entries,toId);
+        String identity=ProfileList.identity(profile);
+        if(to==null||(fromId!=null&&!fromId.isEmpty()&&(from==null||!from.members.contains(identity))))
+            throw new IllegalArgumentException("Подписка или сервер больше не доступны");
+        if(move&&from==null)throw new IllegalArgumentException("Из общего пула можно только копировать");
+        if(!move&&to.members.contains(identity))return false;
+        java.util.Set<String> targetSeen=new java.util.LinkedHashSet<>(to.seen);
+        java.util.Set<String> targetMembers=new java.util.LinkedHashSet<>(to.members);
+        targetSeen.add(identity);targetMembers.add(identity);
+        if(targetSeen.size()>SubscriptionSources.MAX_IDS||targetMembers.size()>SubscriptionSources.MAX_IDS)
+            throw new IllegalArgumentException("Достигнут лимит серверов в подписке");
+        SubscriptionSources.Entry target=new SubscriptionSources.Entry(to.id,to.cipher,to.title,targetSeen,targetMembers,to.updatedAt,to.schedule);
+        List<SubscriptionSources.Entry> next=new java.util.ArrayList<>(entries.size());
+        for(SubscriptionSources.Entry entry:entries){
+            if(entry.id.equals(toId))next.add(target);
+            else if(move&&entry.id.equals(fromId)){
+                java.util.Set<String> remaining=new java.util.LinkedHashSet<>(entry.members);
+                remaining.remove(identity);
+                next.add(new SubscriptionSources.Entry(entry.id,entry.cipher,entry.title,entry.seen,remaining,entry.updatedAt,entry.schedule));
+            }else next.add(entry);
+        }
+        try{
+            // Commit both membership changes together; never delete the underlying profile.
+            if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(next,null,null)).commit())
+                throw new IllegalStateException();
+        }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить изменение подписок");}
+        refresh();
+        return true;
+    }
     void removeSubscriptionSource(String id){
         if(importing||checking||speedChecking||state!=State.IDLE)return;
         try{

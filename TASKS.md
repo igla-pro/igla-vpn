@@ -129,3 +129,8 @@ Codex выполняет только разработку. Все поруче�
   unknown/shared UID must not select ordinary fallback; UDP port reuse and
   multiple destinations; DNS and global UDP/IP constraints; engine switching,
   old AAR, proxy preflight, gateway and throughput/latency on Android 10+.
+
+## SUBSCRIPTION-ECH — source implemented, runtime NOT RUN
+- Separate persisted HTTPS / strict CDN + ECH subscription transport for manual URL imports and scheduled refresh; default ordinary HTTPS. Reuses connection ECH DoH setting and shared Go AAR; no VPN/TUN/service start.
+- Native source: igla-vpn-private commit 93d2ebf200085e135e61e406507be85da3fc635d; publish a new immutable native artifact and pin it before APK QA. Existing artifact reports unavailable in strict mode.
+- Acceptance: build/binding, successful ECH on compatible endpoint with VPN stopped, rejection without ECH, certificate controls, redirect/public-IP restrictions, cancellation, scheduled network selection, metadata/import, ordinary HTTPS regression. No guarantee against IP filtering or strict allowlists.

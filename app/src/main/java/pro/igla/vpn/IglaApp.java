@@ -659,7 +659,7 @@ public final class IglaApp extends Application {
                 String source=sourceId!=null?SubscriptionVault.open(previous.id,previous.cipher):value;
                 boolean urlImport=ServerImportPolicy.isUrl(source);
                 Subscription.Result imported=prepared!=null?prepared:(savedSource||(interactive?urlImport:(source.startsWith("https://")&&!source.contains("\n")))
-                        ? Subscription.fetchResult(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null));
+                        ? fetchSubscription(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null));
                 SubscriptionSources.Entry existing=previous;
                 if(register&&existing==null){
                     Object title=imported.metadata.values.get("profile-title");
@@ -1116,6 +1116,11 @@ public final class IglaApp extends Application {
                 "Insecure redirect rejected", "Redirect without Location", "Subscription too large",
                 "HTTPS required", "Unsafe subscription URL", "Unsafe subscription address", "Cross-origin redirect rejected", "Too many profiles").contains(m))) return m;
         return e.getClass().getSimpleName();
+    }
+    private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
+        SettingsRepository repo=new SettingsRepository(this);
+        if(repo.subscriptionEch())return SubscriptionEch.fetch(address,repo.connection().echDoh,network,cancellation);
+        return Subscription.fetchResult(address,network,cancellation);
     }
 }
 

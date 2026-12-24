@@ -7,11 +7,13 @@ final class SettingsRepository {
     // The new key resets the former default-off choice once; users can opt out.
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
+    boolean subscriptionEch(){return prefs.getBoolean("subscription_ech_v1",false);}
+    void saveSubscriptionEch(boolean enabled){prefs.edit().putBoolean("subscription_ech_v1",enabled).apply();}
     /** Reset only global VPN preferences, never profiles, subscriptions, or Android policy. */
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
+                .remove("subscription_ech_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){

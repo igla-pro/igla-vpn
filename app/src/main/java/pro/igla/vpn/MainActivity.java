@@ -1693,6 +1693,20 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
             }
+            SettingsRepository settings=new SettingsRepository(this);
+            Button transport=button(settings.subscriptionEch()?"Загрузка: CDN + ECH ▾":"Загрузка: HTTPS ▾",INK,PANEL);
+            content.addView(transport,-1,-2);
+            transport.setOnClickListener(v->{
+                if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
+                new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
+                    .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)"},settings.subscriptionEch()?1:0,(d,i)->{
+                        if(!subscriptionChangeBlocked()&&!app.importing){
+                            settings.saveSubscriptionEch(i==1);
+                            transport.setText(i==1?"Загрузка: CDN + ECH ▾":"Загрузка: HTTPS ▾");
+                        }
+                        d.dismiss();
+                    }).setNegativeButton("Отмена",null).show();
+            });
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();

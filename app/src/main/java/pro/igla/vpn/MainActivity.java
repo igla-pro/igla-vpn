@@ -66,18 +66,15 @@ public final class MainActivity extends Activity {
     private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile,wasImporting;
-    private void styleIglaNotice(TextView notice){
-        notice.setBackground(shape(0xff353535,24,0));
-        notice.setGravity(Gravity.CENTER_VERTICAL);
-        notice.setCompoundDrawablePadding(dp(10));
-        android.graphics.drawable.Drawable logo=getApplicationInfo().loadIcon(getPackageManager()).mutate();
-        logo.setBounds(0,0,dp(28),dp(28));
-        notice.setCompoundDrawablesRelative(logo,null,null,null);
-        notice.setElevation(dp(6));
-    }
+    private android.widget.Toast currentNotice;
     private void importNotice(String message){
-        if(subscriptionNotice==null||message==null||message.trim().isEmpty())return;
-        themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setText(message);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3000L);
+        if(message==null||message.trim().isEmpty())return;
+        runOnUiThread(()->{
+            if(isFinishing()||isDestroyed())return;
+            if(currentNotice!=null)currentNotice.cancel();
+            currentNotice=android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_SHORT);
+            currentNotice.show();
+        });
     }
     private VpnPowerButton power;
     private RatRunView brandLogo;
@@ -99,8 +96,7 @@ public final class MainActivity extends Activity {
     private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, presetChoice;
     private Switch vpnSwitch,byeDpiSwitch;
     private View homeServerCard;
-    private TextView modeInfo, udpNotice, subscriptionNotice;
-    private final Runnable hideSubscriptionNotice=()->{if(subscriptionNotice!=null)subscriptionNotice.setVisibility(View.GONE);};
+    private TextView modeInfo, udpNotice;
     private final Runnable hideUdpNotice=()->{if(udpNotice!=null)udpNotice.setVisibility(View.GONE);};
     private final java.util.IdentityHashMap<Profile,Boolean> byeDpiCompatibility=new java.util.IdentityHashMap<>();
     private String compatibilityEngine="";
@@ -454,15 +450,10 @@ public final class MainActivity extends Activity {
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(routingScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         udpNotice=text("VPN используется только для UDP-трафика. TCP проходит через ByeDPI.",14,0xffffffff,false);
         udpNotice.setSingleLine(false);udpNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
-        styleIglaNotice(udpNotice);
+        udpNotice.setBackground(shape(0xff555555,12,0));
         udpNotice.setVisibility(View.GONE);
         FrameLayout.LayoutParams noticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         noticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(udpNotice,noticeParams);
-        subscriptionNotice=text("Остановите проверку для смены или обновления подписки",14,0xffffffff,false);
-        subscriptionNotice.setSingleLine(false);subscriptionNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
-        styleIglaNotice(subscriptionNotice);subscriptionNotice.setVisibility(View.GONE);
-        FrameLayout.LayoutParams subscriptionNoticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
-        subscriptionNoticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(subscriptionNotice,subscriptionNoticeParams);
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nav=box(false);nav.setBackground(shape(PANEL,18,EDGE));nav.setPadding(dp(5),dp(3),dp(5),dp(3));
         navHome=button("",MINT,SELECTED);navServers=button("",INK,PANEL);navRouting=button("",INK,PANEL);navSettings=button("",INK,PANEL);
@@ -3849,7 +3840,6 @@ public final class MainActivity extends Activity {
     }
     private boolean suppressScanConnectionNotice;
     private void renderConnectionNotice(State previous,State current){
-        if(subscriptionNotice==null)return;
         if(scanPending||scanAfterStop||current==State.SCANNING||previous==State.SCANNING) suppressScanConnectionNotice=true;
         if(suppressScanConnectionNotice){
             if(current==State.IDLE&&!scanPending&&!scanAfterStop)suppressScanConnectionNotice=false;
@@ -3857,18 +3847,14 @@ public final class MainActivity extends Activity {
         }
         if(previous==current)return;
         String message=null;
-        boolean persistent=false;
-        if(connectionPending(current)){message="Подключение к серверу…";persistent=true;}
+        if(connectionPending(current)){message="Подключение к серверу…";}
         else if(current==State.ACTIVE){message="VPN подключён";}
-        else if(current==State.STOPPING){message="Отключение VPN…";persistent=true;}
+        else if(current==State.STOPPING){message="Отключение VPN…";}
         else if(current==State.IDLE&&(connectionPending(previous)||previous==State.STOPPING||previous==State.ACTIVE)){
             message=app.connectionFailed?"Ошибка подключения: "+app.detail:connectionPending(previous)?"Подключение отменено":"VPN отключён";
         }
         if(message==null)return;
-        themeHandler.removeCallbacks(hideSubscriptionNotice);
-        subscriptionNotice.setText(message);
-        subscriptionNotice.setVisibility(View.VISIBLE);
-        if(!persistent)themeHandler.postDelayed(hideSubscriptionNotice,3000L);
+        importNotice(message);
     }
 
     private void render() {

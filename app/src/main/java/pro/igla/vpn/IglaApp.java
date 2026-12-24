@@ -482,12 +482,32 @@ public final class IglaApp extends Application {
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
     }
     String createLocalSubscription(String rawTitle){
+        return createLocalSubscription(rawTitle,null);
+    }
+    String saveSubscriptionAs(String rawTitle,String sourceId){
+        if(sourceId==null)throw new IllegalArgumentException("Не выбрана подписка");
+        return createLocalSubscription(rawTitle,sourceId);
+    }
+    private String createLocalSubscription(String rawTitle,String copySourceId){
         if(importing||checking||speedChecking||state!=State.IDLE)
             throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
         java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
         String title=checkedLocalTitle(rawTitle,entries);
         String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
-        SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,Collections.emptySet(),Collections.emptySet(),0);
+        java.util.Set<String> members=new java.util.LinkedHashSet<>();
+        if(copySourceId!=null){
+            SubscriptionSources.Entry source=copySourceId.isEmpty()?null:SubscriptionSources.find(entries,copySourceId);
+            if(!copySourceId.isEmpty()&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
+            for(Profile profile:profiles){
+                String identity=ProfileList.identity(profile);
+                if(source==null||source.members.contains(identity))members.add(identity);
+            }
+            if(members.isEmpty())throw new IllegalArgumentException("Нет серверов для сохранения");
+            if(members.size()>SubscriptionSources.MAX_IDS)throw new IllegalArgumentException("Слишком много серверов для подписки");
+        }
+        // Keep existing profile identities and measurements in the shared pool.
+        // The new subscription owns a separate membership set with no remote URL.
+        SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,members,members,0);
         try{
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null)).commit())
                 throw new IllegalStateException();

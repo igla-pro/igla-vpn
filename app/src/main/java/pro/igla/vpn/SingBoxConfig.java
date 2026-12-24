@@ -166,6 +166,7 @@ final class SingBoxConfig {
             ParameterCompatibility.apply(out,q,false);
             if(kind.equals("wireguard")) root.put("endpoints",new JSONArray().put(out)).put("outbounds",new JSONArray());
             else root.put("outbounds",new JSONArray().put(out));
+            if(EchOptions.automatic(q.get("ech")) && out.has("tls")) EchOptions.singBootstrap(root,out,EchOptions.DEFAULT_DOH);
             return root.toString();
         } catch(JSONException|IllegalArgumentException e) {
             throw new XrayConfig.InvalidProfile("sing-box · некорректный формат "+p.protocol);
@@ -286,7 +287,7 @@ final class SingBoxConfig {
             tls.put("utls",new JSONObject().put("enabled",false));
         } else if(fp!=null&&!fp.isEmpty()&&!"none".equals(fp))
             tls.put("utls",new JSONObject().put("enabled",true).put("fingerprint",fp));
-        if(q.containsKey("ech"))tls.put("ech",new JSONObject().put("enabled",true).put("config",new JSONArray().put(DpiOptions.echPem(q.get("ech")))));
+        if(q.containsKey("ech"))tls.put("ech",EchOptions.singValue(q.get("ech")));
         out.put("tls",tls);
     }
 }

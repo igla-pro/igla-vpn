@@ -568,7 +568,7 @@ final class DnsManager {
         JSONArray previous=old.getJSONArray("servers"),servers=new JSONArray();
         for(int i=0;i<previous.length();i++){
             JSONObject server=previous.getJSONObject(i);
-            if("bootstrap".equals(server.optString("tag")))servers.put(server);
+            if(java.util.Arrays.asList("bootstrap","ech-bootstrap").contains(server.optString("tag")))servers.put(server);
         }
         servers.put(sserver(settings.vpnEndpoint(),"vpn-dns","proxy"));
         JSONArray rules=new JSONArray();

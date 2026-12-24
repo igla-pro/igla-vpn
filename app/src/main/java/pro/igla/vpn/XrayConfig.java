@@ -347,7 +347,7 @@ final class XrayConfig {
                 tls.put("fingerprint", q.get("fp")).put("pinnedPeerCertSha256", q.getOrDefault("pcs", q.get("pinSHA256")))
                         .put("verifyPeerCertByName", q.get("vcn"));
                 if (q.containsKey("alpn")) tls.put("alpn", csv(q.get("alpn")));
-                if(q.containsKey("ech"))tls.put("echConfigList",DpiOptions.ech(q.get("ech")));
+                if(q.containsKey("ech"))tls.put("echConfigList",EchOptions.xrayValue(q.get("ech"),tls.optString("serverName"),EchOptions.DEFAULT_DOH));
                 stream.put("tlsSettings", tls);
                 break;
             case "reality":

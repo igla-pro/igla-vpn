@@ -9,6 +9,8 @@ final class ConnectionSettings {
     final int keepIdle,keepInterval;
     final IpMode ipMode;
     final String fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay;
+    final EchOptions.Mode echMode;
+    final String echDoh;
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff) {
         this(mtu,probeSeconds,sniff,false,60,15,false,false);
     }
@@ -25,6 +27,12 @@ final class ConnectionSettings {
     ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,
                        boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp,boolean visionUdp443,
                        String fragmentPackets,String fragmentLength,String fragmentInterval,String noiseLength,String noiseDelay) {
+        this(mtu,probeSeconds,sniff,keepAlive,keepIdle,keepInterval,tfo,mux,fragment,noise,ipMode,allowUdp,visionUdp443,fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay,EchOptions.Mode.PROFILE,EchOptions.DEFAULT_DOH);
+    }
+    ConnectionSettings(int mtu,int probeSeconds,boolean sniff,boolean keepAlive,int keepIdle,int keepInterval,boolean tfo,boolean mux,
+                       boolean fragment,boolean noise,IpMode ipMode,boolean allowUdp,boolean visionUdp443,
+                       String fragmentPackets,String fragmentLength,String fragmentInterval,String noiseLength,String noiseDelay,EchOptions.Mode echMode,String echDoh) {
+        this.echMode=java.util.Objects.requireNonNull(echMode);this.echDoh=EchOptions.resolver(echDoh);
         if(mtu<1280||mtu>1500)throw new IllegalArgumentException("MTU: от 1280 до 1500");
         if(probeSeconds<6||probeSeconds>60)throw new IllegalArgumentException("HTTPS-проверка: от 6 до 60 секунд");
         if(keepIdle<5||keepIdle>3600||keepInterval<1||keepInterval>300)throw new IllegalArgumentException("Keep Alive: ожидание 5–3600, интервал 1–300 секунд");
@@ -45,7 +53,7 @@ final class ConnectionSettings {
             .put("keepAlive",keepAlive).put("keepIdle",keepIdle).put("keepInterval",keepInterval).put("tfo",tfo).put("mux",mux)
             .put("fragment",fragment).put("noise",noise).put("ipMode",ipMode.name()).put("allowUdp",allowUdp).put("visionUdp443",visionUdp443)
             .put("fragmentPackets",fragmentPackets).put("fragmentLength",fragmentLength).put("fragmentInterval",fragmentInterval)
-            .put("noiseLength",noiseLength).put("noiseDelay",noiseDelay).toString();
+            .put("noiseLength",noiseLength).put("noiseDelay",noiseDelay).put("echMode",echMode.name()).put("echDoh",echDoh).toString();
     }
     static ConnectionSettings deserialize(String saved) throws JSONException {
         JSONObject j=new JSONObject(saved);
@@ -54,7 +62,8 @@ final class ConnectionSettings {
             j.optBoolean("keepAlive",false),j.optInt("keepIdle",60),j.optInt("keepInterval",15),j.optBoolean("tfo",false),j.optBoolean("mux",false),
             j.optBoolean("fragment",false),j.optBoolean("noise",false),IpMode.valueOf(j.optString("ipMode","DUAL")),j.optBoolean("allowUdp",true),j.optBoolean("visionUdp443",true),
             j.optString("fragmentPackets",DpiOptions.PACKETS),j.optString("fragmentLength",DpiOptions.LENGTH),j.optString("fragmentInterval",DpiOptions.INTERVAL),
-            j.optString("noiseLength",DpiOptions.NOISE_LENGTH),j.optString("noiseDelay",DpiOptions.NOISE_DELAY));
+            j.optString("noiseLength",DpiOptions.NOISE_LENGTH),j.optString("noiseDelay",DpiOptions.NOISE_DELAY),
+            EchOptions.Mode.valueOf(j.optString("echMode","PROFILE")),j.optString("echDoh",EchOptions.DEFAULT_DOH));
     }
     String outboundOptionsSummary() {
         java.util.List<String> enabled=new java.util.ArrayList<>();
@@ -73,7 +82,7 @@ final class ConnectionSettings {
     ConnectionSettings withOptionalMask(int mask){
         return new ConnectionSettings(mtu,probeSeconds,sniff,(mask&KEEP)!=0,keepIdle,keepInterval,(mask&FAST)!=0,
             (mask&MULTIPLEX)!=0,(mask&FRAGMENT)!=0,(mask&NOISE)!=0,ipMode,allowUdp,visionUdp443,
-            fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay);
+            fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay,echMode,echDoh);
     }
     static String optionalNames(int mask){
         java.util.List<String> names=new java.util.ArrayList<>();
@@ -109,6 +118,7 @@ final class ConnectionSettings {
         // behavior when UDP is allowed, without changing credentials or server.
         // This is a client-side compatibility option, not proof of call success.
         if(xray&&o.allowUdp&&o.visionUdp443)base=CallTransportPolicy.allowVisionUdp443(base);
+        base=EchOptions.apply(base,xray,o.echMode,o.echDoh);
         if(!o.keepAlive&&!o.tfo&&!o.mux&&!o.fragment&&!o.noise)return base;
         JSONObject root=new JSONObject(base);
         JSONArray out=root.getJSONArray("outbounds");

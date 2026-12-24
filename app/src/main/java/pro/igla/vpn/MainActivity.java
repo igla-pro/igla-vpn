@@ -1645,6 +1645,7 @@ public final class MainActivity extends Activity {
             (app.state==State.STOPPING&&scanProgressBar!=null&&scanProgressBar.getVisibility()==View.VISIBLE);
     }
     private boolean subscriptionChangeBlocked(){
+        if(app.savingSubscription){importNotice("Дождитесь сохранения подписки");return true;}
         if(!subscriptionScanLocked())return false;
         importNotice("Остановите проверку для смены или обновления подписки");
         return true;
@@ -1713,21 +1714,50 @@ public final class MainActivity extends Activity {
         }
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));
         EditText name=field("Название подписки");form.addView(name,-1,-2);
+        ProgressBar savingBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        savingBar.setIndeterminate(true);savingBar.setIndeterminateTintList(ColorStateList.valueOf(MINT));
+        savingBar.setContentDescription("Сохранение подписки");
+        savingBar.setVisibility(View.GONE);
+        if(saveAs){LinearLayout.LayoutParams barParams=new LinearLayout.LayoutParams(-1,dp(4));barParams.topMargin=dp(12);form.addView(savingBar,barParams);}
         final String copySource=sourceFilter;
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(saveAs?"Сохранить как…":"Добавить подписку").setView(form)
             .setNegativeButton("Отмена",null).setPositiveButton(saveAs?"Сохранить":"Добавить",null).create();
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
             if(subscriptionChangeBlocked()||!canRefreshSource()||readingImportFile)return;
             try{
-                String id=saveAs?app.saveSubscriptionAs(name.getText().toString(),copySource):
-                    app.createLocalSubscription(name.getText().toString());
-                clearExportSelection();resetImportFilters();sourceFilter=id;
-                getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).apply();
-                renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
-                dialog.dismiss();showScreen(1);
+                if(saveAs){
+                    name.setError(null);
+                    name.setEnabled(false);dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+                    savingBar.setVisibility(View.VISIBLE);
+                    try{
+                        app.saveSubscriptionAs(name.getText().toString(),copySource,(id,error)->{
+                            if(isFinishing()||isDestroyed())return;
+                            if(id!=null){openSavedSubscription(id,dialog);return;}
+                            savingBar.setVisibility(View.GONE);name.setEnabled(true);
+                            dialog.setCancelable(true);dialog.setCanceledOnTouchOutside(true);
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                            name.setError(error);
+                        });
+                    }catch(IllegalArgumentException|IllegalStateException e){
+                        savingBar.setVisibility(View.GONE);name.setEnabled(true);
+                        dialog.setCancelable(true);dialog.setCanceledOnTouchOutside(true);
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                        name.setError(e.getMessage());
+                    }
+                }else openSavedSubscription(app.createLocalSubscription(name.getText().toString()),dialog);
             }catch(IllegalArgumentException|IllegalStateException e){name.setError(e.getMessage());}
         }));
         dialog.show();
+    }
+    private void openSavedSubscription(String id,AlertDialog dialog){
+        clearExportSelection();resetImportFilters();sourceFilter=id;
+        getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).apply();
+        renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
+        dialog.dismiss();showScreen(1);
     }
     private void showSubscriptionPicker(){
         if(subscriptionChangeBlocked())return;
@@ -4038,7 +4068,7 @@ public final class MainActivity extends Activity {
                 summary.setText("");report.setText("");report.setVisibility(View.GONE);
             }
         }
-        if(importBusy&&!scanStatus){scanProgressBar.setContentDescription("Импорт серверов");scanProgressBar.setVisibility(View.VISIBLE);}
+        if(importBusy&&!scanStatus){scanProgressBar.setContentDescription(app.savingSubscription?"Сохранение подписки":"Импорт серверов");scanProgressBar.setVisibility(View.VISIBLE);}
         stop.setText(app.systemAlwaysOn?"Настройки VPN":"Отключить VPN");
         stop.setEnabled(!stopping && (canStop||app.systemAlwaysOn));
         stop.setAlpha(stop.isEnabled()?1:.45f);

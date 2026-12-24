@@ -66,9 +66,18 @@ public final class MainActivity extends Activity {
     private java.util.Set<String> sourceMembers=null;
     private List<Profile> categoriesFrom;private String lastCategoryFilter;
     private boolean readingImportFile,wasImporting;
+    private void styleIglaNotice(TextView notice){
+        notice.setBackground(shape(0xff353535,24,0));
+        notice.setGravity(Gravity.CENTER_VERTICAL);
+        notice.setCompoundDrawablePadding(dp(10));
+        android.graphics.drawable.Drawable logo=getApplicationInfo().loadIcon(getPackageManager()).mutate();
+        logo.setBounds(0,0,dp(28),dp(28));
+        notice.setCompoundDrawablesRelative(logo,null,null,null);
+        notice.setElevation(dp(6));
+    }
     private void importNotice(String message){
-        if(subscriptionNotice==null)return;
-        themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setText(message);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,4500L);
+        if(subscriptionNotice==null||message==null||message.trim().isEmpty())return;
+        themeHandler.removeCallbacks(hideSubscriptionNotice);subscriptionNotice.setText(message);subscriptionNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideSubscriptionNotice,3000L);
     }
     private VpnPowerButton power;
     private RatRunView brandLogo;
@@ -445,13 +454,13 @@ public final class MainActivity extends Activity {
         screens=new FrameLayout(this);screens.addView(homeScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(serverScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(routingScreen,new FrameLayout.LayoutParams(-1,-1));screens.addView(settingsScreen,new FrameLayout.LayoutParams(-1,-1));
         udpNotice=text("VPN используется только для UDP-трафика. TCP проходит через ByeDPI.",14,0xffffffff,false);
         udpNotice.setSingleLine(false);udpNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
-        udpNotice.setBackground(shape(0xff555555,12,0));
+        styleIglaNotice(udpNotice);
         udpNotice.setVisibility(View.GONE);
         FrameLayout.LayoutParams noticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         noticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(udpNotice,noticeParams);
         subscriptionNotice=text("Остановите проверку для смены или обновления подписки",14,0xffffffff,false);
         subscriptionNotice.setSingleLine(false);subscriptionNotice.setPadding(dp(14),dp(10),dp(14),dp(10));
-        subscriptionNotice.setBackground(shape(0xff555555,12,0));subscriptionNotice.setVisibility(View.GONE);
+        styleIglaNotice(subscriptionNotice);subscriptionNotice.setVisibility(View.GONE);
         FrameLayout.LayoutParams subscriptionNoticeParams=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
         subscriptionNoticeParams.setMargins(dp(6),0,dp(6),dp(8));screens.addView(subscriptionNotice,subscriptionNoticeParams);
         root.addView(screens,new LinearLayout.LayoutParams(-1,0,1));
@@ -516,7 +525,7 @@ public final class MainActivity extends Activity {
     }
     private boolean routingEditable(){
         if(!canEditRoutingNow()){
-            Toast.makeText(this,"Завершите проверки или отключите системный VPN для изменения правил",Toast.LENGTH_SHORT).show();return false;
+            importNotice("Завершите проверки или отключите системный VPN для изменения правил");return false;
         }
         return true;
     }
@@ -528,7 +537,7 @@ public final class MainActivity extends Activity {
         if(modeReconnectPending())reconnectMode();
     }
     private void routeError(Exception e){
-        Toast.makeText(this,e.getMessage()==null?"Не удалось сохранить правила":e.getMessage(),Toast.LENGTH_LONG).show();
+        importNotice(e.getMessage()==null?"Не удалось сохранить правила":e.getMessage());
     }
     private Button routingButton(String label,Runnable onClick){
         Button b=button(label,INK,PANEL);b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);
@@ -1004,13 +1013,13 @@ public final class MainActivity extends Activity {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{
             android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
-            if(clipboard==null){Toast.makeText(this,"Буфер обмена недоступен",Toast.LENGTH_SHORT).show();return;}
+            if(clipboard==null){importNotice("Буфер обмена недоступен");return;}
             android.content.ClipData clip=android.content.ClipData.newPlainText("igLA VPN · журнал ошибок",app.journal());
             android.os.PersistableBundle extras=new android.os.PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
             clip.getDescription().setExtras(extras);
             clipboard.setPrimaryClip(clip);
-            Toast.makeText(this,"Журнал скопирован",Toast.LENGTH_SHORT).show();
+            importNotice("Журнал скопирован");
         });
     }
     private ByeDpiScanner byeDpiScanner;
@@ -1019,7 +1028,7 @@ public final class MainActivity extends Activity {
     private void showUdpRouteDiscovery(){
         final String fingerprint=ScanNetwork.current(this);
         if(!canResetVpnSettings()||byeDpiScanner!=null||fingerprint.isEmpty()){
-            Toast.makeText(this,"Требуется обычная сеть без VPN и других проверок",Toast.LENGTH_LONG).show();return;
+            importNotice("Требуется обычная сеть без VPN и других проверок");return;
         }
         final SettingsRepository repo=new SettingsRepository(this);
         final RoutingSettings snapshot;
@@ -1127,7 +1136,7 @@ public final class MainActivity extends Activity {
         String code=CountryByeDpi.country(selected);
         String fingerprint=ScanNetwork.current(this);
         if(code.isEmpty()||!canResetVpnSettings()||fingerprint.isEmpty()||byeDpiScanner!=null||!ByeDpiScanner.available(this)){
-            Toast.makeText(this,"Выберите страну маршрутизации и отключите VPN",Toast.LENGTH_LONG).show();return;
+            importNotice("Выберите страну маршрутизации и отключите VPN");return;
         }
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         ScrollView scroll=new ScrollView(this);
@@ -1198,7 +1207,7 @@ public final class MainActivity extends Activity {
             java.util.Set<String> existing=new java.util.HashSet<>();for(RoutingSettings.Rule r:RoutingPresetEditor.entries(old))existing.add(RoutingPresetEditor.id(r));
             StringBuilder preview=new StringBuilder();int count=0;
             for(RoutingSettings.Rule rule:proposed)if(!existing.contains(RoutingPresetEditor.id(rule))){preview.append(rule.value).append(" → ").append(routeLabel(rule.action)).append("\n");count++;}
-            if(count==0){Toast.makeText(this,"Нет новых подтверждённых правил",Toast.LENGTH_LONG).show();return;}
+            if(count==0){importNotice("Нет новых подтверждённых правил");return;}
             new AlertDialog.Builder(this).setTitle("Добавить "+count+" точных HTTPS-правил?")
                 .setMessage(preview+"\nDirect раскрывает исходный IP. Правила UDP и существующие точные правила не меняются. Результат зависит от текущей сети.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,i)->{
@@ -1211,10 +1220,10 @@ public final class MainActivity extends Activity {
     }
     private void showByeDpiLab(){
         if(!ByeDpiScanner.available(this)){
-            Toast.makeText(this,"ByeDPI отсутствует в этой сборке",Toast.LENGTH_SHORT).show();return;
+            importNotice("ByeDPI отсутствует в этой сборке");return;
         }
         if(!canResetVpnSettings()||ScanNetwork.current(this).isEmpty()){
-            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_LONG).show();return;
+            importNotice("Отключите VPN и завершите проверки");return;
         }
         android.content.SharedPreferences prefs=getSharedPreferences("byedpi_lab",MODE_PRIVATE);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=box(true);
@@ -1272,7 +1281,7 @@ public final class MainActivity extends Activity {
         countryStrategies.setOnClickListener(v->{
             if(byeDpiScanner!=null)return;
             RoutingSettings.Mode selected=new SettingsRepository(this).routing().mode;
-            if(CountryByeDpi.country(selected).isEmpty()){Toast.makeText(this,"Сначала выберите и сохраните страну маршрутизации",Toast.LENGTH_LONG).show();return;}
+            if(CountryByeDpi.country(selected).isEmpty()){importNotice("Сначала выберите и сохраните страну маршрутизации");return;}
             dialog.dismiss();showCountryByeDpi(selected);
         });
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -1361,13 +1370,13 @@ public final class MainActivity extends Activity {
     private void startStandaloneByeDpiPermission(){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         if(!canStartStandaloneByeDpi(prefs)){
-            Toast.makeText(this,"ByeDPI: проверьте стратегии, обычную сеть и отключите Always-on",Toast.LENGTH_LONG).show();return;
+            importNotice("ByeDPI: проверьте стратегии, обычную сеть и отключите Always-on");return;
         }
         Profile selected=app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
         try{
             app.pendingByeDpi=ByeDpiStandalone.requested(this,selected,app.engines.mode());
         }catch(IllegalArgumentException invalid){
-            Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
+            importNotice(invalid.getMessage());
             if(ConnectionMode.read(this)==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(prefs)==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(selected))showScreen(1);
             return;
         }
@@ -1388,16 +1397,16 @@ public final class MainActivity extends Activity {
     }
 
     private void showAmnezia(){
-        if(!AwgSession.available(this)){Toast.makeText(this,"AmneziaWG отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
+        if(!AwgSession.available(this)){importNotice("AmneziaWG отсутствует в сборке");return;}
         if(!importReady())return;
         android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
         android.content.ClipData data=clipboard==null?null:clipboard.getPrimaryClip();
         if(data==null||data.getItemCount()==0||data.getItemAt(0).getText()==null){
-            Toast.makeText(this,"В буфере нет текстового профиля AWG-quick",Toast.LENGTH_LONG).show();return;
+            importNotice("В буфере нет текстового профиля AWG-quick");return;
         }
         String raw=data.getItemAt(0).getText().toString();
         try{Profile.fromAwgQuick(raw);}catch(IllegalArgumentException invalid){
-            Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();return;
+            importNotice(invalid.getMessage());return;
         }
         importPayload(raw);
     }
@@ -1436,9 +1445,9 @@ public final class MainActivity extends Activity {
         if(ByeDpiScanner.available(this))settingsEntry(root,"ByeDPI","Стратегии HTTPS и маршрутизация UDP",this::showByeDpiLab);
         if(AwgSession.available(this))settingsEntry(root,"AmneziaWG","Импорт AWG-quick в список серверов",this::showAmnezia);
         settingsEntry(root,"Диагностика задержки","Ручная проверка активного VPN",()->{
-            if(app.state!=State.ACTIVE||app.active<0){Toast.makeText(this,"Подключите VPN",Toast.LENGTH_SHORT).show();return;}
+            if(app.state!=State.ACTIVE||app.active<0){importNotice("Подключите VPN");return;}
             startService(new Intent(this,TunnelService.class).setAction(TunnelService.LATENCY_DIAGNOSTIC));
-            Toast.makeText(this,"Результат появится в журнале",Toast.LENGTH_SHORT).show();
+            importNotice("Результат появится в журнале");
         });
         settingsEntry(root,"TCP-пинг","Тайм-аут измерения",()->{
             int[] values={1000,2000,3000,5000};
@@ -1456,11 +1465,11 @@ public final class MainActivity extends Activity {
     }
     private boolean canResetVpnSettings(){return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);}
     private void confirmResetVpnSettings(){
-        if(!canResetVpnSettings()){Toast.makeText(this,"Отключите VPN и завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
+        if(!canResetVpnSettings()){importNotice("Отключите VPN и завершите текущие операции");return;}
         new AlertDialog.Builder(this).setTitle("Вернуть настройки по умолчанию?")
             .setMessage("Будут сброшены ядро, транспорт, DNS, маршрутизация (включая правила приложений и сайтов), восстановление, балансировка, цепочки, режим UDP ByeDPI и автозамер скорости. Серверы, подписки, индивидуальные параметры серверов, оформление и системные настройки Android останутся без изменений.")
             .setNegativeButton("Отмена",null).setPositiveButton("Вернуть",(d,w)->{
-                if(!canResetVpnSettings()){Toast.makeText(this,"Завершите текущие операции",Toast.LENGTH_SHORT).show();return;}
+                if(!canResetVpnSettings()){importNotice("Завершите текущие операции");return;}
                 try{
                     new SettingsRepository(this).resetDefaults();
                     ByeDpiUdpPolicy.VPN.save(getSharedPreferences("byedpi_lab",MODE_PRIVATE));
@@ -1469,8 +1478,8 @@ public final class MainActivity extends Activity {
                     ConnectionMode.VPN.save(this);
                     ByeDpiCatalog.prefs(this).edit().putBoolean("catalog_auto",true).putBoolean("auto_select",true).apply();
                     if(app.engines.available(EngineManager.AUTO))app.engines.mode(EngineManager.AUTO);
-                    render();Toast.makeText(this,"Настройки восстановлены",Toast.LENGTH_SHORT).show();
-                }catch(Exception e){Toast.makeText(this,"Не удалось вернуть настройки",Toast.LENGTH_LONG).show();}
+                    render();importNotice("Настройки восстановлены");
+                }catch(Exception e){importNotice("Не удалось вернуть настройки");}
             }).show();
     }
     private View header() {
@@ -1496,7 +1505,7 @@ public final class MainActivity extends Activity {
             if(app.systemAlwaysOn){openVpnSettings();return;}
             if(app.state==State.ACTIVE||app.state==State.STARTING||app.state==State.SWITCHING||app.state==State.STOPPING){disconnect();return;}
             if(app.state==State.IDLE&&canPowerConnect()&&canChoose()&&!app.checking){checkOnly=false;autoPending=false;scanPending=false;requestVpn();}
-            else if(app.profiles.isEmpty())Toast.makeText(this,"Добавьте сервер из буфера",Toast.LENGTH_SHORT).show();
+            else if(app.profiles.isEmpty())importNotice("Добавьте сервер из буфера");
         });
         int powerSize=dp(Math.min(compact?176:196,Math.max(128,getResources().getConfiguration().screenWidthDp-86)));
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(powerSize,powerSize);pp.gravity=Gravity.CENTER_HORIZONTAL;pp.setMargins(0,dp(4),0,dp(4));labels.addView(power,pp);
@@ -1534,7 +1543,7 @@ public final class MainActivity extends Activity {
         homeSpeed.setOnClickListener(v->{
             if(app.state!=State.ACTIVE||app.active<0)return;
             try{startService(new Intent(this,TunnelService.class).setAction(app.speedChecking?TunnelService.CANCEL_SPEED:TunnelService.SPEED));}
-            catch(RuntimeException failure){Toast.makeText(this,"Не удалось запустить замер",Toast.LENGTH_SHORT).show();}
+            catch(RuntimeException failure){importNotice("Не удалось запустить замер");}
         });
         measured.addView(homeSpeed,-1,-2);homeSpeed.setVisibility(View.GONE);
         addCard(homeSection,measured);
@@ -1663,7 +1672,7 @@ public final class MainActivity extends Activity {
     private SubscriptionSources.Entry activeSubscription(){return sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);}
     private void confirmSubscriptionDelete(SubscriptionSources.Entry entry){
         if(subscriptionChangeBlocked())return;
-        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;}
+        if(!canRefreshSource()){importNotice("Отключите VPN и завершите текущую операцию");return;}
         new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{if(!subscriptionChangeBlocked()&&canRefreshSource())app.removeSubscriptionSource(entry.id);}).show();
     }
@@ -1685,15 +1694,15 @@ public final class MainActivity extends Activity {
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
-        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть управление подписками",Toast.LENGTH_SHORT).show();}
+        }catch(RuntimeException e){importNotice("Не удалось открыть управление подписками");}
     }
     private void showAddSubscription(){
         if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()||readingImportFile){
-            Toast.makeText(this,"Отключите VPN и завершите текущую операцию",Toast.LENGTH_SHORT).show();return;
+            importNotice("Отключите VPN и завершите текущую операцию");return;
         }
         if(!ConnectionMode.read(this).vpnEnabled()){
-            Toast.makeText(this,"Включите режим VPN для работы со списками серверов",Toast.LENGTH_SHORT).show();return;
+            importNotice("Включите режим VPN для работы со списками серверов");return;
         }
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));
         EditText name=field("Название подписки");form.addView(name,-1,-2);
@@ -1735,11 +1744,11 @@ public final class MainActivity extends Activity {
                 });
             }
             picker.show();
-        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть список подписок",Toast.LENGTH_SHORT).show();}
+        }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");}
     }
     private boolean importReady(){
         if(canChoose()&&!app.speedChecking&&!readingImportFile)return true;
-        Toast.makeText(this,"Завершите текущую операцию",Toast.LENGTH_SHORT).show();return false;
+        importNotice("Завершите текущую операцию");return false;
     }
     private void resetImportFilters(){
         sourceFilter="";serverPage=0;categoryFilter="";protocolFilter="";securityFilter="";transportFilter="";flowFilter="";byeDpiFilter="";categoriesFrom=null;categorySignature="";
@@ -1767,14 +1776,14 @@ public final class MainActivity extends Activity {
             @Override public void onExisting(SubscriptionSources.Entry entry){
                 if(isFinishing()||isDestroyed()||subscriptionChangeBlocked())return;
                 if(!entry.hasSource()){
-                    Toast.makeText(MainActivity.this,"Подписка с таким названием уже существует, но у неё нет источника",Toast.LENGTH_LONG).show();return;
+                    importNotice("Подписка с таким названием уже существует, но у неё нет источника");return;
                 }
                 new AlertDialog.Builder(MainActivity.this).setTitle(entry.title)
                     .setMessage("Подписка уже существует. Обновить подписку из сохранённого источника?")
                     .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
                         if(subscriptionChangeBlocked())return;
                         if(!canRefreshSource()){
-                            Toast.makeText(MainActivity.this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+                            importNotice("Отключите VPN и завершите проверки");return;
                         }
                         showScreen(1);app.refreshSubscription(entry.id);
                     }).show();
@@ -1839,7 +1848,7 @@ public final class MainActivity extends Activity {
         if(ConnectionMode.routingLocked(this)||!canChangeMode()){render();return;}
         ConnectionMode next=ConnectionMode.switches(vpnSwitch.isChecked(),byeDpiSwitch.isChecked());
         if((next!=ConnectionMode.VPN&&!BuildConfig.SINGLE_APK_TUN)||(next.byeDpiEnabled()&&!ByeDpiScanner.available(this))){
-            Toast.makeText(this,"Этот режим недоступен в сборке",Toast.LENGTH_SHORT).show();render();return;
+            importNotice("Этот режим недоступен в сборке");render();return;
         }
         if(next==ConnectionMode.read(this)){render();return;}
         next.save(this);
@@ -1865,7 +1874,7 @@ public final class MainActivity extends Activity {
         List<ByeDpiPresets.Entry> entries;
         try{entries=ByeDpiPresets.entries(prefs);}
         catch(IllegalArgumentException invalid){
-            Toast.makeText(this,"Каталог пресетов: "+invalid.getMessage(),Toast.LENGTH_LONG).show();return;
+            importNotice("Каталог пресетов: "+invalid.getMessage());return;
         }
         String current=prefs.getString(ByeDpiPresets.CONNECTION,prefs.getString(ByeDpiPresets.SCAN,""));
         ListView list=new ListView(this);
@@ -1917,7 +1926,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             ByeDpiCatalog.refreshExternal(this,result->{
                 if(isDestroyed()||isFinishing())return;
-                Toast.makeText(this,result,Toast.LENGTH_LONG).show();
+                importNotice(result);
                 chooseByeDpiPreset(pref,changed);
             });
         });
@@ -1939,7 +1948,7 @@ public final class MainActivity extends Activity {
         for(int i=0;i<entries.size();i++)if(entries.get(i).key().equals(current)){list.setSelection(i+1);break;}
     }
     private void showConnectionMode(){
-        if(ConnectionMode.routingLocked(this)){Toast.makeText(this,"Режим задан маршрутизацией",Toast.LENGTH_SHORT).show();return;}
+        if(ConnectionMode.routingLocked(this)){importNotice("Режим задан маршрутизацией");return;}
         if(!canChangeMode())return;
         ConnectionMode current=ConnectionMode.read(this);
         ConnectionMode[] modes=ConnectionMode.values();
@@ -1950,13 +1959,13 @@ public final class MainActivity extends Activity {
         boolean available=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
         new AlertDialog.Builder(this).setTitle("Режим подключения").setSingleChoiceItems(labels,current.ordinal(),(d,i)->{
             if(ConnectionMode.routingLocked(this)||!canChangeMode()||modes[i]==current){d.dismiss();return;}
-            if((modes[i].byeDpiEnabled()&&!available)||(modes[i].localRouted()&&!BuildConfig.SINGLE_APK_TUN)){d.dismiss();Toast.makeText(this,"Режим отсутствует в сборке",Toast.LENGTH_SHORT).show();return;}
+            if((modes[i].byeDpiEnabled()&&!available)||(modes[i].localRouted()&&!BuildConfig.SINGLE_APK_TUN)){d.dismiss();importNotice("Режим отсутствует в сборке");return;}
             if(modeReconnectPending()&&modes[i]==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN
                     &&(app.selected<0||app.selected>=app.profiles.size()||!ByeDpiUdpPolicy.supports(app.profiles.get(app.selected)))){
-                d.dismiss();Toast.makeText(this,"Выберите совместимый сервер для UDP",Toast.LENGTH_LONG).show();return;
+                d.dismiss();importNotice("Выберите совместимый сервер для UDP");return;
             }
             if(modeReconnectPending()&&modes[i].vpnEnabled()&&app.profiles.isEmpty()){
-                d.dismiss();Toast.makeText(this,"Сначала добавьте VPN-сервер",Toast.LENGTH_SHORT).show();return;
+                d.dismiss();importNotice("Сначала добавьте VPN-сервер");return;
             }
             modes[i].save(this);d.dismiss();
             if(modeReconnectPending())reconnectMode();render();
@@ -1982,7 +1991,7 @@ public final class MainActivity extends Activity {
                 d.dismiss();
                 app.engines.mode(mode);
                 if(modeReconnectPending())reconnectMode();else app.refresh();
-            }catch(RuntimeException invalid){Toast.makeText(this,"Ядро несовместимо с текущими настройками",Toast.LENGTH_LONG).show();}
+            }catch(RuntimeException invalid){importNotice("Ядро несовместимо с текущими настройками");}
         }).setNegativeButton("Отмена",null).show();
     }
     private void sourceActions(SubscriptionSources.Entry entry){
@@ -2047,7 +2056,7 @@ public final class MainActivity extends Activity {
                 CharSequence raw=clip==null||clip.getItemCount()!=1?null:clip.getItemAt(0).getText();
                 if(raw==null)throw new IllegalArgumentException("Скопируйте один текстовый профиль");
                 previewRoutingOffer(RoutingOffer.parse(raw.toString()));
-            }catch(Exception error){Toast.makeText(this,"Профиль не поддерживается или некорректен",Toast.LENGTH_LONG).show();}
+            }catch(Exception error){importNotice("Профиль не поддерживается или некорректен");}
         }).setNegativeButton("Отмена",null).show();
     }
     AlertDialog previewRoutingOffer(RoutingOffer offer){
@@ -2069,8 +2078,8 @@ public final class MainActivity extends Activity {
                         throw new IllegalStateException();
                     repo.saveAll(repo.connection(),draft.routing,draft.dns);
                     routingChanged();
-                    Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();
-                }catch(Exception error){Toast.makeText(this,"Настройки не изменены; проверьте совместимость",Toast.LENGTH_LONG).show();}
+                    importNotice("Правила сохранены");
+                }catch(Exception error){importNotice("Настройки не изменены; проверьте совместимость");}
             }).show();
     }
 
@@ -2095,9 +2104,9 @@ public final class MainActivity extends Activity {
         if(!BuildConfig.SINGLE_APK_TUN||app.state!=State.IDLE||app.importing||app.checking)return;
         BalanceSettings settings;
         try{settings=new SettingsRepository(this).balance();}
-        catch(IllegalArgumentException bad){Toast.makeText(this,bad.getMessage(),Toast.LENGTH_LONG).show();return;}
+        catch(IllegalArgumentException bad){importNotice(bad.getMessage());return;}
         if(settings.plan(app.profiles.size(),app.selected,app.freshScanResults()).isEmpty()){
-            Toast.makeText(this,"Сначала выполните массовую проверку серверов",Toast.LENGTH_LONG).show();return;
+            importNotice("Сначала выполните массовую проверку серверов");return;
         }
         autoPending=true;scanPending=false;checkOnly=false;app.cancelChecks();requestVpn();
     }
@@ -2105,7 +2114,7 @@ public final class MainActivity extends Activity {
     private void chooseServer(int index,boolean confirmedWithoutByeDpi) {
         if(index<0 || index>=app.profiles.size() || app.importing) return;
         if(app.profiles.get(index).isAwg()&&(app.systemAlwaysOn||app.systemLockdown)){
-            Toast.makeText(this,"AmneziaWG: отключите Always-on в настройках Android",Toast.LENGTH_LONG).show();return;
+            importNotice("AmneziaWG: отключите Always-on в настройках Android");return;
         }
         if(!confirmedWithoutByeDpi && ConnectionMode.read(this)==ConnectionMode.COMBINED
                 && !(app.state==State.ACTIVE&&app.active==index) && !ChainSettings.udpExit(app.profiles.get(index)) && !supportsByeDpi(app.profiles.get(index))){
@@ -2119,7 +2128,7 @@ public final class MainActivity extends Activity {
             if(!modeReconnectPending()||!canChangeMode())return;
             if(app.state==State.ACTIVE&&index==app.active){showScreen(0);disconnect();return;}
             if(ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(app.profiles.get(index))){
-                Toast.makeText(this,"Сервер не поддерживает UDP",Toast.LENGTH_SHORT).show();return;
+                importNotice("Сервер не поддерживает UDP");return;
             }
             app.select(index);showScreen(0);reconnectMode();return;
         }
@@ -2303,11 +2312,11 @@ public final class MainActivity extends Activity {
                         if(!signature.equals(currentOptions.transportSignature()))throw new IllegalStateException();
                         EngineManager.TransportPreview now=app.engines.transportPreview(profile,mode,currentOptions,current.routing(),current.dns());
                         if(!accepted.equals(now.omissions)||!app.engines.saveTransportConsent(profile,currentOptions,accepted))throw new IllegalStateException();
-                        Toast.makeText(this,"Индивидуальное разрешение сохранено",Toast.LENGTH_SHORT).show();
+                        importNotice("Индивидуальное разрешение сохранено");
                         if(continuation!=null)continuation.run();else app.refresh();
                     }catch(Exception invalid){
                         if(!manage)cancelTransportOffer(profile);
-                        Toast.makeText(this,"Настройки изменились. Повторите действие.",Toast.LENGTH_LONG).show();
+                        importNotice("Настройки изменились. Повторите действие.");
                     }
                 }).create();
             dialog.setOnCancelListener(d->{if(!manage)cancelTransportOffer(profile);});
@@ -2340,13 +2349,13 @@ public final class MainActivity extends Activity {
             String engine=app.engines.mode();
             String advice=Hy2TlsPolicy.XRAY_PIN.equals(mode)&&EngineManager.SING.equals(engine)?" · выберите Xray или Оба":
                 (Hy2TlsPolicy.SING_PIN.equals(mode)||Hy2TlsPolicy.INSECURE.equals(mode))&&EngineManager.XRAY.equals(engine)?" · выберите sing-box или Оба":"";
-            Toast.makeText(this,"TLS-политика сохранена для этого сервера"+advice,Toast.LENGTH_LONG).show();
+            importNotice("TLS-политика сохранена для этого сервера"+advice);
         }catch(IllegalArgumentException|IllegalStateException invalid){
-            Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
+            importNotice(invalid.getMessage());
         }
     }
     private void showHy2Trust(Profile profile){
-        if(!canEditHy2(profile)){Toast.makeText(this,"Отключите VPN и завершите проверку",Toast.LENGTH_SHORT).show();return;}
+        if(!canEditHy2(profile)){importNotice("Отключите VPN и завершите проверку");return;}
         Hy2TlsPolicy current=app.engines.hy2Trust(profile);
         String[] modes={Hy2TlsPolicy.DEFAULT,Hy2TlsPolicy.XRAY_PIN,Hy2TlsPolicy.SING_PIN,Hy2TlsPolicy.INSECURE};
         String[] labels={"Проверять сертификат (по умолчанию)","SHA-256 сертификата · Xray","SHA-256 ключа SPKI · sing-box","Не проверять сертификат · sing-box (небезопасно)"};
@@ -2383,10 +2392,10 @@ public final class MainActivity extends Activity {
 
     private void showDpiProfileEditor(Profile profile) {
         if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
-            Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;
+            importNotice("Отключите VPN и завершите проверки");return;
         }
         if(!java.util.Arrays.asList("vless","vmess","trojan","hysteria2","hy2").contains(profile.protocol)){
-            Toast.makeText(this,"Индивидуальные настройки доступны для совместимых TLS/UDP-профилей",Toast.LENGTH_LONG).show();return;
+            importNotice("Индивидуальные настройки доступны для совместимых TLS/UDP-профилей");return;
         }
         LinearLayout panel=box(true);panel.setPadding(dp(14),dp(8),dp(14),dp(8));
         TextView hint=text("Пустое поле — использовать исходные настройки транспорта. Параметры конкретного сервера сохраняются в его ссылке. Fragment/Noise требуют Xray; TLS fragment/record fragment требуют sing-box. ECH требует TLS.",14,MUTED,false);
@@ -2417,11 +2426,11 @@ public final class MainActivity extends Activity {
                 }
                 if(!compatible)throw new IllegalArgumentException(reason);
                 if(!app.replaceProfile(profile,edited))throw new IllegalStateException("Не удалось сохранить сервер");
-                dialog.dismiss();Toast.makeText(this,"Параметры сервера сохранены",Toast.LENGTH_SHORT).show();
+                dialog.dismiss();importNotice("Параметры сервера сохранены");
             }catch(IllegalArgumentException|IllegalStateException invalid){
-                Toast.makeText(this,invalid.getMessage(),Toast.LENGTH_LONG).show();
+                importNotice(invalid.getMessage());
             }catch(Exception|LinkageError failure){
-                Toast.makeText(this,"Не удалось проверить параметры сервера",Toast.LENGTH_LONG).show();
+                importNotice("Не удалось проверить параметры сервера");
             }
         });
     }
@@ -2537,7 +2546,7 @@ public final class MainActivity extends Activity {
             data.getDescription().setExtras(extras);
         }
         cm.setPrimaryClip(data);
-        Toast.makeText(this,"Конфигурация скопирована",Toast.LENGTH_SHORT).show();
+        importNotice("Конфигурация скопирована");
     }
 
     private void confirmDelete(Profile profile,boolean all) {
@@ -2795,7 +2804,7 @@ public final class MainActivity extends Activity {
             ()->new ChainSettings(enable.isChecked(),ids.get(entry.getSelectedItemPosition())));
     }
     android.app.Dialog showSettings(int selected) {
-        if(app.importing){Toast.makeText(this,"Дождитесь импорта",Toast.LENGTH_SHORT).show();return null;}
+        if(app.importing){importNotice("Дождитесь импорта");return null;}
         SettingsRepository repo=new SettingsRepository(this);
         SettingsPage<GeneralOptions> general=enginePage();
         java.util.List<SettingsPage<?>> pages=new java.util.ArrayList<>();
@@ -2916,16 +2925,16 @@ public final class MainActivity extends Activity {
         cancel.setOnClickListener(v->d.dismiss());
         apply.setOnClickListener(v->{
             if(!canChangeMode()){
-                Toast.makeText(this,"Настройки доступны для просмотра. Завершите текущую проверку или остановите системный VPN перед сохранением.",Toast.LENGTH_SHORT).show();
+                importNotice("Настройки доступны для просмотра. Завершите текущую проверку или остановите системный VPN перед сохранением.");
                 return;
             }
             try {
                 save.run();
                 d.dismiss();
                 if(modeReconnectPending())reconnectMode();else app.refresh();
-                Toast.makeText(this,"Настройки сохранены",Toast.LENGTH_SHORT).show();
+                importNotice("Настройки сохранены");
             } catch(Exception e) {
-                Toast.makeText(this,"Настройки не сохранены: "+e.getMessage(),Toast.LENGTH_LONG).show();
+                importNotice("Настройки не сохранены: "+e.getMessage());
             }
         });
         d.setContentView(root);
@@ -3023,11 +3032,11 @@ public final class MainActivity extends Activity {
                 fragmentPackets.setText(DpiOptions.PACKETS);fragmentLength.setText(DpiOptions.LENGTH);fragmentInterval.setText(DpiOptions.INTERVAL);
                 noiseLength.setText(DpiOptions.NOISE_LENGTH);noiseDelay.setText(DpiOptions.NOISE_DELAY);
                 if(which==2){
-                    Toast.makeText(this,"UDP Noise: требуется Xray и совместимый UDP-транспорт",Toast.LENGTH_LONG).show();
+                    importNotice("UDP Noise: требуется Xray и совместимый UDP-транспорт");
                 }else if(which==1){
-                    Toast.makeText(this,"Фрагментация: обычный TLS; REALITY настраивается в профиле",Toast.LENGTH_LONG).show();
+                    importNotice("Фрагментация: обычный TLS; REALITY настраивается в профиле");
                 }else{
-                    Toast.makeText(this,"Дополнительные TCP, Mux и маскировка выключены",Toast.LENGTH_SHORT).show();
+                    importNotice("Дополнительные TCP, Mux и маскировка выключены");
                 }
             }).setNegativeButton("Отмена",null).show());
         wrap.addView(text("Пресет заменяет дополнительные параметры TCP, Mux и маскировки; примените через «Сохранить». Keep Alive и Fast Open не являются маскировкой. REALITY, ECH, XHTTP и Salamander из профиля сервера сохраняются.",12,MUTED,false));
@@ -3326,15 +3335,15 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Раздача VPN").setItems(modes,(d,i)->{
             if(i==0||i==1){if(GatewaySharingService.busy){startActivity(new Intent(this,GatewaySharingActivity.class));return;}gatewayStart(i);}
             else if(i==2)startActivity(new Intent(this,GatewaySharingActivity.class));
-            else if(i==3){if(app.state==State.ACTIVE)showSharing();else Toast.makeText(this,"Сначала подключите VPN",Toast.LENGTH_SHORT).show();}else startActivity(new Intent(this,GatewayLabActivity.class));
+            else if(i==3){if(app.state==State.ACTIVE)showSharing();else importNotice("Сначала подключите VPN");}else startActivity(new Intent(this,GatewayLabActivity.class));
         }).setNegativeButton("Закрыть",null).show();
     }
     private void gatewayStart(int type){
         if(app.specialVpn())return;
-        if(app.state!=State.ACTIVE){Toast.makeText(this,"Сначала подключите VPN телефона",Toast.LENGTH_LONG).show();return;}
+        if(app.state!=State.ACTIVE){importNotice("Сначала подключите VPN телефона");return;}
         if(!GatewaySharingService.allowed(this)){startActivity(new Intent(this,GatewayLabActivity.class));return;}
         if(gatewayPreparing||GatewaySharingService.busy)return;
-        if(app.shareGateway!=null&&app.shareGateway.running()){Toast.makeText(this,"Сначала остановите прокси-раздачу",Toast.LENGTH_LONG).show();return;}
+        if(app.shareGateway!=null&&app.shareGateway.running()){importNotice("Сначала остановите прокси-раздачу");return;}
         GatewayAttachedSession session=app.attachedSession;
         if(session!=null&&session.valid(this)){showGatewayConsent(type);return;}
         gatewayPreparing=true;gatewayWaitType=type;gatewayWaitUntil=android.os.SystemClock.elapsedRealtime()+7000;
@@ -3353,7 +3362,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Диагностика",(d,w)->startActivity(new Intent(this,GatewaySharingActivity.class))).setNegativeButton("Закрыть",null).show();return;
         }
         try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.REFRESH_GATEWAY));}
-        catch(RuntimeException e){gatewayPreparing=false;render();Toast.makeText(this,"Не удалось проверить активный VPN",Toast.LENGTH_LONG).show();return;}
+        catch(RuntimeException e){gatewayPreparing=false;render();importNotice("Не удалось проверить активный VPN");return;}
         themeHandler.postDelayed(gatewayWaitTick,500);
     }
     private void showGatewayConsent(int type){
@@ -3363,7 +3372,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle((type==0?"Wi-Fi":"USB")+" · активный VPN\nВозможен прямой выход при сбое")
             .setSingleChoiceItems(new String[]{"Защита выключена","Остановить при сбое","До двух попыток восстановления"},initial,(d,w)->mode[0]=w)
              .setNegativeButton("Отмена",null).setPositiveButton("Включить · возможны утечки",(d,w)->{
-                if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy){Toast.makeText(this,"VPN-сессия изменилась. Повторите включение раздачи.",Toast.LENGTH_LONG).show();return;}
+                if(app.attachedSession==null||!app.attachedSession.valid(this)||GatewaySharingService.busy){importNotice("VPN-сессия изменилась. Повторите включение раздачи.");return;}
                 GatewaySharingService.options(this).edit().putInt("type",type).putInt("protection",mode[0]).apply();
                 try{startForegroundService(new Intent(this,GatewaySharingService.class).setAction(GatewaySharingService.START).putExtra("attached",true).putExtra("consent",true).putExtra("type",type).putExtra("protection",mode[0]));}
                 catch(RuntimeException e){app.error("Не удалось включить раздачу");app.refresh();}
@@ -3448,7 +3457,7 @@ public final class MainActivity extends Activity {
     private void showScan() {
         if(!canChoose()||app.checking||app.profiles.isEmpty())return;
         java.util.Set<String> scope=currentScanScope();
-        if(scope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
+        if(scope.isEmpty()){importNotice("Нет серверов для проверки");return;}
         ScanCheckpoint saved=app.resumableScan();
         if(saved!=null&&scope.equals(saved.targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))){
             new AlertDialog.Builder(this).setTitle("Проверка серверов")
@@ -3537,7 +3546,7 @@ public final class MainActivity extends Activity {
                                  java.util.List<String> modes,ScanCheckpoint saved,boolean forceNew){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn)return;
         if(saved!=null&&app.resumableScan()!=saved){
-            Toast.makeText(this,"Прогресс изменился. Откройте проверку заново.",Toast.LENGTH_LONG).show();return;
+            importNotice("Прогресс изменился. Откройте проверку заново.");return;
         }
         try{
             ScanOptions draft=page.read.get();
@@ -3560,7 +3569,7 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Начать",(d,w)->startScanDraft(dialog,draft,mode,false,saved)).show();
             }else startScanDraft(dialog,draft,mode,resume,saved);
         }catch(RuntimeException invalid){
-            Toast.makeText(this,invalid instanceof NumberFormatException?"Введите корректную скорость и задержку":invalid.getMessage(),Toast.LENGTH_LONG).show();
+            importNotice(invalid instanceof NumberFormatException?"Введите корректную скорость и задержку":invalid.getMessage());
         }
     }
 
@@ -3568,7 +3577,7 @@ public final class MainActivity extends Activity {
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
         app.pendingScanScope=currentScanScope();
         app.scanSourceId=sourceFilter;
-        if(app.pendingScanScope.isEmpty()){Toast.makeText(this,"Нет серверов для проверки",Toast.LENGTH_SHORT).show();return;}
+        if(app.pendingScanScope.isEmpty()){importNotice("Нет серверов для проверки");return;}
         app.hy2RetryTargets.clear();
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
@@ -3643,7 +3652,7 @@ public final class MainActivity extends Activity {
         List<Profile> selected=exportSelection.snapshot(app.profiles);
         if(selected.isEmpty()){
             exportSelection.retain(app.profiles);updateSelectionBar();adapter.notifyDataSetChanged();
-            Toast.makeText(this,"Нажмите и удерживайте сервер, чтобы выбрать его",Toast.LENGTH_LONG).show();
+            importNotice("Нажмите и удерживайте сервер, чтобы выбрать его");
             return;
         }
         exportSnapshot(ScanPolicy.serialize(selected),"igla-vpn-selected.txt");
@@ -3679,7 +3688,7 @@ public final class MainActivity extends Activity {
                         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                                 .setType("text/plain").putExtra(Intent.EXTRA_TITLE,filename);
                         try { startActivityForResult(intent,EXPORT); }
-                        catch(RuntimeException e) { app.pendingExport=null; Toast.makeText(this,"Не удалось открыть сохранение",Toast.LENGTH_SHORT).show(); }
+                        catch(RuntimeException e) { app.pendingExport=null; importNotice("Не удалось открыть сохранение"); }
                     }
                 }).setNegativeButton("Отмена",null).show();
     }
@@ -3696,7 +3705,7 @@ public final class MainActivity extends Activity {
                 ok=true;
             } catch (Exception ignored) { }
             final boolean success=ok;
-            runOnUiThread(() -> Toast.makeText(this, success ? "Конфигурации сохранены" : "Не удалось сохранить файл",Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> importNotice( success ? "Конфигурации сохранены" : "Не удалось сохранить файл"));
         },"config-export").start();
     }
 
@@ -3762,7 +3771,7 @@ public final class MainActivity extends Activity {
                                 RoutingSettings.Mode next=CountryRouting.manualForCountry(code,blocked.isChecked());
                                 if(before.mode!=next||!before.countryRulesLoaded)repo.saveRouting(before.loadCountry(next));
                                 getPreferences(MODE_PRIVATE).edit().putString("country_offer_answered",code).apply();
-                                Toast.makeText(this,"Правила маршрутизации сохранены",Toast.LENGTH_SHORT).show();
+                                importNotice("Правила маршрутизации сохранены");
                                 app.refresh();
                             }catch(Exception e){new AlertDialog.Builder(this).setTitle("Маршрутизация").setMessage(e.getMessage()).setPositiveButton("Закрыть",null).show();}
                         }).show();
@@ -3824,9 +3833,9 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             int h=choices[hours.getSelectedItemPosition()];
-            if(h!=0&&!consent.isChecked()){Toast.makeText(this,"Требуется согласие на прямую загрузку",Toast.LENGTH_LONG).show();return;}
+            if(h!=0&&!consent.isChecked()){importNotice("Требуется согласие на прямую загрузку");return;}
             if(!GeoUpdateWorker.configure(this,h,wifi.isChecked(),consent.isChecked())){
-                Toast.makeText(this,"Не удалось настроить обновление",Toast.LENGTH_LONG).show();return;
+                importNotice("Не удалось настроить обновление");return;
             }
             status.setText(geoUpdateStatus());dialog.dismiss();
         }));
@@ -3859,7 +3868,7 @@ public final class MainActivity extends Activity {
         themeHandler.removeCallbacks(hideSubscriptionNotice);
         subscriptionNotice.setText(message);
         subscriptionNotice.setVisibility(View.VISIBLE);
-        if(!persistent)themeHandler.postDelayed(hideSubscriptionNotice,4000L);
+        if(!persistent)themeHandler.postDelayed(hideSubscriptionNotice,3000L);
     }
 
     private void render() {
@@ -4060,7 +4069,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Без проверки · подключить",(d,w)->{
                     if(!resumed||!canEditHy2(single)||!app.hy2OfferEligible(single))return;
                     if(!app.saveHy2Trust(single,Hy2TlsPolicy.of(Hy2TlsPolicy.INSECURE,""))){
-                        Toast.makeText(this,"Не удалось сохранить TLS-политику",Toast.LENGTH_LONG).show();return;
+                        importNotice("Не удалось сохранить TLS-политику");return;
                     }
                     if(EngineManager.XRAY.equals(app.engines.mode()))app.engines.mode(EngineManager.SING);
                     int index=app.profiles.indexOf(single);
@@ -4091,7 +4100,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Разрешить и проверить",(d,w)->{
                     ScanCheckpoint saved=app.hy2RetryCheckpoint();
                     if(!resumed||!canChoose()||app.systemAlwaysOn||saved==null||!app.allowHy2Retry(selected)){
-                        Toast.makeText(this,"Список, сеть или настройки изменились",Toast.LENGTH_LONG).show();return;
+                        importNotice("Список, сеть или настройки изменились");return;
                     }
                     scanMinimum=saved.minimum;scanMaxPing=saved.maxPing;scanThroughTun=saved.throughTun;scanByeDpi=saved.byeDpi;
                     scanDeleteBad=saved.deleteBad;scanTimeouts=saved.timeouts;
@@ -4179,21 +4188,21 @@ public final class MainActivity extends Activity {
     }
     private void refreshCurrentSource(){
         if(subscriptionChangeBlocked())return;
-        if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+        if(!canRefreshSource()){importNotice("Отключите VPN и завершите проверки");return;}
         try{
             SubscriptionSources.Entry current=sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);
-            if(current==null){Toast.makeText(this,"Сначала выберите подписку",Toast.LENGTH_SHORT).show();return;}
+            if(current==null){importNotice("Сначала выберите подписку");return;}
             confirmRefreshSource(current);
-        }catch(RuntimeException e){Toast.makeText(this,"Не удалось открыть источник подписки",Toast.LENGTH_SHORT).show();}
+        }catch(RuntimeException e){importNotice("Не удалось открыть источник подписки");}
     }
     private void confirmRefreshSource(SubscriptionSources.Entry entry){
         if(subscriptionChangeBlocked())return;
-        if(!entry.hasSource()){Toast.makeText(this,"У подписки нет источника",Toast.LENGTH_SHORT).show();return;}
+        if(!entry.hasSource()){importNotice("У подписки нет источника");return;}
         new AlertDialog.Builder(this).setTitle(entry.title)
             .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
                 if(subscriptionChangeBlocked())return;
-                if(!canRefreshSource()){Toast.makeText(this,"Отключите VPN и завершите проверки",Toast.LENGTH_SHORT).show();return;}
+                if(!canRefreshSource()){importNotice("Отключите VPN и завершите проверки");return;}
                 showScreen(1);app.refreshSubscription(entry.id);
             }).show();
     }
@@ -4454,7 +4463,7 @@ public final class MainActivity extends Activity {
             if(x<handlePos[0]||x>=handlePos[0]+row.remove.getWidth()
                     ||y<handlePos[1]||y>=handlePos[1]+row.remove.getHeight())continue;
             if(groupByIp||latencySort!=0||!app.canReorder()){
-                Toast.makeText(this,latencySort!=0?"Выберите ручную сортировку":"Перемещение доступно после остановки VPN и проверок",Toast.LENGTH_SHORT).show();
+                importNotice(latencySort!=0?"Выберите ручную сортировку":"Перемещение доступно после остановки VPN и проверок");
                 return true;
             }
             if(row.card.getWidth()<=0||row.card.getHeight()<=0)return false;
@@ -4591,7 +4600,7 @@ public final class MainActivity extends Activity {
             if(!app.saveServerOrder(snapshot,order)){
                 adapter.rebuildRows();
                 app.error("Не удалось сохранить порядок серверов");
-                Toast.makeText(this,"Не удалось сохранить порядок серверов",Toast.LENGTH_SHORT).show();
+                importNotice("Не удалось сохранить порядок серверов");
             }else servers.setSelectionFromTop(Math.min(first,Math.max(0,servers.getCount()-1)),anchorTop);
         }else if(changed&&displayed==snapshot&&snapshot==app.profiles)adapter.rebuildRows();
     }
@@ -4789,7 +4798,7 @@ public final class MainActivity extends Activity {
         return cached;
     }
     private void requestVpn() {
-        if(GatewaySharingService.blocksVpn(this)){app.hy2RetryTargets.clear();Toast.makeText(this,"Остановите Gateway или восстановите сеть",Toast.LENGTH_LONG).show();return;}
+        if(GatewaySharingService.blocksVpn(this)){app.hy2RetryTargets.clear();importNotice("Остановите Gateway или восстановите сеть");return;}
         if(!scanPending&&!checkOnly&&ConnectionMode.read(this).localSession()){
             autoPending=false;startStandaloneByeDpiPermission();return;
         }
@@ -4846,7 +4855,7 @@ public final class MainActivity extends Activity {
             if(result==RESULT_OK&&data!=null){
                 com.google.zxing.integration.android.IntentResult scanned=com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(result,data);
                 if(scanned!=null&&scanned.getContents()!=null&&"QR_CODE".equals(scanned.getFormatName()))importPayload(scanned.getContents());
-                else Toast.makeText(this,"QR-код не распознан",Toast.LENGTH_SHORT).show();
+                else importNotice("QR-код не распознан");
             }return;
         }
         if (request == EXPORT) {

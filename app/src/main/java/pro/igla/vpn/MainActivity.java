@@ -2230,8 +2230,10 @@ public final class MainActivity extends Activity {
             actions.add("Адаптация маскировки");
             if(canCompareByeDpi(profile))actions.add("Сравнить стратегии ByeDPI");
         }
+        actions.add("Перенести в…");
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(actions.toArray(new String[0]),(d,w)->{
+                    if("Перенести в…".equals(actions.get(w))){showTransferSubscription(profile);return;}
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
                     if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
@@ -2249,6 +2251,61 @@ public final class MainActivity extends Activity {
                         case 6:showHy2Trust(profile);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
+    }
+
+    private void showTransferSubscription(Profile profile){
+        if(subscriptionChangeBlocked())return;
+        if(!canChoose()||app.checking||app.speedChecking||!app.profiles.contains(profile)){
+            importNotice("Завершите текущую операцию");return;
+        }
+        final String fromId=sourceFilter;
+        final List<SubscriptionSources.Entry> targets=new ArrayList<>();
+        try{
+            for(SubscriptionSources.Entry entry:app.subscriptionSources())
+                if(!entry.id.equals(fromId))targets.add(entry);
+        }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");return;}
+        if(targets.isEmpty()){importNotice("Других подписок нет");return;}
+        LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
+        ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
+        content.addView(scroll,-1,Math.min(dp(360),dp(50)*targets.size()));
+        CheckBox move=new CheckBox(this);move.setText("Перенести");move.setTextColor(INK);move.setChecked(false);
+        move.setEnabled(!fromId.isEmpty());content.addView(move,-1,-2);
+        if(fromId.isEmpty()){
+            TextView note=text("Из общего пула можно только копировать",12,MUTED,false);
+            note.setSingleLine(false);content.addView(note,-1,-2);
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Перенести в…").setView(content)
+            .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",null).create();
+        final String[] selected={null};
+        List<Button> buttons=new ArrayList<>();
+        for(SubscriptionSources.Entry target:targets){
+            Button row=button(target.title,INK,PANEL);row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
+            buttons.add(row);
+            row.setOnClickListener(v->{
+                selected[0]=target.id;
+                for(Button item:buttons){
+                    boolean chosen=item==row;
+                    item.setTextColor(chosen?palette.onAccent:INK);
+                    item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x405588aa),shape(chosen?MINT:PANEL,14,0),null));
+                    item.setSelected(chosen);
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            });
+        }
+        dialog.setOnShowListener(v->{
+            Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);confirm.setEnabled(false);
+            confirm.setOnClickListener(w->{
+                if(selected[0]==null||subscriptionChangeBlocked())return;
+                if(!canChoose()||app.checking||app.speedChecking){importNotice("Завершите текущую операцию");return;}
+                try{
+                    boolean changed=app.transferSubscriptionProfile(profile,fromId,selected[0],move.isChecked());
+                    dialog.dismiss();
+                    importNotice(!changed?"Сервер уже есть в выбранной подписке":move.isChecked()?"Сервер перенесён":"Сервер скопирован");
+                }catch(IllegalArgumentException|IllegalStateException e){importNotice(e.getMessage());}
+            });
+        });
+        dialog.show();
     }
 
     private boolean canCompareByeDpi(Profile profile){

@@ -7,13 +7,30 @@ final class SettingsRepository {
     // The new key resets the former default-off choice once; users can opt out.
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
-    boolean subscriptionEch(){return prefs.getBoolean("subscription_ech_v1",false);}
-    void saveSubscriptionEch(boolean enabled){prefs.edit().putBoolean("subscription_ech_v1",enabled).apply();}
+    String subscriptionMode(){
+        String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        return mode;
+    }
+    boolean subscriptionEch(){return "ech".equals(subscriptionMode());}
+    void saveSubscriptionEch(boolean enabled){
+        if(!prefs.edit().putString("subscription_transport_v2",enabled?"ech":"https").putBoolean("subscription_ech_v1",enabled).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
+    }
+    SubscriptionFronting subscriptionFronting(){
+        String value=prefs.getString("subscription_fronting_v1",null);
+        return value==null?null:SubscriptionFronting.parse(value);
+    }
+    void saveSubscriptionFronting(SubscriptionFronting value){
+        if(!prefs.edit().putString("subscription_transport_v2","fronting").putBoolean("subscription_ech_v1",false)
+            .putString("subscription_fronting_v1",value.serialize()).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
+    }
     /** Reset only global VPN preferences, never profiles, subscriptions, or Android policy. */
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("subscription_ech_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
+                .remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){

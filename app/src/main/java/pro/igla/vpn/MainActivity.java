@@ -1694,23 +1694,55 @@ public final class MainActivity extends Activity {
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
             }
             SettingsRepository settings=new SettingsRepository(this);
-            Button transport=button(settings.subscriptionEch()?"Загрузка: CDN + ECH ▾":"Загрузка: HTTPS ▾",INK,PANEL);
+            Button transport=button(subscriptionTransportLabel(settings),INK,PANEL);
             content.addView(transport,-1,-2);
             transport.setOnClickListener(v->{
                 if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
+                String mode=settings.subscriptionMode();
                 new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-                    .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)"},settings.subscriptionEch()?1:0,(d,i)->{
-                        if(!subscriptionChangeBlocked()&&!app.importing){
-                            settings.saveSubscriptionEch(i==1);
-                            transport.setText(i==1?"Загрузка: CDN + ECH ▾":"Загрузка: HTTPS ▾");
-                        }
+                    .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting"},
+                        "fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                         d.dismiss();
+                        if(subscriptionChangeBlocked()||app.importing)return;
+                        if(i==2){showSubscriptionFronting(settings,transport);return;}
+                        try{settings.saveSubscriptionEch(i==1);transport.setText(subscriptionTransportLabel(settings));}
+                        catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
                     }).setNegativeButton("Отмена",null).show();
             });
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть управление подписками");}
+    }
+    private String subscriptionTransportLabel(SettingsRepository settings){
+        switch(settings.subscriptionMode()){
+            case "fronting":return "Загрузка: Domain Fronting ▾";
+            case "ech":return "Загрузка: CDN + ECH ▾";
+            default:return "Загрузка: HTTPS ▾";
+        }
+    }
+    private void showSubscriptionFronting(SettingsRepository settings,Button transport){
+        SubscriptionFronting saved;
+        try{saved=settings.subscriptionFronting();}catch(RuntimeException invalid){saved=null;}
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText cdn=dpiField(panel,"Адрес CDN","Домен или публичный IP",saved==null?"":saved.cdn);
+        EditText sni=dpiField(panel,"TLS SNI","Домен сертификата CDN",saved==null?"":saved.sni);
+        EditText host=dpiField(panel,"HTTP Host","Домен исходной HTTPS-ссылки",saved==null?"":saved.host);
+        EditText timeout=dpiField(panel,"Таймаут (секунды)","15–90",saved==null?"90":String.valueOf(saved.timeoutSeconds));
+        timeout.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        panel.addView(text("Только для указанного домена подписки. Требуется настроенный совместимый CDN. TLS проверяет SNI; CDN должен быть доверенным. При ошибке обычный HTTPS не используется автоматически.",13,MUTED,false));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Domain Fronting").setView(scroll)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
+            try{
+                int seconds=Integer.parseInt(timeout.getText().toString().trim());
+                SubscriptionFronting cfg=new SubscriptionFronting(cdn.getText().toString(),sni.getText().toString(),host.getText().toString(),seconds);
+                settings.saveSubscriptionFronting(cfg);transport.setText(subscriptionTransportLabel(settings));d.dismiss();
+            }catch(NumberFormatException bad){timeout.setError("15–90 секунд");}
+            catch(IllegalArgumentException|IllegalStateException bad){importNotice(bad.getMessage());}
+        });
     }
     private void showAddSubscription(){showLocalSubscriptionDialog(false);}
     private void showSaveSubscriptionAs(){showLocalSubscriptionDialog(true);}
@@ -2531,7 +2563,7 @@ public final class MainActivity extends Activity {
         // VMess stores the transport inside its Base64 document; keep existing
         // VMess editor behavior until a dedicated native profile editor is available.
         String cdnType=existing.getOrDefault("type",existing.getOrDefault("network","tcp")).toLowerCase(Locale.ROOT);
-        boolean cdnEligible=Arrays.asList("vless","trojan").contains(profile.protocol)&&CdnTransport.httpTransport(cdnType);
+        boolean cdnEligible=java.util.Arrays.asList("vless","trojan").contains(profile.protocol)&&CdnTransport.httpTransport(cdnType);
         Spinner cdnHttp=new Spinner(this),cdnMode=new Spinner(this);
         EditText cdnHost=null,cdnSni=null;
         if(cdnEligible){

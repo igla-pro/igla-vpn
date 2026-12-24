@@ -94,3 +94,6 @@ The subscription manager selects ordinary HTTPS (default) or strict CDN + ECH. T
 
 ## CDN transport controls
 Explicit per-profile cdnHttp (h2/h3) and cdnMode (fronting) compile into the existing transport's ALPN and separately configured TLS SNI/HTTP Host; never alter the address or disable certificate checks. Runtime support depends on the configured origin and CDN. Keep other planned transport families behind real client/server integration; do not equate diagnostics with data transport.
+
+## Subscription Domain Fronting (experimental)
+A third explicit transport uses a configured CDN address, TLS SNI, and HTTP authority matching the original subscription URL. The Go AAR resolves the CDN via configured DoH (or validates a literal public address), verifies TLS against the front name, and uses the original URL for the request. The selected CDN must be trusted and configured to serve the subscription origin. Other origins, cross-origin redirects, and private destinations are rejected; there is no implicit fallback. Network binding and cancellation are shared with the existing ECH downloader. Source only; runtime validation pending.

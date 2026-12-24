@@ -7,12 +7,21 @@ import java.lang.reflect.*;
 import java.util.*;
 import org.json.*;
 
-/** Standalone ECH transport in the shared Go AAR, independent of VPN services. */
+/** Standalone HTTPS transports in the shared Go AAR, independent of VPN services. */
 final class SubscriptionEch {
     private SubscriptionEch(){}
     static Subscription.Result fetch(String address,String doh,Network network,Subscription.Cancellation cancellation)throws IOException{
+        return fetchNative(address,doh,null,network,cancellation);
+    }
+    static Subscription.Result fetchFronted(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation)throws IOException{
+        if(!front.host.equalsIgnoreCase(Subscription.validateUrl(address).getHost()))
+            throw new IOException("Domain Fronting: домен подписки не совпадает с Host");
+        return fetchNative(address,doh,front,network,cancellation);
+    }
+    private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation)throws IOException{
         Subscription.validateUrl(address);
         if(cancellation!=null)cancellation.check();
+        String mode=front==null?"ECH":"Domain Fronting";
         try{
             Class<?> api=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
             Class<?> binding=Class.forName("io.nekohasekai.libv2ray.SubscriptionNetwork");
@@ -30,11 +39,19 @@ final class SubscriptionEch {
                     default:throw new UnsupportedOperationException(method.getName());
                 }
             });
-            Method fetch=api.getMethod("fetchEchSubscription",String.class,String.class,String.class,binding);
-            String json=(String)fetch.invoke(null,address,doh,"igLA-VPN/"+BuildConfig.VERSION_NAME,callback);
+            String agent="igLA-VPN/"+BuildConfig.VERSION_NAME;
+            String json;
+            if(front==null){
+                Method fetch=api.getMethod("fetchEchSubscription",String.class,String.class,String.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,callback);
+            }else{
+                Method fetch=api.getMethod("fetchFrontedSubscription",String.class,String.class,String.class,String.class,String.class,String.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,front.timeoutSeconds,callback);
+            }
             if(cancellation!=null)cancellation.check();
             JSONObject result=new JSONObject(json);
-            if(!result.getBoolean("echAccepted"))throw new IOException("ECH не подтверждён");
+            if(front==null&&!result.getBoolean("echAccepted"))throw new IOException("ECH не подтверждён");
+            if(front!=null&&!result.getBoolean("fronting"))throw new IOException("Domain Fronting: ответ не подтверждён");
             Map<String,List<String>> headers=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             JSONObject raw=result.getJSONObject("headers");
             for(Iterator<String> keys=raw.keys();keys.hasNext();){
@@ -45,13 +62,22 @@ final class SubscriptionEch {
             }
             return Subscription.decodeResult(result.getString("body"),headers,address);
         }catch(ClassNotFoundException|NoSuchMethodException|LinkageError missing){
-            throw new IOException("ECH-загрузчик: требуется обновление нативного AAR");
+            throw new IOException(mode+": требуется обновление нативного AAR");
         }catch(InvocationTargetException failure){
             if(cancellation!=null)cancellation.check();
             // Native errors are deliberately fixed strings; do not expose URL tokens.
             Throwable cause=failure.getCause();
             String reason=cause==null?"":cause.getMessage();
             if(reason==null)reason="";
+            if(front!=null){
+                switch(reason){
+                    case "fronting HTTPS connection failed":case "fronting TLS verification failed":throw new IOException("Domain Fronting: защищённое соединение не установлено");
+                    case "cross-origin redirect rejected":throw new IOException("Cross-origin redirect rejected");
+                    case "unsafe subscription address":throw new IOException("Unsafe subscription address");
+                    case "subscription too large":throw new IOException("Subscription too large");
+                    default:throw new IOException("Domain Fronting: не удалось загрузить подписку");
+                }
+            }
             switch(reason){
                 case "no supported HTTPS ECH record":throw new IOException("У источника нет совместимой ECH-записи");
                 case "DoH request failed":case "DNS response rejected":case "DoH HTTP error":throw new IOException("ECH: ошибка DoH");
@@ -59,7 +85,7 @@ final class SubscriptionEch {
                 default:throw new IOException("Не удалось загрузить подписку через ECH");
             }
         }catch(ReflectiveOperationException|JSONException|RuntimeException invalid){
-            throw new IOException("ECH: ошибка нативного загрузчика");
+            throw new IOException(mode+": ошибка нативного загрузчика");
         }
     }
 }

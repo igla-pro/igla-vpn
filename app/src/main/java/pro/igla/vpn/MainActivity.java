@@ -2514,9 +2514,24 @@ public final class MainActivity extends Activity {
         String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECH (auto / Base64)","Xray Fragment · maxSplit","sing-box TLS fragment","sing-box TLS record fragment","sing-box TLS fallback delay","TCP Fast Open","TCP Multipath","TCP Keep Alive · idle (с)","TCP Keep Alive · interval (с)"};
         String[] placeholders={"tlshello / all / диапазон","","","","","","2-4","true / false","true / false","500ms","true / false","true / false","60","30"};
         java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
+        final String savedEch=existing.getOrDefault("ech","");
+        final Spinner serverEchMode=new Spinner(this);
+        serverEchMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Выключен / не задан","Автоматический","Статический"}));
+        serverEchMode.setSelection(savedEch.isEmpty()?0:EchOptions.automatic(savedEch)?1:2);
+        serverEchMode.setTag("profile-ech-mode");
         for(int i=0;i<DpiOptions.SERVER_FIELDS.length;i++){
             String key=DpiOptions.SERVER_FIELDS[i];
-            fields.put(key,dpiField(panel,labels[i],key.equals("ech")?"auto или Base64":placeholders[i],existing.getOrDefault(key,"")));
+            if("ech".equals(key)){
+                panel.addView(text("Режим ECH",14,INK,false));panel.addView(serverEchMode);
+                EditText config=dpiField(panel,"ECHConfigList (Base64)","Base64",EchOptions.automatic(savedEch)?"":savedEch);
+                config.setEnabled(serverEchMode.getSelectedItemPosition()==2);
+                serverEchMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                    public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){config.setEnabled(position==2);}
+                    public void onNothingSelected(android.widget.AdapterView<?> parent){config.setEnabled(false);}
+                });
+                fields.put(key,config);
+            }else fields.put(key,dpiField(panel,labels[i],placeholders[i],existing.getOrDefault(key,"")));
         }
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Транспорт · "+ProfileList.displayName(profile))
@@ -2527,6 +2542,10 @@ public final class MainActivity extends Activity {
                 if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)throw new IllegalStateException("Отключите VPN и завершите проверки");
                 java.util.Map<String,String> values=new java.util.LinkedHashMap<>();
                 for(java.util.Map.Entry<String,EditText> e:fields.entrySet())values.put(e.getKey(),e.getValue().getText().toString().trim());
+                int selectedEch=serverEchMode.getSelectedItemPosition();
+                if(selectedEch==0)values.put("ech","");
+                else if(selectedEch==1)values.put("ech","auto");
+                else if(values.get("ech").isEmpty())throw new IllegalArgumentException("Введите ECHConfigList");
                 Profile edited=DpiOptions.edit(profile,values);
                 boolean compatible=false;
                 String reason="Параметры несовместимы с доступными ядрами";

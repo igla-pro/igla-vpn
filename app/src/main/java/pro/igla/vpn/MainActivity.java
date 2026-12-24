@@ -138,7 +138,7 @@ public final class MainActivity extends Activity {
     private final ServerSelection exportSelection=new ServerSelection();
     private LinearLayout selectionBar;
     private TextView selectionCount;
-    private Button selectionExport,selectionDelete;
+    private Button selectionActions;
     private ServerList adapter;
     private IglaBrandBackdrop landscape;
     private EditText filter;
@@ -388,15 +388,11 @@ public final class MainActivity extends Activity {
         selectionBar.setPadding(dp(10),dp(3),dp(4),dp(3));
         selectionCount=text("",15,INK,true);
         selectionCount.setTag("server-selection-count");flex(selectionBar,selectionCount);
-        selectionExport=button("Экспорт",MINT,PANEL);
-        selectionExport.setTag("export-selected");
-        selectionExport.setContentDescription("Экспортировать выбранные серверы");
-        selectionExport.setOnClickListener(v->exportSelected());
-        selectionBar.addView(selectionExport,-2,dp(44));
-        selectionDelete=button("Удалить",0xffd32f2f,PANEL);
-        selectionDelete.setContentDescription("Удалить выбранные серверы");
-        selectionDelete.setOnClickListener(v->deleteSelected());
-        selectionBar.addView(selectionDelete,-2,dp(44));
+        selectionActions=button("Действия ▾",MINT,PANEL);
+        selectionActions.setTag("server-selection-actions");
+        selectionActions.setContentDescription("Действия с выбранными серверами");
+        selectionActions.setOnClickListener(v->showSelectionActions());
+        selectionBar.addView(selectionActions,-2,dp(44));
         Button cancelSelection=button("×",INK,SELECTED);
         cancelSelection.setTextSize(23);cancelSelection.setPadding(0,0,0,0);
         cancelSelection.setTag("cancel-server-selection");
@@ -2254,14 +2250,27 @@ public final class MainActivity extends Activity {
     }
 
     private void showTransferSubscription(Profile profile){
+        showTransferSubscription(Collections.singletonList(profile),false);
+    }
+    private void showTransferSubscription(List<Profile> selectedProfiles,boolean bulk){
         if(subscriptionChangeBlocked())return;
-        if(!canChoose()||app.checking||app.speedChecking||!app.profiles.contains(profile)){
+        if(!canChoose()||app.checking||app.speedChecking||selectedProfiles.isEmpty()
+            ||!new java.util.HashSet<>(app.profiles).containsAll(selectedProfiles)){
             importNotice("Завершите текущую операцию");return;
         }
         final String fromId=sourceFilter;
         final List<SubscriptionSources.Entry> targets=new ArrayList<>();
         try{
-            for(SubscriptionSources.Entry entry:app.subscriptionSources())
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            if(!fromId.isEmpty()){
+                SubscriptionSources.Entry source=SubscriptionSources.find(entries,fromId);
+                if(source==null){importNotice("Текущая подписка больше не доступна");return;}
+                for(Profile profile:selectedProfiles)
+                    if(!source.members.contains(ProfileList.identity(profile))){
+                        importNotice("Выберите серверы из текущей подписки");return;
+                    }
+            }
+            for(SubscriptionSources.Entry entry:entries)
                 if(!entry.id.equals(fromId))targets.add(entry);
         }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");return;}
         if(targets.isEmpty()){importNotice("Других подписок нет");return;}
@@ -2274,7 +2283,7 @@ public final class MainActivity extends Activity {
             TextView note=text("Из общего пула можно только копировать",12,MUTED,false);
             note.setSingleLine(false);content.addView(note,-1,-2);
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Скопировать в…").setView(content)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(bulk?"Скопировать в… ("+selectedProfiles.size()+")":"Скопировать в…").setView(content)
             .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",null).create();
         final String[] selected={null};
         List<Button> buttons=new ArrayList<>();
@@ -2299,9 +2308,14 @@ public final class MainActivity extends Activity {
                 if(selected[0]==null||subscriptionChangeBlocked())return;
                 if(!canChoose()||app.checking||app.speedChecking){importNotice("Завершите текущую операцию");return;}
                 try{
-                    boolean changed=app.transferSubscriptionProfile(profile,fromId,selected[0],move.isChecked());
+                    boolean changed=app.transferSubscriptionProfiles(selectedProfiles,fromId,selected[0],move.isChecked());
                     dialog.dismiss();
-                    importNotice(!changed?"Сервер уже есть в выбранной подписке":move.isChecked()?"Сервер перенесён":"Сервер скопирован");
+                    if(bulk){
+                        if(changed)clearExportSelection();
+                        importNotice(!changed?"Все выбранные серверы уже есть в подписке":
+                            move.isChecked()?"Перенесено серверов: "+selectedProfiles.size():
+                            "Выбранные серверы в подписке: "+selectedProfiles.size());
+                    }else importNotice(!changed?"Сервер уже есть в выбранной подписке":move.isChecked()?"Сервер перенесён":"Сервер скопирован");
                 }catch(IllegalArgumentException|IllegalStateException e){importNotice(e.getMessage());}
             });
         });
@@ -3699,8 +3713,32 @@ public final class MainActivity extends Activity {
         if(selectionBar==null)return;
         selectionBar.setVisibility(exportSelection.active()?View.VISIBLE:View.GONE);
         selectionCount.setText("Выбрано: "+exportSelection.count());
-        selectionExport.setEnabled(exportSelection.active()&&canExport());
-        selectionDelete.setEnabled(exportSelection.active()&&canChoose());
+        selectionActions.setEnabled(exportSelection.active()&&(canExport()||canChoose()));
+    }
+    private void showSelectionActions(){
+        if(!exportSelection.active())return;
+        PopupMenu menu=new PopupMenu(this,selectionActions);
+        menu.getMenu().add(0,1,0,"Скопировать в…").setEnabled(canChoose());
+        menu.getMenu().add(0,2,1,"Экспорт").setEnabled(canExport());
+        android.text.SpannableString deleteLabel=new android.text.SpannableString("Удалить");
+        deleteLabel.setSpan(new android.text.style.ForegroundColorSpan(0xffd32f2f),0,deleteLabel.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        menu.getMenu().add(0,3,2,deleteLabel).setEnabled(canChoose());
+        menu.setOnMenuItemClickListener(item->{
+            if(!exportSelection.active())return false;
+            switch(item.getItemId()){
+                case 1:
+                    List<Profile> selected=exportSelection.snapshot(app.profiles);
+                    if(selected.size()!=exportSelection.count()){
+                        exportSelection.retain(app.profiles);updateSelectionBar();adapter.notifyDataSetChanged();
+                        importNotice("Список изменился. Проверьте выбранные серверы");return true;
+                    }
+                    showTransferSubscription(selected,true);return true;
+                case 2:exportSelected();return true;
+                case 3:deleteSelected();return true;
+                default:return false;
+            }
+        });
+        menu.show();
     }
     private void clearExportSelection(){
         if(!exportSelection.active())return;

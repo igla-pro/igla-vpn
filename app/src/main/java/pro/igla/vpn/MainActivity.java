@@ -337,8 +337,8 @@ public final class MainActivity extends Activity {
         subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
         subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
-        subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
         subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
+        subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
         subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
         ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(3));

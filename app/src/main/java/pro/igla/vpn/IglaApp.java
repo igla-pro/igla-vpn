@@ -549,22 +549,27 @@ public final class IglaApp extends Application {
     }
     // Membership-only edit: preserve the shared profile, its measurements and active VPN.
     boolean transferSubscriptionProfile(Profile profile,String fromId,String toId,boolean move){
+        return transferSubscriptionProfiles(Collections.singletonList(profile),fromId,toId,move);
+    }
+    boolean transferSubscriptionProfiles(List<Profile> selected,String fromId,String toId,boolean move){
         if(importing||checking||speedChecking||GatewaySharingService.blocksVpn(this)||(state!=State.IDLE&&state!=State.ACTIVE))
             throw new IllegalStateException("Завершите текущую операцию");
-        if(!profiles.contains(profile))throw new IllegalArgumentException("Сервер больше не доступен");
+        if(selected.isEmpty()||!new java.util.HashSet<>(profiles).containsAll(selected))
+            throw new IllegalArgumentException("Выбранные серверы больше не доступны");
         if(toId==null||toId.isEmpty()||toId.equals(fromId))
             throw new IllegalArgumentException("Выберите другую подписку");
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry from=fromId==null||fromId.isEmpty()?null:SubscriptionSources.find(entries,fromId);
         SubscriptionSources.Entry to=SubscriptionSources.find(entries,toId);
-        String identity=ProfileList.identity(profile);
-        if(to==null||(fromId!=null&&!fromId.isEmpty()&&(from==null||!from.members.contains(identity))))
-            throw new IllegalArgumentException("Подписка или сервер больше не доступны");
+        java.util.Set<String> identities=new java.util.LinkedHashSet<>();
+        for(Profile profile:selected)identities.add(ProfileList.identity(profile));
+        if(to==null||(fromId!=null&&!fromId.isEmpty()&&(from==null||!from.members.containsAll(identities))))
+            throw new IllegalArgumentException("Выбранные серверы должны принадлежать текущей подписке");
         if(move&&from==null)throw new IllegalArgumentException("Из общего пула можно только копировать");
-        if(!move&&to.members.contains(identity))return false;
+        if(!move&&to.members.containsAll(identities))return false;
         java.util.Set<String> targetSeen=new java.util.LinkedHashSet<>(to.seen);
         java.util.Set<String> targetMembers=new java.util.LinkedHashSet<>(to.members);
-        targetSeen.add(identity);targetMembers.add(identity);
+        targetSeen.addAll(identities);targetMembers.addAll(identities);
         if(targetSeen.size()>SubscriptionSources.MAX_IDS||targetMembers.size()>SubscriptionSources.MAX_IDS)
             throw new IllegalArgumentException("Достигнут лимит серверов в подписке");
         SubscriptionSources.Entry target=new SubscriptionSources.Entry(to.id,to.cipher,to.title,targetSeen,targetMembers,to.updatedAt,to.schedule);
@@ -573,7 +578,7 @@ public final class IglaApp extends Application {
             if(entry.id.equals(toId))next.add(target);
             else if(move&&entry.id.equals(fromId)){
                 java.util.Set<String> remaining=new java.util.LinkedHashSet<>(entry.members);
-                remaining.remove(identity);
+                remaining.removeAll(identities);
                 next.add(new SubscriptionSources.Entry(entry.id,entry.cipher,entry.title,entry.seen,remaining,entry.updatedAt,entry.schedule));
             }else next.add(entry);
         }

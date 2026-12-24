@@ -339,13 +339,15 @@ public final class MainActivity extends Activity {
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
         subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
         subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
+        subscriptionIcon("save","Сохранить как…",MINT,()->showSaveSubscriptionAs());
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
         subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
         ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(3));
         subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmDelete(null,true);});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
-            int width=right-l;int actionWidth=Math.min(dp(30),width/12);
-            int max=Math.max(0,Math.min(width/2,width-6*actionWidth-dp(3)));
+            int width=right-l;int actions=subscriptionToolbar.getChildCount()-2;
+            int actionWidth=Math.min(dp(30),width/Math.max(12,actions*2));
+            int max=Math.max(0,Math.min(width/2,width-actions*actionWidth-dp(3)));
             if(providerStatus.getMaxWidth()!=max)providerStatus.setMaxWidth(max);
             for(int i=2;i<subscriptionToolbar.getChildCount();i++){View child=subscriptionToolbar.getChildAt(i);if(child.getLayoutParams().width!=actionWidth){child.getLayoutParams().width=actionWidth;child.requestLayout();}}
         });
@@ -1656,6 +1658,7 @@ public final class MainActivity extends Activity {
                 c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);
                 p.setColor(color);p.setStrokeWidth(1.8f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStyle(android.graphics.Paint.Style.STROKE);
                 if(symbol.equals("trash")){c.drawLine(4,6,20,6,p);c.drawLine(9,3,15,3,p);c.drawRoundRect(6,6,18,21,2,2,p);c.drawLine(10,10,10,17,p);c.drawLine(14,10,14,17,p);}
+                else if(symbol.equals("save")){c.drawRoundRect(4,3,20,21,2,2,p);c.drawRect(8,3,16,10,p);c.drawRect(7,14,17,21,p);c.drawLine(13,5,13,8,p);}
                 else if(symbol.equals("export")){c.drawLine(12,3,12,15,p);c.drawLine(7,8,12,3,p);c.drawLine(12,3,17,8,p);c.drawLine(4,14,4,21,p);c.drawLine(4,21,20,21,p);c.drawLine(20,21,20,14,p);}
                 else if(symbol.equals("clear")){c.drawLine(4,5,20,5,p);c.drawLine(4,10,20,10,p);c.drawLine(4,15,12,15,p);c.drawLine(4,20,12,20,p);c.drawLine(15,14,21,20,p);c.drawLine(21,14,15,20,p);}
                 else if(symbol.equals("clock")){c.drawCircle(12,12,9,p);c.drawLine(12,6,12,12,p);c.drawLine(12,12,16,14,p);}
@@ -1698,7 +1701,9 @@ public final class MainActivity extends Activity {
             dialog.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть управление подписками");}
     }
-    private void showAddSubscription(){
+    private void showAddSubscription(){showLocalSubscriptionDialog(false);}
+    private void showSaveSubscriptionAs(){showLocalSubscriptionDialog(true);}
+    private void showLocalSubscriptionDialog(boolean saveAs){
         if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()||readingImportFile){
             importNotice("Отключите VPN и завершите текущую операцию");return;
@@ -1708,12 +1713,14 @@ public final class MainActivity extends Activity {
         }
         LinearLayout form=box(true);form.setPadding(dp(20),dp(4),dp(20),dp(8));
         EditText name=field("Название подписки");form.addView(name,-1,-2);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить подписку").setView(form)
-            .setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+        final String copySource=sourceFilter;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(saveAs?"Сохранить как…":"Добавить подписку").setView(form)
+            .setNegativeButton("Отмена",null).setPositiveButton(saveAs?"Сохранить":"Добавить",null).create();
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
             if(subscriptionChangeBlocked()||!canRefreshSource()||readingImportFile)return;
             try{
-                String id=app.createLocalSubscription(name.getText().toString());
+                String id=saveAs?app.saveSubscriptionAs(name.getText().toString(),copySource):
+                    app.createLocalSubscription(name.getText().toString());
                 clearExportSelection();resetImportFilters();sourceFilter=id;
                 getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).apply();
                 renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}

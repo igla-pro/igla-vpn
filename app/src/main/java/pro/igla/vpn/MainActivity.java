@@ -2230,10 +2230,10 @@ public final class MainActivity extends Activity {
             actions.add("Адаптация маскировки");
             if(canCompareByeDpi(profile))actions.add("Сравнить стратегии ByeDPI");
         }
-        actions.add("Перенести в…");
+        actions.add("Скопировать в…");
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
                 .setItems(actions.toArray(new String[0]),(d,w)->{
-                    if("Перенести в…".equals(actions.get(w))){showTransferSubscription(profile);return;}
+                    if("Скопировать в…".equals(actions.get(w))){showTransferSubscription(profile);return;}
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
                     if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
@@ -2274,7 +2274,7 @@ public final class MainActivity extends Activity {
             TextView note=text("Из общего пула можно только копировать",12,MUTED,false);
             note.setSingleLine(false);content.addView(note,-1,-2);
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Перенести в…").setView(content)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Скопировать в…").setView(content)
             .setNegativeButton("Отмена",null).setPositiveButton("Подтвердить",null).create();
         final String[] selected={null};
         List<Button> buttons=new ArrayList<>();

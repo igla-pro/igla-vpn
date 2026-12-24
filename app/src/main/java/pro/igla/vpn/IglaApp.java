@@ -50,7 +50,7 @@ public final class IglaApp extends Application {
     boolean activeHostTun;
     boolean systemAlwaysOn,systemLockdown;
     boolean speedChecking;
-    boolean importing;
+    boolean importing,savingSubscription;
     private List<Profile> pendingDelete;
     private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
@@ -482,15 +482,36 @@ public final class IglaApp extends Application {
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
     }
     String createLocalSubscription(String rawTitle){
-        return createLocalSubscription(rawTitle,null);
-    }
-    String saveSubscriptionAs(String rawTitle,String sourceId){
-        if(sourceId==null)throw new IllegalArgumentException("Не выбрана подписка");
-        return createLocalSubscription(rawTitle,sourceId);
-    }
-    private String createLocalSubscription(String rawTitle,String copySourceId){
         if(importing||checking||speedChecking||state!=State.IDLE)
             throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
+        String id=persistLocalSubscription(rawTitle,null,profiles);
+        refresh();
+        return id;
+    }
+    interface SaveSubscriptionListener {
+        void onSaved(String id,String error);
+    }
+    void saveSubscriptionAs(String rawTitle,String sourceId,SaveSubscriptionListener listener){
+        if(sourceId==null)throw new IllegalArgumentException("Не выбрана подписка");
+        if(importing||checking||speedChecking||state!=State.IDLE||GatewaySharingService.blocksVpn(this))
+            throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
+        final List<Profile> snapshot=profiles;
+        importing=true;savingSubscription=true;
+        update(State.IMPORTING,"Сохранение подписки…");
+        imports.execute(()->{
+            String id=null,message=null;
+            try{id=persistLocalSubscription(rawTitle,sourceId,snapshot);}
+            catch(IllegalArgumentException|IllegalStateException e){message=e.getMessage();}
+            catch(RuntimeException e){message="Не удалось сохранить подписку";}
+            final String result=id, failure=message==null&&id==null?"Не удалось сохранить подписку":message;
+            main.post(()->{
+                importing=false;savingSubscription=false;
+                update(State.IDLE,result!=null?"Подписка сохранена":failure);
+                listener.onSaved(result,failure);
+            });
+        });
+    }
+    private String persistLocalSubscription(String rawTitle,String copySourceId,List<Profile> snapshot){
         java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
         String title=checkedLocalTitle(rawTitle,entries);
         String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
@@ -498,7 +519,7 @@ public final class IglaApp extends Application {
         if(copySourceId!=null){
             SubscriptionSources.Entry source=copySourceId.isEmpty()?null:SubscriptionSources.find(entries,copySourceId);
             if(!copySourceId.isEmpty()&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
-            for(Profile profile:profiles){
+            for(Profile profile:snapshot){
                 String identity=ProfileList.identity(profile);
                 if(source==null||source.members.contains(identity))members.add(identity);
             }
@@ -512,7 +533,6 @@ public final class IglaApp extends Application {
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null)).commit())
                 throw new IllegalStateException();
         }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить подписку");}
-        refresh();
         return id;
     }
     private String checkedLocalTitle(String rawTitle,List<SubscriptionSources.Entry> entries){

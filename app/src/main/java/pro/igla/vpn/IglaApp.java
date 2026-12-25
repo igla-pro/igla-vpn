@@ -482,6 +482,10 @@ public final class IglaApp extends Application {
         if(snapshot!=profiles)return null;
         return prefs.search(snapshot,source,category,byIp,protocols,query);
     }
+    org.json.JSONObject subscriptionAnnouncement(String id){
+        try{org.json.JSONArray all=new org.json.JSONArray(prefs.getString("subscription_receipts_v1","[]"));for(int i=0;i<all.length();i++){org.json.JSONObject e=all.optJSONObject(i);if(e!=null&&id.equals(e.optString("sourceId")))return e.optJSONObject("values");}}catch(Exception ignored){}
+        return null;
+    }
     String subscriptionRevision(){return prefs.getString(SubscriptionSources.KEY,"[]");}
     java.util.List<SubscriptionSources.Entry> subscriptionSources(){
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}

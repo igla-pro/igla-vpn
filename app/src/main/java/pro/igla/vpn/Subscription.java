@@ -21,13 +21,29 @@ public final class Subscription {
   if(id==null){id=UUID.randomUUID().toString();if(!prefs.edit().putString(key,id).commit())throw new IllegalStateException("Cannot persist subscription identity");}
   return id;
  }
- static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
+ private static String asciiHeader(String value){
+  String safe=value==null?"":value.replaceAll("[^\\x20-\\x7E]","?");
+  return safe.length()>256?safe.substring(0,256):safe;
+ }
+ static Map<String,String> identityValues(String host){
+  Map<String,String> headers=new LinkedHashMap<>();
+  headers.put("Accept","*/*");
   String id=deviceId(host);
-  if(id!=null)builder.header("x-hwid",id).header("X-Device-ID",id)
-   .header("x-device-os","android").header("x-ver-os",android.os.Build.VERSION.RELEASE)
-   .header("x-device-model",android.os.Build.MODEL.replaceAll("[^\\x20-\\x7E]","?"))
-   .header("x-client","igLA").header("x-app-version",BuildConfig.VERSION_NAME);
-  return builder.header("Accept","*/*");
+  if(id!=null){
+   headers.put("x-hwid",id);headers.put("X-Device-ID",id);
+   headers.put("x-device-os","android");
+   headers.put("x-ver-os",asciiHeader(android.os.Build.VERSION.RELEASE));
+   headers.put("x-device-model",asciiHeader(android.os.Build.MODEL));
+   headers.put("x-client","igLA");headers.put("x-app-version",asciiHeader(BuildConfig.VERSION_NAME));
+  }
+  return headers;
+ }
+ static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
+  for(Map.Entry<String,String> h:identityValues(host).entrySet())builder.header(h.getKey(),h.getValue());
+  return builder;
+ }
+ static String identityJson(String address)throws IOException{
+  return new org.json.JSONObject(identityValues(validateUrl(address).getHost())).toString();
  }
  static final class Result {
   final List<Profile> profiles;

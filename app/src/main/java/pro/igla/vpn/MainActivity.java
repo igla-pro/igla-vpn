@@ -1648,10 +1648,10 @@ public final class MainActivity extends Activity {
         EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         android.widget.CheckBox udpIngress=new android.widget.CheckBox(this);
-        udpIngress.setText("UDP-вход (sing-box Hysteria2 / TUIC)");
+        udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
         udpIngress.setChecked(!dns&&saved!=null&&saved.udp);
         if(!dns)panel.addView(udpIngress);
-        panel.addView(routeNote(icmp?"Собственный ICMP relay: фиксированный TCP с TLS/REALITY или UDP-вход sing-box Hysteria2/TUIC, до 1350 байт.":dns?"Собственный relay с фиксированным адресом и портом; только TCP с TLS/REALITY.":"TCP: relay с фиксированным адресом; UDP: отдельный сервер в local-proxy с разрешённым UDP-портом. Проверка TLS обязательна, без прямого fallback."));
+        panel.addView(routeNote(icmp?"Собственный ICMP relay: фиксированный TCP с TLS/REALITY или UDP-вход Hysteria2 (Xray/sing-box) или TUIC (sing-box), до 1350 байт.":dns?"Собственный relay с фиксированным адресом и портом; только TCP с TLS/REALITY.":"TCP: relay с фиксированным адресом; UDP: отдельный сервер в local-proxy с разрешённым UDP-портом. Проверка TLS обязательна, без прямого fallback."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("VPN · "+RelaySettings.label(mode)).setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();

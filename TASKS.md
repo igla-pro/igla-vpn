@@ -211,3 +211,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## SUBSCRIPTION-HTTP3-ECH — source implemented / NOT RUN
 - Explicit HTTP/3 + ECH transport. Select HTTPS service record with h3 ALPN and ECH config, resolve the record target using configured DoH, bind QUIC UDP to selected network, require verified certificate and ECHAccepted. Original authority, limits and redirects unchanged; no HTTP/2 or ordinary HTTP/3 downgrade. Native branch feature/subscription-transport-combinations commit be3f77780308eb36f235398c7517f3b79b321528. Build and traffic QA NOT RUN.
+
+## XRAY-UDP-RELAY-INGRESS — source implemented / NOT RUN
+- Extend the fixed QUIC datagram bridge to Xray Hysteria2 with native hysteria transport and verified TLS. Only exact configured host/port, no existing chain, preserve TLS name and certificate options, modify loopback destination in temporary runtime config. HTTPS API/ICMP carriers both supported by the bridge; sing-box Hysteria2/TUIC unchanged. Other Xray UDP transports, port hopping and WireGuard remain unsupported. Native loopback/protect, QUIC preflight, actual traffic and builds NOT RUN.

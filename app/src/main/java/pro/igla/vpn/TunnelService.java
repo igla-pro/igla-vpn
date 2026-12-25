@@ -1768,22 +1768,36 @@ public final class TunnelService extends VpnService {
         }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
     private String attachUdpRelayHop(Profile p,String compiled,boolean xray,RelaySettings cfg,State state)throws Exception{
-        // Directly bridge the encrypted QUIC datagrams; no SOCKS detour or
-        // rewriting of TLS identity. Initially only sing-box fixed-port QUIC.
-        if(xray||!java.util.Arrays.asList("hy2","hysteria2","tuic").contains(p.protocol))
-            throw new XrayConfig.InvalidProfile("UDP relay: требуется sing-box Hysteria2 или TUIC");
+        boolean hy2=java.util.Arrays.asList("hy2","hysteria2").contains(p.protocol);
+        if(!(hy2||(!xray&&"tuic".equals(p.protocol))))
+            throw new XrayConfig.InvalidProfile("UDP relay: требуется Hysteria2 (Xray/sing-box) или TUIC (sing-box)");
         org.json.JSONObject root=new org.json.JSONObject(compiled);
         org.json.JSONObject exit=root.getJSONArray("outbounds").getJSONObject(0);
-        if(!"proxy".equals(exit.optString("tag"))||!java.util.Arrays.asList("hysteria2","tuic").contains(exit.optString("type"))||
-            exit.has("detour")||exit.has("server_ports")||exit.has("hop_interval")||exit.has("dialer"))
-            throw new XrayConfig.InvalidProfile("UDP relay: нужен фиксированный порт без hopping и detour");
-        String host=exit.getString("server");int port=exit.getInt("server_port");
+        if(!"proxy".equals(exit.optString("tag")))throw new XrayConfig.InvalidProfile("UDP relay: неизвестный выход");
+        org.json.JSONObject destination,tls;
+        String addressField,portField,sniField;
+        if(xray){
+            org.json.JSONObject stream=exit.getJSONObject("streamSettings");
+            org.json.JSONObject sock=stream.optJSONObject("sockopt");
+            if(!"hysteria".equals(exit.optString("protocol"))||!"hysteria".equals(stream.optString("network"))||
+                !"tls".equals(stream.optString("security"))||(sock!=null&&sock.has("dialerProxy")))
+                throw new XrayConfig.InvalidProfile("UDP relay: Xray Hysteria2 требует TLS и фиксированный порт без цепочки");
+            destination=exit.getJSONObject("settings");
+            tls=stream.optJSONObject("tlsSettings");
+            addressField="address";portField="port";sniField="serverName";
+            if(tls==null||tls.optBoolean("allowInsecure",false))throw new XrayConfig.InvalidProfile("UDP relay: нужна проверка TLS");
+        }else{
+            if(!java.util.Arrays.asList("hysteria2","tuic").contains(exit.optString("type"))||exit.has("detour")||
+                exit.has("server_ports")||exit.has("hop_interval")||exit.has("dialer"))
+                throw new XrayConfig.InvalidProfile("UDP relay: нужен фиксированный порт без hopping и detour");
+            destination=exit;tls=exit.optJSONObject("tls");
+            addressField="server";portField="server_port";sniField="server_name";
+            if(tls==null||!tls.optBoolean("enabled",false)||tls.optBoolean("insecure",false))throw new XrayConfig.InvalidProfile("UDP relay: нужна проверка TLS");
+        }
+        String host=destination.getString(addressField);int port=destination.getInt(portField);
         if(!cfg.origin.equals(RelaySettings.normalizeHost(host))||cfg.port!=port)
             throw new XrayConfig.InvalidProfile("UDP relay: адрес или порт выбранного VPN-сервера не совпадает");
-        org.json.JSONObject tls=exit.optJSONObject("tls");
-        if(tls==null||!tls.optBoolean("enabled",false)||tls.optBoolean("insecure",false))
-            throw new XrayConfig.InvalidProfile("UDP relay: нужна проверка TLS");
-        if(tls.optString("server_name","").isEmpty())tls.put("server_name",host);
+        if(tls.optString(sniField,"").isEmpty())tls.put(sniField,host);
         awaitOrdinary();
         if(stopping)throw new IOException("cancelled");
         SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());connectionRelay=relay;
@@ -1791,7 +1805,7 @@ public final class TunnelService extends VpnService {
             stage(state,RelaySettings.label(cfg.mode)+" · UDP вход");
             int localPort=relay.rawUdpIngress();
             if(stopping)throw new IOException("cancelled");
-            exit.put("server","127.0.0.1").put("server_port",localPort);
+            destination.put(addressField,"127.0.0.1").put(portField,localPort);
             return root.toString();
         }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }

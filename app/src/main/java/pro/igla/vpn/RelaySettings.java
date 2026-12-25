@@ -53,11 +53,12 @@ final class RelaySettings {
         if(!host.matches("[0-9]+(\\.[0-9]+){3}")&&!host.matches("[0-9a-f:]+:[0-9a-f:]+"))return false;
         try{return Subscription.publicAddress(java.net.InetAddress.getByName(host));}catch(Exception invalid){return false;}
     }
-    static String vpnMode(Context c){
-        return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("vpn_relay_transport_v1","off");
+    static String vpnMode(Context c){return vpnMode(c,false);}
+    static String vpnMode(Context c,boolean whitelist){
+        return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString((whitelist?"whitelist":"vpn")+"_relay_transport_v1","off");
     }
-    static void disableVpn(Context c){
-        if(!c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString("vpn_relay_transport_v1","off").commit())
+    static void disableVpn(Context c,boolean whitelist){
+        if(!c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString((whitelist?"whitelist":"vpn")+"_relay_transport_v1","off").commit())
             throw new IllegalStateException("Не удалось сохранить транспорт VPN");
     }
     byte[] key(){
@@ -73,27 +74,27 @@ final class RelaySettings {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
         return g.generateKey();
     }
-    private static String pref(String mode,boolean vpn){return (vpn?"vpn":"subscription")+"_relay_"+mode+"_v1";}
-    static void save(Context c,RelaySettings settings){save(c,settings,false);}
-    static void saveVpn(Context c,RelaySettings settings){save(c,settings,true);}
-    private static void save(Context c,RelaySettings settings,boolean vpn){
+    private static String pref(String mode,String scope){return scope+"_relay_"+mode+"_v1";}
+    static void save(Context c,RelaySettings settings){save(c,settings,"subscription");}
+    static void saveVpn(Context c,RelaySettings settings,boolean whitelist){save(c,settings,whitelist?"whitelist":"vpn");}
+    private static void save(Context c,RelaySettings settings,String scope){
         try{
-            String name=pref(settings.mode,vpn);
+            String name=pref(settings.mode,scope);
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secret(true));
             cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
             String data=new JSONObject().put("endpoint",settings.endpoint).put("origin",settings.origin).put("port",settings.port).put("key",settings.keyHex).toString();
             String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(data.getBytes(StandardCharsets.UTF_8)));
             android.content.SharedPreferences.Editor edit=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString(name,sealed);
-            if(vpn)edit.putString("vpn_relay_transport_v1",settings.mode);
+            if(!"subscription".equals(scope))edit.putString(scope+"_relay_transport_v1",settings.mode);
             else edit.putString("subscription_transport_v2",settings.mode).putBoolean("subscription_ech_v1",false);
             if(!edit.commit())throw new IllegalStateException();
         }catch(Exception unavailable){throw new IllegalStateException("Не удалось сохранить параметры relay");}
     }
-    static RelaySettings read(Context c,String mode){return read(c,mode,false);}
-    static RelaySettings readVpn(Context c,String mode){return read(c,mode,true);}
-    private static RelaySettings read(Context c,String mode,boolean vpn){
+    static RelaySettings read(Context c,String mode){return read(c,mode,"subscription");}
+    static RelaySettings readVpn(Context c,String mode,boolean whitelist){return read(c,mode,whitelist?"whitelist":"vpn");}
+    private static RelaySettings read(Context c,String mode,String scope){
         try{
-            String name=pref(mode,vpn);
+            String name=pref(mode,scope);
             String data=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString(name,null);
             if(data==null)return null;
             String[] p=data.split("\\.",-1);

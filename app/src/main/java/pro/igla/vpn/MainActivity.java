@@ -1462,7 +1462,7 @@ public final class MainActivity extends Activity {
                 }
                 root.addView(routeNote("VPN + ByeDPI: для совместимых серверов и глобальной маршрутизации. Пресет и маршрут UDP независимы от самостоятельного ByeDPI."));
                 settingsEntry(root,"Транспорт VPN","ECH · TLS Fragmentation · Noise · TCP · Mux",()->showSettings(1,false));
-                settingsEntry(root,"Входной relay",vpnRelayLabel(),this::chooseVpnRelay);
+                settingsEntry(root,"Входной relay",vpnRelayLabel(false),()->chooseVpnRelay(false));
                 root.addView(routeNote("DNS-туннель / HTTPS API: только совместимые TCP VPN-серверы с TLS/REALITY, глобальная маршрутизация, без ByeDPI и другой цепочки."));
                 settingsEntry(root,"CDN и параметры сервера","TLS / REALITY · ECH · HTTP/2, HTTP/3 · Domain Fronting",this::showSelectedTransport);
                 settingsEntry(root,"DNS VPN","DoH / DoT · FakeDNS · Hosts",()->showModeDns(false));
@@ -1495,6 +1495,7 @@ public final class MainActivity extends Activity {
             if(!local){
                 settingsEntry(root,"CDN + ECH / TLS","Настроить транспорт VPN для белых списков",()->showSettings(1,true));
                 settingsEntry(root,"HTTP/2 · HTTP/3 · Domain Fronting","Параметры выбранного сервера",this::showSelectedTransport);
+                settingsEntry(root,"Входной relay",vpnRelayLabel(true),()->chooseVpnRelay(true));
             }else settingsEntry(root,"Локальная сеть / TUN","MTU · IP · UDP · Sniffing",()->showLocalNetwork(true));
             settingsEntry(root,"DNS белых списков","DoH / DoT / DNS сети · по маршрутам",()->showModeDns(true));
             settingsEntry(root,"Маршрутизация","VPN / Direct / ByeDPI / Бан",()->showScreen(3));
@@ -1504,7 +1505,7 @@ public final class MainActivity extends Activity {
                 settingsEntry(root,"Стратегия локального UDP",ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this))),this::showModeUdpStrategy);
             }
             settingsEntry(root,"Загрузка подписок","Отдельный транспорт, не требует VPN-сервера",()->openModeSettings(SETTINGS_SUBSCRIPTIONS));
-            TextView pending=routeNote("DNS-туннель и HTTPS API доступны отдельно для обычного VPN и подписок. Для режима белых списков пока не подключены; ICMP и TURN / WebRTC не реализованы.");
+            TextView pending=routeNote("DNS-туннель и HTTPS API доступны для VPN-выхода белых списков, с отдельными настройками. Локальный выход без VPN-сервера, ICMP и TURN / WebRTC пока не поддерживаются.");
             root.addView(pending);
             break;
         case SETTINGS_DIRECT:
@@ -1556,30 +1557,37 @@ public final class MainActivity extends Activity {
         if(app.selected<0||app.selected>=app.profiles.size()){importNotice("Сначала выберите сервер");return;}
         showDpiProfileEditor(app.profiles.get(app.selected));
     }
-    private String vpnRelayLabel(){
-        String mode=RelaySettings.vpnMode(this);
+    private String vpnRelayLabel(boolean whitelist){
+        String mode=RelaySettings.vpnMode(this,whitelist);
         return RelaySettings.DNS.equals(mode)?"DNS-туннель":RelaySettings.API.equals(mode)?"HTTPS API relay":"Выключено";
     }
-    private void chooseVpnRelay(){
+    private boolean canConfigureRelay(boolean whitelist){
+        return !new SettingsRepository(this,whitelist).chain().enabled&&
+            (whitelist?!ConnectionMode.whitelistLocal(this):ConnectionMode.globalRouting(this)&&!ConnectionMode.vpnByeDpiEnabled(this));
+    }
+    private boolean relayScopeActive(boolean whitelist){
+        return whitelist?ConnectionMode.whitelistEnabled(this)&&!ConnectionMode.whitelistLocal(this):activeSettingsScope()==SettingsRepository.Scope.VPN;
+    }
+    private void chooseVpnRelay(boolean whitelist){
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
-        String current=RelaySettings.vpnMode(this);
-        new AlertDialog.Builder(this).setTitle("Входной relay VPN")
+        String current=RelaySettings.vpnMode(this,whitelist);
+        new AlertDialog.Builder(this).setTitle(whitelist?"Входной relay · Белые списки":"Входной relay VPN")
             .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay"},RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
                 d.dismiss();if(!canChangeMode())return;
                 if(i==0){
-                    try{RelaySettings.disableVpn(this);refreshModeSettings();render();if(modeReconnectPending()&&activeSettingsScope()==SettingsRepository.Scope.VPN)reconnectMode();}
+                    try{RelaySettings.disableVpn(this,whitelist);refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
                     catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                     return;
                 }
-                if(!ConnectionMode.globalRouting(this)||ConnectionMode.vpnByeDpiEnabled(this)||new SettingsRepository(this,false).chain().enabled){
-                    importNotice("Relay: требуется глобальная маршрутизация, отключите ByeDPI и цепочку");return;
+                if(!canConfigureRelay(whitelist)){
+                    importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
                 }
-                showVpnRelayConfig(i==1?RelaySettings.DNS:RelaySettings.API);
+                showVpnRelayConfig(i==1?RelaySettings.DNS:RelaySettings.API,whitelist);
             }).setNegativeButton("Отмена",null).show();
     }
-    private void showVpnRelayConfig(String mode){
+    private void showVpnRelayConfig(String mode,boolean whitelist){
         RelaySettings saved;
-        try{saved=RelaySettings.readVpn(this,mode);}catch(RuntimeException invalid){saved=null;}
+        try{saved=RelaySettings.readVpn(this,mode,whitelist);}catch(RuntimeException invalid){saved=null;}
         boolean dns=RelaySettings.DNS.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText endpoint=dpiField(panel,dns?"Делегированная DNS-зона":"HTTPS API",dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
@@ -1594,13 +1602,13 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!canChangeMode())return;
-            if(!ConnectionMode.globalRouting(this)||ConnectionMode.vpnByeDpiEnabled(this)||new SettingsRepository(this,false).chain().enabled){
-                importNotice("Relay: требуется глобальная маршрутизация, отключите ByeDPI и цепочку");return;
+            if(!canConfigureRelay(whitelist)){
+                importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
             }
             try{
                 RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString(),Integer.parseInt(port.getText().toString().trim()));
-                RelaySettings.saveVpn(this,cfg);d.dismiss();refreshModeSettings();render();
-                if(modeReconnectPending()&&activeSettingsScope()==SettingsRepository.Scope.VPN)reconnectMode();
+                RelaySettings.saveVpn(this,cfg,whitelist);d.dismiss();refreshModeSettings();render();
+                if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();
             }catch(NumberFormatException invalid){port.setError("Порт 1–65535");}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });

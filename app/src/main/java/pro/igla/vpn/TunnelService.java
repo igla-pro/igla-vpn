@@ -1683,8 +1683,10 @@ public final class TunnelService extends VpnService {
     private String scanHopFingerprint="",scanHopStrategy="";
     private boolean scanHopReused;
     private String scanProbeTiming="";
-    private void closeByeDpiHop(){
+    private void closeRelayHop(){
         SubscriptionRelay relay=connectionRelay;connectionRelay=null;if(relay!=null)relay.close();
+    }
+    private void closeByeDpiHop(){
         scanHopPort=0;scanHopNetwork=null;scanHopFingerprint="";scanHopStrategy="";
         ByeDpiScanner old=connectionByeDpi;connectionByeDpi=null;
         if(old!=null)old.closeHop();
@@ -1707,12 +1709,16 @@ public final class TunnelService extends VpnService {
         return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this)==ConnectionMode.COMBINED;
     }
     private boolean wantsRelayHop(){
-        return BuildConfig.SINGLE_APK_TUN&&!ConnectionMode.whitelistEnabled(this)&&ConnectionMode.read(this).vpnEnabled()
-            &&!"off".equals(RelaySettings.vpnMode(this));
+        return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this).vpnEnabled()
+            &&!"off".equals(activeRelayMode());
+    }
+    private String activeRelayMode(){
+        return RelaySettings.vpnMode(this,ConnectionMode.whitelistEnabled(this));
     }
     private String attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state)throws Exception{
-        if(!ConnectionMode.globalRouting(this)||wantsByeDpiHop()||chain.enabled)
-            throw new XrayConfig.InvalidProfile("Relay: требуется глобальная маршрутизация, без ByeDPI и другой цепочки");
+        boolean whitelist=ConnectionMode.whitelistEnabled(this);
+        if((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()||chain.enabled)
+            throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
         boolean xray=candidate.engine.usesHostTun();
         if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
             throw new XrayConfig.InvalidProfile("Relay: требуется совместимый TCP-транспорт VPN");
@@ -1725,8 +1731,8 @@ public final class TunnelService extends VpnService {
             secure=("tls".equals(security)&&tls!=null&&!tls.optBoolean("allowInsecure",false))||"reality".equals(security)&&stream.optJSONObject("realitySettings")!=null;
         }else secure=tls!=null&&tls.optBoolean("enabled",false)&&!tls.optBoolean("insecure",false);
         if(!secure)throw new XrayConfig.InvalidProfile("Relay: нужен проверяемый TLS или REALITY внутри туннеля");
-        String mode=RelaySettings.vpnMode(this);
-        RelaySettings cfg=RelaySettings.readVpn(this,mode);
+        String mode=activeRelayMode();
+        RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
         ChainSettings.Endpoint target=ChainSettings.byeDpiEndpoint(compiled,xray);
         if(cfg==null||!cfg.origin.equals(RelaySettings.normalizeHost(target.host))||cfg.port!=target.port)
             throw new XrayConfig.InvalidProfile("Relay: адрес или порт выбранного VPN-сервера не совпадает");
@@ -1739,7 +1745,7 @@ public final class TunnelService extends VpnService {
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
             stage(state,RelaySettings.DNS.equals(mode)?"DNS-туннель · подключение":"HTTPS API relay · подключение");
             return ChainSettings.compileByeDpi(compiled,entry,xray);
-        }catch(Exception|LinkageError failure){closeByeDpiHop();throw failure;}
+        }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
     private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone)throws Exception{
         return openManualByeDpiHop(strategy,hosts,network,state,standalone,false);
@@ -2153,7 +2159,7 @@ public final class TunnelService extends VpnService {
     }
 
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
-        closeByeDpiHop();
+        closeRelayHop();closeByeDpiHop();
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
@@ -2194,7 +2200,7 @@ public final class TunnelService extends VpnService {
             }
             if(requestedRelay){
                 configured=attachRelayHop(c,p,configured,state);
-                String label=RelaySettings.DNS.equals(RelaySettings.vpnMode(this))?"DNS-туннель":"HTTPS API relay";
+                String label=RelaySettings.DNS.equals(activeRelayMode())?"DNS-туннель":"HTTPS API relay";
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
                 effectiveTransportSummary+=" · "+label;
             }
@@ -2535,7 +2541,7 @@ public final class TunnelService extends VpnService {
             connectCertRejected=false;
             try { return attempt(c,p,state,checkOnly); }
             catch(Exception | LinkageError e) {
-                closeByeDpiHop();
+                closeRelayHop();closeByeDpiHop();
                 if(stopping) throw new IOException("cancelled");
                 certRejected|=connectCertRejected&&eligibleHy2(p)&&(checkOnly||!chain.enabled);
                 String reason=c.engine.name()+" · "+(requireByeDpi?byeDpiError(e):safeReason(e));
@@ -3016,7 +3022,7 @@ public final class TunnelService extends VpnService {
                 app.main.post(() -> app.error("Ошибка остановки " + app.engines.name()));
             } finally {
                 core = null;
-                closeByeDpiHop();
+                closeRelayHop();closeByeDpiHop();
                 try {
                     if (tun != null) tun.close();
                 } catch (IOException e) {

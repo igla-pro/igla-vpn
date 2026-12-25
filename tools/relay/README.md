@@ -51,13 +51,16 @@ HMAC tamper/replay, response retries, cancellation, TLS certificate rejection, n
 large/slow subscription failure and absence of direct fallback. For ordinary VPN, Settings → VPN → Ingress relay → DNS tunnel or HTTPS API relay. Set the exact VPN server host
 and port used in the existing VPN profile (the relay server must target the same host and port). The relay uses
 a temporary authenticated loopback SOCKS5 TCP ingress through the existing Xray/sing-box chain compiler, with
-protected ordinary-network sockets. Only GLOBAL routing with verified inner TLS or REALITY, a compatible TCP
-outbound and no other chain/ByeDPI are accepted. Incompatible profiles fail rather than silently use direct TCP.
+protected ordinary-network sockets. Ordinary VPN requires GLOBAL routing with verified inner TLS or REALITY, a compatible TCP
+outbound and no other input chain/combined ByeDPI. Whitelist remote exit also supports existing rule routing, with its own setting. Incompatible profiles fail rather than silently use direct TCP.
 The direct preliminary TCP-latency probe is skipped for relay connection attempts; bulk independent profile scan
 still uses its existing settings and is not a relay test. Up to 12 local concurrent TCP streams, bounded server
 sessions; DNS is very low throughput and may fail existing VPN handshake/preflight deadlines. This carries VPN
 protocol bytes, not raw UDP; inner UDP behavior depends on the existing VPN protocol and has not been tested.
-Separate VPN and subscription configurations. Whitelist and standalone ByeDPI do not use the VPN ingress
-setting. Direct routes, generic vendor APIs / serverless relays, ICMP and TURN/WebRTC remain unimplemented.
+Separate VPN, whitelist remote-exit and subscription configurations. In Settings → White lists, choose VPN-server exit and
+configure the independent ingress relay. Only VPN-assigned traffic uses this relay; existing Direct, ByeDPI and Block
+routes retain their semantics. This includes rule routing with a remote VPN exit, not the local-only whitelist exit.
+Standalone ByeDPI does not use the ingress relay. A local-only or general-purpose direct tunnel, generic vendor APIs /
+serverless relays, ICMP and TURN/WebRTC remain unimplemented.
 VPN QA additionally needs actual preflight and Android TUN traffic on both engines, cancellation/recovery,
 DNS and HTTPS API transport, profile mismatch rejection, no direct TCP fallback, and routing-mode conflicts.

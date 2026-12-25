@@ -15,6 +15,11 @@ interface VpnEngine {
     Session open(VpnService service, Runnable stopped, LongConsumer status);
 
     long probe(String config, String url) throws Exception;
+    /** Only adapters that can run without a VPN service are eligible. */
+    default Session openSubscriptionProxy(android.content.Context context,android.net.Network network){
+        if(!EngineManager.XRAY.equals(name()))throw new UnsupportedOperationException("Standalone proxy unavailable");
+        return open(null,()->{},code->{});
+    }
 
     interface Session {
         // The service owns the FD. The engine may duplicate it, but must not close the original.

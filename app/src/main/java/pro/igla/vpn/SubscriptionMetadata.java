@@ -6,9 +6,10 @@ import org.json.*;
 /** Passive provider hints; never execute or persist provider commands. */
 final class SubscriptionMetadata {
  private static final Set<String> FIELDS=new HashSet<>(Arrays.asList("profile-title","subscription-name","profile-description",
-     "subscription-userinfo","profile-update-interval","routing-geo-update-interval"));
+     "subscription-userinfo","profile-update-interval","routing-geo-update-interval","announce","announce-url",
+     "support-url","profile-web-page-url","homepage"));
  private static final Set<String> COMMANDS=new HashSet<>(Arrays.asList("new-url","new-domain","routing","autorouting",
-     "usechunkfiles","hide-url","banner","announce","announce-url","support-url","profile-web-page-url","homepage","support-email"));
+     "usechunkfiles","hide-url","banner","support-email"));
  final Map<String,Object> values;
  final Map<String,String> origins;
  final int ignored,invalid;
@@ -64,7 +65,8 @@ final class SubscriptionMetadata {
   }
   SubscriptionMetadata build(){
    Map<String,Object> values=new LinkedHashMap<>();Map<String,String> origins=new LinkedHashMap<>();
-   for(String key:Arrays.asList("profile-title","profile-description","subscription-userinfo","profile-update-interval","routing-geo-update-interval")){
+   for(String key:Arrays.asList("profile-title","profile-description","subscription-userinfo","profile-update-interval","routing-geo-update-interval",
+     "announce","announce-url","support-url","profile-web-page-url","homepage")){
     Object v=read(headers,key);String origin="header";
     if(v==null&&key.equals("profile-title"))v=read(headers,"subscription-name");
     if(v==null){origin="body";v=read(body,key);if(v==null&&key.equals("profile-title"))v=read(body,"subscription-name");}
@@ -80,11 +82,19 @@ final class SubscriptionMetadata {
   }
  }
  private static Object parse(String key,String raw){
-  if(key.equals("profile-title")||key.equals("subscription-name")||key.equals("profile-description")){
+  if(Arrays.asList("announce-url","support-url","profile-web-page-url","homepage").contains(key)){
+   try{
+    java.net.URI url=new java.net.URI(raw);
+    if(!"https".equalsIgnoreCase(url.getScheme())||url.getHost()==null||url.getRawUserInfo()!=null||
+      url.getRawQuery()!=null||url.getRawFragment()!=null||raw.length()>2048)throw new IllegalArgumentException();
+    return url.toASCIIString();
+   }catch(java.net.URISyntaxException e){throw new IllegalArgumentException();}
+  }
+  if(key.equals("profile-title")||key.equals("subscription-name")||key.equals("profile-description")||key.equals("announce")){
    String s=raw;
    if(s.regionMatches(true,0,"base64:",0,7))s=new String(Subscription.decodeBase64(s.substring(7)),StandardCharsets.UTF_8);
    s=s.trim();
-   int max=key.equals("profile-description")?500:100;
+   int max=key.equals("announce")?1000:key.equals("profile-description")?500:100;
    if(s.isEmpty()||s.length()>max||s.matches("(?s).*\\p{C}.*")||s.contains("://")||s.contains("\uFFFD"))throw new IllegalArgumentException();
    return s;
   }
@@ -146,6 +156,11 @@ final class SubscriptionMetadata {
     b.append("\n").append(new java.util.Date(e.optLong("time")));
     b.append("\nПрофилей: ").append(e.optInt("profiles")).append(" · добавлено: ").append(e.optInt("added"));
     if(v.has("profile-description"))b.append("\n").append(v.getString("profile-description"));
+    if(v.has("announce"))b.append("\nОбъявление: ").append(v.getString("announce"));
+    if(v.has("announce-url"))b.append("\nОбъявление (ссылка): ").append(v.getString("announce-url"));
+    if(v.has("support-url"))b.append("\nПоддержка: ").append(v.getString("support-url"));
+    if(v.has("profile-web-page-url"))b.append("\nСтраница подписки: ").append(v.getString("profile-web-page-url"));
+    if(v.has("homepage"))b.append("\nСайт: ").append(v.getString("homepage"));
     JSONObject info=v.optJSONObject("subscription-userinfo");
     if(info!=null){
      if(info.has("download"))b.append("\nВходящий: ").append(info.getLong("download")).append(" Б");

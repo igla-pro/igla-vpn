@@ -20,6 +20,9 @@ final class EngineProvider {
             @Override public Session open(VpnService service, Runnable stopped, LongConsumer status) {
                 return new SingBoxAdapter(service, stopped);
             }
+            @Override public Session openSubscriptionProxy(Context context,android.net.Network network){
+                return new SingBoxAdapter(context,network);
+            }
             @Override public long probe(String config, String url) {
                 throw SingBoxAdapter.unsupported();
             }

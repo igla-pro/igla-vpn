@@ -33,6 +33,7 @@ const macSize=16
 const nonceSize=12
 const maxData=8192
 const dnsData=128
+const dnsUDPMax=1500
 const maxSessions=512
 const ttl=4*time.Minute
 const idle=45*time.Second
@@ -46,6 +47,8 @@ type session struct {
  closed bool
  destination []byte
  udp bool
+ udpOverDNS bool
+ udpUpload,udpDownload []byte
 }
 type relay struct {
  key []byte
@@ -53,6 +56,7 @@ type relay struct {
  proxy bool
  ports map[string]bool
  udpPorts map[string]bool
+ udpDNS bool
  mu sync.Mutex
  sessions map[string]*session
 }
@@ -118,9 +122,11 @@ func(r *relay) exchange(req []byte,limit int) []byte {
  if len(req)>header+maxData+macSize+nonceSize{return nil}
  data,valid:=r.decode(req);if !valid{return nil}
  v:=req[0];op:=req[1];id:=string(req[0:1])+string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22])
- if op>=6&&(v!=2||limit!=maxData||len(r.udpPorts)==0){return nil}
- if v==2&&limit==dnsData{limit-=nonceSize}
- if op<1||op>9||(v==1&&op>3)||len(data)>limit||((op!=2&&op!=4&&op!=7)&&len(data)!=0){return nil}
+ dnsCarrier:=limit==dnsData
+ if op>=6&&(v!=2||len(r.udpPorts)==0||(dnsCarrier&&!r.udpDNS)){return nil}
+ if (dnsCarrier&&(op==7||op==8))||(!dnsCarrier&&op>=10){return nil}
+ if v==2&&dnsCarrier{limit-=nonceSize}
+ if op<1||op>12||(v==1&&op>3)||len(data)>limit||((op!=2&&op!=4&&op!=7&&op!=10)&&len(data)!=0){return nil}
  r.mu.Lock()
  s:=r.sessions[id]
  if s==nil{
@@ -150,11 +156,33 @@ func(r *relay) exchange(req []byte,limit int) []byte {
    target:=string(s.destination);host,port,err:=net.SplitHostPort(target)
    ports,network:=r.ports,"tcp";if op==6{ports,network=r.udpPorts,"udp"}
    if err!=nil||host==""||!ports[port]{s.close();status=2}else{
-    c,e:=dialNetwork(target,network);if e!=nil{s.close();status=2}else{s.conn=c;s.udp=op==6}
+    c,e:=dialNetwork(target,network);if e!=nil{s.close();status=2}else{s.conn=c;s.udp=op==6;s.udpOverDNS=dnsCarrier}
    }
    s.destination=nil
   }
- }else if (op==7||op==8)&&s.udp&&s.conn!=nil{
+ }else if op>=10&&op<=12&&s.udp&&s.conn!=nil&&s.udpOverDNS&&dnsCarrier{
+  switch op{
+  case 10:
+   if len(data)==0||len(s.udpUpload)+len(data)>dnsUDPMax{s.close();status=2}else{s.udpUpload=append(s.udpUpload,data...)}
+  case 11:
+   s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
+   n,e:=s.conn.Write(s.udpUpload)
+   if e!=nil||n!=len(s.udpUpload){s.close();status=2}
+   s.udpUpload=nil
+  case 12:
+   if len(s.udpDownload)==0{
+    s.conn.SetReadDeadline(time.Now().Add(25*time.Millisecond))
+    b:=make([]byte,dnsUDPMax+1);n,e:=s.conn.Read(b)
+    if e==nil{if n<=dnsUDPMax{s.udpDownload=b[:n];status=3}}else if ne,ok:=e.(net.Error);!ok||!ne.Timeout(){s.close();status=2}
+   }
+   if len(s.udpDownload)>0{
+    n:=len(s.udpDownload);status=3
+    if n>limit{n=limit;status=4}
+    payload=append([]byte(nil),s.udpDownload[:n]...)
+    s.udpDownload=s.udpDownload[n:]
+   }
+  }
+ }else if (op==7||op==8)&&s.udp&&s.conn!=nil&&!s.udpOverDNS{
   if op==7{
    s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
    n,e:=s.conn.Write(data);if e!=nil||n!=len(data){s.close();status=2}
@@ -259,7 +287,8 @@ func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
  proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
  ports:=flag.String("ports","80,443","permitted public TCP ports in local-proxy mode")
- udpPorts:=flag.String("udp-ports","","permitted public UDP ports, HTTPS local-proxy only; empty disables")
+ udpPorts:=flag.String("udp-ports","","permitted public UDP ports in local-proxy mode; empty disables")
+ udpDNS:=flag.Bool("udp-dns",false,"explicitly enable experimental fragmented UDP over authoritative DNS")
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
@@ -271,12 +300,13 @@ func main(){
  allowed:=map[string]bool{}
  for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
  udpAllowed:=map[string]bool{}
- if *udpPorts!=""{if !*proxy||*httpAddr==""{log.Fatal("UDP requires HTTPS local-proxy")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
+ if *udpDNS&&(!*proxy||*dnsAddr==""||*udpPorts==""){log.Fatal("UDP DNS requires local-proxy, DNS listener and UDP ports")}
+ if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
- r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,sessions:make(map[string]*session)}
+ r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,udpDNS:*udpDNS,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
  errs:=make(chan error,2)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}

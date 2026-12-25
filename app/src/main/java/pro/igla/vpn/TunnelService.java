@@ -820,7 +820,7 @@ public final class TunnelService extends VpnService {
             }
             watchIndependentUdp(token);watchRuleHops(token);
             if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
-            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?"Через HTTPS API":policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
+            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"Через DNS relay":"Через HTTPS API"):policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
             if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);

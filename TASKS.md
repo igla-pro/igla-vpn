@@ -198,3 +198,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## SUBSCRIPTION-AUTO-ECH — strict automatic combination / source implemented, NOT RUN
 - Opt-in Auto mode tries strict native ECH, then strict ECH through the independently configured ByeDPI strategy on IOException if its native library is available and request not cancelled. Never retries as ordinary HTTPS, Fronting or HTTP/3 without ECH. Existing hostname, encrypted DNS, TLS checks and same-origin restrictions remain. At most two transport attempts, each bounded by native timeout; scheduled/manual use the same dispatch. This is not a global auto selector for all protocols. Device and build QA NOT RUN.
+
+## DNS-UDP-RELAY — source implemented / NOT RUN
+- Optional DNS UDP for local whitelist only, default off. Explicit server -udp-dns and UDP port allowlist, encrypted ordered fragment upload/commit and response poll/reassembly, datagram limit 1500 bytes, replay/idempotency, no raw direct fallback. UDP DNS and API data sessions are carrier-specific. Fixed VPN and subscription DNS remain TCP-only. Latency is expected to be very high; no performance or practical reachability claim. Go/Android compilation, fragmentation, cancellation, resolver interoperability and device QA NOT RUN.

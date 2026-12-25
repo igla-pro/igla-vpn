@@ -1562,11 +1562,12 @@ public final class MainActivity extends Activity {
     }
     private String localRelayLabel(){
         String mode=RelaySettings.localMode(this);
-        return RelaySettings.DNS.equals(mode)?"DNS-туннель":RelaySettings.API.equals(mode)?"HTTPS API relay"+(localRelayUdp()?" · UDP":""):"Выключен";
+        return RelaySettings.DNS.equals(mode)?"DNS-туннель"+(localRelayUdp()?" · UDP":""):RelaySettings.API.equals(mode)?"HTTPS API relay"+(localRelayUdp()?" · UDP":""):"Выключен";
     }
     private boolean localRelayUdp(){
-        if(!RelaySettings.API.equals(RelaySettings.localMode(this)))return false;
-        try{RelaySettings cfg=RelaySettings.readLocal(this,RelaySettings.API);return cfg!=null&&cfg.udp;}
+        String mode=RelaySettings.localMode(this);
+        if(!RelaySettings.API.equals(mode)&&!RelaySettings.DNS.equals(mode))return false;
+        try{RelaySettings cfg=RelaySettings.readLocal(this,mode);return cfg!=null&&cfg.udp;}
         catch(RuntimeException invalid){return false;}
     }
     private void chooseLocalRelay(){
@@ -1594,16 +1595,16 @@ public final class MainActivity extends Activity {
         EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         android.widget.CheckBox udp=new android.widget.CheckBox(this);
-        udp.setText("UDP через HTTPS API (экспериментально)");
-        udp.setChecked(!dns&&saved!=null&&saved.udp);
-        if(!dns)panel.addView(udp);
-        panel.addView(routeNote(dns?"DNS relay поддерживает только TCP. UDP VPN-правил блокируется. Direct, ByeDPI и Бан сохраняются.":"TCP VPN-правил через зашифрованный relay; UDP опционально, требуется поддержка сервера и разрешение UDP в настройках соединения. Direct, ByeDPI и Бан сохраняются."));
+        udp.setText(dns?"UDP через DNS (очень медленно, экспериментально)":"UDP через HTTPS API (экспериментально)");
+        udp.setChecked(saved!=null&&saved.udp);
+        panel.addView(udp);
+        panel.addView(routeNote(dns?"DNS UDP требует сервер с -udp-dns. Датаграммы до 1500 байт делятся на запросы; очень высокая задержка. Без переключателя только TCP. Direct, ByeDPI и Бан сохраняются.":"TCP VPN-правил через зашифрованный relay; UDP опционально, требуется поддержка сервера и разрешение UDP в настройках соединения. Direct, ByeDPI и Бан сохраняются."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle(dns?"Локальный DNS-туннель":"Локальный HTTPS API").setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!canChangeMode())return;
-            try{RelaySettings.saveLocal(this,RelaySettings.local(mode,endpoint.getText().toString(),key.getText().toString(),!dns&&udp.isChecked()));d.dismiss();localRelayChanged();}
+            try{RelaySettings.saveLocal(this,RelaySettings.local(mode,endpoint.getText().toString(),key.getText().toString(),udp.isChecked()));d.dismiss();localRelayChanged();}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
@@ -4551,7 +4552,7 @@ public final class MainActivity extends Activity {
         modeInfo.setVisibility(whitelist||wanted.localSession()||wanted==ConnectionMode.HYBRID||combinedUdp?View.VISIBLE:View.GONE);
         ByeDpiUdpPolicy localUdp=udp==ByeDpiUdpPolicy.VPN||(wanted==ConnectionMode.DIRECT&&udp==ByeDpiUdpPolicy.BYEDPI)?ByeDpiUdpPolicy.BLOCK:udp;
         modeInfo.setText(wanted.localRouted()?"VPN-правила блокируются · UDP: "+localUdp.label:wanted==ConnectionMode.HYBRID?"TCP: по маршрутизации · UDP: "+udp.label:combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
-        if(whitelist)modeInfo.setText(wanted.localRouted()?"Белые списки · локальный TUN · "+("off".equals(RelaySettings.localMode(this))?"VPN-правила блокируются":"VPN-правила через "+localRelayLabel())+" · UDP: "+(udp==ByeDpiUdpPolicy.VPN&&localRelayUdp()?"HTTPS API (если разрешён UDP)":localUdp.label):"Белые списки · VPN-сервер · отдельный профиль транспорта и DNS");
+        if(whitelist)modeInfo.setText(wanted.localRouted()?"Белые списки · локальный TUN · "+("off".equals(RelaySettings.localMode(this))?"VPN-правила блокируются":"VPN-правила через "+localRelayLabel())+" · UDP: "+(udp==ByeDpiUdpPolicy.VPN&&localRelayUdp()?(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"DNS relay":"HTTPS API")+" (если разрешён UDP)":localUdp.label):"Белые списки · VPN-сервер · отдельный профиль транспорта и DNS");
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);

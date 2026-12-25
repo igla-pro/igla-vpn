@@ -112,7 +112,7 @@ final class SubscriptionRelay implements AutoCloseable {
         }
         if(exchange(3,id,++seq,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
     }
-    boolean udpEnabled(){return settings.udp&&!dns;}
+    boolean udpEnabled(){return settings.udp;}
     private boolean v2(){return settings.local()||settings.udp;}
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
@@ -338,7 +338,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     // A UDP association holds the authenticated TCP control connection open.
     // Each destination has its own encrypted server-side connected UDP socket.
-    private static final int MAX_UDP_FLOWS=8;
+    private static final int MAX_UDP_FLOWS=8, DNS_UDP_MAX=1500;
     private static final byte[] EMPTY=new byte[0];
     private static final class UdpPacket {
         final String target;final byte[] header,data;
@@ -372,11 +372,16 @@ final class SubscriptionRelay implements AutoCloseable {
             opened=true;
             try{
                 byte[] dest=packet.target.getBytes(StandardCharsets.US_ASCII);
-                if(exchange(4,id,++seq,dest,dest.length)[1]!=0||exchange(6,id,++seq,EMPTY,0)[1]!=0)
-                    throw new IOException("UDP destination unavailable");
+                for(int off=0;off<dest.length;){
+                    int count=Math.min(upSize(),dest.length-off);
+                    byte[] chunk=Arrays.copyOfRange(dest,off,off+count);off+=count;
+                    if(exchange(4,id,++seq,chunk,count)[1]!=0)throw new IOException("UDP destination rejected");
+                }
+                if(exchange(6,id,++seq,EMPTY,0)[1]!=0)throw new IOException("UDP destination unavailable");
             }catch(IOException e){finish();throw e;}
         }
         boolean exchangeUdp(DatagramSocket udp,SocketAddress peer,byte[] data)throws IOException{
+            if(dns)return exchangeDnsUdp(udp,peer,data);
             byte[] reply=exchange(data==null?8:7,id,++seq,data==null?EMPTY:data,data==null?0:data.length);
             int status=reply[1]&255;
             if(status!=0&&status!=3)throw new IOException("UDP relay failed");
@@ -389,6 +394,34 @@ final class SubscriptionRelay implements AutoCloseable {
             }
             if(data!=null)last=android.os.SystemClock.elapsedRealtime();
             return status==3;
+        }
+        private boolean exchangeDnsUdp(DatagramSocket udp,SocketAddress peer,byte[] data)throws IOException{
+            if(data!=null){
+                if(data.length>DNS_UDP_MAX)return false;
+                for(int off=0;off<data.length;){
+                    int count=Math.min(upSize(),data.length-off);
+                    byte[] chunk=Arrays.copyOfRange(data,off,off+count);off+=count;
+                    if(exchange(10,id,++seq,chunk,count)[1]!=0)throw new IOException("DNS UDP upload failed");
+                }
+                if(exchange(11,id,++seq,EMPTY,0)[1]!=0)throw new IOException("DNS UDP send failed");
+                last=android.os.SystemClock.elapsedRealtime();
+            }
+            ByteArrayOutputStream packet=new ByteArrayOutputStream();
+            for(int chunks=0;chunks<32;chunks++){
+                byte[] reply=exchange(12,id,++seq,EMPTY,0);
+                int status=reply[1]&255,count=reply.length-HEADER-TAG;
+                if(status==0&&packet.size()==0&&count==0)return false;
+                if((status!=3&&status!=4)||packet.size()+count>DNS_UDP_MAX||(status==4&&count==0))
+                    throw new IOException("DNS UDP reply rejected");
+                packet.write(reply,HEADER,count);
+                if(status==3){
+                    byte[] out=Arrays.copyOf(header,header.length+packet.size());
+                    System.arraycopy(packet.toByteArray(),0,out,header.length,packet.size());
+                    udp.send(new DatagramPacket(out,out.length,peer));
+                    last=android.os.SystemClock.elapsedRealtime();return true;
+                }
+            }
+            throw new IOException("DNS UDP fragment limit");
         }
         void finish(){if(opened&&!closed)try{exchange(3,id,++seq,EMPTY,0);}catch(IOException ignored){}opened=false;}
     }
@@ -416,6 +449,7 @@ final class SubscriptionRelay implements AutoCloseable {
                         if(!packet.getAddress().equals(loopback)||(peer!=null&&!peer.equals(packet.getSocketAddress())))continue;
                         UdpPacket parsed;
                         try{parsed=parseUdp(packet);}catch(IOException malformed){continue;}
+                        if(dns&&parsed.data.length>DNS_UDP_MAX)continue;
                         if(peer==null){peer=packet.getSocketAddress();udp.connect(peer);}
                         UdpFlow flow=flows.get(parsed.target);
                         if(flow==null&&flows.size()<MAX_UDP_FLOWS){
@@ -445,7 +479,7 @@ final class SubscriptionRelay implements AutoCloseable {
     /** Fixed VPN UDP ingress. Only the configured server can be reached;
      * native QUIC still authenticates the original TLS identity. */
     int rawUdpIngress()throws IOException{
-        if(service==null||settings.local()||!udpEnabled())throw new IOException("Relay: требуется фиксированный UDP-профиль");
+        if(service==null||settings.local()||dns||!udpEnabled())throw new IOException("Relay: требуется фиксированный UDP-профиль");
         verifyLocalCarrier();
         String host=settings.origin;
         String target=(host.indexOf(':')>=0?"["+host+"]":host)+":"+settings.port;

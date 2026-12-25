@@ -28,7 +28,7 @@ final class RelaySettings {
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
-        if(udp&&!API.equals(mode))throw new IllegalArgumentException("UDP доступен только для HTTPS API");
+        if(udp&&!local()&&!API.equals(mode))throw new IllegalArgumentException("Фиксированный UDP-вход доступен только для HTTPS API");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
         if((!local()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))

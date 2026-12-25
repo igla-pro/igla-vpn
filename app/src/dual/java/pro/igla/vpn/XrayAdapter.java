@@ -41,7 +41,7 @@ final class XrayAdapter implements VpnEngine {
 
     @Override public Session open(VpnService service, Runnable stopped, LongConsumer status) {
         initialize();
-        if(BuildConfig.SINGLE_APK_TUN) XraySocketBridge.install(service);
+        if(BuildConfig.SINGLE_APK_TUN&&service!=null) XraySocketBridge.install(service);
         CoreController controller = Libv2ray.newCoreController(new CoreCallbackHandler() {
             @Override public long startup() { return 0; }
             @Override public long shutdown() {
@@ -55,7 +55,7 @@ final class XrayAdapter implements VpnEngine {
         });
         return new Session() {
             @Override public void start(String config, int tunFd) throws Exception {
-                if(BuildConfig.SINGLE_APK_TUN){
+                if(BuildConfig.SINGLE_APK_TUN&&service!=null){
                     XraySocketBridge.configureEndpointFallback(config);
                     XraySocketBridge.configureAppOwner(service,config);
                 }
@@ -64,7 +64,7 @@ final class XrayAdapter implements VpnEngine {
             }
             @Override public void stop() throws Exception {
                 try { controller.stopLoop(); }
-                finally { if(BuildConfig.SINGLE_APK_TUN) XraySocketBridge.clear(); }
+                finally { if(BuildConfig.SINGLE_APK_TUN&&service!=null) XraySocketBridge.clear(); }
             }
             @Override public String connectionDiagnostic() { return BuildConfig.SINGLE_APK_TUN?XraySocketBridge.diagnostic():""; }
             @Override public boolean isRunning() { return controller.getIsRunning(); }

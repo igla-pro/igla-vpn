@@ -32,11 +32,12 @@ public final class Subscription {
  String s=body.trim().replace("\uFEFF","");
  if(Profile.isAwgQuick(s))return new Result(Collections.singletonList(Profile.fromAwgQuick(s)),meta.build(),source);
  if(s.startsWith("<"))throw new IllegalArgumentException("Server returned HTML, not a subscription");
- if(s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("JSON subscription not supported yet");
+ if(JsonSubscription.looksLike(s))return new Result(JsonSubscription.decode(s,meta),meta.build(),source);
  s=unwrapEnvelope(s,meta);
  s=s.trim().replace("\uFEFF","");
  if(Profile.isAwgQuick(s))return new Result(Collections.singletonList(Profile.fromAwgQuick(s)),meta.build(),source);
- if(s.startsWith("<")||s.startsWith("{")||s.startsWith("["))throw new IllegalArgumentException("Unsupported subscription format");
+ if(JsonSubscription.looksLike(s))return new Result(JsonSubscription.decode(s,meta),meta.build(),source);
+ if(s.startsWith("<"))throw new IllegalArgumentException("Unsupported subscription format");
  List<Profile> profiles=new ArrayList<>();
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
  for(String raw:s.split("\\R")){
@@ -90,7 +91,7 @@ public final class Subscription {
     .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
     .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-   if(!PROFILE_START.matcher(decoded).find()&&!Profile.isAwgQuick(decoded))throw new IllegalArgumentException();
+   if(!PROFILE_START.matcher(decoded).find()&&!Profile.isAwgQuick(decoded)&&!JsonSubscription.looksLike(decoded.trim().replace("\uFEFF","")))throw new IllegalArgumentException();
    for(int i=0;i<first;i++){
     String line=lines[i].trim();
     if(line.startsWith("#"))meta.comment(line);

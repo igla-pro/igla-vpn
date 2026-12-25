@@ -1119,7 +1119,7 @@ public final class IglaApp extends Application {
             m.equals("Relay: нет DNS обычной сети")||m.equals("Relay: соединение не установлено")||
             m.equals("Не удалось прочитать параметры relay")))return m;
         if (m != null && (m.matches("HTTP [0-9]{3}") || Arrays.asList(
-                "Server returned HTML, not a subscription", "JSON subscription not supported yet",
+                "Server returned HTML, not a subscription", "Invalid JSON subscription", "No supported JSON profiles",
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",
                 "Insecure redirect rejected", "Redirect without Location", "Subscription too large",
                 "HTTPS required", "Unsafe subscription URL", "Unsafe subscription address", "Cross-origin redirect rejected", "Too many profiles",

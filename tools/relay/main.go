@@ -321,6 +321,20 @@ func(r *relay) serveICMP(address string)error{
   default:}
  }
 }
+// Datagram endpoint for a colocated authenticated MASQUE CONNECT-UDP proxy.
+// Never bind this carrier publicly.
+func(r *relay) serveMasqueUDP(address string)error{
+ a,e:=net.ResolveUDPAddr("udp4",address);if e!=nil||!a.IP.IsLoopback()||a.Port==0{return errors.New("MASQUE relay UDP must bind explicit loopback")}
+ c,e:=net.ListenUDP("udp4",a);if e!=nil{return e};defer c.Close()
+ slots:=make(chan struct{},32)
+ for{
+  b:=make([]byte,1075);n,p,e:=c.ReadFromUDP(b);if e!=nil{return e}
+  if n>1074||!p.IP.IsLoopback(){continue}
+  select{case slots<-struct{}{}:
+   go func(q []byte,peer *net.UDPAddr){defer func(){<-slots}();if reply:=r.exchange(q,1024);reply!=nil{c.WriteToUDP(reply,peer)}}(b[:n],p)
+  default:}
+ }
+}
 func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
  proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
@@ -330,26 +344,28 @@ func main(){
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
  icmpAddr:=flag.String("icmp","","IPv4 ICMP listener address; empty disables; requires CAP_NET_RAW")
+ masqueAddr:=flag.String("masque-udp","","loopback UDP relay behind authenticated CONNECT-UDP proxy")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
  ns:=flag.String("ns","","authoritative nameserver hostname outside delegated zone")
  flag.Parse()
  key,err:=hex.DecodeString(os.Getenv("IGLA_RELAY_KEY"))
- if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""&&*icmpAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
+ if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""&&*icmpAddr==""&&*masqueAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
  if !*proxy{if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}}
  allowed:=map[string]bool{}
  for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
  udpAllowed:=map[string]bool{}
  if *udpDNS&&(!*proxy||*dnsAddr==""||*udpPorts==""){log.Fatal("UDP DNS requires local-proxy, DNS listener and UDP ports")}
- if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS&&*icmpAddr==""){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
+ if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS&&*icmpAddr==""&&*masqueAddr==""){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
  r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,udpDNS:*udpDNS,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
- errs:=make(chan error,3)
+ errs:=make(chan error,4)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}
  if *dnsAddr!=""{go func(){errs<-r.serveDNS(*dnsAddr,*zone,*ns)}()}
  if *icmpAddr!=""{go func(){errs<-r.serveICMP(*icmpAddr)}()}
+ if *masqueAddr!=""{go func(){errs<-r.serveMasqueUDP(*masqueAddr)}()}
  log.Fatal(fmt.Errorf("listener stopped: %w",<-errs))
 }

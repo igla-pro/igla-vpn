@@ -1508,7 +1508,7 @@ public final class MainActivity extends Activity {
                 settingsEntry(root,"Стратегия локального UDP",ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this))),this::showModeUdpStrategy);
             }
             settingsEntry(root,"Загрузка подписок","Отдельный транспорт, не требует VPN-сервера",()->openModeSettings(SETTINGS_SUBSCRIPTIONS));
-            TextView pending=routeNote("DNS, HTTPS API и ICMP имеют отдельные настройки для локального и VPN-выхода. Локальный relay передаёт TCP и опционально UDP VPN-правил без VPN-сервера. TURN / WebRTC пока не реализованы.");
+            TextView pending=routeNote("DNS, HTTPS API, ICMP и MASQUE имеют отдельные настройки для локального и VPN-выхода. Локальный relay передаёт TCP и опционально UDP VPN-правил без VPN-сервера. TURN / WebRTC пока не реализованы.");
             root.addView(pending);
             break;
         case SETTINGS_DIRECT:
@@ -1566,7 +1566,7 @@ public final class MainActivity extends Activity {
     }
     private boolean localRelayUdp(){
         String mode=RelaySettings.localMode(this);
-        if(!RelaySettings.API.equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.ICMP.equals(mode))return false;
+        if(!RelaySettings.API.equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode))return false;
         try{RelaySettings cfg=RelaySettings.readLocal(this,mode);return cfg!=null&&cfg.udp;}
         catch(RuntimeException invalid){return false;}
     }
@@ -1574,12 +1574,12 @@ public final class MainActivity extends Activity {
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
         String current=RelaySettings.localMode(this);
         new AlertDialog.Builder(this).setTitle("Локальный relay · Белые списки")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay"},RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE"},RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
                 d.dismiss();if(!canChangeMode())return;
                 if(i==0){
                     try{RelaySettings.disableLocal(this);localRelayChanged();}
                     catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                }else showLocalRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:RelaySettings.API);
+                }else showLocalRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:RelaySettings.API);
             }).setNegativeButton("Отмена",null).show();
     }
     private void localRelayChanged(){
@@ -1589,16 +1589,16 @@ public final class MainActivity extends Activity {
     private void showLocalRelayConfig(String mode){
         RelaySettings saved;
         try{saved=RelaySettings.readLocal(this,mode);}catch(RuntimeException invalid){saved=null;}
-        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode);
+        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
+        EditText endpoint=dpiField(panel,masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
         EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         android.widget.CheckBox udp=new android.widget.CheckBox(this);
-        udp.setText(icmp?"UDP через ICMP (экспериментально)":dns?"UDP через DNS (очень медленно, экспериментально)":"UDP через HTTPS API (экспериментально)");
+        udp.setText(masque?"UDP через MASQUE (до 1024 байт)":icmp?"UDP через ICMP (экспериментально)":dns?"UDP через DNS (очень медленно, экспериментально)":"UDP через HTTPS API (экспериментально)");
         udp.setChecked(saved!=null&&saved.udp);
         panel.addView(udp);
-        panel.addView(routeNote(icmp?"Собственный ICMP relay, доступ по IPv4, AES-GCM. UDP до 1350 байт; требует разрешённых UDP-портов на сервере.":dns?"DNS UDP требует сервер с -udp-dns. Датаграммы до 1500 байт делятся на запросы; очень высокая задержка. Без переключателя только TCP. Direct, ByeDPI и Бан сохраняются.":"TCP VPN-правил через зашифрованный relay; UDP опционально, требуется поддержка сервера и разрешение UDP в настройках соединения. Direct, ByeDPI и Бан сохраняются."));
+        panel.addView(routeNote(masque?"Собственный HTTP/3 CONNECT-UDP relay. TCP и опционально UDP до 1024 байт.":icmp?"Собственный ICMP relay, доступ по IPv4, AES-GCM. UDP до 1350 байт; требует разрешённых UDP-портов на сервере.":dns?"DNS UDP требует сервер с -udp-dns. Датаграммы до 1500 байт делятся на запросы; очень высокая задержка. Без переключателя только TCP. Direct, ByeDPI и Бан сохраняются.":"TCP VPN-правил через зашифрованный relay; UDP опционально, требуется поддержка сервера и разрешение UDP в настройках соединения. Direct, ByeDPI и Бан сохраняются."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Локальный "+RelaySettings.label(mode)).setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -1623,7 +1623,7 @@ public final class MainActivity extends Activity {
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
         String current=RelaySettings.vpnMode(this,whitelist);
         new AlertDialog.Builder(this).setTitle(whitelist?"Входной relay · Белые списки":"Входной relay VPN")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay"},RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE"},RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
                 d.dismiss();if(!canChangeMode())return;
                 if(i==0){
                     try{RelaySettings.disableVpn(this,whitelist);refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
@@ -1633,15 +1633,15 @@ public final class MainActivity extends Activity {
                 if(!canConfigureRelay(whitelist)){
                     importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
                 }
-                showVpnRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:RelaySettings.API,whitelist);
+                showVpnRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:RelaySettings.API,whitelist);
             }).setNegativeButton("Отмена",null).show();
     }
     private void showVpnRelayConfig(String mode,boolean whitelist){
         RelaySettings saved;
         try{saved=RelaySettings.readVpn(this,mode,whitelist);}catch(RuntimeException invalid){saved=null;}
-        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode);
+        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
+        EditText endpoint=dpiField(panel,masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
         EditText origin=dpiField(panel,"Адрес VPN-сервера","Точный адрес из профиля",saved==null?"":saved.origin);
         EditText port=dpiField(panel,"Порт VPN-сервера","443",saved==null?"443":String.valueOf(saved.port));
         port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
@@ -1649,9 +1649,9 @@ public final class MainActivity extends Activity {
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         android.widget.CheckBox udpIngress=new android.widget.CheckBox(this);
         udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
-        udpIngress.setChecked(!dns&&saved!=null&&saved.udp);
-        if(!dns)panel.addView(udpIngress);
-        panel.addView(routeNote(icmp?"Собственный ICMP relay: фиксированный TCP с TLS/REALITY или UDP-вход Hysteria2 (Xray/sing-box) или TUIC (sing-box), до 1350 байт.":dns?"Собственный relay с фиксированным адресом и портом; только TCP с TLS/REALITY.":"TCP: relay с фиксированным адресом; UDP: отдельный сервер в local-proxy с разрешённым UDP-портом. Проверка TLS обязательна, без прямого fallback."));
+        udpIngress.setChecked(!dns&&!masque&&saved!=null&&saved.udp);
+        if(!dns&&!masque)panel.addView(udpIngress);
+        panel.addView(routeNote(masque?"Собственный HTTP/3 CONNECT-UDP relay. Фиксированный TCP-вход; QUIC VPN пока не поддержан.":icmp?"Собственный ICMP relay: фиксированный TCP с TLS/REALITY или UDP-вход Hysteria2 (Xray/sing-box) или TUIC (sing-box), до 1350 байт.":dns?"Собственный relay с фиксированным адресом и портом; только TCP с TLS/REALITY.":"TCP: relay с фиксированным адресом; UDP: отдельный сервер в local-proxy с разрешённым UDP-портом. Проверка TLS обязательна, без прямого fallback."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("VPN · "+RelaySettings.label(mode)).setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -1661,7 +1661,7 @@ public final class MainActivity extends Activity {
                 importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
             }
             try{
-                RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString(),Integer.parseInt(port.getText().toString().trim()),!dns&&udpIngress.isChecked());
+                RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString(),Integer.parseInt(port.getText().toString().trim()),!dns&&!masque&&udpIngress.isChecked());
                 RelaySettings.saveVpn(this,cfg,whitelist);d.dismiss();refreshModeSettings();render();
                 if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();
             }catch(NumberFormatException invalid){port.setError("Порт 1–65535");}
@@ -1972,12 +1972,12 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH"},
-                "http3_ech".equals(mode)?12:RelaySettings.ICMP.equals(mode)?11:"ech_fragment".equals(mode)?10:"auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH","MASQUE"},
+                RelaySettings.MASQUE.equals(mode)?13:"http3_ech".equals(mode)?12:RelaySettings.ICMP.equals(mode)?11:"ech_fragment".equals(mode)?10:"auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
                     if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
                     if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
-                    if(i==4||i==5||i==11){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:i==11?RelaySettings.ICMP:RelaySettings.API);return;}
+                    if(i==4||i==5||i==11||i==13){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:i==11?RelaySettings.ICMP:i==13?RelaySettings.MASQUE:RelaySettings.API);return;}
                     try{
                         if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
                         else if(i==6)settings.saveSubscriptionEchByeDpi();
@@ -2007,6 +2007,7 @@ public final class MainActivity extends Activity {
             case RelaySettings.DNS:return "Загрузка: DNS-туннель ▾";
             case RelaySettings.API:return "Загрузка: HTTPS API relay ▾";
             case RelaySettings.ICMP:return "Загрузка: ICMP relay ▾";
+            case RelaySettings.MASQUE:return "Загрузка: MASQUE ▾";
             case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
             case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
             case "http3":return "Загрузка: HTTP/3 ▾";
@@ -2022,13 +2023,13 @@ public final class MainActivity extends Activity {
     private void showSubscriptionRelay(SettingsRepository settings,Button transport,String mode){
         RelaySettings saved;
         try{saved=RelaySettings.read(this,mode);}catch(RuntimeException invalid){saved=null;}
-        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode);
+        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",""+(icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay"),saved==null?"":saved.endpoint);
+        EditText endpoint=dpiField(panel,masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",""+(masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay"),saved==null?"":saved.endpoint);
         EditText origin=dpiField(panel,"Домен подписки","Домен исходной HTTPS-ссылки",saved==null?"":saved.origin);
         EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        panel.addView(text(icmp?"Требуется собственный ICMP relay по публичному IPv4. Проверяется зашифрованный ответ сервера, обычный ping недостаточен.":dns?"Требуется собственный авторитетный DNS relay. Используется DNS обычной сети (UDP 53). Медленный TCP-туннель для небольших подписок.":"Требуется собственный HTTPS relay или совместимый reverse proxy. Не произвольное стороннее облачное API.",13,MUTED,false));
+        panel.addView(text(masque?"Собственный HTTP/3 CONNECT-UDP прокси с фиксированным loopback relay.":icmp?"Требуется собственный ICMP relay по публичному IPv4. Проверяется зашифрованный ответ сервера, обычный ping недостаточен.":dns?"Требуется собственный авторитетный DNS relay. Используется DNS обычной сети (UDP 53). Медленный TCP-туннель для небольших подписок.":"Требуется собственный HTTPS relay или совместимый reverse proxy. Не произвольное стороннее облачное API.",13,MUTED,false));
         panel.addView(text("Сервер relay настроен на указанный домен:443. HTTPS сертификат подписки проверяется клиентом. Без прямого fallback; VPN должен быть отключён.",13,MUTED,false));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle(RelaySettings.label(mode)).setView(sc)

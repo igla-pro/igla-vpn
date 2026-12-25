@@ -214,3 +214,8 @@ Codex выполняет только разработку. Все поруче�
 
 ## XRAY-UDP-RELAY-INGRESS — source implemented / NOT RUN
 - Extend the fixed QUIC datagram bridge to Xray Hysteria2 with native hysteria transport and verified TLS. Only exact configured host/port, no existing chain, preserve TLS name and certificate options, modify loopback destination in temporary runtime config. HTTPS API/ICMP carriers both supported by the bridge; sing-box Hysteria2/TUIC unchanged. Other Xray UDP transports, port hopping and WireGuard remain unsupported. Native loopback/protect, QUIC preflight, actual traffic and builds NOT RUN.
+
+
+## MASQUE-RELAY — source implemented / NOT RUN
+- HTTP/3 CONNECT-UDP with context-0 HTTP Datagrams, pinned ordinary-network socket, verified proxy TLS and authenticated fixed loopback UDP target. Android subscription, VPN fixed TCP ingress and local whitelist TCP/optional UDP profiles; local UDP max 1024 bytes. No fixed QUIC VPN ingress, CONNECT-IP, generic third-party MASQUE service or automatic fallback. Operator-owned Go proxy and loopback relay listener in tools/masque and tools/relay.
+- Native branch feature/subscription-transport-combinations commit 782e5ac28377b12f38b30a0f63607ac0165285eb. Dependency resolution, Go/AAR/APK builds and actual traffic NOT RUN. TURN/WebRTC, provider-specific cloud APIs and broad automatic selection remain pending.

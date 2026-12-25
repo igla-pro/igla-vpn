@@ -2007,6 +2007,7 @@ public final class MainActivity extends Activity {
     }
     private SubscriptionSources.Entry activeSubscription(){return sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);}
     private void confirmSubscriptionDelete(SubscriptionSources.Entry entry){
+        if(SubscriptionSources.isBuiltin(entry.id)){importNotice("Встроенную подписку нельзя удалить");return;}
         if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()){importNotice("Отключите VPN и завершите текущую операцию");return;}
         new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
@@ -2779,14 +2780,14 @@ public final class MainActivity extends Activity {
                     }
             }
             for(SubscriptionSources.Entry entry:entries)
-                if(!entry.id.equals(fromId))targets.add(entry);
+                if(!entry.id.equals(fromId)&&!SubscriptionSources.isBuiltin(entry.id))targets.add(entry);
         }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");return;}
         if(targets.isEmpty()){importNotice("Других подписок нет");return;}
         LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
         ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
         content.addView(scroll,-1,Math.min(dp(360),dp(50)*targets.size()));
         CheckBox move=new CheckBox(this);move.setText("Перенести");move.setTextColor(INK);move.setChecked(false);
-        move.setEnabled(!fromId.isEmpty());content.addView(move,-1,-2);
+        move.setEnabled(!fromId.isEmpty()&&!SubscriptionSources.isBuiltin(fromId));content.addView(move,-1,-2);
         if(fromId.isEmpty()){
             TextView note=text("Из общего пула можно только копировать",12,MUTED,false);
             note.setSingleLine(false);content.addView(note,-1,-2);
@@ -3225,9 +3226,10 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmDelete(Profile profile,boolean all) {
+        if(SubscriptionSources.isBuiltin(sourceFilter)||(!all&&app.isBuiltinProfile(profile))){importNotice("Встроенные серверы нельзя удалить");return;}
         if(!canChoose() || app.profiles.isEmpty()) return;
         new AlertDialog.Builder(this).setTitle(all?"Очистить весь список?":"Удалить сервер?")
-                .setMessage((all?"Будут удалены все конфигурации.":"Будет удалена выбранная конфигурация.")
+                .setMessage((all?"Будут удалены пользовательские конфигурации. Встроенные серверы сохранятся.":"Будет удалена выбранная конфигурация.")
                         +""
                         +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
                 .setNegativeButton("Отмена",null).setPositiveButton(all?"Очистить":"Удалить",(d,w)->{
@@ -4344,14 +4346,16 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).show();
     }
     private void confirmScopedDelete(List<Profile> targets,boolean chosen){
-        if(targets.isEmpty()||!canChoose())return;
+        final List<Profile> removable=new ArrayList<>(targets);removable.removeIf(app::isBuiltinProfile);
+        if(removable.isEmpty()){if(!targets.isEmpty())importNotice("Встроенные серверы нельзя удалить");return;}
+        if(!canChoose())return;
         new AlertDialog.Builder(this).setTitle(chosen?"Удалить выбранные серверы?":"Удалить остальные серверы?")
-            .setMessage("Серверов: "+targets.size()+". Только текущая подписка и фильтры. Резервная копия будет сохранена."
+            .setMessage("Серверов: "+removable.size()+". Встроенные серверы сохранятся. Резервная копия будет сохранена."
                 +(app.state==State.ACTIVE?" Активный VPN будет отключён.":""))
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{
                 if(!canChoose())return;
                 boolean active=app.state==State.ACTIVE;
-                if(app.queueSelectedDelete(targets)){clearExportSelection();if(active)disconnect();}
+                if(app.queueSelectedDelete(removable)){clearExportSelection();if(active)disconnect();}
             }).show();
     }
     private void exportSelected(){
@@ -4903,7 +4907,7 @@ public final class MainActivity extends Activity {
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
         providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
-        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null);subscriptionInfo.setEnabled(selected!=null);
+        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
             if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}

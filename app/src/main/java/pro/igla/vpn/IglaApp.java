@@ -1126,7 +1126,7 @@ public final class IglaApp extends Application {
                 "ByeDPI подписок: библиотека отсутствует", "ByeDPI подписок: выберите пресет или проверьте домен", "Отключите VPN; требуется обычная сеть",
                 "Domain Fronting: домен подписки не совпадает с Host", "Domain Fronting: параметры не заданы", "Domain Fronting: требуется обновление нативного AAR",
                 "Domain Fronting: защищённое соединение не установлено", "Domain Fronting: не удалось загрузить подписку",
-                "Domain Fronting: ошибка нативного загрузчика", "Domain Fronting: ответ не подтверждён").contains(m))) return m;
+                "Domain Fronting: ошибка нативного загрузчика", "Domain Fronting: ответ не подтверждён", "HTTP/3: требуется обновление нативного AAR", "HTTP/3: не удалось загрузить подписку", "HTTP/3 не подтверждён", "HTTP/3: ошибка нативного загрузчика").contains(m))) return m;
         return e.getClass().getSimpleName();
     }
     private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
@@ -1135,6 +1135,7 @@ public final class IglaApp extends Application {
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
         if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
+        if("http3".equals(method))return SubscriptionEch.fetchHttp3(address,repo.subscriptionEchDoh(),network,cancellation);
         if("ech_byedpi".equals(method))return SubscriptionByeDpi.fetchNative(this,address,repo.subscriptionEchDoh(),null,network,cancellation);
         if("fronting".equals(method)||"fronting_byedpi".equals(method)){
             SubscriptionFronting front=repo.subscriptionFronting();

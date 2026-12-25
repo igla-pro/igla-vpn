@@ -49,7 +49,7 @@ final class SettingsRepository {
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
         String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
-        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }
     void saveSubscriptionByeDpi(){
@@ -57,6 +57,10 @@ final class SettingsRepository {
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     boolean subscriptionEch(){return "ech".equals(subscriptionMode())||"ech_byedpi".equals(subscriptionMode());}
+    void saveSubscriptionHttp3(){
+        if(!prefs.edit().putString("subscription_transport_v2","http3").putBoolean("subscription_ech_v1",false).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
+    }
     void saveSubscriptionEchByeDpi(){
         if(!prefs.edit().putString("subscription_transport_v2","ech_byedpi").putBoolean("subscription_ech_v1",true).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");

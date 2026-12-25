@@ -1521,7 +1521,7 @@ public final class MainActivity extends Activity {
             SettingsRepository settings=new SettingsRepository(this);
             Button transport=button(subscriptionTransportLabel(settings),INK,PANEL);
             transport.setOnClickListener(v->chooseSubscriptionTransport(settings,transport));addCard(root,transport);
-            settingsEntry(root,"DNS для загрузки ECH / Fronting","Отдельный DoH",this::showSubscriptionResolver);
+            settingsEntry(root,"DNS для ECH / Fronting / HTTP/3","Отдельный DoH",this::showSubscriptionResolver);
             if(ByeDpiScanner.available(this))settingsEntry(root,"Стратегия ByeDPI для подписок",ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(SubscriptionByeDpi.PRESET,"")),()->chooseByeDpiPreset(SubscriptionByeDpi.PRESET,this::refreshModeSettings));
             settingsEntry(root,"Управление подписками","Сохранённые источники и обновление",this::showSubscriptionManagement);
             settingsEntry(root,"Импорт подписки","HTTPS-ссылка из буфера, файла или QR",this::showSubscriptionsMenu);
@@ -1971,8 +1971,8 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI"},
-                "fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)"},
+                "http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
                     if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
                     if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
@@ -1980,6 +1980,7 @@ public final class MainActivity extends Activity {
                     try{
                         if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
                         else if(i==6)settings.saveSubscriptionEchByeDpi();
+                        else if(i==8)settings.saveSubscriptionHttp3();
                         else settings.saveSubscriptionEch(i==1);
                         transport.setText(subscriptionTransportLabel(settings));refreshModeSettings();}
                     catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
@@ -2003,6 +2004,7 @@ public final class MainActivity extends Activity {
             case RelaySettings.API:return "Загрузка: HTTPS API relay ▾";
             case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
             case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
+            case "http3":return "Загрузка: HTTP/3 ▾";
             case "fronting_byedpi":return "Загрузка: Domain Fronting + ByeDPI ▾";
             case "fronting":return "Загрузка: Domain Fronting ▾";
             case "ech":return "Загрузка: CDN + ECH ▾";

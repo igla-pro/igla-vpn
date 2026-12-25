@@ -1,0 +1,264 @@
+package pro.igla.vpn;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import javax.net.SocketFactory;
+
+/** Authenticated ordered TCP stream over HTTPS POST or DNS TXT.
+ * The inner HTTPS connection is still made and verified by OkHttp.
+ * No direct origin DNS/connect, no fallback, no arbitrary destination. */
+final class SubscriptionRelay implements AutoCloseable {
+    private static final int HEADER=22, TAG=16, API_CHUNK=8192, DNS_UP=48, DNS_DOWN=128;
+    private static final SecureRandom RANDOM=new SecureRandom();
+    private static final byte[] LOCAL_ADDRESS={127,0,0,1};
+    private static final InetAddress ROUTE_ADDRESS;
+    static {
+        try{ROUTE_ADDRESS=InetAddress.getByAddress(new byte[]{(byte)192,0,2,1});}
+        catch(UnknownHostException impossible){throw new AssertionError(impossible);}
+    }
+    final Context context;final Network network;final RelaySettings settings;
+    final Subscription.Cancellation cancellation;final boolean dns;
+    final byte[] key,localToken=new byte[32];
+    final ServerSocket listener;final okhttp3.OkHttpClient api;
+    final InetAddress resolver;
+    final ExecutorService workers=Executors.newFixedThreadPool(4,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
+    final Set<Socket> clients=ConcurrentHashMap.newKeySet();
+    final Set<DatagramSocket> datagrams=ConcurrentHashMap.newKeySet();
+    volatile boolean closed;
+    private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel)throws IOException{
+        this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;
+        dns=RelaySettings.DNS.equals(settings.mode);key=settings.key();
+        ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+        network=preferred==null?cm.getActiveNetwork():preferred;
+        guard();RANDOM.nextBytes(localToken);
+        if(dns){
+            LinkProperties lp=cm.getLinkProperties(network);
+            List<InetAddress> addresses=lp==null?Collections.emptyList():lp.getDnsServers();
+            if(addresses.isEmpty())throw new IOException("Relay: нет DNS обычной сети");
+            resolver=addresses.get(0);
+            api=null;
+        }else{
+            resolver=null;
+            URL endpoint=Subscription.validateUrl(settings.endpoint);
+            if(endpoint.getHost().matches("[0-9.]+")&&!Subscription.publicAddress(InetAddress.getByName(endpoint.getHost())))
+                throw new IOException("Relay: недопустимый адрес API");
+            api=new okhttp3.OkHttpClient.Builder().socketFactory(network.getSocketFactory())
+                .dns(h->Subscription.checkedAddresses(h,name->Arrays.asList(network.getAllByName(name))))
+                .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+                .connectTimeout(8,TimeUnit.SECONDS).readTimeout(10,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).build();
+        }
+        listener=new ServerSocket();
+        try{listener.bind(new InetSocketAddress(InetAddress.getByAddress(LOCAL_ADDRESS),0),4);}
+        catch(IOException e){close();throw e;}
+        Thread accept=new Thread(this::accept,"igla-relay-listener");accept.setDaemon(true);accept.start();
+    }
+    private void guard()throws IOException{
+        if(closed)throw new IOException("Relay: остановлено");
+        if(cancellation!=null)cancellation.check();
+        ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+        NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
+        if(caps==null||!network.equals(cm.getActiveNetwork())||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+            throw new IOException("Отключите VPN; требуется обычная сеть");
+    }
+    static Subscription.Result fetch(Context c,String address,RelaySettings cfg,Network network,Subscription.Cancellation cancel)throws IOException{
+        URL url=Subscription.validateUrl(address);
+        if(cfg==null)throw new IOException("Relay: параметры не заданы");
+        if(!cfg.origin.equalsIgnoreCase(url.getHost()))throw new IOException("Relay: домен подписки не совпадает");
+        try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel)){
+            okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
+                .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
+                .socketFactory(tunnel.sockets()).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+                .connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(90,TimeUnit.SECONDS).build();
+            try{
+                Subscription.Result result=Subscription.fetchWithClient(address,url,client,cancel);tunnel.guard();return result;
+            }finally{client.dispatcher().cancelAll();client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
+        }
+    }
+    private SocketFactory sockets(){
+        return new SocketFactory(){
+            @Override public Socket createSocket(){
+                return new Socket(Proxy.NO_PROXY){
+                    @Override public void connect(SocketAddress address)throws IOException{connect(address,15000);}
+                    @Override public void connect(SocketAddress address,int timeout)throws IOException{
+                        try{
+                            guard();
+                            if(!(address instanceof InetSocketAddress))throw new IOException("Relay: invalid route");
+                            InetSocketAddress dest=(InetSocketAddress)address;
+                            if(dest.getPort()!=443||!ROUTE_ADDRESS.equals(dest.getAddress()))throw new IOException("Relay: invalid route");
+                            super.connect(new InetSocketAddress(InetAddress.getByAddress(LOCAL_ADDRESS),listener.getLocalPort()),timeout);
+                            getOutputStream().write(localToken);getOutputStream().flush();
+                            int old=getSoTimeout();setSoTimeout(15000);
+                            try{if(getInputStream().read()!=1)throw new IOException("Relay: соединение не установлено");}
+                            finally{setSoTimeout(old);}
+                        }catch(IOException|RuntimeException e){try{close();}catch(IOException ignored){}throw e;}
+                    }
+                };
+            }
+            @Override public Socket createSocket(String h,int p)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(String h,int p,InetAddress l,int lp)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(InetAddress h,int p)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(InetAddress h,int p,InetAddress l,int lp)throws IOException{throw new IOException("Relay: route required");}
+        };
+    }
+    private void accept(){
+        while(!closed){
+            try{
+                Socket s=listener.accept();
+                synchronized(clients){
+                    if(closed||clients.size()>=4){s.close();continue;}
+                    clients.add(s);
+                    try{workers.execute(()->pump(s));}
+                    catch(RejectedExecutionException stopping){clients.remove(s);s.close();}
+                }
+            }catch(IOException e){return;}
+        }
+    }
+    private byte[] sign(byte direction,byte[] raw)throws IOException{
+        try{
+            Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
+            mac.update(direction);byte[] full=mac.doFinal(raw);
+            byte[] packet=Arrays.copyOf(raw,raw.length+TAG);System.arraycopy(full,0,packet,raw.length,TAG);return packet;
+        }catch(java.security.GeneralSecurityException e){throw new IOException("Relay authentication",e);}
+    }
+    private byte[] frame(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
+        ByteBuffer b=ByteBuffer.allocate(HEADER+size);
+        b.put((byte)1).put((byte)op).put(id).putInt(seq).put(data,0,size);
+        return sign((byte)'Q',b.array());
+    }
+    private byte[] exchange(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
+        guard();byte[] request=frame(op,id,seq,data,size),reply=null;
+        IOException failure=null;
+        // A retry keeps the same session and sequence; the server caches the exact reply.
+        for(int i=0;i<(dns?3:2);i++){
+            guard();
+            try{reply=dns?query(request):post(request);break;}
+            catch(IOException e){failure=e;}
+        }
+        if(reply==null)throw failure==null?new IOException("Relay: no reply"):failure;
+        guard();
+        if(reply.length<HEADER+TAG||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK)||
+             !MessageDigest.isEqual(reply,sign((byte)'R',Arrays.copyOf(reply,reply.length-TAG)))||
+             reply[0]!=1||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
+            throw new IOException("Relay: неподтверждённый ответ");
+        return reply;
+    }
+    private byte[] post(byte[] data)throws IOException{
+        okhttp3.Request req=new okhttp3.Request.Builder().url(settings.endpoint)
+            .header("Cache-Control","no-store").post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/octet-stream"),data)).build();
+        try(okhttp3.Response r=api.newCall(req).execute()){
+            if(r.code()!=200||r.body()==null)throw new IOException("Relay API: HTTP "+r.code());
+            try(InputStream in=r.body().byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buf=new byte[4096];int n;
+                while((n=in.read(buf))!=-1){if(out.size()+n>HEADER+TAG+API_CHUNK)throw new IOException("Relay API: oversized reply");out.write(buf,0,n);}
+                return out.toByteArray();
+            }
+        }
+    }
+    private static String base32(byte[] data){
+        String alphabet="abcdefghijklmnopqrstuvwxyz234567";StringBuilder b=new StringBuilder();int bits=0,v=0;
+        for(byte x:data){v=(v<<8)|(x&255);bits+=8;while(bits>=5){bits-=5;b.append(alphabet.charAt((v>>bits)&31));}}
+        if(bits>0)b.append(alphabet.charAt((v<<(5-bits))&31));return b.toString();
+    }
+    private byte[] dnsPacket(byte[] message,int tx)throws IOException{
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
+        out.writeShort(tx);out.writeShort(0x0100);out.writeShort(1);out.writeShort(0);out.writeShort(0);out.writeShort(0);
+        String enc=base32(message);
+        for(int i=0;i<enc.length();i+=50){byte[] part=enc.substring(i,Math.min(i+50,enc.length())).getBytes(StandardCharsets.US_ASCII);out.writeByte(part.length);out.write(part);}
+        for(String label:settings.endpoint.split("\\.")){byte[] part=label.getBytes(StandardCharsets.US_ASCII);out.writeByte(part.length);out.write(part);}
+        out.writeByte(0);out.writeShort(16);out.writeShort(1);out.flush();
+        if(bytes.size()>271)throw new IOException("Relay DNS: query too large");return bytes.toByteArray();
+    }
+    private static void skipName(ByteBuffer b)throws IOException{
+        int labels=0;while(b.hasRemaining()&&labels++<128){
+            int n=b.get()&255;if(n==0)return;
+            if((n&0xc0)==0xc0){if(!b.hasRemaining())throw new IOException("DNS name");b.get();return;}
+            if(n>63||b.remaining()<n)throw new IOException("DNS name");
+            b.position(b.position()+n);
+        }
+        throw new IOException("DNS name");
+    }
+    private static byte[] parseDns(byte[] raw,int length,int id)throws IOException{
+        try{
+            ByteBuffer b=ByteBuffer.wrap(raw,0,length);
+            if(b.remaining()<12||(b.getShort()&65535)!=id)throw new IOException("DNS ID");
+            int flags=b.getShort()&65535,questions=b.getShort()&65535,answers=b.getShort()&65535;b.getInt();
+            if((flags&0x8000)==0||(flags&0x020f)!=0||questions!=1||answers>32)throw new IOException("DNS response");
+            skipName(b);if((b.getShort()&65535)!=16||(b.getShort()&65535)!=1)throw new IOException("DNS question");
+            for(int i=0;i<answers;i++){
+                skipName(b);int type=b.getShort()&65535,cls=b.getShort()&65535;b.getInt();int len=b.getShort()&65535;
+                if(len>b.remaining())throw new IOException("DNS length");int end=b.position()+len;
+                if(type==16&&cls==1){
+                    ByteArrayOutputStream txt=new ByteArrayOutputStream();
+                    while(b.position()<end){int n=b.get()&255;if(n>end-b.position())throw new IOException("DNS TXT");byte[] p=new byte[n];b.get(p);txt.write(p);}
+                    return Base64.getUrlDecoder().decode(txt.toByteArray());
+                }
+                b.position(end);
+            }
+            throw new IOException("DNS TXT missing");
+        }catch(java.nio.BufferUnderflowException|IllegalArgumentException invalid){throw new IOException("DNS response",invalid);}
+    }
+    private byte[] query(byte[] message)throws IOException{
+        int id=RANDOM.nextInt(65536);byte[] packet=dnsPacket(message,id);
+        try(DatagramSocket udp=new DatagramSocket()){
+            datagrams.add(udp);
+            try{
+                guard();network.bindSocket(udp);udp.connect(new InetSocketAddress(resolver,53));udp.setSoTimeout(2500);
+                udp.send(new DatagramPacket(packet,packet.length));
+                byte[] buffer=new byte[4096];DatagramPacket reply=new DatagramPacket(buffer,buffer.length);udp.receive(reply);
+                return parseDns(buffer,reply.getLength(),id);
+            }finally{datagrams.remove(udp);}
+        }
+    }
+    private void pump(Socket socket){
+        byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
+        int seq=0;boolean opened=false;
+        try(Socket s=socket){
+            s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+            byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;
+            byte[] buffer=new byte[dns?DNS_UP:API_CHUNK];
+            byte[] reply=exchange(1,id,0,buffer,0);
+            if(reply[1]!=0)throw new IOException("Relay: upstream unavailable");
+            opened=true;out.write(1);out.flush();s.setSoTimeout(40);
+            while(!closed){
+                guard();int n;
+                try{n=in.read(buffer);}catch(SocketTimeoutException wait){n=0;}
+                if(n<0)break;
+                reply=exchange(2,id,++seq,buffer,n);
+                int status=reply[1]&255;
+                if(status>1)throw new IOException("Relay: upstream failed");
+                int count=reply.length-HEADER-TAG;
+                if(count>0){out.write(reply,HEADER,count);out.flush();}
+                if(status==1){opened=false;break;}
+                if(n==0&&count==0)Thread.sleep(dns?80:40);
+            }
+        }catch(Exception ignored){/* closing the socket fails the TLS/HTTP request; no fallback */}
+        finally{
+            clients.remove(socket);
+            if(opened&&!closed)try{exchange(3,id,++seq,new byte[0],0);}catch(Exception ignored){}
+        }
+    }
+    @Override public void close(){
+        closed=true;
+        try{listener.close();}catch(IOException ignored){}
+        synchronized(clients){for(Socket s:clients)try{s.close();}catch(IOException ignored){}}
+        for(DatagramSocket s:datagrams)s.close();
+        if(api!=null){api.dispatcher().cancelAll();api.connectionPool().evictAll();api.dispatcher().executorService().shutdown();}
+        workers.shutdownNow();
+    }
+}

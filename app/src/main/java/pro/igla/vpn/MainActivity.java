@@ -1502,7 +1502,7 @@ public final class MainActivity extends Activity {
                 settingsEntry(root,"Стратегия локального UDP",ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this))),this::showModeUdpStrategy);
             }
             settingsEntry(root,"Загрузка подписок","Отдельный транспорт, не требует VPN-сервера",()->openModeSettings(SETTINGS_SUBSCRIPTIONS));
-            TextView pending=routeNote("Не реализованы: DNS-туннель, ICMP-туннель, облачные API / serverless relay, TURN / WebRTC. Нужны совместимые клиент и сервер. CDN и ECH не обеспечивают доступ к произвольным IP.");
+            TextView pending=routeNote("DNS-туннель и HTTPS API пока подключены только к загрузке подписок. Для трафика устройства требуется интеграция VPN; ICMP и TURN / WebRTC не реализованы.");
             root.addView(pending);
             break;
         case SETTINGS_DIRECT:
@@ -1519,7 +1519,7 @@ public final class MainActivity extends Activity {
             if(ByeDpiScanner.available(this))settingsEntry(root,"Стратегия ByeDPI для подписок",ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(SubscriptionByeDpi.PRESET,"")),()->chooseByeDpiPreset(SubscriptionByeDpi.PRESET,this::refreshModeSettings));
             settingsEntry(root,"Управление подписками","Сохранённые источники и обновление",this::showSubscriptionManagement);
             settingsEntry(root,"Импорт подписки","HTTPS-ссылка из буфера, файла или QR",this::showSubscriptionsMenu);
-            root.addView(routeNote("HTTPS, строгий ECH, Domain Fronting и обычный HTTPS через ByeDPI не требуют VPN-сервера. Для ByeDPI нужна обычная сеть и отдельный пресет или подтверждённая стратегия домена. ECH и Fronting требуют соответствующего AAR. Комбинации ECH / Fronting + ByeDPI, DNS-туннель и облачный relay пока не реализованы."));
+            root.addView(routeNote("HTTPS, строгий ECH, Domain Fronting и обычный HTTPS через ByeDPI не требуют VPN-сервера. Для ByeDPI нужна обычная сеть и отдельный пресет или подтверждённая стратегия домена. ECH и Fronting требуют соответствующего AAR. DNS-туннель и HTTPS API требуют собственного relay-сервера; DNS подходит для небольших подписок. Комбинации ECH / Fronting + ByeDPI пока не реализованы."));
             break;
         default:
             settingsEntry(root,"Реестр параметров Xray","Фоновые проверки новых параметров · отдельное хранилище",()->startActivity(new Intent(this,XrayParameterRegistryActivity.class)));
@@ -1858,10 +1858,11 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI"},
-                "byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay"},
+                RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
                     if(i==2){showSubscriptionFronting(settings,transport);return;}
+                    if(i>=4){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:RelaySettings.API);return;}
                     try{
                         if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
                         else settings.saveSubscriptionEch(i==1);
@@ -1883,11 +1884,35 @@ public final class MainActivity extends Activity {
     }
     private String subscriptionTransportLabel(SettingsRepository settings){
         switch(settings.subscriptionMode()){
+            case RelaySettings.DNS:return "Загрузка: DNS-туннель ▾";
+            case RelaySettings.API:return "Загрузка: HTTPS API relay ▾";
             case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
             case "fronting":return "Загрузка: Domain Fronting ▾";
             case "ech":return "Загрузка: CDN + ECH ▾";
             default:return "Загрузка: HTTPS ▾";
         }
+    }
+    private void showSubscriptionRelay(SettingsRepository settings,Button transport,String mode){
+        RelaySettings saved;
+        try{saved=RelaySettings.read(this,mode);}catch(RuntimeException invalid){saved=null;}
+        boolean dns=RelaySettings.DNS.equals(mode);
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText endpoint=dpiField(panel,dns?"Делегированная DNS-зона":"HTTPS API",""+(dns?"tunnel.example.org":"https://relay.example.org/v1/relay"),saved==null?"":saved.endpoint);
+        EditText origin=dpiField(panel,"Домен подписки","Домен исходной HTTPS-ссылки",saved==null?"":saved.origin);
+        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
+        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        panel.addView(text(dns?"Требуется собственный авторитетный DNS relay. Используется DNS обычной сети (UDP 53). Медленный TCP-туннель для небольших подписок.":"Требуется собственный HTTPS relay или совместимый reverse proxy. Не произвольное стороннее облачное API.",13,MUTED,false));
+        panel.addView(text("Сервер relay настроен на указанный домен:443. HTTPS сертификат подписки проверяется клиентом. Без прямого fallback; VPN должен быть отключён.",13,MUTED,false));
+        ScrollView sc=new ScrollView(this);sc.addView(panel);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(dns?"DNS-туннель":"HTTPS API relay").setView(sc)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(subscriptionChangeBlocked()||app.importing)return;
+            try{
+                RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString());
+                RelaySettings.save(this,cfg);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
     }
     private void showSubscriptionFronting(SettingsRepository settings,Button transport){
         SubscriptionFronting saved;

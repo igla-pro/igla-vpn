@@ -49,7 +49,7 @@ final class SettingsRepository {
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
         String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
-        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }
     void saveSubscriptionByeDpi(){
@@ -74,7 +74,7 @@ final class SettingsRepository {
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("byedpi_connection_v1").remove("byedpi_dns_v1").remove("whitelist_connection_v1").remove("whitelist_dns_v1").remove("subscription_ech_doh_v1").remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
+                .remove("byedpi_connection_v1").remove("byedpi_dns_v1").remove("whitelist_connection_v1").remove("whitelist_dns_v1").remove("subscription_ech_doh_v1").remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_relay_dns_tunnel_v1").remove("subscription_relay_api_relay_v1").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){

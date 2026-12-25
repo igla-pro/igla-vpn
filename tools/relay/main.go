@@ -1,0 +1,222 @@
+// TCP relay for one operator-configured upstream. No general-purpose proxy.
+package main
+
+import (
+ "bytes"
+ "crypto/hmac"
+ "crypto/sha256"
+ "encoding/base32"
+ "encoding/base64"
+ "encoding/binary"
+ "encoding/hex"
+ "errors"
+ "flag"
+ "fmt"
+ "io"
+ "log"
+ "net"
+ "net/http"
+ "net/netip"
+ "os"
+ "strings"
+ "sync"
+ "time"
+)
+
+const header=22
+const macSize=16
+const maxData=8192
+const dnsData=128
+const maxSessions=64
+const ttl=4*time.Minute
+const idle=45*time.Second
+
+type session struct {
+ mu sync.Mutex
+ conn net.Conn
+ seq uint32
+ lastReq,lastResp []byte
+ expires time.Time
+ closed bool
+}
+type relay struct {
+ key []byte
+ target string
+ mu sync.Mutex
+ sessions map[string]*session
+}
+func (r *relay) sign(direction byte, payload []byte) []byte {
+ h:=hmac.New(sha256.New,r.key)
+ h.Write([]byte{direction});h.Write(payload)
+ return append(append([]byte(nil),payload...),h.Sum(nil)[:macSize]...)
+}
+func (r *relay) verify(direction byte, packet []byte) bool {
+ if len(packet)<header+macSize {return false}
+ return hmac.Equal(packet,r.sign(direction,packet[:len(packet)-macSize]))
+}
+func (r *relay) reply(req []byte,status byte,payload []byte) []byte {
+ frame:=append([]byte(nil),req[:header]...);frame[1]=status
+ return r.sign('R',append(frame,payload...))
+}
+func public(ip netip.Addr) bool {
+ ip=ip.Unmap()
+ if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast(){return false}
+ for _,s:=range []string{"100.64.0.0/10","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","2001:db8::/32","2001:0::/32","2002::/16","64:ff9b::/96"} {
+  if netip.MustParsePrefix(s).Contains(ip){return false}
+ }
+ return true
+}
+func dialTarget(target string)(net.Conn,error){
+ host,port,err:=net.SplitHostPort(target);if err!=nil{return nil,err}
+ addresses,err:=net.LookupIP(host);if err!=nil||len(addresses)==0{return nil,errors.New("target DNS")}
+ for _,ip:=range addresses{a,ok:=netip.AddrFromSlice(ip);if !ok||!public(a){return nil,errors.New("unsafe target")}}
+ d:=net.Dialer{Timeout:4*time.Second}
+ for _,ip:=range addresses{c,e:=d.Dial("tcp",net.JoinHostPort(ip.String(),port));if e==nil{return c,nil}}
+ return nil,errors.New("target unavailable")
+}
+func(s *session) close(){if s.conn!=nil{s.conn.Close();s.conn=nil};s.closed=true}
+func (r *relay) expire(){
+ r.mu.Lock();defer r.mu.Unlock()
+ now:=time.Now()
+ for id,s:=range r.sessions{
+  s.mu.Lock()
+  if now.After(s.expires){s.close();delete(r.sessions,id)}else if !s.closed&&now.After(s.expires.Add(-ttl+idle)){s.close()}
+  s.mu.Unlock()
+ }
+}
+func(r *relay) exchange(req []byte,limit int) []byte {
+ if len(req)>header+maxData+macSize||!r.verify('Q',req)||req[0]!=1{return nil}
+ op:=req[1];id:=string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22]);data:=req[header:len(req)-macSize]
+ if op<1||op>3||len(data)>limit||(op!=2&&len(data)!=0){return nil}
+ r.mu.Lock()
+ s:=r.sessions[id]
+ if s==nil{
+  stamp:=int64(binary.BigEndian.Uint64(req[2:10]))
+  now:=time.Now().Unix()
+  if op!=1||seq!=0||stamp<now-90||stamp>now+30||len(r.sessions)>=maxSessions{r.mu.Unlock();return r.reply(req,2,nil)}
+  s=&session{expires:time.Now().Add(ttl)}
+  s.mu.Lock();r.sessions[id]=s;r.mu.Unlock()
+  defer s.mu.Unlock()
+  c,err:=dialTarget(r.target)
+  status:=byte(0)
+  if err!=nil{s.close();status=2}else{s.conn=c}
+  s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,nil)
+  return s.lastResp
+ }
+ s.mu.Lock();r.mu.Unlock()
+ defer s.mu.Unlock()
+ if seq==s.seq&&bytes.Equal(req,s.lastReq){return s.lastResp}
+ if s.closed||op==1||seq!=s.seq+1||seq==0{return r.reply(req,2,nil)}
+ var payload []byte
+ status:=byte(0)
+ if op==3{s.close();status=1}else{
+  if len(data)>0{
+   s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
+   n,err:=s.conn.Write(data)
+   if err!=nil||n!=len(data){s.close();status=2}
+  }
+  if status==0{
+   s.conn.SetReadDeadline(time.Now().Add(50*time.Millisecond))
+   b:=make([]byte,limit)
+   n,err:=s.conn.Read(b);payload=b[:n]
+   if err!=nil{
+    if ne,ok:=err.(net.Error);ok&&ne.Timeout(){}else if errors.Is(err,io.EOF){s.close();status=1}else{s.close();status=2}
+   }
+  }
+ }
+ s.seq=seq;s.expires=time.Now().Add(ttl)
+ s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,payload)
+ return s.lastResp
+}
+func(r *relay) http(w http.ResponseWriter,q *http.Request){
+ if q.Method!="POST"||q.URL.Path!="/v1/relay"{http.NotFound(w,q);return}
+ b,err:=io.ReadAll(http.MaxBytesReader(w,q.Body,header+maxData+macSize))
+ if err!=nil{http.Error(w,"bad request",400);return}
+ reply:=r.exchange(b,maxData)
+ if reply==nil{http.Error(w,"denied",403);return}
+ w.Header().Set("Content-Type","application/octet-stream");w.Header().Set("Cache-Control","no-store")
+ w.Write(reply)
+}
+// A minimal authoritative TXT endpoint; the query's authenticated frame is
+// base32 split into labels. No recursion, no arbitrary DNS forwarding.
+func wireName(name string) []byte {
+ var out []byte
+ for _,l:=range strings.Split(name,"."){out=append(out,byte(len(l)));out=append(out,[]byte(l)...)}
+ return append(out,0)
+}
+func dnsRecord(name []byte,typ uint16,data []byte) []byte {
+ b:=append([]byte(nil),name...)
+ b=binary.BigEndian.AppendUint16(b,typ);b=binary.BigEndian.AppendUint16(b,1)
+ b=binary.BigEndian.AppendUint32(b,0);b=binary.BigEndian.AppendUint16(b,uint16(len(data)))
+ return append(b,data...)
+}
+func(r *relay) dns(q []byte,zone,ns string) []byte{
+ if len(q)<17||len(q)>512||binary.BigEndian.Uint16(q[4:6])!=1||q[2]&0xf8!=0{return nil}
+ i:=12;labels:=[]string{}
+ for{
+  if i>=len(q){return nil};n:=int(q[i]);i++
+  if n==0{break};if n>63||i+n>len(q){return nil}
+  labels=append(labels,strings.ToLower(string(q[i:i+n])));i+=n
+ }
+ if i+4>len(q)||binary.BigEndian.Uint16(q[i+2:i+4])!=1{return nil}
+ typ:=binary.BigEndian.Uint16(q[i:i+2]);end:=i+4
+ suffix:=strings.Split(zone,".")
+ if len(labels)<len(suffix)||strings.Join(labels[len(labels)-len(suffix):],".")!=zone{return nil}
+ out:=append([]byte(nil),q[:end]...)
+ out[2]=0x84|(q[2]&1);out[3]=0
+ binary.BigEndian.PutUint16(out[6:8],0)
+ binary.BigEndian.PutUint16(out[8:10],0);binary.BigEndian.PutUint16(out[10:12],0)
+ var record []byte
+ if len(labels)==len(suffix)&&typ==2{
+  record=dnsRecord([]byte{0xc0,0x0c},2,wireName(ns))
+ }else if len(labels)==len(suffix)&&typ==6{
+  soa:=append(wireName(ns),wireName("hostmaster."+zone)...)
+  for _,v:=range []uint32{1,60,60,300,0}{soa=binary.BigEndian.AppendUint32(soa,v)}
+  record=dnsRecord([]byte{0xc0,0x0c},6,soa)
+ }else if typ==16&&len(labels)>len(suffix){
+  enc:=strings.ToUpper(strings.Join(labels[:len(labels)-len(suffix)],""))
+  raw,err:=base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(enc)
+  if err==nil&&len(raw)<=header+48+macSize{
+   reply:=r.exchange(raw,dnsData)
+   if reply!=nil{
+    txt:=base64.RawURLEncoding.EncodeToString(reply)
+    if len(txt)<=255{record=dnsRecord([]byte{0xc0,0x0c},16,append([]byte{byte(len(txt))},[]byte(txt)...))}
+   }
+  }
+ }
+ if len(record)==0{return out} // authoritative NODATA for minimized NS queries
+ if len(out)+len(record)>512{return nil}
+ binary.BigEndian.PutUint16(out[6:8],1)
+ return append(out,record...)
+}
+func(r *relay) serveDNS(addr,zone,ns string)error{
+ c,err:=net.ListenPacket("udp",addr);if err!=nil{return err};defer c.Close()
+ slots:=make(chan struct{},32)
+ for{
+  buf:=make([]byte,513);n,peer,err:=c.ReadFrom(buf);if err!=nil{return err}
+  select{case slots<-struct{}{}:
+   go func(q []byte,a net.Addr){defer func(){<-slots}();if reply:=r.dns(q,zone,ns);reply!=nil{c.WriteTo(reply,a)}}(buf[:n],peer)
+  default:}
+ }
+}
+func main(){
+ target:=flag.String("target","","fixed public TLS upstream host:port")
+ httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
+ dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
+ zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
+ ns:=flag.String("ns","","authoritative nameserver hostname outside delegated zone")
+ flag.Parse()
+ key,err:=hex.DecodeString(os.Getenv("IGLA_RELAY_KEY"))
+ if err!=nil||len(key)!=32||*target==""||(*httpAddr==""&&*dnsAddr==""){log.Fatal("set IGLA_RELAY_KEY (64 hex) and -target, enable a listener")}
+ if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}
+ *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
+ *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
+ if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
+ if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
+ r:=&relay{key:key,target:*target,sessions:make(map[string]*session)}
+ go func(){for range time.Tick(5*time.Second){r.expire()}}()
+ errs:=make(chan error,2)
+ if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}
+ if *dnsAddr!=""{go func(){errs<-r.serveDNS(*dnsAddr,*zone,*ns)}()}
+ log.Fatal(fmt.Errorf("listener stopped: %w",<-errs))
+}

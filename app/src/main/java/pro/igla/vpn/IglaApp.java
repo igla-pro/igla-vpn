@@ -1115,6 +1115,9 @@ public final class IglaApp extends Application {
         if (e instanceof ConnectException) return "Сервер недоступен";
         String m = e.getMessage();
         if(e instanceof IllegalArgumentException && m!=null && (m.startsWith("AmneziaWG: проверьте ")||m.equals("AmneziaWG: неверный формат профиля")))return m;
+        if(m!=null&&(m.equals("Relay: параметры не заданы")||m.equals("Relay: домен подписки не совпадает")||
+            m.equals("Relay: нет DNS обычной сети")||m.equals("Relay: соединение не установлено")||
+            m.equals("Не удалось прочитать параметры relay")))return m;
         if (m != null && (m.matches("HTTP [0-9]{3}") || Arrays.asList(
                 "Server returned HTML, not a subscription", "JSON subscription not supported yet",
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",
@@ -1130,6 +1133,8 @@ public final class IglaApp extends Application {
         SettingsRepository repo=new SettingsRepository(this);
         String method=repo.subscriptionMode();
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
+        if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method))
+            return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
         if("fronting".equals(method)){
             SubscriptionFronting front=repo.subscriptionFronting();
             if(front==null)throw new java.io.IOException("Domain Fronting: параметры не заданы");

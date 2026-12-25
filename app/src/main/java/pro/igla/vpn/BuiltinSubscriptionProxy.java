@@ -14,6 +14,7 @@ import org.json.*;
 /** Bootstrap subscriptions using trusted APK membership; no TUN or VPN consent. */
 final class BuiltinSubscriptionProxy {
     private static final int MAX_ATTEMPTS=3;
+    private static final class CleanupFailure extends IOException {CleanupFailure(){super("Автономное ядро не остановлено");}}
 
     static Subscription.Result fetch(IglaApp app,List<Profile> profiles,String address,Network preferred,
                                      Subscription.Cancellation cancellation)throws Exception {
@@ -27,11 +28,10 @@ final class BuiltinSubscriptionProxy {
             if(attempts>=MAX_ATTEMPTS)break;
             guard(app,cm,network,cancellation);
             if(profile.isAwg())continue;
-            for(EngineManager.Candidate candidate:app.engines.scanCandidates(profile).candidates){
-                // libbox currently requires a real VpnService; never create a second VPN.
-                if(!EngineManager.XRAY.equals(candidate.engine.name()))continue;
+            for(EngineManager.Candidate candidate:app.engines.candidates(profile,app.engines.dual()?EngineManager.AUTO:app.engines.mode())){
                 if(attempts++>=MAX_ATTEMPTS)break;
                 try{return attempt(app,cm,network,candidate,profile,address,url,cancellation);}
+                catch(CleanupFailure fatal){throw fatal;}
                 catch(IOException unavailable){guard(app,cm,network,cancellation);failure.addSuppressed(unavailable);}
                 catch(Exception|LinkageError unavailable){guard(app,cm,network,cancellation);failure.addSuppressed(new IOException("Автономное ядро недоступно"));}
             }
@@ -58,16 +58,24 @@ final class BuiltinSubscriptionProxy {
         int port;
         try(ServerSocket listener=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){port=listener.getLocalPort();}
         String user=UUID.randomUUID().toString(),pass=UUID.randomUUID().toString();
-        JSONObject root=new JSONObject(app.engines.compileVerified(candidate.engine,profile,false));
-        JSONObject outbound=root.getJSONArray("outbounds").getJSONObject(0);
-        if(!"proxy".equals(outbound.optString("tag")))throw new IOException("Proxy configuration unavailable");
-        root.put("outbounds",new JSONArray().put(outbound));
-        root.remove("routing");root.remove("dns");
-        root.put("inbounds",new JSONArray().put(new JSONObject().put("tag","subscription-socks")
+        boolean xray=candidate.engine.usesHostTun();
+        String compiled=app.engines.compileVerified(candidate.engine,profile,false);
+        JSONObject root=new JSONObject(xray?compiled:PreflightConfig.singBox(compiled));
+        if(xray){
+            JSONObject outbound=root.getJSONArray("outbounds").getJSONObject(0);
+            if(!"proxy".equals(outbound.optString("tag")))throw new IOException("Proxy configuration unavailable");
+            root.put("outbounds",new JSONArray().put(outbound));
+            root.remove("routing");root.remove("dns");
+            root.put("inbounds",new JSONArray().put(new JSONObject().put("tag","subscription-socks")
                 .put("protocol","socks").put("listen","127.0.0.1").put("port",port)
                 .put("settings",new JSONObject().put("auth","password").put("udp",false)
                     .put("accounts",new JSONArray().put(new JSONObject().put("user",user).put("pass",pass))))));
-        VpnEngine.Session session=candidate.engine.open(null,()->{},code->{});
+        }else{
+            root.put("inbounds",new JSONArray().put(new JSONObject().put("type","socks")
+                .put("tag","subscription-socks").put("listen","127.0.0.1").put("listen_port",port)
+                .put("users",new JSONArray().put(new JSONObject().put("username",user).put("password",pass)))));
+        }
+        VpnEngine.Session session=candidate.engine.openSubscriptionProxy(app,network);
         okhttp3.OkHttpClient client=null;
         try{
             guard(app,cm,network,cancellation);
@@ -124,7 +132,8 @@ final class BuiltinSubscriptionProxy {
             return result;
         }finally{
             if(client!=null){client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
-            session.dispose();
+            try{session.dispose();if(session.isRunning())throw new CleanupFailure();}
+            catch(Exception|LinkageError cleanup){throw new CleanupFailure();}
         }
     }
     private BuiltinSubscriptionProxy(){}

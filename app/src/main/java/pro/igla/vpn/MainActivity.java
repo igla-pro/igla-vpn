@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
     private long lastUserInteraction;
     private boolean userTouchActive, userListScrolling;
     private final Runnable resumeScanFollow=()->{if(screen==1&&subscriptionScanLocked())focusScanItem();};
-    private Button navHome,navServers,navRouting,navSettings;
+    private Button navHome,navServers,navRouting,navSettings,homeRoutingPreset;
     private boolean gatewayPreparing;
     private long gatewayWaitUntil;
     private int gatewayWaitType;
@@ -478,6 +478,9 @@ public final class MainActivity extends Activity {
 
     private void showScreen(int page){
         int next=IglaUiPolicy.screen(page);
+        boolean routingAvailable=routingVisible();
+        navRouting.setVisibility(routingAvailable?View.VISIBLE:View.GONE);
+        if(next==3&&!routingAvailable)next=0;
         if(next==1&&!serverListAvailable())next=0;
         navServers.setEnabled(serverListAvailable());
         navServers.setAlpha(navServers.isEnabled()?1f:.45f);
@@ -533,7 +536,7 @@ public final class MainActivity extends Activity {
         return canChangeMode()&&!app.speedChecking&&byeDpiScanner==null&&(app.state==State.IDLE||app.state==State.ACTIVE);
     }
     private void routingChanged(){
-        routingSelection.clear();renderRoutingScreen();render();
+        routingSelection.clear();updateRoutingNavigation();if(screen==3)renderRoutingScreen();render();
         if(modeReconnectPending())reconnectMode();
     }
     private void routeError(Exception e){
@@ -603,18 +606,7 @@ public final class MainActivity extends Activity {
         if(routingTab==0){
             ScrollView generalScroll=new ScrollView(this);LinearLayout general=box(true);generalScroll.addView(general);
             root.addView(generalScroll,new LinearLayout.LayoutParams(-1,0,1));
-            Button select=routingButton(RoutingPresetEditor.label(r.mode)+"  ▾",()->{
-                if(!routingEditable())return;
-                RoutingSettings.Mode[] modes=RoutingPresetEditor.MODES;
-                String[] labels=new String[modes.length];int selected=-1;
-                for(int i=0;i<modes.length;i++){labels[i]=RoutingPresetEditor.label(modes[i]);if(modes[i]==RoutingPresetEditor.key(r.mode))selected=i;}
-                showRouteDialog(new AlertDialog.Builder(this).setTitle("Пресет").setSingleChoiceItems(labels,selected,(d,i)->{
-                    d.dismiss();if(!routingEditable())return;
-                    selectRoutingPreset(repo,modes[i]);
-                }).setNegativeButton("Отмена",null));
-            });
             LinearLayout modeCard=routeCard(general);routeHeading(modeCard,"Режим маршрутизации","",MINT);
-            select.setSingleLine(false);routeSpace(modeCard,select);
             if(RoutingPresetEditor.editable(r.mode)){
                 LinearLayout fallback=box(false);TextView label=routeNote("Остальной трафик");flex(fallback,label);
                 fallback.setGravity(Gravity.CENTER_VERTICAL);
@@ -628,13 +620,6 @@ public final class MainActivity extends Activity {
                     }).setNegativeButton("Отмена",null));
                 }),-2,-2);routeSpace(modeCard,fallback);
             }
-            LinearLayout dnsCard=routeCard(general);routeHeading(dnsCard,"DNS","",BLUE);
-            try{
-                DnsSettings dns=repo.dns();
-                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.AUTO?"Авто":dns.vpnSource.label)+" · источники по маршрутам"));
-            }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
-            routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{renderRoutingScreen();render();});}));
-            LinearLayout geoCard=routeCard(general);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
             return;
         }
         if(routingTab==2){
@@ -791,6 +776,33 @@ public final class MainActivity extends Activity {
             public void onTextChanged(CharSequence s,int start,int before,int count){routingQuery=s.toString();filter.run();}
             public void afterTextChanged(Editable e){}
         });filter.run();
+    }
+    private boolean routingVisible(){
+        if(!BuildConfig.SINGLE_APK_TUN)return false;
+        try{return new SettingsRepository(this).routing().mode!=RoutingSettings.Mode.GLOBAL;}catch(Exception e){return true;}
+    }
+    private void updateRoutingNavigation(){
+        if(homeRoutingPreset!=null){
+            homeRoutingPreset.setVisibility(BuildConfig.SINGLE_APK_TUN?View.VISIBLE:View.GONE);
+            try{homeRoutingPreset.setText(RoutingPresetEditor.label(new SettingsRepository(this).routing().mode)+"  ▾");}catch(Exception e){homeRoutingPreset.setText("Пресет маршрутизации  ▾");}
+            homeRoutingPreset.setEnabled(canEditRoutingNow());
+        }
+        if(navRouting!=null){boolean visible=routingVisible();navRouting.setVisibility(visible?View.VISIBLE:View.GONE);if(!visible&&screen==3)showScreen(0);}
+    }
+    private void chooseHomeRoutingPreset(){
+        if(!routingEditable())return;
+        SettingsRepository repo=new SettingsRepository(this);
+        try{RoutingSettings r=repo.routing();
+
+                if(!routingEditable())return;
+                RoutingSettings.Mode[] modes=RoutingPresetEditor.MODES;
+                String[] labels=new String[modes.length];int selected=-1;
+                for(int i=0;i<modes.length;i++){labels[i]=RoutingPresetEditor.label(modes[i]);if(modes[i]==RoutingPresetEditor.key(r.mode))selected=i;}
+                showRouteDialog(new AlertDialog.Builder(this).setTitle("Пресет").setSingleChoiceItems(labels,selected,(d,i)->{
+                    d.dismiss();if(!routingEditable())return;
+                    selectRoutingPreset(repo,modes[i]);
+                }).setNegativeButton("Отмена",null));
+        }catch(Exception e){routeError(e);}
     }
     private void selectRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode){
         try{
@@ -1471,7 +1483,7 @@ public final class MainActivity extends Activity {
                 settingsEntry(root,"Цепочки","Последовательное подключение двух прокси",()->showSettings(6,false));
             }
             if(AwgSession.available(this))settingsEntry(root,"AmneziaWG","Импорт AWG-quick",this::showAmnezia);
-            settingsEntry(root,"Маршрутизация","VPN / Direct / ByeDPI / Бан",()->showScreen(3));
+            if(routingVisible())settingsEntry(root,"Маршрутизация","VPN / Direct / ByeDPI / Бан",()->showScreen(3));
             break;
         case SETTINGS_DPI:
             if(!BuildConfig.SINGLE_APK_TUN||!ByeDpiScanner.available(this)){
@@ -1534,6 +1546,13 @@ public final class MainActivity extends Activity {
             root.addView(routeNote("HTTPS, строгий ECH, Domain Fronting и обычный HTTPS через ByeDPI не требуют VPN-сервера. Для ByeDPI нужна обычная сеть и отдельный пресет или подтверждённая стратегия домена. ECH и Fronting требуют соответствующего AAR. DNS-туннель и HTTPS API требуют собственного relay-сервера; DNS подходит для небольших подписок. Комбинации ECH / Fronting + ByeDPI пока не реализованы."));
             break;
         default:
+            LinearLayout dnsCard=routeCard(root);routeHeading(dnsCard,"DNS","",BLUE);
+            try{
+                DnsSettings dns=new SettingsRepository(this).dns();
+                dnsCard.addView(routeNote("DNS VPN: "+(dns.vpnSource==DnsSettings.Source.AUTO?"Авто":dns.vpnSource.label)+" · источники по маршрутам"));
+            }catch(IllegalArgumentException ignored){dnsCard.addView(routeNote("Проверьте настройки DNS"));}
+            routeSpace(dnsCard,routingButton("Настроить DNS",()->{android.app.Dialog d=showDns();if(d!=null)d.setOnDismissListener(v->{refreshModeSettings();render();});}));
+            LinearLayout geoCard=routeCard(root);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
             settingsEntry(root,"Реестр параметров Xray","Фоновые проверки новых параметров · отдельное хранилище",()->startActivity(new Intent(this,XrayParameterRegistryActivity.class)));
             settingsEntry(root,"Проверка возможностей ядер","Локальные тесты Xray и sing-box",()->startActivity(new Intent(this,NativeCapabilityActivity.class)));
             settingsEntry(root,"UDP / звонки","STUN, новые UDP-сессии, сравнение ядер",()->startActivity(new Intent(this,UdpCallTestActivity.class)));
@@ -1830,6 +1849,9 @@ public final class MainActivity extends Activity {
         toggles.addView(byeDpiSwitch,-1,dp(44));toggles.addView(whitelistSwitch,-1,dp(44));
         byeDpiSwitch.setOnClickListener(v->changeRouteSwitches(false));whitelistSwitch.setOnClickListener(v->changeRouteSwitches(true));
         addCard(homeSection,toggles);
+        homeRoutingPreset=routingButton("Пресет маршрутизации  ▾",this::chooseHomeRoutingPreset);
+        homeRoutingPreset.setTag("home-routing-preset");homeRoutingPreset.setSingleLine(false);
+        addCard(homeSection,homeRoutingPreset);
         presetChoice=button("Настройки VPN  ›",MINT,SELECTED);presetChoice.setTag("active-mode-settings");
         presetChoice.setOnClickListener(v->openModeSettings(activeModeSettings()));
         addCard(homeSection,presetChoice);
@@ -4551,6 +4573,7 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        updateRoutingNavigation();
         if(draggedProfile!=null&&!canContinueServerDrag())finishProfileDrag(false);
         if(scanAfterStop && resumed && app.state==State.IDLE) {
             scanAfterStop=false;

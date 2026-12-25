@@ -31,6 +31,8 @@ import io.nekohasekai.libbox.SystemProxyStatus;
 final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
     private static boolean initialized;
     private final VpnService service;
+    private final android.content.Context context;
+    private final android.net.Network bootstrapNetwork;
     private final Runnable stopped;
     private SingBoxPlatform platform;
     private CommandServer server;
@@ -43,10 +45,15 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
 
     SingBoxAdapter(VpnService service, Runnable stopped) {
         this.service = service;
+        this.context=service.getApplicationContext();this.bootstrapNetwork=null;
         this.stopped = stopped;
     }
 
-    private static synchronized void initialize(VpnService service) throws Exception {
+    SingBoxAdapter(android.content.Context context,android.net.Network network){
+        this.service=null;this.context=context.getApplicationContext();
+        this.bootstrapNetwork=java.util.Objects.requireNonNull(network);this.stopped=()->{};
+    }
+    private static synchronized void initialize(android.content.Context service) throws Exception {
         if (initialized) return;
         Seq.setContext(service.getApplicationContext());
         File base = directory(service.getNoBackupFilesDir(), "libbox");
@@ -79,13 +86,14 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
 
     private void startService(String config, boolean expectTun) throws Exception {
         if (server != null) throw new IllegalStateException("Invalid libbox start");
-        if (VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
+        if(service==null&&expectTun)throw new SecurityException("Bootstrap TUN forbidden");
+        if (service!=null&&VpnService.prepare(service) != null) throw new SecurityException("VPN permission unavailable");
         String stage = "инициализация";
         synchronized (diagnostic) { diagnostic.clear(); }
         try {
-            initialize(service);
+            initialize(context);
             stage = "проверка конфигурации";
-            IglaApp app=(IglaApp)service.getApplication();
+            IglaApp app=(IglaApp)context;
             config=ParameterCompatibility.sanitizeSingBox(config,Libbox::checkConfig,
                 message->app.main.post(()->app.error(message)));
             JSONObject root=new JSONObject(config);
@@ -104,7 +112,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             }
             preflight = !expectTun;
             stage = "проверка конфигурации";
-            if (platform == null) platform = new SingBoxPlatform(service);
+            if (platform == null) platform = service==null?new SingBoxPlatform(context,bootstrapNetwork):new SingBoxPlatform(service);
             platform.prepareStart(!expectTun);
             stage = "создание CommandServer";
             server = Libbox.newCommandServer(this, platform);
@@ -120,7 +128,7 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             running = true;
         } catch (Exception | LinkageError failure) {
             final String diagnosticMessage="sing-box · "+stage+" · "+ParameterCompatibility.failureDiagnostic(failure);
-            IglaApp app=(IglaApp)service.getApplication();
+            IglaApp app=(IglaApp)context;
             app.main.post(()->app.error(diagnosticMessage));
             // QA uses synthetic endpoints only. Preserve precise native errors
             // there; production continues to redact potentially sensitive input.

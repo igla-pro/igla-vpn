@@ -230,3 +230,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## VPN-RELAY-AUTO — source implemented / NOT RUN
 - Independent configured-only automatic relay profiles for VPN, whitelist VPN and whitelist local. Sequential authenticated preflight, existing TLS/target/protocol constraints, cleanup between failures, no direct or mode fallback. Selected carrier shown in connection report. Local UDP capability remains per selected profile; actual routed traffic not verified and no automatic mid-session switching. No end-to-end failover after native core startup yet. Builds and tests NOT RUN.
+
+## WEBRTC-RELAY — source implemented / NOT RUN
+- Pion WebRTC v4.2.10 and ICE v4.2.2, operator HTTPS signaling with bearer authentication and verified certificate, protected IPv4 UDP ICE mux, restrict answer candidates to configured public IPv4, ordered DTLS/SCTP data channel; own ICE-lite bridge forwards only to fixed loopback relay. Subscription, VPN fixed TCP and whitelist local TCP/UDP (1024 max), opt-in auto. No fixed QUIC ingress, STUN/TURN fallback or IPv6. Native commit 9b8f1b187da9e5a1c38600e4e4eb8f9225ac0e64. Build/traffic NOT RUN.

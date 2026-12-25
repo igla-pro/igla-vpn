@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Operator-owned fixed upstream relay; token encrypted at rest, no default service. */
 final class RelaySettings {
-    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", AUTO="auto";
+    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", AUTO="auto";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
@@ -24,7 +24,7 @@ final class RelaySettings {
     RelaySettings(String mode,String endpoint,String origin,String keyHex){this(mode,endpoint,origin,keyHex,443);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){this(mode,endpoint,origin,keyHex,port,false);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
-        if(!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode)&&!MASQUE.equals(mode)&&!TURN.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
+        if(!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode)&&!MASQUE.equals(mode)&&!TURN.equals(mode)&&!WEBRTC.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
@@ -45,6 +45,9 @@ final class RelaySettings {
                 if(!(a instanceof java.net.Inet4Address)||!Subscription.publicAddress(a))throw new IllegalArgumentException();
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите публичный IPv4 ICMP relay");}
             this.endpoint=ip;
+        }else if(WEBRTC.equals(mode)){
+            try{URL u=Subscription.validateUrl(endpoint.trim());if(!"/v1/webrtc".equals(u.getPath())||u.getQuery()!=null)throw new IllegalArgumentException();this.endpoint=u.toExternalForm();}
+            catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS URL вида https://host/v1/webrtc");}
         }else if(TURN.equals(mode)){
             TurnRelayEndpoint.parse(endpoint);this.endpoint=endpoint.trim();
         }else if(MASQUE.equals(mode)){
@@ -64,12 +67,12 @@ final class RelaySettings {
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS API вида https://host/v1/relay");}
         }
     }
-    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":API.equals(mode)?"HTTPS API relay":"Выключен";}
+    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
     static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
     static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}
     static String localMode(Context c){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("whitelist_local_relay_transport_v1","off");}
-    static final String[] AUTO_ORDER={MASQUE,API,TURN,DNS,ICMP};
+    static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,ICMP};
     static String autoScope(boolean local,boolean whitelist){return local?"whitelist_local":whitelist?"whitelist":"vpn";}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist){
         String scope=autoScope(local,whitelist);

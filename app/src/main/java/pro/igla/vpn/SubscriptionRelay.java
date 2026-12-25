@@ -31,7 +31,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     final Context context;final Network network;final RelaySettings settings;
     final TunnelService service; // non-null only for the protected VPN ingress
-    final Subscription.Cancellation cancellation;final boolean dns,icmp,masque,turn;
+    final Subscription.Cancellation cancellation;final boolean dns,icmp,masque,turn,rtc;
     final byte[] key,localToken=new byte[32];
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
@@ -41,7 +41,7 @@ final class SubscriptionRelay implements AutoCloseable {
     volatile boolean closed;
     private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel,TunnelService service)throws IOException{
         this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
-        dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);turn=RelaySettings.TURN.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode)||turn;key=settings.key();
+        dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);turn=RelaySettings.TURN.equals(settings.mode);rtc=RelaySettings.WEBRTC.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode)||turn||rtc;key=settings.key();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
         guard();RANDOM.nextBytes(localToken);
@@ -284,9 +284,21 @@ final class SubscriptionRelay implements AutoCloseable {
                     .invoke(null,t.server,t.peer,t.username,t.password,nativeNetwork(binding));
             }else{
                 URL endpoint=Subscription.validateUrl(settings.endpoint);
-                InetAddress ip=Subscription.checkedAddresses(endpoint.getHost(),name->Arrays.asList(network.getAllByName(name))).get(0);
-                session=api.getMethod("openMasqueRelay",String.class,String.class,String.class,binding)
-                    .invoke(null,settings.endpoint,ip.getHostAddress(),settings.keyHex,nativeNetwork(binding));
+                List<InetAddress> addresses=Subscription.checkedAddresses(endpoint.getHost(),name->Arrays.asList(network.getAllByName(name)));
+                if(rtc){
+                    InetAddress ip=null,local=null;
+                    for(InetAddress a:addresses)if(a instanceof Inet4Address){ip=a;break;}
+                    ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+                    LinkProperties lp=cm.getLinkProperties(network);
+                    if(lp!=null)for(android.net.LinkAddress a:lp.getLinkAddresses())if(a.getAddress() instanceof Inet4Address&&!a.getAddress().isLoopbackAddress()){local=a.getAddress();break;}
+                    if(ip==null||local==null)throw new IOException("WebRTC: требуется обычная сеть IPv4");
+                    session=api.getMethod("openWebRtcRelay",String.class,String.class,String.class,String.class,binding)
+                        .invoke(null,settings.endpoint,ip.getHostAddress(),local.getHostAddress(),settings.keyHex,nativeNetwork(binding));
+                }else{
+                    InetAddress ip=addresses.get(0);
+                    session=api.getMethod("openMasqueRelay",String.class,String.class,String.class,binding)
+                        .invoke(null,settings.endpoint,ip.getHostAddress(),settings.keyHex,nativeNetwork(binding));
+                }
             }
             if(session==null)throw new IOException("Datagram relay: нет сессии");
             masqueSession=session;

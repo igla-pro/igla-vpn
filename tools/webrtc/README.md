@@ -1,0 +1,3 @@
+# WebRTC relay (experimental)
+
+Run an operator-owned relay with loopback UDP enabled (`-masque-udp 127.0.0.1:8444`). The WebRTC bridge uses the same loopback frame endpoint. Configure a trusted TLS certificate, public IPv4 advertised by ICE, and UDP ICE listener. The HTTPS hostname must resolve to the advertised public IPv4 (no arbitrary CDN or STUN service). The public ICE port must reach the bridge unchanged. Use the same IGLA_RELAY_KEY in both processes. Set Android endpoint to https://your-host/v1/webrtc. The native client uses IPv4 UDP only; no STUN/TURN fallback or external signaling service. Maximum UDP payload 1024 bytes, fixed QUIC VPN ingress not enabled. Builds, dependency resolution and runtime NOT RUN.

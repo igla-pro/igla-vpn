@@ -7,7 +7,7 @@ public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
      "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh|amneziawg)://", java.util.regex.Pattern.CASE_INSENSITIVE);
  private static void addProfile(List<Profile> profiles,String value,SubscriptionMetadata.Builder meta){
-  try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
+  try{if(value.matches("(?is)^vless://00000000-0000-0000-0000-000000000000@0\\.0\\.0\\.0:1(?:[?#].*)?$")){meta.ignored++;return;}profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
  static final int LIMIT=2097152;
  private static volatile android.content.Context identityContext;
@@ -24,7 +24,8 @@ public final class Subscription {
  static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
   String id=deviceId(host);
   if(id!=null)builder.header("x-hwid",id).header("X-Device-ID",id)
-   .header("x-device-os","android").header("x-ver-os",Integer.toString(android.os.Build.VERSION.SDK_INT))
+   .header("x-device-os","android").header("x-ver-os",android.os.Build.VERSION.RELEASE)
+   .header("x-device-model",android.os.Build.MODEL.replaceAll("[^\\x20-\\x7E]","?"))
    .header("x-client","igLA").header("x-app-version",BuildConfig.VERSION_NAME);
   return builder.header("Accept","*/*");
  }

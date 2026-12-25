@@ -1727,7 +1727,12 @@ public final class TunnelService extends VpnService {
     private String activeRelayMode(){
         return RelaySettings.vpnMode(this,ConnectionMode.whitelistEnabled(this));
     }
-    private String attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state)throws Exception{
+    private volatile String recoveryRelayLast="";
+    private static final class RelaySelection {
+        final String config;final Checks.Result verified;
+        RelaySelection(String config,Checks.Result verified){this.config=config;this.verified=verified;}
+    }
+    private RelaySelection attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state)throws Exception{
         boolean whitelist=ConnectionMode.whitelistEnabled(this);
         if((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
@@ -1735,18 +1740,30 @@ public final class TunnelService extends VpnService {
         if(!RelaySettings.AUTO.equals(mode)){
             RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
             if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
-            return attachConfiguredRelay(candidate,p,compiled,state,cfg,false);
+            return new RelaySelection(attachConfiguredRelay(candidate,p,compiled,state,cfg,false),null);
         }
         IOException failure=new IOException("Авто relay: нет совместимого доступного входа");
-        for(String selected:RelaySettings.autoModes(this,false,whitelist)){
+        java.util.List<String> modes=RelaySettings.autoModes(this,false,whitelist);
+        // Recovery prefers another explicitly permitted carrier, not a direct path.
+        String last=recoveryRelayLast;
+        if(!last.isEmpty()&&modes.remove(last))modes.add(last);
+        String originalSummary=effectiveTransportSummary;
+        for(String selected:modes){
             if(stopping)throw new IOException("Подключение отменено");
             try{
                 RelaySettings cfg=RelaySettings.readVpn(this,selected,whitelist);
                 if(cfg==null)continue;
                 stage(state,"Авто relay · "+RelaySettings.label(selected));
-                return attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
+                String config=attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
+                effectiveTransportSummary=originalSummary+" · "+RelaySettings.label(selected);
+                Checks.Result verified=probeBeforeTun(new EngineManager.Candidate(candidate.engine,config),state);
+                effectiveTransportSummary=originalSummary;
+                return new RelaySelection(config,verified);
             }catch(Exception|LinkageError unavailable){
-                closeRelayHop();if(stopping)throw new IOException("Подключение отменено");failure.addSuppressed(unavailable);
+                effectiveTransportSummary=originalSummary;
+                closeRelayHop();
+                if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("Подключение отменено или ядро не очищено");
+                failure.addSuppressed(unavailable);
             }
         }
         throw failure;
@@ -2298,7 +2315,8 @@ public final class TunnelService extends VpnService {
                 throw failure;
             }
             if(requestedRelay){
-                configured=attachRelayHop(c,p,configured,state);
+                RelaySelection selected=attachRelayHop(c,p,configured,state);
+                configured=selected.config;preflight=selected.verified;
                 String label=RelaySettings.label(connectionRelay==null?activeRelayMode():connectionRelay.settings.mode);
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
                 effectiveTransportSummary+=" · "+label;
@@ -2759,6 +2777,8 @@ public final class TunnelService extends VpnService {
         java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
         java.util.List<Integer> attempts=recovery.attempts(profiles,previous);
         if(attempts.isEmpty()){stopTunnel(reason);return;}
+        SubscriptionRelay oldRelay=connectionRelay;
+        recoveryRelayLast=oldRelay!=null&&RelaySettings.AUTO.equals(activeRelayMode())?oldRelay.settings.mode:"";
         recovering=true;
         stopSharing();cancelHealth();cancelSpeed();
         XrayScanProxy pending=activeSpeedProxy;if(pending!=null)pending.cancel();
@@ -2809,7 +2829,7 @@ public final class TunnelService extends VpnService {
             if(!stopping)app.main.post(()->stopTunnel("Не удалось восстановить VPN"));
         }catch(Exception|LinkageError failure){
             if(!stopping)app.main.post(()->stopTunnel("Восстановление VPN · "+safeReason(failure)));
-        }finally{restarting=false;}
+        }finally{recoveryRelayLast="";restarting=false;}
     }
     private void connectBalanced(java.util.List<Profile> profiles,java.util.List<Integer> plan) {
         restarting=true;

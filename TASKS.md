@@ -236,3 +236,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## CLOUD-S3-RELAY — source implemented / NOT RUN
 - Explicit provider endpoint validation for Yandex Cloud, VK Cloud and Selectel; AWS SigV4 HTTPS private bucket mailbox with encrypted directional AES-GCM envelopes bound to random object IDs, dedicated worker, existing relay authorization/target/port policies. Android subscription, fixed TCP ingress, local whitelist TCP and experimental UDP, opt-in auto. No provider default credentials, public buckets, fixed QUIC VPN or claim of censorship reachability. Bucket/credentials and worker must be configured separately; polling latency/cost and lifecycle cleanup documented. Go/Android builds and provider/live traffic NOT RUN.
+
+## VPN-RELAY-AUTO-END-TO-END — source implemented / NOT RUN
+- Automatic VPN / whitelist VPN ingress selection now runs the existing verified native-engine HTTPS preflight for each configured compatible carrier, closes failed relay/scan resources before the next candidate, reuses successful probe for connection startup. Recovery (when explicitly enabled) tries other selected transports before the previously active one. No direct fallback, no hot-swap of live TUN, no automatic local-whitelist recovery; existing local relay authenticated carrier selection retained. Actual recovery behavior, data leakage, runtime, builds NOT RUN.

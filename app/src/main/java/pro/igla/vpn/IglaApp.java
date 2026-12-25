@@ -1135,6 +1135,7 @@ public final class IglaApp extends Application {
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
         if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
+        if("ech_fragment".equals(method))return SubscriptionEch.fetchEchFragmented(address,repo.subscriptionEchDoh(),network,cancellation);
         if("auto_ech".equals(method)){
             String doh=repo.subscriptionEchDoh();
             try{return SubscriptionEch.fetch(address,doh,network,cancellation);}

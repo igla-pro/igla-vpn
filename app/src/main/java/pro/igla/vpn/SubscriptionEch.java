@@ -11,23 +11,26 @@ import org.json.*;
 final class SubscriptionEch {
     private SubscriptionEch(){}
     static Subscription.Result fetch(String address,String doh,Network network,Subscription.Cancellation cancellation)throws IOException{
-        return fetchNative(address,doh,null,network,cancellation,0,null,false);
+        return fetchNative(address,doh,null,network,cancellation,0,null,false,false);
     }
     static Subscription.Result fetchFronted(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation)throws IOException{
         if(!front.host.equalsIgnoreCase(Subscription.validateUrl(address).getHost()))
             throw new IOException("Domain Fronting: домен подписки не совпадает с Host");
-        return fetchNative(address,doh,front,network,cancellation,0,null,false);
+        return fetchNative(address,doh,front,network,cancellation,0,null,false,false);
     }
     static Subscription.Result fetchViaByeDpi(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int port,ByeDpiScanner hop)throws IOException{
         if(port<1||port>65535||hop==null)throw new IOException("ByeDPI: нет локального SOCKS");
         if(front!=null&&!front.host.equalsIgnoreCase(Subscription.validateUrl(address).getHost()))
             throw new IOException("Domain Fronting: домен подписки не совпадает с Host");
-        return fetchNative(address,doh,front,network,cancellation,port,hop,false);
+        return fetchNative(address,doh,front,network,cancellation,port,hop,false,false);
     }
     static Subscription.Result fetchHttp3(String address,String doh,Network network,Subscription.Cancellation cancellation)throws IOException{
-        return fetchNative(address,doh,null,network,cancellation,0,null,true);
+        return fetchNative(address,doh,null,network,cancellation,0,null,true,false);
     }
-    private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int socksPort,ByeDpiScanner hop,boolean http3)throws IOException{
+    static Subscription.Result fetchEchFragmented(String address,String doh,Network network,Subscription.Cancellation cancellation)throws IOException{
+        return fetchNative(address,doh,null,network,cancellation,0,null,false,true);
+    }
+    private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int socksPort,ByeDpiScanner hop,boolean http3,boolean fragment)throws IOException{
         Subscription.validateUrl(address);
         if(cancellation!=null)cancellation.check();
         String mode=http3?"HTTP/3":front==null?"ECH":"Domain Fronting";
@@ -55,6 +58,9 @@ final class SubscriptionEch {
             String json;
             if(http3){
                 Method fetch=api.getMethod("fetchHTTP3Subscription",String.class,String.class,String.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,callback);
+            }else if(fragment){
+                Method fetch=api.getMethod("fetchEchFragmentedSubscription",String.class,String.class,String.class,binding);
                 json=(String)fetch.invoke(null,address,doh,agent,callback);
             }else if(socksPort!=0&&front==null){
                 Method fetch=api.getMethod("fetchEchSubscriptionViaSocks",String.class,String.class,String.class,int.class,binding);

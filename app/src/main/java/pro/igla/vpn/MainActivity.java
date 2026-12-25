@@ -1566,6 +1566,14 @@ public final class MainActivity extends Activity {
     }
     private boolean localRelayUdp(){
         String mode=RelaySettings.localMode(this);
+        if(RelaySettings.AUTO.equals(mode)){
+            try{
+                java.util.List<String> modes=RelaySettings.autoModes(this,true,true);
+                if(modes.isEmpty())return false;
+                for(String m:modes){RelaySettings cfg=RelaySettings.readLocal(this,m);if(cfg==null||!cfg.udp)return false;}
+                return true;
+            }catch(RuntimeException invalid){return false;}
+        }
         if(!RelaySettings.API.equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode)&&!RelaySettings.TURN.equals(mode))return false;
         try{RelaySettings cfg=RelaySettings.readLocal(this,mode);return cfg!=null&&cfg.udp;}
         catch(RuntimeException invalid){return false;}
@@ -1574,17 +1582,43 @@ public final class MainActivity extends Activity {
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
         String current=RelaySettings.localMode(this);
         new AlertDialog.Builder(this).setTitle("Локальный relay · Белые списки")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN"},RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN","Авто: выбранные relay"},RelaySettings.AUTO.equals(current)?6:RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
                 d.dismiss();if(!canChangeMode())return;
                 if(i==0){
                     try{RelaySettings.disableLocal(this);localRelayChanged();}
                     catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                }else showLocalRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:i==5?RelaySettings.TURN:RelaySettings.API);
+                }else if(i==6){showRelayAuto(true,true);}
+                else showLocalRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:i==5?RelaySettings.TURN:RelaySettings.API);
             }).setNegativeButton("Отмена",null).show();
     }
     private void localRelayChanged(){
         refreshModeSettings();render();
         if(modeReconnectPending()&&ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this))reconnectMode();
+    }
+    private void showRelayAuto(boolean local,boolean whitelist){
+        java.util.List<String> modes=new java.util.ArrayList<>();
+        java.util.List<String> names=new java.util.ArrayList<>();
+        for(String m:RelaySettings.AUTO_ORDER)try{
+            RelaySettings cfg=local?RelaySettings.readLocal(this,m):RelaySettings.readVpn(this,m,whitelist);
+            if(cfg!=null){modes.add(m);names.add(RelaySettings.label(m)+(cfg.udp?" · UDP":" · TCP"));}
+        }catch(RuntimeException invalid){}
+        if(modes.isEmpty()){importNotice("Сначала настройте хотя бы один relay");return;}
+        boolean[] enabled=new boolean[modes.size()];
+        java.util.List<String> saved=RelaySettings.autoModes(this,local,whitelist);
+        for(int i=0;i<enabled.length;i++)enabled[i]=saved.contains(modes.get(i));
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · порядок проверки relay")
+            .setMultiChoiceItems(names.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!canChangeMode()||(!local&&!canConfigureRelay(whitelist)))return;
+            java.util.Set<String> chosen=new java.util.HashSet<>();
+            for(int i=0;i<enabled.length;i++)if(enabled[i])chosen.add(modes.get(i));
+            try{
+                RelaySettings.saveAuto(this,local,whitelist,chosen);d.dismiss();
+                if(local)localRelayChanged();
+                else{refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
     }
     private void showLocalRelayConfig(String mode){
         RelaySettings saved;
@@ -1624,7 +1658,7 @@ public final class MainActivity extends Activity {
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
         String current=RelaySettings.vpnMode(this,whitelist);
         new AlertDialog.Builder(this).setTitle(whitelist?"Входной relay · Белые списки":"Входной relay VPN")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN"},RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN","Авто: выбранные relay"},RelaySettings.AUTO.equals(current)?6:RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
                 d.dismiss();if(!canChangeMode())return;
                 if(i==0){
                     try{RelaySettings.disableVpn(this,whitelist);refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
@@ -1634,6 +1668,7 @@ public final class MainActivity extends Activity {
                 if(!canConfigureRelay(whitelist)){
                     importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
                 }
+                if(i==6){showRelayAuto(false,whitelist);return;}
                 showVpnRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:i==5?RelaySettings.TURN:RelaySettings.API,whitelist);
             }).setNegativeButton("Отмена",null).show();
     }

@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Operator-owned fixed upstream relay; token encrypted at rest, no default service. */
 final class RelaySettings {
-    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay";
+    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", AUTO="auto";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
@@ -64,11 +64,29 @@ final class RelaySettings {
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS API вида https://host/v1/relay");}
         }
     }
-    static String label(String mode){return DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":API.equals(mode)?"HTTPS API relay":"Выключен";}
+    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
     static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
     static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}
     static String localMode(Context c){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("whitelist_local_relay_transport_v1","off");}
+    static final String[] AUTO_ORDER={MASQUE,API,TURN,DNS,ICMP};
+    static String autoScope(boolean local,boolean whitelist){return local?"whitelist_local":whitelist?"whitelist":"vpn";}
+    static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist){
+        String scope=autoScope(local,whitelist);
+        java.util.Set<String> chosen=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE)
+            .getStringSet(scope+"_relay_auto_v1",java.util.Collections.emptySet());
+        java.util.List<String> result=new java.util.ArrayList<>();
+        for(String m:AUTO_ORDER)if(chosen.contains(m))result.add(m);
+        return result;
+    }
+    static void saveAuto(Context c,boolean local,boolean whitelist,java.util.Set<String> modes){
+        if(modes.isEmpty()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(modes))throw new IllegalArgumentException("Выберите настроенные транспорты");
+        for(String m:modes)if((local?readLocal(c,m):readVpn(c,m,whitelist))==null)throw new IllegalArgumentException("Сначала настройте "+label(m));
+        String scope=autoScope(local,whitelist);
+        if(!c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit()
+            .putStringSet(scope+"_relay_auto_v1",new java.util.HashSet<>(modes)).putString(scope+"_relay_transport_v1",AUTO).commit())
+            throw new IllegalStateException("Не удалось сохранить автоматический relay");
+    }
     static void disableLocal(Context c){
         if(!c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString("whitelist_local_relay_transport_v1","off").commit())
             throw new IllegalStateException("Не удалось сохранить локальный relay");

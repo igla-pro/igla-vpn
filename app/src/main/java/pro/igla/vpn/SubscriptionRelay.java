@@ -98,7 +98,7 @@ final class SubscriptionRelay implements AutoCloseable {
         try{if((relay.icmp||relay.masque)&&!relay.v2())relay.verifyFixedCarrier();return relay;}
         catch(IOException|RuntimeException failure){relay.close();throw failure;}
     }
-    private void verifyFixedCarrier()throws IOException{
+    void verifyFixedCarrier()throws IOException{
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         if(exchange(1,id,0,EMPTY,0)[1]!=0)throw new IOException("Relay: подключение к серверу не подтверждено");
         if(exchange(3,id,1,EMPTY,0)[1]!=1)throw new IOException("Relay: закрытие сессии не подтверждено");

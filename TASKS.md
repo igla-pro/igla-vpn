@@ -227,3 +227,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## TURN-RELAY — source implemented / NOT RUN
 - Pion TURN v4.1.4 UDP allocation via protected network socket, public IPv4 operator TURN and fixed authenticated UDP relay peer. End-to-end directional AES-GCM wraps each frame. Subscription / VPN fixed TCP / local whitelist TCP and optional UDP up to 1024 bytes, including opt-in subscription auto. No standalone WebRTC signaling, fixed QUIC VPN, TURN-over-TLS/TCP or IPv6. Configure explicit peer listener (-turn-udp) and credentials; no public default service. Native commit aa1fc6ec09fa29b192e16e64e9e63eb1977ebda8. Dependency resolution, build and traffic NOT RUN.
+
+## VPN-RELAY-AUTO — source implemented / NOT RUN
+- Independent configured-only automatic relay profiles for VPN, whitelist VPN and whitelist local. Sequential authenticated preflight, existing TLS/target/protocol constraints, cleanup between failures, no direct or mode fallback. Selected carrier shown in connection report. Local UDP capability remains per selected profile; actual routed traffic not verified and no automatic mid-session switching. No end-to-end failover after native core startup yet. Builds and tests NOT RUN.

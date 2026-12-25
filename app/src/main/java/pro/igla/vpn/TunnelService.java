@@ -753,16 +753,10 @@ public final class TunnelService extends VpnService {
             boolean useRelay=ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this)&&!"off".equals(RelaySettings.localMode(this));
             boolean relayUdp=false;
             if(useRelay){
-                RelaySettings cfg=RelaySettings.readLocal(this,RelaySettings.localMode(this));
-                if(cfg==null)throw new IOException("Локальный relay: параметры не заданы");
                 if(routing.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)throw new IOException("IPIfNonMatch недоступен при локальном выходе");
+                RelaySettings cfg=attachLocalRelay(network);
                 relayUdp=cfg.udp&&connection.allowUdp;
                 if(relayUdp&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN)policy=ByeDpiUdpPolicy.VPN;
-                if(stopping)throw new IOException("Подключение отменено");
-                SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,network);connectionRelay=relay;
-                stage(State.STARTING,"Локальный relay · проверка канала");
-                relay.verifyLocalCarrier();
-                if(stopping){closeRelayHop();throw new IOException("Подключение отменено");}
             }
             Profile template=useRelay?connectionRelay.vpnEntry():Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
             String engine=EngineManager.AUTO.equals(request.engineMode)?
@@ -820,7 +814,7 @@ public final class TunnelService extends VpnService {
             }
             watchIndependentUdp(token);watchRuleHops(token);
             if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
-            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?("Через "+RelaySettings.label(RelaySettings.localMode(this))):policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
+            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?("Через "+RelaySettings.label(connectionRelay==null?RelaySettings.localMode(this):connectionRelay.settings.mode)):policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
             if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
@@ -830,7 +824,7 @@ public final class TunnelService extends VpnService {
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
-            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+RelaySettings.label(RelaySettings.localMode(this))+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
+            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+RelaySettings.label(connectionRelay==null?RelaySettings.localMode(this):connectionRelay.settings.mode)+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
                 (ruleHops!=null&&ruleHops.size()>0?" · индивидуальных стратегий "+ruleHops.size():"")+" · маршруты отдельно не проверены";
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
@@ -1737,10 +1731,52 @@ public final class TunnelService extends VpnService {
         boolean whitelist=ConnectionMode.whitelistEnabled(this);
         if((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
-        boolean xray=candidate.engine.usesHostTun();
         String mode=activeRelayMode();
-        RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
-        if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
+        if(!RelaySettings.AUTO.equals(mode)){
+            RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
+            if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
+            return attachConfiguredRelay(candidate,p,compiled,state,cfg,false);
+        }
+        IOException failure=new IOException("Авто relay: нет совместимого доступного входа");
+        for(String selected:RelaySettings.autoModes(this,false,whitelist)){
+            if(stopping)throw new IOException("Подключение отменено");
+            try{
+                RelaySettings cfg=RelaySettings.readVpn(this,selected,whitelist);
+                if(cfg==null)continue;
+                stage(state,"Авто relay · "+RelaySettings.label(selected));
+                return attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
+            }catch(Exception|LinkageError unavailable){
+                closeRelayHop();if(stopping)throw new IOException("Подключение отменено");failure.addSuppressed(unavailable);
+            }
+        }
+        throw failure;
+    }
+    private RelaySettings attachLocalRelay(android.net.Network network)throws Exception{
+        String mode=RelaySettings.localMode(this);
+        boolean auto=RelaySettings.AUTO.equals(mode);
+        java.util.List<String> modes=auto?RelaySettings.autoModes(this,true,true):java.util.Collections.singletonList(mode);
+        IOException failure=new IOException("Локальный relay: выбранные каналы недоступны");
+        for(String selected:modes){
+            if(stopping)throw new IOException("Подключение отменено");
+            try{
+                RelaySettings cfg=RelaySettings.readLocal(this,selected);
+                if(cfg==null)throw new IOException("Локальный relay: параметры не заданы");
+                stage(State.STARTING,RelaySettings.label(selected)+" · проверка канала");
+                SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,network);connectionRelay=relay;
+                relay.verifyLocalCarrier();
+                if(stopping)throw new IOException("Подключение отменено");
+                return cfg;
+            }catch(Exception|LinkageError unavailable){
+                closeRelayHop();if(stopping)throw new IOException("Подключение отменено");
+                if(!auto)throw unavailable;
+                failure.addSuppressed(unavailable);
+            }
+        }
+        throw failure;
+    }
+    private String attachConfiguredRelay(EngineManager.Candidate candidate,Profile p,String compiled,State state,RelaySettings cfg,boolean auto)throws Exception{
+        boolean xray=candidate.engine.usesHostTun();
+        String mode=cfg.mode;
         if(cfg.udp)return attachUdpRelayHop(p,compiled,xray,cfg,state);
         if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
             throw new XrayConfig.InvalidProfile("Relay: требуется TCP либо отдельный UDP-вход HTTPS API");
@@ -1761,6 +1797,7 @@ public final class TunnelService extends VpnService {
         SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());
         connectionRelay=relay;
         try{
+            if(auto&&(RelaySettings.DNS.equals(cfg.mode)||RelaySettings.API.equals(cfg.mode)))relay.verifyFixedCarrier();
             if(stopping)throw new IOException("cancelled");
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
             stage(state,RelaySettings.label(mode)+" · подключение");
@@ -2262,7 +2299,7 @@ public final class TunnelService extends VpnService {
             }
             if(requestedRelay){
                 configured=attachRelayHop(c,p,configured,state);
-                String label=RelaySettings.label(activeRelayMode());
+                String label=RelaySettings.label(connectionRelay==null?activeRelayMode():connectionRelay.settings.mode);
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
                 effectiveTransportSummary+=" · "+label;
             }

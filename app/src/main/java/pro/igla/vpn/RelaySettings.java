@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Operator-owned fixed upstream relay; token encrypted at rest, no default service. */
 final class RelaySettings {
-    static final String DNS="dns_tunnel", API="api_relay";
+    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
@@ -24,11 +24,11 @@ final class RelaySettings {
     RelaySettings(String mode,String endpoint,String origin,String keyHex){this(mode,endpoint,origin,keyHex,443);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){this(mode,endpoint,origin,keyHex,port,false);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
-        if(!DNS.equals(mode)&&!API.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
+        if(!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
-        if(udp&&!local()&&!API.equals(mode))throw new IllegalArgumentException("Фиксированный UDP-вход доступен только для HTTPS API");
+        if(udp&&!local()&&!API.equals(mode)&&!ICMP.equals(mode))throw new IllegalArgumentException("Фиксированный UDP-вход доступен только для HTTPS API / ICMP");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
         if((!local()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
@@ -37,6 +37,14 @@ final class RelaySettings {
             this.endpoint=endpoint.trim().toLowerCase(Locale.ROOT).replaceFirst("\\.$","");
             if(this.endpoint.length()>64||!CdnTransport.validDomain(this.endpoint))
                 throw new IllegalArgumentException("Укажите делегированный DNS-домен до 64 символов");
+        }else if(ICMP.equals(mode)){
+            String ip=endpoint.trim();
+            if(!ip.matches("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}"))throw new IllegalArgumentException("Укажите публичный IPv4 ICMP relay");
+            try{
+                java.net.InetAddress a=java.net.InetAddress.getByName(ip);
+                if(!(a instanceof java.net.Inet4Address)||!Subscription.publicAddress(a))throw new IllegalArgumentException();
+            }catch(Exception invalid){throw new IllegalArgumentException("Укажите публичный IPv4 ICMP relay");}
+            this.endpoint=ip;
         }else{
             try{
                 URL u=Subscription.validateUrl(endpoint.trim());
@@ -45,6 +53,7 @@ final class RelaySettings {
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS API вида https://host/v1/relay");}
         }
     }
+    static String label(String mode){return DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
     static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
     static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}

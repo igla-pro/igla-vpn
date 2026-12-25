@@ -820,7 +820,7 @@ public final class TunnelService extends VpnService {
             }
             watchIndependentUdp(token);watchRuleHops(token);
             if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
-            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"Через DNS relay":"Через HTTPS API"):policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
+            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?("Через "+RelaySettings.label(RelaySettings.localMode(this))):policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
             if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
@@ -830,7 +830,7 @@ public final class TunnelService extends VpnService {
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
-            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"DNS-туннель":"HTTPS API")+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
+            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+RelaySettings.label(RelaySettings.localMode(this))+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
                 (ruleHops!=null&&ruleHops.size()>0?" · индивидуальных стратегий "+ruleHops.size():"")+" · маршруты отдельно не проверены";
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
@@ -1763,7 +1763,7 @@ public final class TunnelService extends VpnService {
         try{
             if(stopping)throw new IOException("cancelled");
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
-            stage(state,RelaySettings.DNS.equals(mode)?"DNS-туннель · подключение":"HTTPS API relay · подключение");
+            stage(state,RelaySettings.label(mode)+" · подключение");
             return ChainSettings.compileByeDpi(compiled,entry,xray);
         }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
@@ -1788,7 +1788,7 @@ public final class TunnelService extends VpnService {
         if(stopping)throw new IOException("cancelled");
         SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());connectionRelay=relay;
         try{
-            stage(state,"HTTPS API relay · UDP вход");
+            stage(state,RelaySettings.label(cfg.mode)+" · UDP вход");
             int localPort=relay.rawUdpIngress();
             if(stopping)throw new IOException("cancelled");
             exit.put("server","127.0.0.1").put("server_port",localPort);
@@ -2248,7 +2248,7 @@ public final class TunnelService extends VpnService {
             }
             if(requestedRelay){
                 configured=attachRelayHop(c,p,configured,state);
-                String label=RelaySettings.DNS.equals(activeRelayMode())?"DNS-туннель":"HTTPS API relay";
+                String label=RelaySettings.label(activeRelayMode());
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
                 effectiveTransportSummary+=" · "+label;
             }

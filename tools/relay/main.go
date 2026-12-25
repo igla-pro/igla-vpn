@@ -33,6 +33,7 @@ const macSize=16
 const nonceSize=12
 const maxData=8192
 const dnsData=128
+const icmpData=1350
 const dnsUDPMax=1500
 const maxSessions=512
 const ttl=4*time.Minute
@@ -283,6 +284,43 @@ func(r *relay) serveDNS(addr,zone,ns string)error{
   default:}
  }
 }
+// ICMP has its own directional AEAD envelope, including fixed-target v1.
+// Ignore ordinary echo traffic and authenticate before invoking the relay.
+func(r *relay) icmpCipher(direction byte)(cipher.AEAD,error){
+ h:=hmac.New(sha256.New,r.key);h.Write([]byte("igla-icmp-v1"));h.Write([]byte{direction})
+ b,e:=aes.NewCipher(h.Sum(nil));if e!=nil{return nil,e};return cipher.NewGCM(b)
+}
+func checksumICMP(b []byte)uint16{
+ var sum uint32
+ for len(b)>=2{sum+=uint32(binary.BigEndian.Uint16(b));b=b[2:]}
+ if len(b)==1{sum+=uint32(b[0])<<8}
+ for sum>>16!=0{sum=(sum&65535)+(sum>>16)}
+ return ^uint16(sum)
+}
+func(r *relay) icmp(q []byte)[]byte{
+ if len(q)<8+32+header+macSize||len(q)>1440||q[0]!=8||q[1]!=0||!bytes.Equal(q[8:12],[]byte("IQ01"))||checksumICMP(q)!=0{return nil}
+ g,e:=r.icmpCipher('Q');if e!=nil{return nil}
+ raw,e:=g.Open(nil,q[12:24],q[24:],q[8:12]);if e!=nil{return nil}
+ reply:=r.exchange(raw,icmpData);if reply==nil{return nil}
+ g,e=r.icmpCipher('R');if e!=nil{return nil}
+ nonce:=make([]byte,nonceSize);if _,e=rand.Read(nonce);e!=nil{return nil}
+ out:=make([]byte,8);copy(out[4:8],q[4:8])
+ magic:=[]byte("IR01");out=append(out,magic...);out=append(out,nonce...);out=append(out,g.Seal(nil,nonce,reply,magic)...)
+ if len(out)>1440{return nil}
+ binary.BigEndian.PutUint16(out[2:4],checksumICMP(out));return out
+}
+func(r *relay) serveICMP(address string)error{
+ c,e:=net.ListenPacket("ip4:icmp",address);if e!=nil{return e};defer c.Close()
+ slots:=make(chan struct{},32)
+ for{
+  buf:=make([]byte,2048);n,peer,e:=c.ReadFrom(buf);if e!=nil{return e}
+  ip,ok:=peer.(*net.IPAddr);if !ok{continue}
+  a,ok:=netip.AddrFromSlice(ip.IP);if !ok||!public(a){continue}
+  select{case slots<-struct{}{}:
+   go func(q []byte,p net.Addr){defer func(){<-slots}();if reply:=r.icmp(q);reply!=nil{c.WriteTo(reply,p)}}(buf[:n],peer)
+  default:}
+ }
+}
 func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
  proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
@@ -291,25 +329,27 @@ func main(){
  udpDNS:=flag.Bool("udp-dns",false,"explicitly enable experimental fragmented UDP over authoritative DNS")
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
+ icmpAddr:=flag.String("icmp","","IPv4 ICMP listener address; empty disables; requires CAP_NET_RAW")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
  ns:=flag.String("ns","","authoritative nameserver hostname outside delegated zone")
  flag.Parse()
  key,err:=hex.DecodeString(os.Getenv("IGLA_RELAY_KEY"))
- if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
+ if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""&&*icmpAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
  if !*proxy{if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}}
  allowed:=map[string]bool{}
  for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
  udpAllowed:=map[string]bool{}
  if *udpDNS&&(!*proxy||*dnsAddr==""||*udpPorts==""){log.Fatal("UDP DNS requires local-proxy, DNS listener and UDP ports")}
- if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
+ if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS&&*icmpAddr==""){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
  r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,udpDNS:*udpDNS,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
- errs:=make(chan error,2)
+ errs:=make(chan error,3)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}
  if *dnsAddr!=""{go func(){errs<-r.serveDNS(*dnsAddr,*zone,*ns)}()}
+ if *icmpAddr!=""{go func(){errs<-r.serveICMP(*icmpAddr)}()}
  log.Fatal(fmt.Errorf("listener stopped: %w",<-errs))
 }

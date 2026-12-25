@@ -21,7 +21,7 @@ import javax.net.SocketFactory;
  * The inner HTTPS connection is still made and verified by OkHttp.
  * No direct origin DNS/connect, no fallback, no arbitrary destination. */
 final class SubscriptionRelay implements AutoCloseable {
-    private static final int HEADER=22, TAG=16, API_CHUNK=8192, DNS_UP=48, DNS_DOWN=128, NONCE=12;
+    private static final int HEADER=22, TAG=16, API_CHUNK=8192, ICMP_CHUNK=1350, DNS_UP=48, DNS_DOWN=128, NONCE=12;
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final byte[] LOCAL_ADDRESS={127,0,0,1};
     private static final InetAddress ROUTE_ADDRESS;
@@ -31,7 +31,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     final Context context;final Network network;final RelaySettings settings;
     final TunnelService service; // non-null only for the protected VPN ingress
-    final Subscription.Cancellation cancellation;final boolean dns;
+    final Subscription.Cancellation cancellation;final boolean dns,icmp;
     final byte[] key,localToken=new byte[32];
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
@@ -41,7 +41,7 @@ final class SubscriptionRelay implements AutoCloseable {
     volatile boolean closed;
     private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel,TunnelService service)throws IOException{
         this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
-        dns=RelaySettings.DNS.equals(settings.mode);key=settings.key();
+        dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);key=settings.key();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
         guard();RANDOM.nextBytes(localToken);
@@ -51,7 +51,8 @@ final class SubscriptionRelay implements AutoCloseable {
             if(addresses.isEmpty())throw new IOException("Relay: нет DNS обычной сети");
             resolver=addresses.get(0);
             api=null;
-        }else{
+        }else if(icmp){resolver=null;api=null;}
+        else{
             resolver=null;
             URL endpoint=Subscription.validateUrl(settings.endpoint);
             if(endpoint.getHost().matches("[0-9.]+")&&!Subscription.publicAddress(InetAddress.getByName(endpoint.getHost())))
@@ -81,6 +82,7 @@ final class SubscriptionRelay implements AutoCloseable {
         if(cfg==null)throw new IOException("Relay: параметры не заданы");
         if(cfg.udp||cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
         try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel,null)){
+            if(tunnel.icmp)tunnel.verifyFixedIcmp();
             okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
                 .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
                 .socketFactory(tunnel.sockets()).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
@@ -92,7 +94,14 @@ final class SubscriptionRelay implements AutoCloseable {
         }
     }
     static SubscriptionRelay vpn(TunnelService service,RelaySettings cfg,Network network)throws IOException{
-        return new SubscriptionRelay(service,cfg,network,null,service);
+        SubscriptionRelay relay=new SubscriptionRelay(service,cfg,network,null,service);
+        try{if(relay.icmp&&!relay.v2())relay.verifyFixedIcmp();return relay;}
+        catch(IOException|RuntimeException failure){relay.close();throw failure;}
+    }
+    private void verifyFixedIcmp()throws IOException{
+        byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
+        if(exchange(1,id,0,EMPTY,0)[1]!=0)throw new IOException("ICMP relay: подключение к серверу не подтверждено");
+        if(exchange(3,id,1,EMPTY,0)[1]!=1)throw new IOException("ICMP relay: закрытие сессии не подтверждено");
     }
     // Confirm authenticated v2 carrier before establishing Android TUN.
     void verifyLocalCarrier()throws IOException{
@@ -193,7 +202,7 @@ final class SubscriptionRelay implements AutoCloseable {
             cipher.updateAAD(header);return cipher;
         }catch(java.security.GeneralSecurityException e){throw new IOException("Relay encryption",e);}
     }
-    private int upSize(){return dns?DNS_UP-(v2()?NONCE:0):API_CHUNK;}
+    private int upSize(){return dns?DNS_UP-(v2()?NONCE:0):icmp?ICMP_CHUNK:API_CHUNK;}
     private byte[] frame(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
         ByteBuffer b=ByteBuffer.allocate(HEADER);
         b.put((byte)(v2()?2:1)).put((byte)op).put(id).putInt(seq);
@@ -212,13 +221,13 @@ final class SubscriptionRelay implements AutoCloseable {
         // A retry keeps the same session and sequence; the server caches the exact reply.
         for(int i=0;i<(dns?3:2);i++){
             guard();
-            try{reply=dns?query(request):post(request);break;}
+            try{reply=dns?query(request):icmp?echo(request):post(request);break;}
             catch(IOException e){failure=e;}
         }
         if(reply==null)throw failure==null?new IOException("Relay: no reply"):failure;
         guard();
         int overhead=HEADER+TAG+(v2()?NONCE:0);
-        if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK+(v2()?NONCE:0))||
+        if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:(icmp?ICMP_CHUNK:API_CHUNK)+(v2()?NONCE:0))||
              reply[0]!=(v2()?2:1)||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
             throw new IOException("Relay: неподтверждённый ответ");
         if(v2()){
@@ -231,6 +240,46 @@ final class SubscriptionRelay implements AutoCloseable {
         }
         if(!MessageDigest.isEqual(reply,sign((byte)'R',Arrays.copyOf(reply,reply.length-TAG))))throw new IOException("Relay: неподтверждённый ответ");
         return reply;
+    }
+    private javax.crypto.Cipher icmpCipher(byte direction,int mode,byte[] nonce,byte[] magic)throws IOException{
+        try{
+            Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
+            mac.update("igla-icmp-v1".getBytes(StandardCharsets.US_ASCII));mac.update(direction);
+            javax.crypto.Cipher c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(mode,new SecretKeySpec(mac.doFinal(),"AES"),new javax.crypto.spec.GCMParameterSpec(128,nonce));c.updateAAD(magic);return c;
+        }catch(java.security.GeneralSecurityException e){throw new IOException("ICMP relay: encryption",e);}
+    }
+    private byte[] echo(byte[] data)throws IOException{
+        guard();
+        byte[] magic={'I','Q','0','1'},responseMagic={'I','R','0','1'},nonce=new byte[NONCE];RANDOM.nextBytes(nonce);
+        try{
+            byte[] sealed=icmpCipher((byte)'Q',javax.crypto.Cipher.ENCRYPT_MODE,nonce,magic).doFinal(data);
+            byte[] packet=ByteBuffer.allocate(4+NONCE+sealed.length).put(magic).put(nonce).put(sealed).array();
+            Class<?> api=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
+            Class<?> binding=Class.forName("io.nekohasekai.libv2ray.SubscriptionNetwork");
+            Object cb=java.lang.reflect.Proxy.newProxyInstance(binding.getClassLoader(),new Class<?>[]{binding},(proxy,method,args)->{
+                switch(method.getName()){
+                    case "bind":
+                        try{
+                            guard();int fd=((Number)args[0]).intValue();
+                            if(service!=null&&!service.protect(fd))return false;
+                            try(android.os.ParcelFileDescriptor dup=android.os.ParcelFileDescriptor.fromFd(fd)){network.bindSocket(dup.getFileDescriptor());}
+                            return true;
+                        }catch(IOException|RuntimeException failure){return false;}
+                    case "cancelled":try{guard();return false;}catch(IOException|RuntimeException stopped){return true;}
+                    case "hashCode":return System.identityHashCode(proxy);
+                    case "equals":return proxy==args[0];
+                    case "toString":return "IcmpRelayNetwork";
+                    default:throw new UnsupportedOperationException(method.getName());
+                }
+            });
+            byte[] reply=(byte[])api.getMethod("exchangeIcmpRelay",String.class,byte[].class,binding).invoke(null,settings.endpoint,packet,cb);
+            guard();
+            if(reply==null||reply.length<32||reply.length>1432||!Arrays.equals(responseMagic,Arrays.copyOf(reply,4)))throw new IOException("ICMP relay: ответ не подтверждён");
+            return icmpCipher((byte)'R',javax.crypto.Cipher.DECRYPT_MODE,Arrays.copyOfRange(reply,4,16),responseMagic).doFinal(reply,16,reply.length-16);
+        }catch(ClassNotFoundException|NoSuchMethodException|LinkageError missing){throw new IOException("ICMP relay: требуется обновление AAR");}
+        catch(java.lang.reflect.InvocationTargetException failed){throw new IOException("ICMP relay: ping-сокет или сервер недоступен",failed);}
+        catch(ReflectiveOperationException|java.security.GeneralSecurityException|RuntimeException failed){throw new IOException("ICMP relay: неподтверждённый обмен",failed);}
     }
     private byte[] post(byte[] data)throws IOException{
         okhttp3.Request req=new okhttp3.Request.Builder().url(settings.endpoint)
@@ -449,7 +498,7 @@ final class SubscriptionRelay implements AutoCloseable {
                         if(!packet.getAddress().equals(loopback)||(peer!=null&&!peer.equals(packet.getSocketAddress())))continue;
                         UdpPacket parsed;
                         try{parsed=parseUdp(packet);}catch(IOException malformed){continue;}
-                        if(dns&&parsed.data.length>DNS_UDP_MAX)continue;
+                        if((dns&&parsed.data.length>DNS_UDP_MAX)||(icmp&&parsed.data.length>ICMP_CHUNK))continue;
                         if(peer==null){peer=packet.getSocketAddress();udp.connect(peer);}
                         UdpFlow flow=flows.get(parsed.target);
                         if(flow==null&&flows.size()<MAX_UDP_FLOWS){
@@ -496,13 +545,14 @@ final class SubscriptionRelay implements AutoCloseable {
     private void rawUdpLoop(DatagramSocket udp,UdpPacket template){
         Map<SocketAddress,UdpFlow> flows=new LinkedHashMap<>();
         try(DatagramSocket socket=udp){
-            byte[] buffer=new byte[API_CHUNK+1];int round=0;
+            int max=icmp?ICMP_CHUNK:API_CHUNK;
+            byte[] buffer=new byte[max+1];int round=0;
             while(!closed){
                 guard();
                 DatagramPacket packet=new DatagramPacket(buffer,buffer.length);UdpFlow sent=null;
                 try{
                     socket.receive(packet);
-                    if(!packet.getAddress().isLoopbackAddress()||packet.getLength()>API_CHUNK)continue;
+                    if(!packet.getAddress().isLoopbackAddress()||packet.getLength()>max)continue;
                     SocketAddress peer=packet.getSocketAddress();
                     UdpFlow flow=flows.get(peer);
                     if(flow==null&&flows.size()<4){

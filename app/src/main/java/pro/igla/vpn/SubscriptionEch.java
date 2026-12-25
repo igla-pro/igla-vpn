@@ -58,25 +58,26 @@ final class SubscriptionEch {
                 }
             });
             String agent="igLA-VPN/"+BuildConfig.VERSION_NAME;
+            String identity=Subscription.identityJson(address);
             String json;
             if(http3){
-                Method fetch=api.getMethod(h3ech?"fetchHTTP3EchSubscription":"fetchHTTP3Subscription",String.class,String.class,String.class,binding);
-                json=(String)fetch.invoke(null,address,doh,agent,callback);
+                Method fetch=api.getMethod(h3ech?"fetchHTTP3EchSubscriptionWithHeaders":"fetchHTTP3SubscriptionWithHeaders",String.class,String.class,String.class,String.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,identity,callback);
             }else if(fragment){
-                Method fetch=api.getMethod("fetchEchFragmentedSubscription",String.class,String.class,String.class,binding);
-                json=(String)fetch.invoke(null,address,doh,agent,callback);
+                Method fetch=api.getMethod("fetchEchFragmentedSubscriptionWithHeaders",String.class,String.class,String.class,String.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,identity,callback);
             }else if(socksPort!=0&&front==null){
-                Method fetch=api.getMethod("fetchEchSubscriptionViaSocks",String.class,String.class,String.class,int.class,binding);
-                json=(String)fetch.invoke(null,address,doh,agent,socksPort,callback);
+                Method fetch=api.getMethod("fetchEchSubscriptionViaSocksWithHeaders",String.class,String.class,String.class,String.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,identity,socksPort,callback);
             }else if(socksPort!=0){
-                Method fetch=api.getMethod("fetchFrontedSubscriptionViaSocks",String.class,String.class,String.class,String.class,String.class,String.class,int.class,int.class,binding);
-                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,front.timeoutSeconds,socksPort,callback);
+                Method fetch=api.getMethod("fetchFrontedSubscriptionViaSocksWithHeaders",String.class,String.class,String.class,String.class,String.class,String.class,String.class,int.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,identity,front.timeoutSeconds,socksPort,callback);
             }else if(front==null){
-                Method fetch=api.getMethod("fetchEchSubscription",String.class,String.class,String.class,binding);
-                json=(String)fetch.invoke(null,address,doh,agent,callback);
+                Method fetch=api.getMethod("fetchEchSubscriptionWithHeaders",String.class,String.class,String.class,String.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,identity,callback);
             }else{
-                Method fetch=api.getMethod("fetchFrontedSubscription",String.class,String.class,String.class,String.class,String.class,String.class,int.class,binding);
-                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,front.timeoutSeconds,callback);
+                Method fetch=api.getMethod("fetchFrontedSubscriptionWithHeaders",String.class,String.class,String.class,String.class,String.class,String.class,String.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,identity,front.timeoutSeconds,callback);
             }
             if(cancellation!=null)cancellation.check();
             if(hop!=null)hop.requireUnderlyingNetwork(network);

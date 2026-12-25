@@ -51,6 +51,8 @@ public final class MainActivity extends Activity {
     private int screen;
     private LinearLayout subscriptionToolbar;
     private Button subscriptionRefresh,subscriptionDelete,subscriptionInfo;
+    private LinearLayout announcementBanner;
+    private String announcementKey="";
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
     private LinearLayout categoryChips;
     private int latencySort=0;
@@ -381,6 +383,7 @@ public final class MainActivity extends Activity {
             return true;
         });
         LinearLayout serverPane=box(true);
+        announcementBanner=box(true);announcementBanner.setTag("subscription-announcement");announcementBanner.setPadding(dp(12),dp(6),dp(8),dp(6));announcementBanner.setBackground(shape(PANEL,14,EDGE));announcementBanner.setVisibility(View.GONE);serverPane.addView(announcementBanner,-1,-2);
         selectionBar=box(false);
         selectionBar.setTag("server-selection-bar");
         selectionBar.setBackground(shape(SELECTED,16,EDGE));
@@ -4874,7 +4877,23 @@ public final class MainActivity extends Activity {
         }
         if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(position+servers.getHeaderViewsCount(),dp(8));}
     }
+    private void renderAnnouncement(){
+        if(announcementBanner==null)return;
+        org.json.JSONObject values=sourceFilter.isEmpty()?null:app.subscriptionAnnouncement(sourceFilter);
+        String message=values==null?"":values.optString("announce",""),url=values==null?"":values.optString("announce-url","");
+        String id=sourceFilter,key=SubscriptionMetadata.hash(message+"\n"+url);
+        android.content.SharedPreferences dismissed=getSharedPreferences("subscription_announcements",MODE_PRIVATE);
+        boolean visible=(!message.isEmpty()||!url.isEmpty())&&!key.equals(dismissed.getString(id,""));
+        String state=id+":"+key+":"+visible;
+        if(state.equals(announcementKey))return;announcementKey=state;
+        announcementBanner.removeAllViews();announcementBanner.setVisibility(visible?View.VISIBLE:View.GONE);if(!visible)return;
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView note=text(message.isEmpty()?"Объявление подписки":message,14,INK,false);note.setSingleLine(false);flex(row,note);
+        Button close=button("×",MUTED,PANEL);close.setContentDescription("Закрыть объявление");close.setOnClickListener(v->{dismissed.edit().putString(id,key).apply();renderAnnouncement();});row.addView(close,dp(40),dp(40));announcementBanner.addView(row,-1,-2);
+        if(!url.isEmpty()){Button more=button("Подробнее",BLUE,PANEL);more.setOnClickListener(v->{try{android.net.Uri uri=android.net.Uri.parse(url);if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null)return;startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(Exception e){importNotice("Не удалось открыть ссылку");}});announcementBanner.addView(more,-1,-2);}
+    }
     private void renderSources(){
+        renderAnnouncement();
         String revision=app.subscriptionRevision();
         if(java.util.Objects.equals(renderedSourceRevision,revision)&&java.util.Objects.equals(renderedSourceFilter,sourceFilter))return;
         java.util.List<SubscriptionSources.Entry> entries;

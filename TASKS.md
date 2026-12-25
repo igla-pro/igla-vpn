@@ -195,3 +195,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## SUBSCRIPTION-HTTP3 — source implemented / NOT RUN
 - Explicit HTTP/3-only subscription loader via the same Go AAR and its pinned sing-box quic-go dependency (v0.61.0-sing-box-mod.16). DoH public-address resolution, Android network-bound UDP, original TLS certificate, same-origin redirects, limits and cancellation. No HTTP/2/TCP fallback for the subscription body. DoH itself uses verified HTTPS/TCP. H3 + ECH and H3 + ByeDPI are not implied. Requires reachable QUIC listener. Native branch feature/subscription-transport-combinations updated to 5b718acea195877acb1bc4b797ec640ea40e9aed; AAR/APK, TLS/QUIC interoperability and device QA NOT RUN.
+
+## SUBSCRIPTION-AUTO-ECH — strict automatic combination / source implemented, NOT RUN
+- Opt-in Auto mode tries strict native ECH, then strict ECH through the independently configured ByeDPI strategy on IOException if its native library is available and request not cancelled. Never retries as ordinary HTTPS, Fronting or HTTP/3 without ECH. Existing hostname, encrypted DNS, TLS checks and same-origin restrictions remain. At most two transport attempts, each bounded by native timeout; scheduled/manual use the same dispatch. This is not a global auto selector for all protocols. Device and build QA NOT RUN.

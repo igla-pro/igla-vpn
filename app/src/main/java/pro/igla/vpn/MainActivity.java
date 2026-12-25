@@ -1971,8 +1971,8 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)"},
-                "http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI"},
+                "auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
                     if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
                     if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
@@ -1981,6 +1981,7 @@ public final class MainActivity extends Activity {
                         if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
                         else if(i==6)settings.saveSubscriptionEchByeDpi();
                         else if(i==8)settings.saveSubscriptionHttp3();
+                        else if(i==9)settings.saveSubscriptionAutoEch();
                         else settings.saveSubscriptionEch(i==1);
                         transport.setText(subscriptionTransportLabel(settings));refreshModeSettings();}
                     catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
@@ -2005,6 +2006,7 @@ public final class MainActivity extends Activity {
             case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
             case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
             case "http3":return "Загрузка: HTTP/3 ▾";
+            case "auto_ech":return "Загрузка: Авто (строгий ECH) ▾";
             case "fronting_byedpi":return "Загрузка: Domain Fronting + ByeDPI ▾";
             case "fronting":return "Загрузка: Domain Fronting ▾";
             case "ech":return "Загрузка: CDN + ECH ▾";

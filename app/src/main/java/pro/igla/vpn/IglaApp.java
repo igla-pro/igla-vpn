@@ -1135,6 +1135,19 @@ public final class IglaApp extends Application {
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
         if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
+        if("auto_ech".equals(method)){
+            String doh=repo.subscriptionEchDoh();
+            try{return SubscriptionEch.fetch(address,doh,network,cancellation);}
+            catch(java.io.IOException direct){
+                if(cancellation!=null)cancellation.check();
+                if(!ByeDpiScanner.available(this))throw direct;
+                try{return SubscriptionByeDpi.fetchNative(this,address,doh,null,network,cancellation);}
+                catch(java.io.IOException combined){
+                    if(cancellation!=null)cancellation.check();
+                    combined.addSuppressed(direct);throw combined;
+                }
+            }
+        }
         if("http3".equals(method))return SubscriptionEch.fetchHttp3(address,repo.subscriptionEchDoh(),network,cancellation);
         if("ech_byedpi".equals(method))return SubscriptionByeDpi.fetchNative(this,address,repo.subscriptionEchDoh(),null,network,cancellation);
         if("fronting".equals(method)||"fronting_byedpi".equals(method)){

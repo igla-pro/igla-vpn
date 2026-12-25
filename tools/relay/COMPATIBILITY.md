@@ -8,7 +8,7 @@
 | MASQUE relay | yes | yes | no | yes | experimental, max 1024 |
 | TURN (UDP/IPv4) | yes | yes | no | yes | experimental, max 1024 |
 | WebRTC DataChannel (IPv4) | yes | yes | no | yes | experimental, max 1024 |
-| Provider-specific cloud API | pending | pending | pending | pending | pending |
+| Yandex/VK/Selectel S3 mailbox | yes | yes | no | yes | experimental, high latency |
 
 All relay carriers require an operator-controlled, configured server. A fixed
 VPN ingress is not a replacement for a VPN server. Local whitelist mode uses

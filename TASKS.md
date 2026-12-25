@@ -233,3 +233,6 @@ Codex выполняет только разработку. Все поруче�
 
 ## WEBRTC-RELAY — source implemented / NOT RUN
 - Pion WebRTC v4.2.10 and ICE v4.2.2, operator HTTPS signaling with bearer authentication and verified certificate, protected IPv4 UDP ICE mux, restrict answer candidates to configured public IPv4, ordered DTLS/SCTP data channel; own ICE-lite bridge forwards only to fixed loopback relay. Subscription, VPN fixed TCP and whitelist local TCP/UDP (1024 max), opt-in auto. No fixed QUIC ingress, STUN/TURN fallback or IPv6. Native commit 9b8f1b187da9e5a1c38600e4e4eb8f9225ac0e64. Build/traffic NOT RUN.
+
+## CLOUD-S3-RELAY — source implemented / NOT RUN
+- Explicit provider endpoint validation for Yandex Cloud, VK Cloud and Selectel; AWS SigV4 HTTPS private bucket mailbox with encrypted directional AES-GCM envelopes bound to random object IDs, dedicated worker, existing relay authorization/target/port policies. Android subscription, fixed TCP ingress, local whitelist TCP and experimental UDP, opt-in auto. No provider default credentials, public buckets, fixed QUIC VPN or claim of censorship reachability. Bucket/credentials and worker must be configured separately; polling latency/cost and lifecycle cleanup documented. Go/Android builds and provider/live traffic NOT RUN.

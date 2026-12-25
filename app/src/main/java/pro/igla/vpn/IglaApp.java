@@ -1154,7 +1154,7 @@ public final class IglaApp extends Application {
     }
     private Subscription.Result fetchSubscriptionUsing(String address,android.net.Network network,Subscription.Cancellation cancellation,SettingsRepository repo,String method)throws java.io.IOException{
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
-        if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method)||RelaySettings.ICMP.equals(method)||RelaySettings.MASQUE.equals(method)||RelaySettings.TURN.equals(method)||RelaySettings.WEBRTC.equals(method))
+        if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method)||RelaySettings.ICMP.equals(method)||RelaySettings.MASQUE.equals(method)||RelaySettings.TURN.equals(method)||RelaySettings.WEBRTC.equals(method)||CloudRelay.mode(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
         if("ech_fragment".equals(method))return SubscriptionEch.fetchEchFragmented(address,repo.subscriptionEchDoh(),network,cancellation);
         if("auto_ech".equals(method)){

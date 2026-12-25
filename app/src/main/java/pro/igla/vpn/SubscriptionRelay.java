@@ -35,12 +35,14 @@ final class SubscriptionRelay implements AutoCloseable {
     final byte[] key,localToken=new byte[32];
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
+    final CloudRelay cloud;
     final ExecutorService workers=Executors.newFixedThreadPool(12,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
     final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     final Set<DatagramSocket> datagrams=ConcurrentHashMap.newKeySet();
     volatile boolean closed;
     private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel,TunnelService service)throws IOException{
         this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
+        cloud=CloudRelay.mode(settings.mode)?CloudRelay.parse(settings.mode,settings.endpoint):null;
         dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);turn=RelaySettings.TURN.equals(settings.mode);rtc=RelaySettings.WEBRTC.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode)||turn||rtc;key=settings.key();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
@@ -54,7 +56,7 @@ final class SubscriptionRelay implements AutoCloseable {
         }else if(icmp||masque){resolver=null;api=null;}
         else{
             resolver=null;
-            URL endpoint=Subscription.validateUrl(settings.endpoint);
+            URL endpoint=Subscription.validateUrl(cloud==null?settings.endpoint:"https://"+cloud.host+"/");
             if(endpoint.getHost().matches("[0-9.]+")&&!Subscription.publicAddress(InetAddress.getByName(endpoint.getHost())))
                 throw new IOException("Relay: недопустимый адрес API");
             api=new okhttp3.OkHttpClient.Builder().socketFactory(service==null?network.getSocketFactory():protectedSockets())
@@ -82,7 +84,7 @@ final class SubscriptionRelay implements AutoCloseable {
         if(cfg==null)throw new IOException("Relay: параметры не заданы");
         if(cfg.udp||cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
         try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel,null)){
-            if(tunnel.icmp||tunnel.masque)tunnel.verifyFixedCarrier();
+            if(tunnel.icmp||tunnel.masque||tunnel.cloud!=null)tunnel.verifyFixedCarrier();
             okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
                 .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
                 .socketFactory(tunnel.sockets()).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
@@ -95,7 +97,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     static SubscriptionRelay vpn(TunnelService service,RelaySettings cfg,Network network)throws IOException{
         SubscriptionRelay relay=new SubscriptionRelay(service,cfg,network,null,service);
-        try{if((relay.icmp||relay.masque)&&!relay.v2())relay.verifyFixedCarrier();return relay;}
+        try{if((relay.icmp||relay.masque||relay.cloud!=null)&&!relay.v2())relay.verifyFixedCarrier();return relay;}
         catch(IOException|RuntimeException failure){relay.close();throw failure;}
     }
     void verifyFixedCarrier()throws IOException{
@@ -348,7 +350,27 @@ final class SubscriptionRelay implements AutoCloseable {
         catch(java.lang.reflect.InvocationTargetException failed){throw new IOException("ICMP relay: ping-сокет или сервер недоступен",failed);}
         catch(ReflectiveOperationException|java.security.GeneralSecurityException|RuntimeException failed){throw new IOException("ICMP relay: неподтверждённый обмен",failed);}
     }
+    private byte[] cloudExchange(byte[] data)throws IOException{
+        guard();
+        byte[] randomId=new byte[16],nonce=new byte[NONCE];RANDOM.nextBytes(randomId);RANDOM.nextBytes(nonce);
+        String id=CloudRelay.hex(randomId);
+        byte[] magic={'C','Q','0','1'},responseMagic={'C','R','0','1'};
+        byte[] aad=ByteBuffer.allocate(36).put(magic).put(id.getBytes(StandardCharsets.US_ASCII)).array();
+        try{
+            byte[] sealed=carrierCipher("igla-cloud-v1",(byte)'Q',javax.crypto.Cipher.ENCRYPT_MODE,nonce,aad).doFinal(data);
+            byte[] packet=ByteBuffer.allocate(4+NONCE+sealed.length).put(magic).put(nonce).put(sealed).array();
+            byte[] reply=cloud.exchange(api,id,packet,this::guard);
+            guard();
+            if(reply==null||reply.length<70||reply.length>CloudRelay.MAX_FRAME||!Arrays.equals(responseMagic,Arrays.copyOf(reply,4)))
+                throw new IOException("S3: ответ не подтверждён");
+            byte[] responseAad=ByteBuffer.allocate(36).put(responseMagic).put(id.getBytes(StandardCharsets.US_ASCII)).array();
+            byte[] result=carrierCipher("igla-cloud-v1",(byte)'R',javax.crypto.Cipher.DECRYPT_MODE,Arrays.copyOfRange(reply,4,16),responseAad).doFinal(reply,16,reply.length-16);
+            cloud.cleanup(api,id);
+            return result;
+        }catch(java.security.GeneralSecurityException e){throw new IOException("S3: ответ не подтверждён",e);}
+    }
     private byte[] post(byte[] data)throws IOException{
+        if(cloud!=null)return cloudExchange(data);
         okhttp3.Request req=new okhttp3.Request.Builder().url(settings.endpoint)
             .header("Cache-Control","no-store").post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/octet-stream"),data)).build();
         try(okhttp3.Response r=api.newCall(req).execute()){

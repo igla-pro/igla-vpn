@@ -14,6 +14,9 @@ import (
  "encoding/base64"
  "encoding/binary"
  "encoding/hex"
+ "encoding/xml"
+ "net/url"
+ "regexp"
  "errors"
  "flag"
  "fmt"
@@ -359,6 +362,91 @@ func(r *relay) serveTurnUDP(address string)error{
   default:}
  }
 }
+
+const cloudMax=8274
+type cloudStore struct{
+ host,bucket,prefix,region,access,secret string
+ client *http.Client
+}
+func cloudMatch(pattern,value string)bool{return regexp.MustCompile(pattern).MatchString(value)}
+func newCloudStore(provider,host,bucket,prefix,region string)(*cloudStore,error){
+ allowed:=provider=="yandex"&&host=="storage.yandexcloud.net"&&region=="ru-central1"||
+  provider=="vk"&&cloudMatch("^hb(\\.[a-z0-9-]+)?\\.vkcloud-storage\\.ru$",host)||
+  provider=="selectel"&&cloudMatch("^s3\\.[a-z0-9-]+\\.storage\\.selcloud\\.ru$",host)
+ access,secret:=os.Getenv("IGLA_S3_ACCESS_KEY"),os.Getenv("IGLA_S3_SECRET_KEY")
+ if !allowed||!cloudMatch("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",bucket)||
+  !cloudMatch("^[A-Za-z0-9_-]{1,64}$",prefix)||!cloudMatch("^[a-z0-9-]{1,32}$",region)||
+  !cloudMatch("^[A-Za-z0-9_-]{1,128}$",access)||!cloudMatch("^[!-~]{1,256}$",secret){return nil,errors.New("invalid cloud mailbox configuration")}
+ tr:=&http.Transport{DialContext:(&net.Dialer{Timeout:5*time.Second}).DialContext,TLSHandshakeTimeout:5*time.Second,MaxIdleConns:16,MaxIdleConnsPerHost:16,IdleConnTimeout:30*time.Second}
+ return &cloudStore{host:host,bucket:bucket,prefix:prefix,region:region,access:access,secret:secret,client:&http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}},nil
+}
+func cloudHash(data []byte)string{h:=sha256.Sum256(data);return hex.EncodeToString(h[:])}
+func cloudHmac(key []byte,value string)[]byte{m:=hmac.New(sha256.New,key);m.Write([]byte(value));return m.Sum(nil)}
+func(s *cloudStore) request(method,key string,query url.Values,data []byte,limit int)(int,[]byte,error){
+ path:="/"+s.bucket
+ if key!=""{path+="/"+key}
+ qs:=query.Encode()
+ endpoint:="https://"+s.host+path
+ if qs!=""{endpoint+="?"+qs}
+ date:=time.Now().UTC().Format("20060102T150405Z");day:=date[:8]
+ scope:=day+"/"+s.region+"/s3/aws4_request"
+ hash:=cloudHash(data);signed:="host;x-amz-content-sha256;x-amz-date"
+ canonical:=method+"\n"+path+"\n"+qs+"\nhost:"+s.host+"\nx-amz-content-sha256:"+hash+"\nx-amz-date:"+date+"\n\n"+signed+"\n"+hash
+ toSign:="AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+cloudHash([]byte(canonical))
+ k:=cloudHmac(cloudHmac(cloudHmac(cloudHmac([]byte("AWS4"+s.secret),day),s.region),"s3"),"aws4_request")
+ signature:=hex.EncodeToString(cloudHmac(k,toSign))
+ req,e:=http.NewRequest(method,endpoint,bytes.NewReader(data));if e!=nil{return 0,nil,e}
+ req.Header.Set("x-amz-date",date);req.Header.Set("x-amz-content-sha256",hash)
+ req.Header.Set("Authorization","AWS4-HMAC-SHA256 Credential="+s.access+"/"+scope+", SignedHeaders="+signed+", Signature="+signature)
+ req.Header.Set("Cache-Control","no-store")
+ resp,e:=s.client.Do(req);if e!=nil{return 0,nil,errors.New("S3 request failed")};defer resp.Body.Close()
+ b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit+1)));if e!=nil||len(b)>limit{return resp.StatusCode,nil,errors.New("S3 response too large")}
+ return resp.StatusCode,b,nil
+}
+func(r *relay) cloudFrame(id string,q []byte)[]byte{
+ if len(q)<70||len(q)>cloudMax||!bytes.Equal(q[:4],[]byte("CQ01")){return nil}
+ g,e:=r.carrierCipher("igla-cloud-v1",'Q');if e!=nil{return nil}
+ aad:=append([]byte("CQ01"),[]byte(id)...)
+ raw,e:=g.Open(nil,q[4:16],q[16:],aad);if e!=nil{return nil}
+ reply:=r.exchange(raw,maxData);if reply==nil{return nil}
+ g,e=r.carrierCipher("igla-cloud-v1",'R');if e!=nil{return nil}
+ nonce:=make([]byte,nonceSize);if _,e=rand.Read(nonce);e!=nil{return nil}
+ magic:=[]byte("CR01");out:=append(append([]byte(nil),magic...),nonce...)
+ return g.Seal(out,nonce,reply,append([]byte("CR01"),[]byte(id)...))
+}
+func(r *relay) serveCloud(s *cloudStore)error{
+ type listResult struct{Contents []struct{Key string; LastModified time.Time} `xml:"Contents"`}
+ prefix:=s.prefix+"/q/"
+ for{
+  code,data,e:=s.request("GET","",url.Values{"list-type":{"2"},"max-keys":{"64"},"prefix":{prefix}},nil,131072)
+  if e!=nil||code!=200{time.Sleep(2*time.Second);continue}
+  var list listResult
+  if xml.Unmarshal(data,&list)!=nil{time.Sleep(2*time.Second);continue}
+  var wg sync.WaitGroup
+  count:=0
+  for _,item:=range list.Contents{
+   if count>=16{break}
+   if !strings.HasPrefix(item.Key,prefix){continue}
+   id:=strings.TrimPrefix(item.Key,prefix)
+   if !cloudMatch("^[0-9a-f]{32}$",id){continue}
+   count++;wg.Add(1)
+   go func(id,key string,modified time.Time){
+    defer wg.Done()
+    if modified.IsZero()||time.Since(modified)>2*time.Minute{s.request("DELETE",key,nil,nil,4096);return}
+    code,q,e:=s.request("GET",key,nil,nil,cloudMax)
+    if e!=nil||code!=200{return}
+    reply:=r.cloudFrame(id,q)
+    if reply!=nil{
+     code,_,e=s.request("PUT",s.prefix+"/r/"+id,nil,reply,4096)
+     if e!=nil||(code!=200&&code!=201&&code!=204){return}
+    }
+    s.request("DELETE",key,nil,nil,4096)
+   }(id,item.Key,item.LastModified)
+  }
+  wg.Wait()
+  time.Sleep(500*time.Millisecond)
+ }
+}
 func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
  proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
@@ -368,30 +456,36 @@ func main(){
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
  icmpAddr:=flag.String("icmp","","IPv4 ICMP listener address; empty disables; requires CAP_NET_RAW")
+ cloudProvider:=flag.String("cloud-provider","","private S3 mailbox: yandex, vk, selectel")
+ cloudHost:=flag.String("cloud-host","","provider S3 API host")
+ cloudBucket:=flag.String("cloud-bucket","","private bucket")
+ cloudPrefix:=flag.String("cloud-prefix","","dedicated mailbox prefix")
+ cloudRegion:=flag.String("cloud-region","","S3 signing region")
  turnAddr:=flag.String("turn-udp","","authenticated TURN peer UDP listener; empty disables")
  masqueAddr:=flag.String("masque-udp","","loopback UDP relay behind authenticated CONNECT-UDP proxy")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
  ns:=flag.String("ns","","authoritative nameserver hostname outside delegated zone")
  flag.Parse()
  key,err:=hex.DecodeString(os.Getenv("IGLA_RELAY_KEY"))
- if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""&&*icmpAddr==""&&*masqueAddr==""&&*turnAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
+ if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""&&*icmpAddr==""&&*masqueAddr==""&&*turnAddr==""&&*cloudProvider==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
  if !*proxy{if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}}
  allowed:=map[string]bool{}
  for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
  udpAllowed:=map[string]bool{}
  if *udpDNS&&(!*proxy||*dnsAddr==""||*udpPorts==""){log.Fatal("UDP DNS requires local-proxy, DNS listener and UDP ports")}
- if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS&&*icmpAddr==""&&*masqueAddr==""&&*turnAddr==""){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
+ if *udpPorts!=""{if !*proxy||(*httpAddr==""&&!*udpDNS&&*icmpAddr==""&&*masqueAddr==""&&*turnAddr==""&&*cloudProvider==""){log.Fatal("UDP requires enabled local-proxy carrier")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
  r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,udpDNS:*udpDNS,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
- errs:=make(chan error,5)
+ errs:=make(chan error,6)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}
  if *dnsAddr!=""{go func(){errs<-r.serveDNS(*dnsAddr,*zone,*ns)}()}
  if *icmpAddr!=""{go func(){errs<-r.serveICMP(*icmpAddr)}()}
  if *masqueAddr!=""{go func(){errs<-r.serveMasqueUDP(*masqueAddr)}()}
  if *turnAddr!=""{go func(){errs<-r.serveTurnUDP(*turnAddr)}()}
+ if *cloudProvider!=""{s,e:=newCloudStore(*cloudProvider,*cloudHost,*cloudBucket,*cloudPrefix,*cloudRegion);if e!=nil{log.Fatal(e)};go func(){errs<-r.serveCloud(s)}()}
  log.Fatal(fmt.Errorf("listener stopped: %w",<-errs))
 }

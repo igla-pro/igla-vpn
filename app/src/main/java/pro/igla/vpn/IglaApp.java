@@ -1149,6 +1149,7 @@ public final class IglaApp extends Application {
                 }
             }
         }
+        if("http3_ech".equals(method))return SubscriptionEch.fetchHttp3Ech(address,repo.subscriptionEchDoh(),network,cancellation);
         if("http3".equals(method))return SubscriptionEch.fetchHttp3(address,repo.subscriptionEchDoh(),network,cancellation);
         if("ech_byedpi".equals(method))return SubscriptionByeDpi.fetchNative(this,address,repo.subscriptionEchDoh(),null,network,cancellation);
         if("fronting".equals(method)||"fronting_byedpi".equals(method)){

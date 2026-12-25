@@ -1523,6 +1523,12 @@ public final class MainActivity extends Activity {
             transport.setOnClickListener(v->chooseSubscriptionTransport(settings,transport));addCard(root,transport);
             settingsEntry(root,"DNS для ECH / Fronting / HTTP/3","Отдельный DoH",this::showSubscriptionResolver);
             if(ByeDpiScanner.available(this))settingsEntry(root,"Стратегия ByeDPI для подписок",ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(SubscriptionByeDpi.PRESET,"")),()->chooseByeDpiPreset(SubscriptionByeDpi.PRESET,this::refreshModeSettings));
+            settingsEntry(root,"Заголовки клиента",Subscription.incyCompatibility(this)?"Совместимость INCY (экспериментально)":"igLA VPN",()->{
+                new AlertDialog.Builder(this).setTitle("Заголовки клиента")
+                    .setSingleChoiceItems(new String[]{"igLA VPN","Совместимость INCY (экспериментально)"},Subscription.incyCompatibility(this)?1:0,(dialog,which)->{
+                        Subscription.setIncyCompatibility(this,which==1);dialog.dismiss();refreshModeSettings();
+                    }).setNegativeButton("Отмена",null).show();
+            });
             settingsEntry(root,"Управление подписками","Сохранённые источники и обновление",this::showSubscriptionManagement);
             settingsEntry(root,"Импорт подписки","HTTPS-ссылка из буфера, файла или QR",this::showSubscriptionsMenu);
             root.addView(routeNote("HTTPS, строгий ECH, Domain Fronting и обычный HTTPS через ByeDPI не требуют VPN-сервера. Для ByeDPI нужна обычная сеть и отдельный пресет или подтверждённая стратегия домена. ECH и Fronting требуют соответствующего AAR. DNS-туннель и HTTPS API требуют собственного relay-сервера; DNS подходит для небольших подписок. Комбинации ECH / Fronting + ByeDPI пока не реализованы."));

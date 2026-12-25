@@ -16,6 +16,27 @@ import javax.net.SocketFactory;
 final class SubscriptionByeDpi {
     static final String PRESET="subscription_preset_v1";
     private SubscriptionByeDpi(){}
+    static Subscription.Result fetchNative(Context context,String address,String doh,SubscriptionFronting front,Network preferred,Subscription.Cancellation cancellation)throws IOException{
+        URL url=Subscription.validateUrl(address);
+        if(!ByeDpiScanner.available(context))throw new IOException("ByeDPI подписок: библиотека отсутствует");
+        if(cancellation!=null)cancellation.check();
+        ByeDpiScanner hop=new ByeDpiScanner(context);
+        try{
+            Network network=hop.subscriptionNetwork(preferred);
+            // The TLS front name, rather than the inner HTTP authority, is the
+            // configured strategy's reference host in fronting mode.
+            String host=front==null?url.getHost().toLowerCase(Locale.ROOT):front.sni;
+            android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
+            String selected=prefs.getString(PRESET,"");
+            ByeDpiScanner.Strategy strategy=selected.isEmpty()?
+                ByeDpiCatalog.verified(prefs,ScanNetwork.current(context),Collections.singletonList(host)):
+                ByeDpiPresets.resolve(ByeDpiPresets.selected(selected),host);
+            if(strategy==null)throw new IOException("ByeDPI подписок: выберите пресет или проверьте домен");
+            int port=hop.openSubscriptionHop(strategy,network);
+            if(cancellation!=null)cancellation.check();
+            return SubscriptionEch.fetchViaByeDpi(address,doh,front,network,cancellation,port,hop);
+        }finally{hop.closeHop();}
+    }
     static Subscription.Result fetch(Context context,String address,Network preferred,Subscription.Cancellation cancellation)throws IOException{
         URL url=Subscription.validateUrl(address);
         if(!ByeDpiScanner.available(context))throw new IOException("ByeDPI подписок: библиотека отсутствует");

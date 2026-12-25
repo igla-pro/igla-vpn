@@ -1967,13 +1967,15 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay"},
-                RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI"},
+                "fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
-                    if(i==2){showSubscriptionFronting(settings,transport);return;}
-                    if(i>=4){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:RelaySettings.API);return;}
+                    if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
+                    if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
+                    if(i==4||i==5){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:RelaySettings.API);return;}
                     try{
                         if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
+                        else if(i==6)settings.saveSubscriptionEchByeDpi();
                         else settings.saveSubscriptionEch(i==1);
                         transport.setText(subscriptionTransportLabel(settings));refreshModeSettings();}
                     catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
@@ -1996,6 +1998,8 @@ public final class MainActivity extends Activity {
             case RelaySettings.DNS:return "Загрузка: DNS-туннель ▾";
             case RelaySettings.API:return "Загрузка: HTTPS API relay ▾";
             case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
+            case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
+            case "fronting_byedpi":return "Загрузка: Domain Fronting + ByeDPI ▾";
             case "fronting":return "Загрузка: Domain Fronting ▾";
             case "ech":return "Загрузка: CDN + ECH ▾";
             default:return "Загрузка: HTTPS ▾";
@@ -2023,7 +2027,7 @@ public final class MainActivity extends Activity {
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private void showSubscriptionFronting(SettingsRepository settings,Button transport){
+    private void showSubscriptionFronting(SettingsRepository settings,Button transport,boolean byeDpi){
         SubscriptionFronting saved;
         try{saved=settings.subscriptionFronting();}catch(RuntimeException invalid){saved=null;}
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
@@ -2034,14 +2038,14 @@ public final class MainActivity extends Activity {
         timeout.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         panel.addView(text("Только для указанного домена подписки. Требуется настроенный совместимый CDN. TLS проверяет SNI; CDN должен быть доверенным. При ошибке обычный HTTPS не используется автоматически.",13,MUTED,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Domain Fronting").setView(scroll)
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(byeDpi?"Domain Fronting + ByeDPI":"Domain Fronting").setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
             try{
                 int seconds=Integer.parseInt(timeout.getText().toString().trim());
                 SubscriptionFronting cfg=new SubscriptionFronting(cdn.getText().toString(),sni.getText().toString(),host.getText().toString(),seconds);
-                settings.saveSubscriptionFronting(cfg);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();
+                settings.saveSubscriptionFronting(cfg,byeDpi);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();
             }catch(NumberFormatException bad){timeout.setError("15–90 секунд");}
             catch(IllegalArgumentException|IllegalStateException bad){importNotice(bad.getMessage());}
         });

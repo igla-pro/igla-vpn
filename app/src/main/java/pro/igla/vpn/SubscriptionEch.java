@@ -11,14 +11,20 @@ import org.json.*;
 final class SubscriptionEch {
     private SubscriptionEch(){}
     static Subscription.Result fetch(String address,String doh,Network network,Subscription.Cancellation cancellation)throws IOException{
-        return fetchNative(address,doh,null,network,cancellation);
+        return fetchNative(address,doh,null,network,cancellation,0,null);
     }
     static Subscription.Result fetchFronted(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation)throws IOException{
         if(!front.host.equalsIgnoreCase(Subscription.validateUrl(address).getHost()))
             throw new IOException("Domain Fronting: домен подписки не совпадает с Host");
-        return fetchNative(address,doh,front,network,cancellation);
+        return fetchNative(address,doh,front,network,cancellation,0,null);
     }
-    private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation)throws IOException{
+    static Subscription.Result fetchViaByeDpi(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int port,ByeDpiScanner hop)throws IOException{
+        if(port<1||port>65535||hop==null)throw new IOException("ByeDPI: нет локального SOCKS");
+        if(front!=null&&!front.host.equalsIgnoreCase(Subscription.validateUrl(address).getHost()))
+            throw new IOException("Domain Fronting: домен подписки не совпадает с Host");
+        return fetchNative(address,doh,front,network,cancellation,port,hop);
+    }
+    private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int socksPort,ByeDpiScanner hop)throws IOException{
         Subscription.validateUrl(address);
         if(cancellation!=null)cancellation.check();
         String mode=front==null?"ECH":"Domain Fronting";
@@ -32,7 +38,10 @@ final class SubscriptionEch {
                         try(ParcelFileDescriptor fd=ParcelFileDescriptor.fromFd(((Number)args[0]).intValue())){
                             network.bindSocket(fd.getFileDescriptor());return true;
                         }catch(IOException|RuntimeException failed){return false;}
-                    case "cancelled":return cancellation!=null&&cancellation.cancelled();
+                    case "cancelled":
+                        if(cancellation!=null&&cancellation.cancelled())return true;
+                        if(hop!=null)try{hop.requireUnderlyingNetwork(network);}catch(IOException|RuntimeException failed){return true;}
+                        return false;
                     case "hashCode":return System.identityHashCode(proxy);
                     case "equals":return proxy==args[0];
                     case "toString":return "SubscriptionNetwork";
@@ -41,7 +50,13 @@ final class SubscriptionEch {
             });
             String agent="igLA-VPN/"+BuildConfig.VERSION_NAME;
             String json;
-            if(front==null){
+            if(socksPort!=0&&front==null){
+                Method fetch=api.getMethod("fetchEchSubscriptionViaSocks",String.class,String.class,String.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,doh,agent,socksPort,callback);
+            }else if(socksPort!=0){
+                Method fetch=api.getMethod("fetchFrontedSubscriptionViaSocks",String.class,String.class,String.class,String.class,String.class,String.class,int.class,int.class,binding);
+                json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,front.timeoutSeconds,socksPort,callback);
+            }else if(front==null){
                 Method fetch=api.getMethod("fetchEchSubscription",String.class,String.class,String.class,binding);
                 json=(String)fetch.invoke(null,address,doh,agent,callback);
             }else{
@@ -49,6 +64,7 @@ final class SubscriptionEch {
                 json=(String)fetch.invoke(null,address,front.cdn,front.sni,front.host,doh,agent,front.timeoutSeconds,callback);
             }
             if(cancellation!=null)cancellation.check();
+            if(hop!=null)hop.requireUnderlyingNetwork(network);
             JSONObject result=new JSONObject(json);
             if(front==null&&!result.getBoolean("echAccepted"))throw new IOException("ECH не подтверждён");
             if(front!=null&&!result.getBoolean("fronting"))throw new IOException("Domain Fronting: ответ не подтверждён");

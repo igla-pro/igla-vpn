@@ -49,14 +49,18 @@ final class SettingsRepository {
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
         String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
-        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }
     void saveSubscriptionByeDpi(){
         if(!prefs.edit().putString("subscription_transport_v2","byedpi").putBoolean("subscription_ech_v1",false).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
-    boolean subscriptionEch(){return "ech".equals(subscriptionMode());}
+    boolean subscriptionEch(){return "ech".equals(subscriptionMode())||"ech_byedpi".equals(subscriptionMode());}
+    void saveSubscriptionEchByeDpi(){
+        if(!prefs.edit().putString("subscription_transport_v2","ech_byedpi").putBoolean("subscription_ech_v1",true).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
+    }
     void saveSubscriptionEch(boolean enabled){
         if(!prefs.edit().putString("subscription_transport_v2",enabled?"ech":"https").putBoolean("subscription_ech_v1",enabled).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
@@ -65,8 +69,9 @@ final class SettingsRepository {
         String value=prefs.getString("subscription_fronting_v1",null);
         return value==null?null:SubscriptionFronting.parse(value);
     }
-    void saveSubscriptionFronting(SubscriptionFronting value){
-        if(!prefs.edit().putString("subscription_transport_v2","fronting").putBoolean("subscription_ech_v1",false)
+    void saveSubscriptionFronting(SubscriptionFronting value){saveSubscriptionFronting(value,false);}
+    void saveSubscriptionFronting(SubscriptionFronting value,boolean byeDpi){
+        if(!prefs.edit().putString("subscription_transport_v2",byeDpi?"fronting_byedpi":"fronting").putBoolean("subscription_ech_v1",false)
             .putString("subscription_fronting_v1",value.serialize()).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }

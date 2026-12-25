@@ -1135,9 +1135,11 @@ public final class IglaApp extends Application {
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
         if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
-        if("fronting".equals(method)){
+        if("ech_byedpi".equals(method))return SubscriptionByeDpi.fetchNative(this,address,repo.subscriptionEchDoh(),null,network,cancellation);
+        if("fronting".equals(method)||"fronting_byedpi".equals(method)){
             SubscriptionFronting front=repo.subscriptionFronting();
             if(front==null)throw new java.io.IOException("Domain Fronting: параметры не заданы");
+            if("fronting_byedpi".equals(method))return SubscriptionByeDpi.fetchNative(this,address,repo.subscriptionEchDoh(),front,network,cancellation);
             return SubscriptionEch.fetchFronted(address,repo.subscriptionEchDoh(),front,network,cancellation);
         }
         if("ech".equals(method))return SubscriptionEch.fetch(address,repo.subscriptionEchDoh(),network,cancellation);

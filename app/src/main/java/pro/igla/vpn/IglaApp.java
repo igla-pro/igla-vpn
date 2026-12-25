@@ -165,7 +165,7 @@ public final class IglaApp extends Application {
     void restoreBackup() {
         if (state != State.IDLE || importing || !hasBackup()) return;
         try {
-            List<Profile> restored = ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", "")));
+            List<Profile> restored = ProfileList.append(builtinProfiles(),Subscription.decode(prefs.getString("scan_backup", "")));
             if(!prefs.edit().putProfiles("profiles",restored).putInt("index", 0)
                     .remove("scan_backup").remove(ScanCheckpoint.KEY).remove("verified_ids").commit())
                 throw new IllegalStateException("Не удалось записать восстановление");
@@ -256,7 +256,7 @@ public final class IglaApp extends Application {
         String id=ProfileList.identity(profile);
         if(checkpoint==null||!checkpoint.includes(id)||checkpoint.deleteBad!=deleteBad)throw new IllegalStateException("Нет контрольной точки");
         if(!checkpoint.networkMatches(ScanNetwork.current(this)))throw new IllegalStateException("Сеть изменилась; результат не сохранён");
-        boolean prune=deleteBad&&result.unsuitable();
+        boolean prune=deleteBad&&result.unsuitable()&&!isBuiltinProfile(profile);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(!prune&&result.verdict==ScanPolicy.Verdict.GOOD)verifiedNext.add(id);else verifiedNext.remove(id);
         List<Profile> next=profiles;
@@ -434,6 +434,7 @@ public final class IglaApp extends Application {
             try{new SettingsRepository(this,SettingsRepository.Scope.BYEDPI).initializeModeProfile();}
             catch(RuntimeException invalid){error("Не удалось сохранить отдельный профиль ByeDPI");}
         }
+        initializeBuiltinSubscription();
         restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());
@@ -490,6 +491,61 @@ public final class IglaApp extends Application {
     java.util.List<SubscriptionSources.Entry> subscriptionSources(){
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
+    }
+    private volatile String builtinMemberRevision;
+    private volatile java.util.Set<String> builtinMemberCache=Collections.emptySet();
+    private synchronized java.util.Set<String> builtinMembers(){
+        String raw=subscriptionRevision();
+        if(!raw.equals(builtinMemberRevision)){
+            SubscriptionSources.Entry entry=SubscriptionSources.find(subscriptionSources(),SubscriptionSources.BUILTIN_ID);
+            builtinMemberCache=entry==null?Collections.emptySet():entry.members;
+            builtinMemberRevision=raw;
+        }
+        return builtinMemberCache;
+    }
+    boolean isBuiltinProfile(Profile profile){
+        return profile!=null&&builtinMembers().contains(ProfileList.identity(profile));
+    }
+    private List<Profile> builtinProfiles(){
+        List<Profile> result=new java.util.ArrayList<>();
+        java.util.Set<String> ids=builtinMembers();
+        List<Profile> snapshot=profiles;
+        for(int i=0;i<snapshot.size();i++)if(ids.contains(ProfileList.identityAt(snapshot,i)))result.add(snapshot.get(i));
+        return result;
+    }
+    private void initializeBuiltinSubscription(){
+        try(java.io.InputStream in=getAssets().open("builtin_servers.json")){
+            String raw=ServerImportPolicy.read(in),signature=SubscriptionMetadata.hash(raw);
+            List<SubscriptionSources.Entry> entries=subscriptionSources();
+            String id=SubscriptionSources.BUILTIN_ID;
+            SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
+            if(old!=null&&signature.equals(prefs.getString("builtin_asset_v1","")))return;
+            org.json.JSONObject asset=new org.json.JSONObject(raw);
+            String url=asset.optString("url","").trim(),cipher="";
+            if(!url.isEmpty()){Subscription.validateUrl(url);cipher=SubscriptionVault.seal(id,url);}
+            org.json.JSONArray array=asset.getJSONArray("servers");
+            List<Profile> seed=new java.util.ArrayList<>();
+            for(int i=0;i<array.length();i++){
+                Object item=array.get(i);
+                String body=item instanceof String?(String)item:item.toString();
+                seed.addAll(Subscription.decodeResult(body,Collections.emptyMap(),null).profiles);
+            }
+            java.util.Set<String> members=new java.util.LinkedHashSet<>();
+            if(old!=null)members.addAll(old.members);
+            for(Profile p:seed)members.add(ProfileList.identity(p));
+            boolean sameSource=old!=null&&old.hasSource()&&!url.isEmpty()&&url.equals(SubscriptionVault.open(id,old.cipher));
+            SubscriptionSchedule schedule=url.isEmpty()?SubscriptionSchedule.defaults():
+                sameSource&&old.schedule.enabled()?old.schedule:
+                new SubscriptionSchedule(SubscriptionSchedule.FOLLOW_PROVIDER,24,true,true,System.currentTimeMillis(),0);
+            SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,cipher,SubscriptionSources.BUILTIN_TITLE,
+                members,members,old==null?0:old.updatedAt,schedule);
+            List<Profile> merged=ProfileList.append(profiles,seed);
+            ServerDatabase.Editor edit=prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null))
+                .putString("builtin_asset_v1",signature);
+            if(merged.size()!=profiles.size())edit.putProfiles("profiles",merged);
+            if(!edit.commit())throw new IllegalStateException();
+            if(merged.size()!=profiles.size())profiles=merged;
+        }catch(Exception invalid){error("Не удалось загрузить встроенные серверы");}
     }
     String createLocalSubscription(String rawTitle){
         if(importing||checking||speedChecking||state!=State.IDLE)
@@ -553,7 +609,7 @@ public final class IglaApp extends Application {
             throw new IllegalArgumentException("Это название зарезервировано");
         if(SubscriptionSources.findTitle(entries,title)!=null)
             throw new IllegalArgumentException("Подписка с таким названием уже существует");
-        if(entries.size()>=SubscriptionSources.MAX_SOURCES)
+        if(SubscriptionSources.ordinaryCount(entries)>=SubscriptionSources.MAX_SOURCES)
             throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
         return title;
     }
@@ -566,6 +622,8 @@ public final class IglaApp extends Application {
             throw new IllegalStateException("Завершите текущую операцию");
         if(selected.isEmpty()||!new java.util.HashSet<>(profiles).containsAll(selected))
             throw new IllegalArgumentException("Выбранные серверы больше не доступны");
+        if(SubscriptionSources.isBuiltin(toId)||(move&&SubscriptionSources.isBuiltin(fromId)))
+            throw new IllegalArgumentException("Встроенную подписку нельзя изменять вручную");
         if(toId==null||toId.isEmpty()||toId.equals(fromId))
             throw new IllegalArgumentException("Выберите другую подписку");
         List<SubscriptionSources.Entry> entries=subscriptionSources();
@@ -601,6 +659,7 @@ public final class IglaApp extends Application {
         return true;
     }
     void removeSubscriptionSource(String id){
+        if(SubscriptionSources.isBuiltin(id)){error("Встроенную подписку нельзя удалить");refresh();return;}
         if(importing||checking||speedChecking||state!=State.IDLE)return;
         try{
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),null,id)).commit())
@@ -674,6 +733,7 @@ public final class IglaApp extends Application {
                 if(register&&existing==null){
                     Object title=imported.metadata.values.get("profile-title");
                     if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title);
+                    if(existing!=null&&SubscriptionSources.isBuiltin(existing.id))throw new IllegalArgumentException("Встроенная подписка защищена");
                 }
                 final boolean replace=clear&&existing==null;
                 final Subscription.Result identified;
@@ -734,7 +794,7 @@ public final class IglaApp extends Application {
                         importing=false;if(state==State.IMPORTING)update(State.IDLE,"Автообновление отменено");else refresh();
                         finishAuto(ticket);return;
                     }
-                    List<Profile> base=replace?Collections.emptyList():profiles;
+                    List<Profile> base=replace?builtinProfiles():profiles;
                     List<Profile> merged=ProfileList.append(base,plan==null?result:plan.candidates);
                     int added=merged.size()-base.size();
                     int listAdded=added,listTotal=merged.size();
@@ -898,7 +958,7 @@ public final class IglaApp extends Application {
 
     /** Replace only this saved profile; never modify a running VPN or retain old measurements. */
     boolean replaceProfile(Profile before,Profile after) {
-        if(state!=State.IDLE||importing||checking||speedChecking)return false;
+        if(state!=State.IDLE||importing||checking||speedChecking||isBuiltinProfile(before))return false;
         int index=profiles.indexOf(before);if(index<0)return false;
         String oldKey=ProfileList.identity(before),newKey=ProfileList.identity(after);
         if(oldKey.equals(newKey))return true;
@@ -934,7 +994,8 @@ public final class IglaApp extends Application {
 
     boolean queueListEdit(Profile target,boolean clear) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE)) return false;
-        if(!clear && !profiles.contains(target)) return false;
+        if(!clear && (!profiles.contains(target)||isBuiltinProfile(target))) return false;
+        if(clear&&builtinProfiles().size()==profiles.size())return false;
         pendingDelete=clear?Collections.emptyList():Collections.singletonList(target);
         pendingClear=clear;
         if(state==State.IDLE) { applyListEdit(); refresh(); }
@@ -944,7 +1005,9 @@ public final class IglaApp extends Application {
     boolean queueSelectedDelete(List<Profile> targets) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE) || targets.isEmpty()
                 || !profiles.containsAll(targets)) return false;
-        pendingDelete=new java.util.ArrayList<>(targets);pendingClear=false;
+        pendingDelete=new java.util.ArrayList<>(targets);pendingDelete.removeIf(this::isBuiltinProfile);
+        if(pendingDelete.isEmpty()){pendingDelete=null;return false;}
+        pendingClear=false;
         if(state==State.IDLE){applyListEdit();refresh();}
         return true;
     }
@@ -959,7 +1022,7 @@ public final class IglaApp extends Application {
         if(!clear && (targets==null||!profiles.containsAll(targets))) return;
         List<Profile> previous=profiles;
         List<Profile> next=new java.util.ArrayList<>(previous);
-        if(clear) next.clear(); else next.removeAll(targets);
+        if(clear) next.removeIf(p->!isBuiltinProfile(p)); else next.removeIf(p->targets.contains(p)&&!isBuiltinProfile(p));
         if(next.size()==previous.size()) return;
         int chosen=remappedSelection(previous,next,selected);
         ServerDatabase.Editor edit=prefs.edit().putProfiles("profiles",next).putInt("index",chosen);
@@ -998,7 +1061,7 @@ public final class IglaApp extends Application {
         remapMeasurements(previous,next,latency);
         remapMeasurements(previous,next,scanResults);
         cancelChecks();
-        detail=clear?"Список очищен · резервная копия сохранена":"Удалено: "+(previous.size()-next.size())+" · осталось "+profiles.size();
+        detail=clear?"Пользовательские серверы удалены · встроенные сохранены":"Удалено: "+(previous.size()-next.size())+" · осталось "+profiles.size();
     }
 
     private static int remappedSelection(List<Profile> previous,List<Profile> next,int selected){

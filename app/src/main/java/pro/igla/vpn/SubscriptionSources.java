@@ -6,6 +6,9 @@ import java.util.*;
 final class SubscriptionSources {
  static final String KEY="subscription_sources_v1";
  static final int MAX_SOURCES=16,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
+ static final String BUILTIN_ID=SubscriptionMetadata.hash("builtin:igla-vpn:v1"),BUILTIN_TITLE="Встроенные серверы";
+ static boolean isBuiltin(String id){return BUILTIN_ID.equals(id);}
+ static long ordinaryCount(List<Entry> entries){return entries.stream().filter(e->!isBuiltin(e.id)).count();}
  static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
  static final class Entry {
   final String id,cipher,title;
@@ -40,9 +43,10 @@ final class SubscriptionSources {
   }
  }
  static List<Entry> read(String raw)throws JSONException{
-  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES)throw new JSONException("Too many sources");
+  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES+1)throw new JSONException("Too many sources");
   List<Entry> result=new ArrayList<>();Set<String> ids=new HashSet<>();
   for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
+  if(ordinaryCount(result)>MAX_SOURCES)throw new JSONException("Too many sources");
   validateTotal(result);
   return result;
  }
@@ -63,9 +67,10 @@ final class SubscriptionSources {
  }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
+  if(isBuiltin(remove))throw new IllegalArgumentException("Встроенную подписку нельзя удалить");
   List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);
   for(Entry e:entries)if(!e.id.equals(remove)&&(update==null||!e.id.equals(update.id)))next.add(e);
-  if(next.size()>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
+  if(ordinaryCount(next)>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
   validateTotal(next);
   JSONArray a=new JSONArray();for(Entry e:next)a.put(e.serialize());return a.toString();
  }
@@ -75,6 +80,7 @@ final class SubscriptionSources {
  }
  /** Unnamed imports extend the chosen list without changing its source or schedule. */
  static Plan appendTo(Entry previous,Subscription.Result result,long now){
+  if(isBuiltin(previous.id))throw new IllegalArgumentException("Встроенную подписку нельзя изменять вручную");
   Set<String> members=new LinkedHashSet<>(previous.members),seen=new LinkedHashSet<>(previous.seen);
   Set<String> imported=new LinkedHashSet<>();List<Profile> candidates=new ArrayList<>();
   for(Profile p:result.profiles){
@@ -91,18 +97,21 @@ final class SubscriptionSources {
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now,boolean explicitImport){
   if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
   Set<String> seen=new LinkedHashSet<>(),members=new LinkedHashSet<>();
+  boolean builtin=previous!=null&&isBuiltin(previous.id);
   if(previous!=null)seen.addAll(previous.seen);
   List<Profile> candidates=new ArrayList<>();
   for(Profile p:result.profiles){
    String id=ProfileList.identity(p);
-   if(members.add(id)&&(explicitImport||!seen.contains(id)))candidates.add(p);
+   if(members.add(id)&&(builtin||explicitImport||!seen.contains(id)))candidates.add(p);
   }
+  if(builtin)members.addAll(previous.members);
   seen.addAll(members);
   if(seen.size()>MAX_IDS)throw new IllegalArgumentException("Too many historical source members");
   Object name=result.metadata.values.get("profile-title");
   String title=name instanceof String?(String)name:previous==null?"Подписка "+result.sourceId.substring(0,8):previous.title;
   Object interval=result.metadata.values.get("profile-update-interval");
   int provider=interval instanceof Number?((Number)interval).intValue():0;
+  if(builtin){title=BUILTIN_TITLE;if(provider<=0)provider=24;}
   SubscriptionSchedule schedule=(previous==null?SubscriptionSchedule.defaults():previous.schedule).succeeded(provider,now);
   return new Plan(new Entry(previous==null?result.sourceId:previous.id,cipher,title,seen,members,now,schedule),candidates);
  }

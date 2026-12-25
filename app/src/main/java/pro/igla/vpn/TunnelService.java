@@ -49,6 +49,18 @@ public final class TunnelService extends VpnService {
 
     // Serialize start/stop across service recreation, including revocation during startLoop.
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // The bootstrap proxy shares the same native-core ownership lane as VPN and scans.
+    static Subscription.Result fetchBuiltinSubscription(IglaApp app,List<Profile> profiles,String address,
+            android.net.Network network,Subscription.Cancellation cancellation)throws IOException{
+        java.util.concurrent.Future<Subscription.Result> task=worker.submit(()->BuiltinSubscriptionProxy.fetch(app,profiles,address,network,cancellation));
+        try{return task.get();}
+        catch(InterruptedException interrupted){if(cancellation!=null)cancellation.cancel();Thread.currentThread().interrupt();throw new IOException("Cancelled");}
+        catch(java.util.concurrent.ExecutionException failed){
+            Throwable cause=failed.getCause();
+            if(cause instanceof IOException)throw (IOException)cause;
+            throw new IOException("Встроенные серверы: автономное ядро недоступно");
+        }
+    }
     private IglaApp app;
     private volatile boolean stopping;
     private boolean started;

@@ -1198,6 +1198,24 @@ public final class IglaApp extends Application {
         return e.getClass().getSimpleName();
     }
     private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
+        Subscription.validateUrl(address);
+        try{return fetchSubscriptionPrimary(address,network,cancellation);}
+        catch(java.io.IOException failure){
+            if(cancellation!=null)cancellation.check();
+            String message=failure.getMessage();
+            if(message!=null&&(message.startsWith("HTTP ")||message.startsWith("Unsafe ")||
+                    message.contains("redirect")||message.equals("Subscription too large")||message.equals("Cancelled")))throw failure;
+            if(state!=State.IMPORTING)throw failure;
+            List<Profile> fallback=builtinProfiles();
+            if(fallback.isEmpty())throw failure;
+            try{
+                Subscription.Result result=TunnelService.fetchBuiltinSubscription(this,fallback,address,network,cancellation);
+                android.util.Log.i("IglaSubscription","BUILTIN_PROXY_SELECTED");
+                return result;
+            }catch(java.io.IOException unavailable){failure.addSuppressed(unavailable);throw failure;}
+        }
+    }
+    private Subscription.Result fetchSubscriptionPrimary(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
         SettingsRepository repo=new SettingsRepository(this);
         String method=repo.subscriptionMode();
         if(!"auto_transport".equals(method))return fetchSubscriptionUsing(address,network,cancellation,repo,method);

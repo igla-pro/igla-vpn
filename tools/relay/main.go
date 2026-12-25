@@ -45,12 +45,14 @@ type session struct {
  expires time.Time
  closed bool
  destination []byte
+ udp bool
 }
 type relay struct {
  key []byte
  target string
  proxy bool
  ports map[string]bool
+ udpPorts map[string]bool
  mu sync.Mutex
  sessions map[string]*session
 }
@@ -92,13 +94,14 @@ func public(ip netip.Addr) bool {
  }
  return true
 }
-func dialTarget(target string)(net.Conn,error){
+func dialTarget(target string)(net.Conn,error){return dialNetwork(target,"tcp")}
+func dialNetwork(target,network string)(net.Conn,error){
  host,port,err:=net.SplitHostPort(target);if err!=nil{return nil,err}
  ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
  addresses,err:=net.DefaultResolver.LookupIPAddr(ctx,host);if err!=nil||len(addresses)==0{return nil,errors.New("target DNS")}
  for _,ip:=range addresses{a,ok:=netip.AddrFromSlice(ip.IP);if !ok||!public(a)||ip.Zone!=""{return nil,errors.New("unsafe target")}}
  d:=net.Dialer{}
- for _,ip:=range addresses{c,e:=d.DialContext(ctx,"tcp",net.JoinHostPort(ip.IP.String(),port));if e==nil{return c,nil}}
+ for _,ip:=range addresses{c,e:=d.DialContext(ctx,network,net.JoinHostPort(ip.IP.String(),port));if e==nil{return c,nil}}
  return nil,errors.New("target unavailable")
 }
 func(s *session) close(){if s.conn!=nil{s.conn.Close();s.conn=nil};s.closed=true}
@@ -115,8 +118,9 @@ func(r *relay) exchange(req []byte,limit int) []byte {
  if len(req)>header+maxData+macSize+nonceSize{return nil}
  data,valid:=r.decode(req);if !valid{return nil}
  v:=req[0];op:=req[1];id:=string(req[0:1])+string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22])
+ if op>=6&&(v!=2||limit!=maxData||len(r.udpPorts)==0){return nil}
  if v==2&&limit==dnsData{limit-=nonceSize}
- if op<1||op>5||(v==1&&op>3)||len(data)>limit||((op!=2&&op!=4)&&len(data)!=0){return nil}
+ if op<1||op>9||(v==1&&op>3)||len(data)>limit||((op!=2&&op!=4&&op!=7)&&len(data)!=0){return nil}
  r.mu.Lock()
  s:=r.sessions[id]
  if s==nil{
@@ -139,15 +143,29 @@ func(r *relay) exchange(req []byte,limit int) []byte {
  status:=byte(0)
  if op==3{s.close();status=1}else if v==2&&op==4{
   if s.conn!=nil||len(data)==0||len(s.destination)+len(data)>300{s.close();status=2}else{s.destination=append(s.destination,data...)}
- }else if v==2&&op==5{
+ }else if v==2&&op==9{
+  if s.conn!=nil||len(s.destination)!=0{s.close();status=2}
+ }else if v==2&&(op==5||op==6){
   if s.conn!=nil||len(s.destination)==0{s.close();status=2}else{
    target:=string(s.destination);host,port,err:=net.SplitHostPort(target)
-   if err!=nil||host==""||!r.ports[port]{s.close();status=2}else{
-    c,e:=dialTarget(target);if e!=nil{s.close();status=2}else{s.conn=c}
+   ports,network:=r.ports,"tcp";if op==6{ports,network=r.udpPorts,"udp"}
+   if err!=nil||host==""||!ports[port]{s.close();status=2}else{
+    c,e:=dialNetwork(target,network);if e!=nil{s.close();status=2}else{s.conn=c;s.udp=op==6}
    }
    s.destination=nil
   }
- }else if op!=2||s.conn==nil{s.close();status=2}else{
+ }else if (op==7||op==8)&&s.udp&&s.conn!=nil{
+  if op==7{
+   s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
+   n,e:=s.conn.Write(data);if e!=nil||n!=len(data){s.close();status=2}
+  }
+  if status==0{
+   s.conn.SetReadDeadline(time.Now().Add(25*time.Millisecond))
+   // One read per datagram; discard oversize rather than truncate.
+   b:=make([]byte,65536);n,e:=s.conn.Read(b)
+   if e==nil{if n<=limit{status=3;payload=b[:n]}}else if ne,ok:=e.(net.Error);!ok||!ne.Timeout(){s.close();status=2}
+  }
+ }else if op!=2||s.conn==nil||s.udp{s.close();status=2}else{
   if len(data)>0{
    s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
    n,err:=s.conn.Write(data)
@@ -241,6 +259,7 @@ func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
  proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
  ports:=flag.String("ports","80,443","permitted public TCP ports in local-proxy mode")
+ udpPorts:=flag.String("udp-ports","","permitted public UDP ports, HTTPS local-proxy only; empty disables")
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
@@ -251,11 +270,13 @@ func main(){
  if !*proxy{if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}}
  allowed:=map[string]bool{}
  for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
+ udpAllowed:=map[string]bool{}
+ if *udpPorts!=""{if !*proxy||*httpAddr==""{log.Fatal("UDP requires HTTPS local-proxy")};for _,p:=range strings.Split(*udpPorts,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid UDP port")};udpAllowed[p]=true}}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
- r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,sessions:make(map[string]*session)}
+ r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,udpPorts:udpAllowed,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
  errs:=make(chan error,2)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}

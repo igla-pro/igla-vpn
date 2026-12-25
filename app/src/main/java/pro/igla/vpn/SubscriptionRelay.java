@@ -100,8 +100,19 @@ final class SubscriptionRelay implements AutoCloseable {
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         byte[] empty=new byte[0];
         if(exchange(1,id,0,empty,0)[1]!=0)throw new IOException("Relay: сервер не поддерживает локальный режим");
-        if(exchange(3,id,1,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
+        int seq=0;
+        if(settings.udp){
+            try{
+                if(exchange(9,id,++seq,empty,0)[1]!=0)throw new IOException("UDP unavailable");
+            }catch(IOException unavailable){
+                // A legacy server may reject op 9 without consuming its sequence.
+                try{if(exchange(3,id,seq,empty,0)[1]!=1)exchange(3,id,seq+1,empty,0);}catch(IOException ignored){}
+                throw new IOException("Relay: сервер не подтвердил поддержку UDP",unavailable);
+            }
+        }
+        if(exchange(3,id,++seq,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
     }
+    boolean udpEnabled(){return settings.udp&&!dns;}
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
         for(byte value:localToken)b.append(String.format(Locale.ROOT,"%02x",value&255));
@@ -288,7 +299,11 @@ final class SubscriptionRelay implements AutoCloseable {
             }finally{datagrams.remove(udp);}
         }
     }
-    private String socks(DataInputStream in,OutputStream out)throws IOException{
+    private static final class SocksRequest {
+        final int command,port;final String target;
+        SocksRequest(int command,int port,String target){this.command=command;this.port=port;this.target=target;}
+    }
+    private SocksRequest socks(DataInputStream in,OutputStream out)throws IOException{
         if(in.readUnsignedByte()!=5)return null;
         int methods=in.readUnsignedByte();boolean auth=false;
         for(int i=0;i<methods;i++)if(in.readUnsignedByte()==2)auth=true;
@@ -299,21 +314,131 @@ final class SubscriptionRelay implements AutoCloseable {
         boolean accepted=MessageDigest.isEqual(user,"igla".getBytes(StandardCharsets.US_ASCII))&&
             MessageDigest.isEqual(password,localPassword().getBytes(StandardCharsets.US_ASCII));
         out.write(new byte[]{1,(byte)(accepted?0:1)});out.flush();if(!accepted)return null;
-        if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)return null;
+        if(in.readUnsignedByte()!=5)return null;
+        int command=in.readUnsignedByte();
+        if(in.readUnsignedByte()!=0)return null;
+        if(command!=1&&(command!=3||!udpEnabled())){socksReply(out,7);return null;}
         int kind=in.readUnsignedByte();String host;
         if(kind==3){byte[] name=new byte[in.readUnsignedByte()];in.readFully(name);host=new String(name,StandardCharsets.US_ASCII);}
         else if(kind==1||kind==4){byte[] ip=new byte[kind==1?4:16];in.readFully(ip);host=InetAddress.getByAddress(ip).getHostAddress();}
         else return null;
         int port=in.readUnsignedShort();
+        if(command==3)return new SocksRequest(command,port,null);
         if(port==0||(!settings.local()&&(!settings.origin.equals(RelaySettings.normalizeHost(host))||port!=settings.port))){
             socksReply(out,2);return null;
         }
         String normalized=RelaySettings.normalizeHost(host);
         if(normalized.isEmpty()||normalized.length()>253){socksReply(out,2);return null;}
-        return (normalized.indexOf(':')>=0?"["+normalized+"]":normalized)+":"+port;
+        return new SocksRequest(command,port,(normalized.indexOf(':')>=0?"["+normalized+"]":normalized)+":"+port);
     }
     private static void socksReply(OutputStream out,int status)throws IOException{
         out.write(new byte[]{5,(byte)status,0,1,0,0,0,0,0,0});out.flush();
+    }
+    // A UDP association holds the authenticated TCP control connection open.
+    // Each destination has its own encrypted server-side connected UDP socket.
+    private static final int MAX_UDP_FLOWS=8;
+    private static final byte[] EMPTY=new byte[0];
+    private static final class UdpPacket {
+        final String target;final byte[] header,data;
+        UdpPacket(String target,byte[] header,byte[] data){this.target=target;this.header=header;this.data=data;}
+    }
+    private static UdpPacket parseUdp(DatagramPacket packet)throws IOException{
+        byte[] raw=Arrays.copyOfRange(packet.getData(),packet.getOffset(),packet.getOffset()+packet.getLength());
+        DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw));
+        if(in.readUnsignedShort()!=0||in.readUnsignedByte()!=0)throw new IOException("SOCKS UDP fragmentation unsupported");
+        int kind=in.readUnsignedByte();String host;
+        if(kind==3){
+            byte[] name=new byte[in.readUnsignedByte()];in.readFully(name);
+            host=new String(name,StandardCharsets.US_ASCII);
+            if(!host.matches("[A-Za-z0-9.-]+"))throw new IOException("Invalid UDP host");
+        }else if(kind==1||kind==4){
+            byte[] address=new byte[kind==1?4:16];in.readFully(address);
+            host=InetAddress.getByAddress(address).getHostAddress();
+        }else throw new IOException("Invalid UDP address");
+        int port=in.readUnsignedShort(),offset=raw.length-in.available();
+        if(port==0||host.isEmpty()||host.length()>253||raw.length-offset>API_CHUNK)throw new IOException("Invalid UDP datagram");
+        return new UdpPacket((host.indexOf(':')>=0?"["+host+"]":host)+":"+port,Arrays.copyOf(raw,offset),Arrays.copyOfRange(raw,offset,raw.length));
+    }
+    private final class UdpFlow {
+        final byte[] id=new byte[16],header;
+        int seq;boolean opened;
+        long last=android.os.SystemClock.elapsedRealtime();
+        UdpFlow(UdpPacket packet)throws IOException{
+            header=packet.header;
+            RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
+            if(exchange(1,id,0,EMPTY,0)[1]!=0)throw new IOException("UDP session unavailable");
+            opened=true;
+            try{
+                byte[] dest=packet.target.getBytes(StandardCharsets.US_ASCII);
+                if(exchange(4,id,++seq,dest,dest.length)[1]!=0||exchange(6,id,++seq,EMPTY,0)[1]!=0)
+                    throw new IOException("UDP destination unavailable");
+            }catch(IOException e){finish();throw e;}
+        }
+        boolean exchangeUdp(DatagramSocket udp,SocketAddress peer,byte[] data)throws IOException{
+            byte[] reply=exchange(data==null?8:7,id,++seq,data==null?EMPTY:data,data==null?0:data.length);
+            int status=reply[1]&255;
+            if(status!=0&&status!=3)throw new IOException("UDP relay failed");
+            if(status==3){
+                int count=reply.length-HEADER-TAG;
+                byte[] out=Arrays.copyOf(header,header.length+count);
+                System.arraycopy(reply,HEADER,out,header.length,count);
+                udp.send(new DatagramPacket(out,out.length,peer));
+                last=android.os.SystemClock.elapsedRealtime();
+            }
+            if(data!=null)last=android.os.SystemClock.elapsedRealtime();
+            return status==3;
+        }
+        void finish(){if(opened&&!closed)try{exchange(3,id,++seq,EMPTY,0);}catch(IOException ignored){}opened=false;}
+    }
+    private void udpAssociate(Socket control,DataInputStream in,OutputStream out,int requestedPort)throws IOException{
+        if(!udpEnabled())throw new IOException("UDP disabled");
+        Map<String,UdpFlow> flows=new LinkedHashMap<>();
+        InetAddress loopback=InetAddress.getByAddress(LOCAL_ADDRESS);
+        SocketAddress peer=requestedPort==0?null:new InetSocketAddress(loopback,requestedPort);
+        try(DatagramSocket udp=new DatagramSocket(new InetSocketAddress(loopback,0))){
+            datagrams.add(udp);
+            try{
+                if(peer!=null)udp.connect(peer);
+                int port=udp.getLocalPort();
+                out.write(new byte[]{5,0,0,1,127,0,0,1,(byte)(port>>8),(byte)port});out.flush();
+                control.setSoTimeout(1);udp.setSoTimeout(20);
+                byte[] buffer=new byte[65535];int round=0;
+                while(!closed){
+                    guard();
+                    // EOF or unexpected control data terminates the association.
+                    try{in.read();break;}catch(SocketTimeoutException alive){}
+                    DatagramPacket packet=new DatagramPacket(buffer,buffer.length);
+                    UdpFlow sent=null;
+                    try{
+                        udp.receive(packet);
+                        if(!packet.getAddress().equals(loopback)||(peer!=null&&!peer.equals(packet.getSocketAddress())))continue;
+                        UdpPacket parsed;
+                        try{parsed=parseUdp(packet);}catch(IOException malformed){continue;}
+                        if(peer==null){peer=packet.getSocketAddress();udp.connect(peer);}
+                        UdpFlow flow=flows.get(parsed.target);
+                        if(flow==null&&flows.size()<MAX_UDP_FLOWS){
+                            try{flow=new UdpFlow(parsed);flows.put(parsed.target,flow);}catch(IOException unavailable){continue;}
+                        }
+                        if(flow!=null){
+                            try{flow.exchangeUdp(udp,peer,parsed.data);sent=flow;}
+                            catch(IOException failed){flows.remove(parsed.target);flow.finish();}
+                        }
+                    }catch(SocketTimeoutException waiting){}
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    Iterator<Map.Entry<String,UdpFlow>> it=flows.entrySet().iterator();
+                    while(it.hasNext()){
+                        UdpFlow f=it.next().getValue();
+                        if(now-f.last>30000){it.remove();f.finish();}
+                    }
+                    if(!flows.isEmpty()&&peer!=null){
+                        List<Map.Entry<String,UdpFlow>> active=new ArrayList<>(flows.entrySet());
+                        Map.Entry<String,UdpFlow> entry=active.get(Math.floorMod(round++,active.size()));
+                        UdpFlow f=entry.getValue();
+                        if(f!=sent)try{f.exchangeUdp(udp,peer,null);}catch(IOException failed){flows.remove(entry.getKey());f.finish();}
+                    }
+                }
+            }finally{datagrams.remove(udp);for(UdpFlow f:flows.values())f.finish();}
+        }
     }
     private void pump(Socket socket){
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
@@ -322,7 +447,11 @@ final class SubscriptionRelay implements AutoCloseable {
             s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
             String target=null;
             if(service==null){byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;}
-            else {target=socks(in,out);if(target==null)return;}
+            else {
+                SocksRequest req=socks(in,out);if(req==null)return;
+                if(req.command==3){udpAssociate(s,in,out,req.port);return;}
+                target=req.target;
+            }
             byte[] buffer=new byte[upSize()];
             byte[] reply=exchange(1,id,0,buffer,0);
             if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}

@@ -20,12 +20,16 @@ final class RelaySettings {
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
+    final boolean udp;
     RelaySettings(String mode,String endpoint,String origin,String keyHex){this(mode,endpoint,origin,keyHex,443);}
-    RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){
+    RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){this(mode,endpoint,origin,keyHex,port,false);}
+    private RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
         if(!DNS.equals(mode)&&!API.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
+        if(udp&&(!local()||!API.equals(mode)))throw new IllegalArgumentException("UDP доступен только для локального HTTPS API");
+        this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
         if((!local()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Укажите публичный адрес, порт и ключ из 64 hex-символов");
@@ -42,7 +46,8 @@ final class RelaySettings {
         }
     }
     boolean local(){return origin.isEmpty()&&port==0;}
-    static RelaySettings local(String mode,String endpoint,String key){return new RelaySettings(mode,endpoint,"",key,0);}
+    static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
+    static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}
     static String localMode(Context c){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("whitelist_local_relay_transport_v1","off");}
     static void disableLocal(Context c){
         if(!c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString("whitelist_local_relay_transport_v1","off").commit())
@@ -95,7 +100,7 @@ final class RelaySettings {
             String name=pref(settings.mode,scope);
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secret(true));
             cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
-            String data=new JSONObject().put("endpoint",settings.endpoint).put("origin",settings.origin).put("port",settings.port).put("key",settings.keyHex).toString();
+            String data=new JSONObject().put("endpoint",settings.endpoint).put("origin",settings.origin).put("port",settings.port).put("key",settings.keyHex).put("udp",settings.udp).toString();
             String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(data.getBytes(StandardCharsets.UTF_8)));
             android.content.SharedPreferences.Editor edit=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString(name,sealed);
             if(!"subscription".equals(scope))edit.putString(scope+"_relay_transport_v1",settings.mode);
@@ -116,7 +121,7 @@ final class RelaySettings {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,secret(false),new GCMParameterSpec(128,iv));
             cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
             JSONObject j=new JSONObject(new String(cipher.doFinal(Base64.getDecoder().decode(p[1])),StandardCharsets.UTF_8));
-            return new RelaySettings(mode,j.getString("endpoint"),j.getString("origin"),j.getString("key"),j.optInt("port",443));
+            return new RelaySettings(mode,j.getString("endpoint"),j.getString("origin"),j.getString("key"),j.optInt("port",443),j.optBoolean("udp",false));
         }catch(Exception invalid){throw new IllegalStateException("Не удалось прочитать параметры relay");}
     }
 }

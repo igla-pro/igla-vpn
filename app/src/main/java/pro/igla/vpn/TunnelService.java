@@ -751,9 +751,13 @@ public final class TunnelService extends VpnService {
             // A loopback profile provides only the native TUN template.
             // When no local hop is needed, remove the SOCKS outbound before starting the core.
             boolean useRelay=ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this)&&!"off".equals(RelaySettings.localMode(this));
+            boolean relayUdp=false;
             if(useRelay){
                 RelaySettings cfg=RelaySettings.readLocal(this,RelaySettings.localMode(this));
                 if(cfg==null)throw new IOException("Локальный relay: параметры не заданы");
+                if(routing.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)throw new IOException("IPIfNonMatch недоступен при локальном выходе");
+                relayUdp=cfg.udp&&connection.allowUdp;
+                if(relayUdp&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN)policy=ByeDpiUdpPolicy.VPN;
                 if(stopping)throw new IOException("Подключение отменено");
                 SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,network);connectionRelay=relay;
                 stage(State.STARTING,"Локальный relay · проверка канала");
@@ -775,9 +779,12 @@ public final class TunnelService extends VpnService {
                 base.put("outbounds",new org.json.JSONArray().put(new org.json.JSONObject()
                     .put("tag","proxy").put(xray?"protocol":"type",xray?"freedom":"direct")));
             }
-            if(useRelay&&!xray)base.getJSONArray("outbounds").getJSONObject(0).put("network","tcp");
+            if(useRelay&&!xray){
+                org.json.JSONObject outbound=base.getJSONArray("outbounds").getJSONObject(0);
+                if(relayUdp)outbound.remove("network");else outbound.put("network","tcp");
+            }
             GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
-            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,useRelay,udpPort,ruleHops,useRelay);
+            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,useRelay,udpPort,ruleHops,useRelay&&!relayUdp);
             // With VPN disabled DNS reaches its configured resolver through the local path.
             // The remote VPN rules themselves are explicitly rejected.
             final DnsSettings.Endpoint operatorDns=DnsManager.ordinaryEndpoint(this,network);
@@ -813,7 +820,7 @@ public final class TunnelService extends VpnService {
             }
             watchIndependentUdp(token);watchRuleHops(token);
             if(connectionByeDpiUdp!=null)connectionByeDpiUdp.requireUnderlyingNetwork(network);
-            String udpLabel=policy.label+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
+            String udpLabel=(relayUdp&&policy==ByeDpiUdpPolicy.VPN?"Через HTTPS API":policy.label)+(localUdp?" · "+(udpCount==ByeDpiUdpStrategy.SHARED?ByeDpiUdpStrategy.label(udpCount):independentUdpEvidence):"");
             if(localUdp){
                 try{
                     long measured=routedRequest(()->ByeDpiStandalone.verifyRoutedUdp(this,()->stopping),12000L);
@@ -823,7 +830,7 @@ public final class TunnelService extends VpnService {
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
-            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"DNS-туннель":"HTTPS API")+" · UDP relay блокируется":"VPN-правила блокируются")+" · UDP: "+udpLabel+
+            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"DNS-туннель":"HTTPS API")+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
                 (ruleHops!=null&&ruleHops.size()>0?" · индивидуальных стратегий "+ruleHops.size():"")+" · маршруты отдельно не проверены";
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;

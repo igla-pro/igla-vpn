@@ -1115,6 +1115,7 @@ public final class IglaApp extends Application {
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",
                 "Insecure redirect rejected", "Redirect without Location", "Subscription too large",
                 "HTTPS required", "Unsafe subscription URL", "Unsafe subscription address", "Cross-origin redirect rejected", "Too many profiles",
+                "ByeDPI подписок: библиотека отсутствует", "ByeDPI подписок: выберите пресет или проверьте домен", "Отключите VPN; требуется обычная сеть",
                 "Domain Fronting: домен подписки не совпадает с Host", "Domain Fronting: параметры не заданы", "Domain Fronting: требуется обновление нативного AAR",
                 "Domain Fronting: защищённое соединение не установлено", "Domain Fronting: не удалось загрузить подписку",
                 "Domain Fronting: ошибка нативного загрузчика", "Domain Fronting: ответ не подтверждён").contains(m))) return m;
@@ -1122,12 +1123,14 @@ public final class IglaApp extends Application {
     }
     private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
         SettingsRepository repo=new SettingsRepository(this);
-        if("fronting".equals(repo.subscriptionMode())){
+        String method=repo.subscriptionMode();
+        if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
+        if("fronting".equals(method)){
             SubscriptionFronting front=repo.subscriptionFronting();
             if(front==null)throw new java.io.IOException("Domain Fronting: параметры не заданы");
-            return SubscriptionEch.fetchFronted(address,repo.connection().echDoh,front,network,cancellation);
+            return SubscriptionEch.fetchFronted(address,repo.subscriptionEchDoh(),front,network,cancellation);
         }
-        if(repo.subscriptionEch())return SubscriptionEch.fetch(address,repo.connection().echDoh,network,cancellation);
+        if("ech".equals(method))return SubscriptionEch.fetch(address,repo.subscriptionEchDoh(),network,cancellation);
         return Subscription.fetchResult(address,network,cancellation);
     }
 }

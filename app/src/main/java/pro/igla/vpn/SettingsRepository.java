@@ -2,15 +2,59 @@ package pro.igla.vpn;
 import android.content.Context;
 final class SettingsRepository {
     private final android.content.SharedPreferences prefs;
-    SettingsRepository(Context context) { prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE); }
+    private final Context context;
+    enum Scope { VPN, BYEDPI, WHITELIST }
+    private final Scope scope;
+    private final String connectionKey,dnsKey;
+    SettingsRepository(Context context) {
+        this(context,ConnectionMode.whitelistEnabled(context)?Scope.WHITELIST:ConnectionMode.explicitByeDpiEnabled(context)?Scope.BYEDPI:Scope.VPN);
+    }
+    SettingsRepository(Context context,boolean whitelist) {this(context,whitelist?Scope.WHITELIST:Scope.VPN);}
+    SettingsRepository(Context context,Scope scope) {
+        this.context=context.getApplicationContext();this.scope=scope;
+        prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
+        String prefix=scope==Scope.WHITELIST?"whitelist_":scope==Scope.BYEDPI?"byedpi_":"";
+        connectionKey=prefix+"connection_v1";dnsKey=prefix+"dns_v1";
+    }
+    private String profileValue(String key,String base){
+        return prefs.getString(key,scope!=Scope.VPN?prefs.getString(base,null):null);
+    }
+    /** Snapshot inherited defaults once; later edits of VPN do not affect the saved profile. */
+    void initializeModeProfile(){
+        if(scope==Scope.VPN||prefs.contains(connectionKey)&&prefs.contains(dnsKey))return;
+        // Keep the independent ByeDPI TUN's dual-stack default when there was no prior transport setting.
+        ConnectionSettings c=scope==Scope.BYEDPI&&ConnectionMode.byeDpiChoice(context)==ConnectionMode.ONLY?
+            connectionForPureByeDpi():connection();
+        DnsSettings d=dns();c.validateDns(d);
+        try{
+            if(!prefs.edit().putString(connectionKey,c.serialize()).putString(dnsKey,d.serialize()).commit())
+                throw new IllegalStateException("Не удалось сохранить профиль режима");
+        }catch(org.json.JSONException invalid){throw new IllegalArgumentException("Некорректные настройки режима",invalid);}
+    }
+    private void validateLocalRouting(RoutingSettings.Mode mode){
+        if(ConnectionMode.whitelistEnabled(context)&&ConnectionMode.whitelistLocal(context)&&!RoutingPresetEditor.editable(mode))
+            throw new IllegalArgumentException("Для локального режима Белые списки нужен пользовательский или страновой пресет");
+    }
+    String subscriptionEchDoh(){
+        String saved=prefs.getString("subscription_ech_doh_v1",null);
+        return saved==null?new SettingsRepository(context,false).connection().echDoh:EchOptions.resolver(saved);
+    }
+    void saveSubscriptionEchDoh(String value){
+        if(!prefs.edit().putString("subscription_ech_doh_v1",EchOptions.resolver(value)).commit())
+            throw new IllegalStateException("Не удалось сохранить DNS подписок");
+    }
     // 0.9.9.45 enables one automatic measurement after verified connection.
     // The new key resets the former default-off choice once; users can opt out.
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
         String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
-        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
+    }
+    void saveSubscriptionByeDpi(){
+        if(!prefs.edit().putString("subscription_transport_v2","byedpi").putBoolean("subscription_ech_v1",false).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     boolean subscriptionEch(){return "ech".equals(subscriptionMode());}
     void saveSubscriptionEch(boolean enabled){
@@ -30,7 +74,7 @@ final class SettingsRepository {
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
+                .remove("byedpi_connection_v1").remove("byedpi_dns_v1").remove("whitelist_connection_v1").remove("whitelist_dns_v1").remove("subscription_ech_doh_v1").remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){
@@ -46,21 +90,21 @@ final class SettingsRepository {
         catch(Exception e) { throw new IllegalArgumentException("Повреждены настройки маршрутизации"); }
     }
     ConnectionSettings connection() {
-        String saved=prefs.getString("connection_v1",null);
-        if(saved==null)return !prefs.contains("dns_v1")?ConnectionSettings.liveDefaults():ConnectionSettings.defaults();
+        String saved=profileValue(connectionKey,"connection_v1");
+        if(saved==null)return profileValue(dnsKey,"dns_v1")==null?ConnectionSettings.liveDefaults():ConnectionSettings.defaults();
         try {return ConnectionSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки подключения");}
     }
     ConnectionSettings connectionForPureByeDpi(){
         // Independent tun2socks requires dual stack. Do not impose the
         // standard VPN's new IPv4 default on an unconfigured pure session.
-        return prefs.contains("connection_v1")?connection():ConnectionSettings.defaults();
+        return profileValue(connectionKey,"connection_v1")!=null?connection():ConnectionSettings.defaults();
     }
     void saveConnection(ConnectionSettings value) {
         try {
             DnsSettings paired=dns();value.validateDns(paired);
-            android.content.SharedPreferences.Editor editor=prefs.edit().putString("connection_v1",value.serialize());
-            if(!prefs.contains("dns_v1"))editor.putString("dns_v1",paired.serialize());
+            android.content.SharedPreferences.Editor editor=prefs.edit().putString(connectionKey,value.serialize());
+            if(!prefs.contains(dnsKey))editor.putString(dnsKey,paired.serialize());
             if(!editor.commit())
                 throw new IllegalStateException("Не удалось сохранить подключение");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
@@ -93,16 +137,16 @@ final class SettingsRepository {
         saveAll(connection,routing,dns,recovery,balance,chain());
     }
     void saveAll(ConnectionSettings connection,RoutingSettings routing,DnsSettings dns,RecoverySettings recovery,BalanceSettings balance,ChainSettings chain) {
-        dns.validate(routing);connection.validateDns(dns);
+        validateLocalRouting(routing.mode);dns.validate(routing);connection.validateDns(dns);
         try {
-            if(!prefs.edit().putString("connection_v1",connection.serialize())
-                .putString("routing_v1",routing.serialize()).putString("dns_v1",dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).putString("chain_v1",chain.serialize()).commit())
+            if(!prefs.edit().putString(connectionKey,connection.serialize())
+                .putString("routing_v1",routing.serialize()).putString(dnsKey,dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).putString("chain_v1",chain.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить настройки");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }
     DnsSettings dns() {
-        String saved=prefs.getString("dns_v1",null);
-        if(saved==null)return !prefs.contains("connection_v1")?DnsSettings.liveDefaults():DnsSettings.defaults();
+        String saved=profileValue(dnsKey,"dns_v1");
+        if(saved==null)return profileValue(connectionKey,"connection_v1")==null?DnsSettings.liveDefaults():DnsSettings.defaults();
         try {return DnsSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки DNS");}
     }
@@ -110,8 +154,8 @@ final class SettingsRepository {
         settings.validate(routing());
         ConnectionSettings paired=connection();paired.validateDns(settings);
         try {
-            android.content.SharedPreferences.Editor editor=prefs.edit().putString("dns_v1",settings.serialize());
-            if(!prefs.contains("connection_v1"))editor.putString("connection_v1",paired.serialize());
+            android.content.SharedPreferences.Editor editor=prefs.edit().putString(dnsKey,settings.serialize());
+            if(!prefs.contains(connectionKey))editor.putString(connectionKey,paired.serialize());
             if(!editor.commit())
                 throw new IllegalStateException("Не удалось сохранить DNS");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки DNS");}
@@ -128,6 +172,7 @@ final class SettingsRepository {
         return selectRoutingPreset(mode,destination,null);
     }
     RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode,RoutingSettings.Action destination,RoutingSettings.Action fallback) {
+        validateLocalRouting(mode);
         RoutingSettings old=routing();
         if(RoutingPresetEditor.key(old.mode)==mode)return old;
         try {
@@ -144,7 +189,7 @@ final class SettingsRepository {
         }catch(org.json.JSONException e){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
     }
     void saveRouting(RoutingSettings settings) {
-        dns().validate(settings);
+        validateLocalRouting(settings.mode);dns().validate(settings);
         try {
             if(!prefs.edit().putString("routing_v1",settings.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить маршрутизацию");

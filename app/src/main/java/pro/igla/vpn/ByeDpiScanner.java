@@ -30,6 +30,7 @@ final class ByeDpiScanner {
     private volatile ProtectBridge liveBridge;
     private volatile int livePort;
     private volatile Strategy activeStrategy;
+    private boolean subscriptionHop;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile Process process;
     private final StringBuilder nativeOutput=new StringBuilder();
@@ -127,7 +128,7 @@ final class ByeDpiScanner {
         }
         if(!expected.equals(ordinary()))throw new IOException("Сеть изменилась");
         IglaApp app=(IglaApp)context;
-        if(app.state!=IglaApp.State.IDLE)throw new IOException("VPN запущен");
+        if(app.state!=IglaApp.State.IDLE&&!(subscriptionHop&&app.state==IglaApp.State.IMPORTING&&app.importing))throw new IOException("VPN запущен");
     }
 
     /** SCM_RIGHTS from the pinned upstream --protect-path flag. ACK only after successful bind.
@@ -221,6 +222,20 @@ final class ByeDpiScanner {
     }
     int openHop(Strategy strategy,Network network,boolean udp)throws IOException{
         if(vpnService==null||!available(context))throw new IOException("ByeDPI недоступен");
+        return openBoundHop(strategy,network,udp);
+    }
+    /** A short-lived SOCKS hop for an ordinary-network subscription import only. */
+    Network subscriptionNetwork(Network preferred)throws IOException{
+        if(vpnService!=null)throw new IOException("ByeDPI: требуется обычная сеть");
+        subscriptionHop=true;Network active=ordinary();check(active);
+        if(preferred!=null&&!preferred.equals(active))throw new IOException("Сеть изменилась");
+        return active;
+    }
+    int openSubscriptionHop(Strategy strategy,Network network)throws IOException{
+        if(vpnService!=null||!subscriptionHop||!available(context))throw new IOException("ByeDPI недоступен");
+        return openBoundHop(strategy,network,false);
+    }
+    private int openBoundHop(Strategy strategy,Network network,boolean udp)throws IOException{
         check(network);
         try{
             liveBridge=new ProtectBridge(network);

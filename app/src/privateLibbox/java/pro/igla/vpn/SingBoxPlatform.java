@@ -40,6 +40,8 @@ import io.nekohasekai.libbox.WIFIState;
 
 final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     private final VpnService service;
+    private final android.content.Context context;
+    private final Network bootstrapNetwork;
     private final ConnectivityManager connectivity;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final class Monitor {
@@ -64,12 +66,31 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
 
     SingBoxPlatform(VpnService service) {
         this.service = service;
+        this.context=service;
+        this.bootstrapNetwork=null;
         this.owner = (TunnelService) service;
         connectivity = service.getSystemService(ConnectivityManager.class);
     }
 
+    SingBoxPlatform(android.content.Context context,Network network){
+        this.service=null;this.owner=null;this.context=context.getApplicationContext();
+        this.bootstrapNetwork=java.util.Objects.requireNonNull(network);
+        connectivity=context.getSystemService(ConnectivityManager.class);
+    }
+    private Network requireBootstrapNetwork()throws IOException{
+        NetworkCapabilities caps=connectivity.getNetworkCapabilities(bootstrapNetwork);
+        if(!bootstrapNetwork.equals(connectivity.getActiveNetwork())||caps==null||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||
+            ((IglaApp)context).state!=IglaApp.State.IMPORTING)throw new IOException("Network changed");
+        for(Network n:connectivity.getAllNetworks()){
+            NetworkCapabilities c=connectivity.getNetworkCapabilities(n);
+            if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))throw new IOException("VPN present");
+        }
+        return bootstrapNetwork;
+    }
+
     @Override public synchronized int openTun(TunOptions options) throws Exception {
-        if (closed || opened || preflight) throw new IllegalStateException("TUN lease unavailable");
+        if (service==null || closed || opened || preflight) throw new IllegalStateException("TUN lease unavailable");
         if (!options.getAutoRoute() || options.isHTTPProxyEnabled()) throw SingBoxAdapter.unsupported();
         VpnService.Builder builder = service.new Builder().setSession("igLA VPN").setMtu(options.getMTU());
         addAddresses(builder, options.getInet4Address());
@@ -95,7 +116,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     synchronized void prepareStart(boolean preflight) {
         opened = false;
         this.preflight = preflight;
-        resolveAppOwner=!preflight&&owner.needsAppOwner();
+        resolveAppOwner=owner!=null&&!preflight&&owner.needsAppOwner();
     }
 
     synchronized boolean openedThisStart() { return opened; }
@@ -107,6 +128,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     // network to circumvent a foreign VPN or Android lockdown. During switching
     // (the original TUN is retained) and the real tunnel, protect remains mandatory.
     private synchronized Network initialProbeNetwork() throws IOException {
+        if(bootstrapNetwork!=null)return requireBootstrapNetwork();
         if (!preflight || owner.hasEngineTun()) return null;
         if (VpnService.prepare(service) != null)
             throw new IOException("VPN permission revoked");
@@ -117,7 +139,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     @Override public void autoDetectInterfaceControl(int fd) throws IOException {
         Network network = initialProbeNetwork();
         if (network != null) {
-            if(owner.systemLockdown()&&!service.protect(fd))throw new IOException("lockdown socket protection failed");
+            if(owner!=null&&owner.systemLockdown()&&!service.protect(fd))throw new IOException("lockdown socket protection failed");
             // Duplicate for Java ownership; close only the duplicate, not the Go fd.
             try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
                 network.bindSocket(duplicate.getFileDescriptor());
@@ -131,7 +153,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
         // Ensure the Java socket has a real fd before either Android API is called.
         socket.bind(null);
         Network network = initialProbeNetwork();
-        if (network != null) {if(owner.systemLockdown()&&!service.protect(socket))throw new IOException("lockdown socket protection failed");network.bindSocket(socket);}
+        if (network != null) {if(owner!=null&&owner.systemLockdown()&&!service.protect(socket))throw new IOException("lockdown socket protection failed");network.bindSocket(socket);}
         else if (!service.protect(socket)) throw new IOException("socket protection failed");
     }
 
@@ -164,7 +186,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
     }
 
     private NetworkInterface selectedInterface() {
-        try { return describe(owner.coreUnderlyingNetwork()); }
+        try { return describe(bootstrapNetwork!=null?requireBootstrapNetwork():owner.coreUnderlyingNetwork()); }
         catch (IOException unavailable) { return null; }
     }
 
@@ -290,7 +312,7 @@ final class SingBoxPlatform implements PlatformInterface, AutoCloseable {
             // DNS emitted by Android system services may represent a different
             // caller. Never assign a system UID's port-53 queries to an app.
             if(uid<0||(destinationPort==53&&uid%100000<10000))return result;
-            String[] packages=service.getPackageManager().getPackagesForUid(uid);
+            String[] packages=context.getPackageManager().getPackagesForUid(uid);
             // Shared UIDs cannot reliably be separated into individual apps.
             if(packages==null||packages.length!=1||packages[0]==null||packages[0].isEmpty())return result;
             result.setUserId(uid);

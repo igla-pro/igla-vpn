@@ -25,7 +25,17 @@ public final class Subscription {
   String safe=value==null?"":value.replaceAll("[^\\x20-\\x7E]","?");
   return safe.length()>256?safe.substring(0,256):safe;
  }
- static Map<String,String> identityValues(String host){
+ static boolean incyCompatibility(android.content.Context context){
+  return context!=null&&context.getSharedPreferences("subscription_identity",android.content.Context.MODE_PRIVATE).getBoolean("incy_compatibility",false);
+ }
+ static void setIncyCompatibility(android.content.Context context,boolean enabled){
+  context.getSharedPreferences("subscription_identity",android.content.Context.MODE_PRIVATE).edit().putBoolean("incy_compatibility",enabled).apply();
+ }
+ static boolean incyCompatibility(){return incyCompatibility(identityContext);}
+ static String userAgent(boolean compatibility){
+  return compatibility?"INCY/4.0.3/android":"igLA-VPN/"+BuildConfig.VERSION_NAME;
+ }
+ private static Map<String,String> identityValues(String host,boolean compatibility){
   Map<String,String> headers=new LinkedHashMap<>();
   headers.put("Accept","*/*");
   String id=deviceId(host);
@@ -34,16 +44,18 @@ public final class Subscription {
    headers.put("x-device-os","android");
    headers.put("x-ver-os",asciiHeader(android.os.Build.VERSION.RELEASE));
    headers.put("x-device-model",asciiHeader(android.os.Build.MODEL));
-   headers.put("x-client","igLA");headers.put("x-app-version",asciiHeader(BuildConfig.VERSION_NAME));
+   headers.put("x-client",compatibility?"INCY":"igLA");headers.put("x-app-version",compatibility?"4.0.3":asciiHeader(BuildConfig.VERSION_NAME));
   }
   return headers;
  }
  static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
-  for(Map.Entry<String,String> h:identityValues(host).entrySet())builder.header(h.getKey(),h.getValue());
-  return builder;
+  boolean compatibility=incyCompatibility();
+  for(Map.Entry<String,String> h:identityValues(host,compatibility).entrySet())builder.header(h.getKey(),h.getValue());
+  return builder.header("User-Agent",userAgent(compatibility));
  }
- static String identityJson(String address)throws IOException{
-  return new org.json.JSONObject(identityValues(validateUrl(address).getHost())).toString();
+ static String identityJson(String address)throws IOException{return identityJson(address,incyCompatibility());}
+ static String identityJson(String address,boolean compatibility)throws IOException{
+  return new org.json.JSONObject(identityValues(validateUrl(address).getHost(),compatibility)).toString();
  }
  static final class Result {
   final List<Profile> profiles;
@@ -200,7 +212,7 @@ public final class Subscription {
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
    if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
-   okhttp3.Request request=identityHeaders(new okhttp3.Request.Builder().url(url),host).header("User-Agent","igLA-VPN/"+BuildConfig.VERSION_NAME)
+   okhttp3.Request request=identityHeaders(new okhttp3.Request.Builder().url(url),host)
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);

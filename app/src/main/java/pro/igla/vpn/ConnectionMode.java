@@ -20,15 +20,32 @@ enum ConnectionMode {
         try{return RoutingPresetEditor.editable(new SettingsRepository(context,false).routingMode());}
         catch(RuntimeException invalid){return false;}
     }
-    private static final String WHITELIST="whitelist_enabled_v1", LOCAL="whitelist_local_v1", DPI_MODE="byedpi_mode_v1";
+    private static final String WHITELIST="whitelist_enabled_v1", LOCAL="whitelist_local_v1", VPN_DPI="vpn_byedpi_enabled_v1";
     static boolean whitelistEnabled(Context context){
         return BuildConfig.SINGLE_APK_TUN&&ByeDpiCatalog.prefs(context).getBoolean(WHITELIST,false);
     }
     static boolean whitelistLocal(Context context){return ByeDpiCatalog.prefs(context).getBoolean(LOCAL,false);}
-    static ConnectionMode byeDpiChoice(Context context){
+    private static ConnectionMode savedMode(Context context){
         SharedPreferences p=ByeDpiCatalog.prefs(context);
-        String old=p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name());
-        return ONLY.name().equals(p.getString(DPI_MODE,old))?ONLY:COMBINED;
+        try{return valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));}
+        catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
+    }
+    // Preserve the old combined selection during upgrade, separately from standalone ByeDPI.
+    static boolean vpnByeDpiEnabled(Context context){
+        ConnectionMode old=savedMode(context);
+        return BuildConfig.SINGLE_APK_TUN&&ByeDpiCatalog.prefs(context).getBoolean(VPN_DPI,old==COMBINED||old==HYBRID);
+    }
+    static ConnectionMode normalVpnMode(Context context){
+        if(!BuildConfig.SINGLE_APK_TUN)return VPN;
+        if(routingLocked(context))return HYBRID;
+        return globalRouting(context)&&vpnByeDpiEnabled(context)?COMBINED:VPN;
+    }
+    static void saveVpnByeDpi(Context context,boolean enabled){
+        SharedPreferences.Editor edit=ByeDpiCatalog.prefs(context).edit().putBoolean(VPN_DPI,enabled);
+        // An inactive VPN option must not exit an active standalone/whitelist mode.
+        if(!whitelistEnabled(context)&&savedMode(context)!=ONLY&&savedMode(context)!=LOCAL_DPI)
+            edit.putString("connection_mode",enabled?COMBINED.name():VPN.name()).putBoolean("combined",enabled);
+        if(!edit.commit())throw new IllegalStateException("Не удалось сохранить ByeDPI для VPN");
     }
     static boolean globalRouting(Context context){
         try{return new SettingsRepository(context,false).routingMode()==RoutingSettings.Mode.GLOBAL;}
@@ -36,9 +53,8 @@ enum ConnectionMode {
     }
     static boolean explicitByeDpiEnabled(Context context){
         if(!BuildConfig.SINGLE_APK_TUN||whitelistEnabled(context)||!globalRouting(context))return false;
-        SharedPreferences p=ByeDpiCatalog.prefs(context);
-        String saved=p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name());
-        return COMBINED.name().equals(saved)||ONLY.name().equals(saved)||HYBRID.name().equals(saved)||LOCAL_DPI.name().equals(saved);
+        ConnectionMode saved=savedMode(context);
+        return saved==ONLY||saved==LOCAL_DPI;
     }
     static ConnectionMode whitelistRoute(Context context,boolean local){
         if(!local)return routingLocked(context)?HYBRID:VPN;
@@ -55,36 +71,20 @@ enum ConnectionMode {
     static void saveWhitelist(Context context,boolean enabled,boolean local){
         // Both main-screen switches are mutually exclusive in persisted state.
         if(!ByeDpiCatalog.prefs(context).edit().putBoolean(WHITELIST,enabled).putBoolean(LOCAL,local)
-            .putString(DPI_MODE,byeDpiChoice(context).name()).putString("connection_mode",VPN.name()).putBoolean("combined",false).commit())
+            .putBoolean(VPN_DPI,vpnByeDpiEnabled(context)).putString("connection_mode",VPN.name()).putBoolean("combined",false).commit())
             throw new IllegalStateException("Не удалось сохранить режим");
-    }
-    static void saveByeDpiChoice(Context context,ConnectionMode mode){
-        if(mode!=ONLY&&mode!=COMBINED)throw new IllegalArgumentException("Неверный режим ByeDPI");
-        SharedPreferences p=ByeDpiCatalog.prefs(context);
-        SharedPreferences.Editor edit=p.edit().putString(DPI_MODE,mode.name());
-        if(!whitelistEnabled(context)&&globalRouting(context)&&read(context).byeDpiEnabled())
-            edit.putString("connection_mode",mode.name()).putBoolean("combined",mode==COMBINED);
-        if(!edit.commit())throw new IllegalStateException("Не удалось сохранить режим ByeDPI");
     }
     static ConnectionMode read(Context context){
         if(!BuildConfig.SINGLE_APK_TUN)return VPN;
         if(whitelistEnabled(context))return whitelistRoute(context,whitelistLocal(context));
-        if(routingLocked(context))return HYBRID;
-        SharedPreferences p=ByeDpiCatalog.prefs(context);
-        try{
-            ConnectionMode saved=valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));
-            // Old switches stored rule-based modes even with no editable preset.
-            if(!globalRouting(context))return VPN;
-            if(saved==ONLY||saved==LOCAL_DPI)return ONLY;
-            if(saved==COMBINED||saved==HYBRID)return COMBINED;
-            return VPN;
-        }
-        catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
+        if(explicitByeDpiEnabled(context))return ONLY;
+        return normalVpnMode(context);
     }
     void save(Context context){
+        // Entering standalone ByeDPI preserves the previously chosen VPN transport option.
+        boolean vpnDpi=this==COMBINED||this!=VPN&&vpnByeDpiEnabled(context);
         SharedPreferences.Editor edit=ByeDpiCatalog.prefs(context).edit().putBoolean(WHITELIST,false)
-            .putString("connection_mode",name()).putBoolean("combined",this==COMBINED);
-        if(this==ONLY||this==COMBINED)edit.putString(DPI_MODE,name());
+            .putBoolean(VPN_DPI,vpnDpi).putString("connection_mode",name()).putBoolean("combined",this==COMBINED);
         if(!edit.commit())throw new IllegalStateException("Не удалось сохранить режим");
     }
     static boolean compatible(EngineManager.Candidate c){

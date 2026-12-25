@@ -6,7 +6,20 @@ import android.content.SharedPreferences;
 /** Data-only catalog from ByeByeDPI, validated against pinned ciadpi main (97bdf6b).
  * Never accepts process, socket, path or arbitrary file options. */
 final class ByeDpiPresets {
-    static final String CONNECTION="connection_preset", SCAN="scan_preset";
+    static final String CONNECTION="connection_preset", SCAN="scan_preset", VPN_CONNECTION="vpn_connection_preset_v1";
+    static String vpnPreset(SharedPreferences prefs){
+        return prefs.getString(VPN_CONNECTION,prefs.getString(CONNECTION,prefs.getString(SCAN,"")));
+    }
+    // Snapshot the legacy shared value before any profile can be edited.
+    static void migrateProfiles(SharedPreferences prefs){
+        String legacy=prefs.getString(CONNECTION,prefs.getString(SCAN,""));
+        SharedPreferences.Editor edit=prefs.edit();
+        if(!prefs.contains(CONNECTION))edit.putString(CONNECTION,legacy);
+        if(!prefs.contains(SCAN))edit.putString(SCAN,legacy);
+        if(!prefs.contains(VPN_CONNECTION))edit.putString(VPN_CONNECTION,legacy);
+        if(!prefs.contains(ByeDpiUdpPolicy.VPN_POLICY))edit.putString(ByeDpiUdpPolicy.VPN_POLICY,ByeDpiUdpPolicy.read(prefs).combined().name());
+        edit.apply();
+    }
     static final String SOURCE="https://raw.githubusercontent.com/romanvht/ByeByeDPI/master/app/src/main/assets/proxytest_strategies.list";
     static final String BUNDLED=String.join("\n",
         "-s3:5:2+sm -f-200 -Qr -a1 -At,r,s,c -d1 -s4+sm -s8+sm -d10:3:4+sm -a1 -At,r,s,c -o2 -f-30 -At,r,s,c -Mh -r6+s -s2:7:2+sm -s16:6:3+sm -f-250 -a1 -At,r,s,c -s3+sm -s6+sm -s7+sm -q30+sm -a1",

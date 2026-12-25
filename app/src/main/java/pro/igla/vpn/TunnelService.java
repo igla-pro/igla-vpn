@@ -1181,7 +1181,7 @@ public final class TunnelService extends VpnService {
         final boolean combined=connectionByeDpi!=null;
         if(combined){
             config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,true,false,DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()),false);
-            config=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE)).applyCombined(config,xray);
+            config=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this)).applyCombined(config,xray);
             config=ConnectionSettings.compile(config,xray,connection);
         }
         long ms = -1;
@@ -1925,10 +1925,10 @@ public final class TunnelService extends VpnService {
             List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
             ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,fingerprint,hosts);
             List<ByeDpiScanner.Strategy> catalog=ByeDpiCatalog.merged(prefs,prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));
-            ByeDpiScanner.Strategy selected=ByeDpiPresets.selected(prefs.getString(ByeDpiPresets.CONNECTION,""));
+            ByeDpiScanner.Strategy selected=ByeDpiPresets.selected(ByeDpiPresets.vpnPreset(prefs));
             ByeDpiComparison.Plan plan=ByeDpiComparison.plan(selected!=null?selected:cached,catalog);
             EngineManager.ScanSelection selection=app.engines.connectSelection(request.profile,request.engineMode);
-            ConnectionSettings options=new SettingsRepository(this).connection();
+            ConnectionSettings options=new SettingsRepository(this,false).connection();
             boolean attempted=false;
             for(EngineManager.Candidate option:selection.candidates){
                 comparisonGuard(network,fingerprint);
@@ -1983,7 +1983,7 @@ public final class TunnelService extends VpnService {
     // An empty country pool deliberately never falls back to untested presets.
     private List<ByeDpiScanner.Strategy> countryByeDpiCandidates(State state,String fingerprint){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
-        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
+        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:ByeDpiPresets.vpnPreset(prefs);
         if(!key.isEmpty())return null;
         RoutingSettings.Mode mode=state==State.SCANNING?new SettingsRepository(this).routing().mode:requestedRouting.mode;
         String country=CountryByeDpi.country(mode);
@@ -2002,7 +2002,7 @@ public final class TunnelService extends VpnService {
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         boolean scan=state==State.SCANNING;
-        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:prefs.getString(ByeDpiPresets.CONNECTION,"");
+        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:ByeDpiPresets.vpnPreset(prefs);
         ChainSettings.Endpoint endpoint=ChainSettings.byeDpiEndpoint(compiled,candidate.engine.usesHostTun());
         ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(forced!=null?forced:ByeDpiPresets.selected(key),endpoint.sni);
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
@@ -2119,7 +2119,7 @@ public final class TunnelService extends VpnService {
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
         effectiveTransportNotice="";
-        final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.read(getSharedPreferences("byedpi_lab",MODE_PRIVATE)).combined();
+        final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this));
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
         if(!checkOnly||wantsByeDpiHop()){

@@ -13,6 +13,12 @@ enum ByeDpiUdpPolicy {
         try{return valueOf(prefs.getString("udp_policy",VPN.name()));}
         catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
     }
+    static final String VPN_POLICY="vpn_udp_policy_v1";
+    static ByeDpiUdpPolicy readVpn(SharedPreferences prefs){
+        try{return valueOf(prefs.getString(VPN_POLICY,read(prefs).combined().name())).combined();}
+        catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
+    }
+    void saveVpn(SharedPreferences prefs){prefs.edit().putString(VPN_POLICY,combined().name()).apply();}
     void save(SharedPreferences prefs){prefs.edit().putString("udp_policy",name()).apply();}
     static boolean supports(Profile p){
         return p!=null&&Arrays.asList("vless","vmess","trojan","ss","hy2","hysteria2","tuic","wireguard","socks").contains(p.protocol);

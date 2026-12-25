@@ -23,7 +23,7 @@ final class SettingsRepository {
     void initializeModeProfile(){
         if(scope==Scope.VPN||prefs.contains(connectionKey)&&prefs.contains(dnsKey))return;
         // Keep the independent ByeDPI TUN's dual-stack default when there was no prior transport setting.
-        ConnectionSettings c=scope==Scope.BYEDPI&&ConnectionMode.byeDpiChoice(context)==ConnectionMode.ONLY?
+        ConnectionSettings c=scope==Scope.BYEDPI?
             connectionForPureByeDpi():connection();
         DnsSettings d=dns();c.validateDns(d);
         try{

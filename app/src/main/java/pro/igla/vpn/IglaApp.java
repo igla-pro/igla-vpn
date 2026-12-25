@@ -428,6 +428,11 @@ public final class IglaApp extends Application {
             profiles=prefs.loadProfiles();
             selected=profiles.isEmpty()?0:Math.max(0,Math.min(prefs.getInt("index",0),profiles.size()-1));
         }catch(RuntimeException e){error("Не удалось восстановить список серверов");}
+        if(BuildConfig.SINGLE_APK_TUN){
+            ByeDpiPresets.migrateProfiles(ByeDpiCatalog.prefs(this));
+            try{new SettingsRepository(this,SettingsRepository.Scope.BYEDPI).initializeModeProfile();}
+            catch(RuntimeException invalid){error("Не удалось сохранить отдельный профиль ByeDPI");}
+        }
         restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());

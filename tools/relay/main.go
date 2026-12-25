@@ -27,7 +27,7 @@ const header=22
 const macSize=16
 const maxData=8192
 const dnsData=128
-const maxSessions=64
+const maxSessions=512
 const ttl=4*time.Minute
 const idle=45*time.Second
 
@@ -61,6 +61,7 @@ func (r *relay) reply(req []byte,status byte,payload []byte) []byte {
 func public(ip netip.Addr) bool {
  ip=ip.Unmap()
  if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast(){return false}
+ if ip.Is4(){b:=ip.As4();if b[0]==0||b[0]>=224{return false}}else if !netip.MustParsePrefix("2000::/3").Contains(ip){return false}
  for _,s:=range []string{"100.64.0.0/10","192.0.0.0/24","192.0.2.0/24","192.88.99.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","2001:db8::/32","2001:0::/32","2002::/16","64:ff9b::/96"} {
   if netip.MustParsePrefix(s).Contains(ip){return false}
  }

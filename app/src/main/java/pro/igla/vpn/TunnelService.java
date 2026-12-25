@@ -223,6 +223,7 @@ public final class TunnelService extends VpnService {
             if(profile==null||!app.awgMode||prepare(this)!=null||systemAlwaysOn()||systemLockdown()||!AwgSession.available(this)){
                 stopTunnel("AmneziaWG: нет профиля, разрешения или доступного ядра");return START_NOT_STICKY;
             }
+            if(wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return START_NOT_STICKY;}
             worker.execute(()->startAmnezia(profile,-1,false));
             return START_NOT_STICKY;
         }
@@ -383,6 +384,7 @@ public final class TunnelService extends VpnService {
                     Profile profile = app.profiles.get(index);
                     boolean checkOnly = CHECK.equals(intent.getAction());
                     if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
+                        if(wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return;}
                         if(!checkOnly&&ConnectionMode.read(this)==ConnectionMode.HYBRID){stopTunnel("AmneziaWG: гибридный режим пока не поддерживается");return;}
                         worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
                     }
@@ -1671,6 +1673,7 @@ public final class TunnelService extends VpnService {
     }
 
     private volatile ByeDpiScanner connectionByeDpi;
+    private volatile SubscriptionRelay connectionRelay;
     private volatile ByeDpiScanner connectionByeDpiUdp;
     private volatile ByeDpiRuleHops connectionRuleHops;
     // Only the serial scan worker owns the cached lease; cancellation can
@@ -1681,6 +1684,7 @@ public final class TunnelService extends VpnService {
     private boolean scanHopReused;
     private String scanProbeTiming="";
     private void closeByeDpiHop(){
+        SubscriptionRelay relay=connectionRelay;connectionRelay=null;if(relay!=null)relay.close();
         scanHopPort=0;scanHopNetwork=null;scanHopFingerprint="";scanHopStrategy="";
         ByeDpiScanner old=connectionByeDpi;connectionByeDpi=null;
         if(old!=null)old.closeHop();
@@ -1701,6 +1705,41 @@ public final class TunnelService extends VpnService {
     }
     private boolean wantsByeDpiHop(){
         return BuildConfig.SINGLE_APK_TUN&&ConnectionMode.read(this)==ConnectionMode.COMBINED;
+    }
+    private boolean wantsRelayHop(){
+        return BuildConfig.SINGLE_APK_TUN&&!ConnectionMode.whitelistEnabled(this)&&ConnectionMode.read(this).vpnEnabled()
+            &&!"off".equals(RelaySettings.vpnMode(this));
+    }
+    private String attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state)throws Exception{
+        if(!ConnectionMode.globalRouting(this)||wantsByeDpiHop()||chain.enabled)
+            throw new XrayConfig.InvalidProfile("Relay: требуется глобальная маршрутизация, без ByeDPI и другой цепочки");
+        boolean xray=candidate.engine.usesHostTun();
+        if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
+            throw new XrayConfig.InvalidProfile("Relay: требуется совместимый TCP-транспорт VPN");
+        org.json.JSONObject exit=new org.json.JSONObject(compiled).getJSONArray("outbounds").getJSONObject(0);
+        org.json.JSONObject stream=xray?exit.optJSONObject("streamSettings"):exit;
+        org.json.JSONObject tls=stream==null?null:stream.optJSONObject(xray?"tlsSettings":"tls");
+        boolean secure;
+        if(xray){
+            String security=stream==null?"":stream.optString("security");
+            secure=("tls".equals(security)&&tls!=null&&!tls.optBoolean("allowInsecure",false))||"reality".equals(security)&&stream.optJSONObject("realitySettings")!=null;
+        }else secure=tls!=null&&tls.optBoolean("enabled",false)&&!tls.optBoolean("insecure",false);
+        if(!secure)throw new XrayConfig.InvalidProfile("Relay: нужен проверяемый TLS или REALITY внутри туннеля");
+        String mode=RelaySettings.vpnMode(this);
+        RelaySettings cfg=RelaySettings.readVpn(this,mode);
+        ChainSettings.Endpoint target=ChainSettings.byeDpiEndpoint(compiled,xray);
+        if(cfg==null||!cfg.origin.equals(RelaySettings.normalizeHost(target.host))||cfg.port!=target.port)
+            throw new XrayConfig.InvalidProfile("Relay: адрес или порт выбранного VPN-сервера не совпадает");
+        awaitOrdinary();
+        if(stopping)throw new IOException("cancelled");
+        SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());
+        connectionRelay=relay;
+        try{
+            if(stopping)throw new IOException("cancelled");
+            String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
+            stage(state,RelaySettings.DNS.equals(mode)?"DNS-туннель · подключение":"HTTPS API relay · подключение");
+            return ChainSettings.compileByeDpi(compiled,entry,xray);
+        }catch(Exception|LinkageError failure){closeByeDpiHop();throw failure;}
     }
     private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone)throws Exception{
         return openManualByeDpiHop(strategy,hosts,network,state,standalone,false);
@@ -2122,10 +2161,10 @@ public final class TunnelService extends VpnService {
         final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this));
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
-        if(!checkOnly||wantsByeDpiHop()){
+        if(!checkOnly||wantsByeDpiHop()||wantsRelayHop()){
             // Recovery may supply a previously compiled candidate. Recompile from the profile.
-            boolean requestedByeDpi=wantsByeDpiHop();
-            String rawBase=requestedByeDpi?app.engines.compileVerified(c.engine,p,true):c.config;
+            boolean requestedByeDpi=wantsByeDpiHop(),requestedRelay=wantsRelayHop();
+            String rawBase=(requestedByeDpi||requestedRelay)?app.engines.compileVerified(c.engine,p,true):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
             boolean udpTransport=ChainSettings.udpExit(p);
             boolean useByeDpi=requestedByeDpi&&!udpTransport&&!chain.enabled&&unsupported==null;
@@ -2152,6 +2191,12 @@ public final class TunnelService extends VpnService {
                 android.util.Log.w("IglaConnect",evidence);
                 if(!stopping)app.main.post(()->app.error(evidence));
                 throw failure;
+            }
+            if(requestedRelay){
+                configured=attachRelayHop(c,p,configured,state);
+                String label=RelaySettings.DNS.equals(RelaySettings.vpnMode(this))?"DNS-туннель":"HTTPS API relay";
+                effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
+                effectiveTransportSummary+=" · "+label;
             }
             if(requestedByeDpi&&!useByeDpi){
                 String notice=udpTransport&&!chain.enabled?"только vpn":"VPN без ByeDPI: "+(chain.enabled?"уже задана цепочка":unsupported);
@@ -2468,7 +2513,7 @@ public final class TunnelService extends VpnService {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode);
-        publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
+        if(!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
         boolean requireByeDpi=wantsByeDpiHop()&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
@@ -2943,6 +2988,7 @@ public final class TunnelService extends VpnService {
         if (stopping) return;
         stopping = true;
         cancelAwgWatch();
+        SubscriptionRelay relay=connectionRelay;if(relay!=null)relay.close();
         ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
         ByeDpiScanner udp=connectionByeDpiUdp;if(udp!=null)udp.cancel();
         ByeDpiRuleHops ruleHops=connectionRuleHops;if(ruleHops!=null)ruleHops.cancel();

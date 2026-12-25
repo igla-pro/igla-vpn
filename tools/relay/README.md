@@ -6,7 +6,7 @@ Two authenticated carriers for one fixed TCP upstream:
 
 This is a TCP byte-stream tunnel, not a DNS resolver, IP tunnel, UDP relay or general-purpose HTTP proxy.
 The Android subscription client carries the original TLS stream; it checks the origin certificate and hostname.
-The relay is configured for a single public origin host:443; it cannot be directed to arbitrary destinations.
+The relay is configured for a single public host:port; it cannot be directed to arbitrary destinations. Subscriptions use port 443.
 Frames are HMAC-SHA256 authenticated (128-bit tag), sequenced and retry-idempotent. HMAC itself does not encrypt
 TCP payloads; the inner HTTPS session supplies confidentiality and origin authentication for subscriptions.
 DNS exposes the relay zone, packet lengths, session identifiers and timing. Do not use it for plaintext sensitive streams.
@@ -20,7 +20,7 @@ Go 1.20+ standard library; no dependencies. Build and deploy on your own host:
 
 Generate a unique 32-byte secret (64 hex characters), keep it out of source control/logs, and supply it through
 the IGLA_RELAY_KEY environment variable using your service manager's protected environment configuration.
-Run one instance per fixed upstream (subscription origin), for example:
+Run one instance per fixed upstream (subscription origin or VPN endpoint), for example:
 
     ./igla-relay -target subscriptions.example.org:443 -http 127.0.0.1:8080 -dns :53 -zone tunnel.example.org -ns ns.example.org
 
@@ -45,8 +45,19 @@ reachability, and acceptable-use terms vary. A reachable relay does not guarante
 
 ## Status and QA
 
-Protocol and Android subscription integration are implemented in source, not built or tested.
+Protocol, Android subscription integration and experimental ordinary VPN ingress are implemented in source, not built or tested.
 Before release: Go build, Android compilation, HTTPS and DNS interop including recursive QNAME minimization,
 HMAC tamper/replay, response retries, cancellation, TLS certificate rejection, network changes, scheduled refresh,
-large/slow subscription failure and absence of direct fallback. VPN/TUN and whitelist transport integration are not yet
-part of this stage. ICMP and TURN/WebRTC are not implemented.
+large/slow subscription failure and absence of direct fallback. For ordinary VPN, Settings → VPN → Ingress relay → DNS tunnel or HTTPS API relay. Set the exact VPN server host
+and port used in the existing VPN profile (the relay server must target the same host and port). The relay uses
+a temporary authenticated loopback SOCKS5 TCP ingress through the existing Xray/sing-box chain compiler, with
+protected ordinary-network sockets. Only GLOBAL routing with verified inner TLS or REALITY, a compatible TCP
+outbound and no other chain/ByeDPI are accepted. Incompatible profiles fail rather than silently use direct TCP.
+The direct preliminary TCP-latency probe is skipped for relay connection attempts; bulk independent profile scan
+still uses its existing settings and is not a relay test. Up to 12 local concurrent TCP streams, bounded server
+sessions; DNS is very low throughput and may fail existing VPN handshake/preflight deadlines. This carries VPN
+protocol bytes, not raw UDP; inner UDP behavior depends on the existing VPN protocol and has not been tested.
+Separate VPN and subscription configurations. Whitelist and standalone ByeDPI do not use the VPN ingress
+setting. Direct routes, generic vendor APIs / serverless relays, ICMP and TURN/WebRTC remain unimplemented.
+VPN QA additionally needs actual preflight and Android TUN traffic on both engines, cancellation/recovery,
+DNS and HTTPS API transport, profile mismatch rejection, no direct TCP fallback, and routing-mode conflicts.

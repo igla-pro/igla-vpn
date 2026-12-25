@@ -30,16 +30,17 @@ final class SubscriptionRelay implements AutoCloseable {
         catch(UnknownHostException impossible){throw new AssertionError(impossible);}
     }
     final Context context;final Network network;final RelaySettings settings;
+    final TunnelService service; // non-null only for the protected VPN ingress
     final Subscription.Cancellation cancellation;final boolean dns;
     final byte[] key,localToken=new byte[32];
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
-    final ExecutorService workers=Executors.newFixedThreadPool(4,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
+    final ExecutorService workers=Executors.newFixedThreadPool(12,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
     final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     final Set<DatagramSocket> datagrams=ConcurrentHashMap.newKeySet();
     volatile boolean closed;
-    private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel)throws IOException{
-        this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;
+    private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel,TunnelService service)throws IOException{
+        this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
         dns=RelaySettings.DNS.equals(settings.mode);key=settings.key();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
@@ -55,7 +56,7 @@ final class SubscriptionRelay implements AutoCloseable {
             URL endpoint=Subscription.validateUrl(settings.endpoint);
             if(endpoint.getHost().matches("[0-9.]+")&&!Subscription.publicAddress(InetAddress.getByName(endpoint.getHost())))
                 throw new IOException("Relay: недопустимый адрес API");
-            api=new okhttp3.OkHttpClient.Builder().socketFactory(network.getSocketFactory())
+            api=new okhttp3.OkHttpClient.Builder().socketFactory(service==null?network.getSocketFactory():protectedSockets())
                 .dns(h->Subscription.checkedAddresses(h,name->Arrays.asList(network.getAllByName(name))))
                 .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
@@ -71,15 +72,15 @@ final class SubscriptionRelay implements AutoCloseable {
         if(cancellation!=null)cancellation.check();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         NetworkCapabilities caps=network==null?null:cm.getNetworkCapabilities(network);
-        if(caps==null||!network.equals(cm.getActiveNetwork())||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||
+        if(caps==null||!(service==null?network.equals(cm.getActiveNetwork()):network.equals(service.coreUnderlyingNetwork()))||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
             throw new IOException("Отключите VPN; требуется обычная сеть");
     }
     static Subscription.Result fetch(Context c,String address,RelaySettings cfg,Network network,Subscription.Cancellation cancel)throws IOException{
         URL url=Subscription.validateUrl(address);
         if(cfg==null)throw new IOException("Relay: параметры не заданы");
-        if(!cfg.origin.equalsIgnoreCase(url.getHost()))throw new IOException("Relay: домен подписки не совпадает");
-        try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel)){
+        if(cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
+        try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel,null)){
             okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
                 .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
                 .socketFactory(tunnel.sockets()).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
@@ -89,6 +90,33 @@ final class SubscriptionRelay implements AutoCloseable {
                 Subscription.Result result=Subscription.fetchWithClient(address,url,client,cancel);tunnel.guard();return result;
             }finally{client.dispatcher().cancelAll();client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
         }
+    }
+    static SubscriptionRelay vpn(TunnelService service,RelaySettings cfg,Network network)throws IOException{
+        return new SubscriptionRelay(service,cfg,network,null,service);
+    }
+    private String localPassword(){
+        StringBuilder b=new StringBuilder(64);
+        for(byte value:localToken)b.append(String.format(Locale.ROOT,"%02x",value&255));
+        return b.toString();
+    }
+    Profile vpnEntry(){
+        if(service==null)throw new IllegalStateException("Not a VPN ingress");
+        return Profile.parse("socks://igla:"+localPassword()+"@127.0.0.1:"+listener.getLocalPort()+"#igLA-relay");
+    }
+    private SocketFactory protectedSockets(){
+        return new SocketFactory(){
+            @Override public Socket createSocket()throws IOException{
+                guard();Socket s=new Socket(Proxy.NO_PROXY);
+                try{
+                    if(!service.protect(s))throw new IOException("Relay: protect failed");
+                    network.bindSocket(s);return s;
+                }catch(IOException|RuntimeException e){try{s.close();}catch(IOException ignored){}throw e;}
+            }
+            @Override public Socket createSocket(String h,int p)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(String h,int p,InetAddress l,int lp)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(InetAddress h,int p)throws IOException{throw new IOException("Relay: route required");}
+            @Override public Socket createSocket(InetAddress h,int p,InetAddress l,int lp)throws IOException{throw new IOException("Relay: route required");}
+        };
     }
     private SocketFactory sockets(){
         return new SocketFactory(){
@@ -121,7 +149,7 @@ final class SubscriptionRelay implements AutoCloseable {
             try{
                 Socket s=listener.accept();
                 synchronized(clients){
-                    if(closed||clients.size()>=4){s.close();continue;}
+                    if(closed||clients.size()>=(service==null?4:12)){s.close();continue;}
                     clients.add(s);
                     try{workers.execute(()->pump(s));}
                     catch(RejectedExecutionException stopping){clients.remove(s);s.close();}
@@ -218,23 +246,51 @@ final class SubscriptionRelay implements AutoCloseable {
         try(DatagramSocket udp=new DatagramSocket()){
             datagrams.add(udp);
             try{
-                guard();network.bindSocket(udp);udp.connect(new InetSocketAddress(resolver,53));udp.setSoTimeout(2500);
+                guard();if(service!=null&&!service.protect(udp))throw new IOException("Relay: protect failed");
+                network.bindSocket(udp);udp.connect(new InetSocketAddress(resolver,53));udp.setSoTimeout(2500);
                 udp.send(new DatagramPacket(packet,packet.length));
                 byte[] buffer=new byte[4096];DatagramPacket reply=new DatagramPacket(buffer,buffer.length);udp.receive(reply);
                 return parseDns(buffer,reply.getLength(),id);
             }finally{datagrams.remove(udp);}
         }
     }
+    private boolean socks(DataInputStream in,OutputStream out)throws IOException{
+        if(in.readUnsignedByte()!=5)return false;
+        int methods=in.readUnsignedByte();boolean auth=false;
+        for(int i=0;i<methods;i++)if(in.readUnsignedByte()==2)auth=true;
+        out.write(new byte[]{5,(byte)(auth?2:255)});out.flush();if(!auth)return false;
+        if(in.readUnsignedByte()!=1)return false;
+        byte[] user=new byte[in.readUnsignedByte()];in.readFully(user);
+        byte[] password=new byte[in.readUnsignedByte()];in.readFully(password);
+        boolean accepted=MessageDigest.isEqual(user,"igla".getBytes(StandardCharsets.US_ASCII))&&
+            MessageDigest.isEqual(password,localPassword().getBytes(StandardCharsets.US_ASCII));
+        out.write(new byte[]{1,(byte)(accepted?0:1)});out.flush();if(!accepted)return false;
+        if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)return false;
+        int kind=in.readUnsignedByte();String host;
+        if(kind==3){byte[] name=new byte[in.readUnsignedByte()];in.readFully(name);host=new String(name,StandardCharsets.US_ASCII);}
+        else if(kind==1||kind==4){byte[] ip=new byte[kind==1?4:16];in.readFully(ip);host=InetAddress.getByAddress(ip).getHostAddress();}
+        else return false;
+        int port=in.readUnsignedShort();
+        if(!settings.origin.equals(RelaySettings.normalizeHost(host))||port!=settings.port){
+            socksReply(out,2);return false;
+        }
+        return true;
+    }
+    private static void socksReply(OutputStream out,int status)throws IOException{
+        out.write(new byte[]{5,(byte)status,0,1,0,0,0,0,0,0});out.flush();
+    }
     private void pump(Socket socket){
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         int seq=0;boolean opened=false;
         try(Socket s=socket){
             s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
-            byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;
+            if(service==null){byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;}
+            else if(!socks(in,out))return;
             byte[] buffer=new byte[dns?DNS_UP:API_CHUNK];
             byte[] reply=exchange(1,id,0,buffer,0);
-            if(reply[1]!=0)throw new IOException("Relay: upstream unavailable");
-            opened=true;out.write(1);out.flush();s.setSoTimeout(40);
+            if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
+            opened=true;if(service==null){out.write(1);out.flush();}else socksReply(out,0);
+            s.setSoTimeout(40);
             while(!closed){
                 guard();int n;
                 try{n=in.read(buffer);}catch(SocketTimeoutException wait){n=0;}

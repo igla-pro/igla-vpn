@@ -223,3 +223,7 @@ Codex выполняет только разработку. Все поруче�
 
 ## SUBSCRIPTION-AUTO-TRANSPORT — source implemented / NOT RUN
 - Opt-in ordered list of supported subscription carriers, default HTTP/3+ECH and ECH only. Sequential attempts, cancellation rechecked, unavailable ByeDPI skipped, each candidate preserves its own domain/relay/TLS validation. Configured fronting and relay profiles are reused; ordinary HTTPS and HTTP/3 without ECH are opt-in only. Mode and choices persisted; runtime logs only transport identifiers. No automatic VPN/white-list mode switching or global latency budget yet. Source review only; builds/traffic NOT RUN.
+
+
+## TURN-RELAY — source implemented / NOT RUN
+- Pion TURN v4.1.4 UDP allocation via protected network socket, public IPv4 operator TURN and fixed authenticated UDP relay peer. End-to-end directional AES-GCM wraps each frame. Subscription / VPN fixed TCP / local whitelist TCP and optional UDP up to 1024 bytes, including opt-in subscription auto. No standalone WebRTC signaling, fixed QUIC VPN, TURN-over-TLS/TCP or IPv6. Configure explicit peer listener (-turn-udp) and credentials; no public default service. Native commit aa1fc6ec09fa29b192e16e64e9e63eb1977ebda8. Dependency resolution, build and traffic NOT RUN.

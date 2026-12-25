@@ -31,7 +31,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     final Context context;final Network network;final RelaySettings settings;
     final TunnelService service; // non-null only for the protected VPN ingress
-    final Subscription.Cancellation cancellation;final boolean dns,icmp,masque;
+    final Subscription.Cancellation cancellation;final boolean dns,icmp,masque,turn;
     final byte[] key,localToken=new byte[32];
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
@@ -41,7 +41,7 @@ final class SubscriptionRelay implements AutoCloseable {
     volatile boolean closed;
     private SubscriptionRelay(Context c,RelaySettings settings,Network preferred,Subscription.Cancellation cancel,TunnelService service)throws IOException{
         this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
-        dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode);key=settings.key();
+        dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);turn=RelaySettings.TURN.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode)||turn;key=settings.key();
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
         guard();RANDOM.nextBytes(localToken);
@@ -242,9 +242,12 @@ final class SubscriptionRelay implements AutoCloseable {
         return reply;
     }
     private javax.crypto.Cipher icmpCipher(byte direction,int mode,byte[] nonce,byte[] magic)throws IOException{
+        return carrierCipher("igla-icmp-v1",direction,mode,nonce,magic);
+    }
+    private javax.crypto.Cipher carrierCipher(String label,byte direction,int mode,byte[] nonce,byte[] magic)throws IOException{
         try{
             Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
-            mac.update("igla-icmp-v1".getBytes(StandardCharsets.US_ASCII));mac.update(direction);
+            mac.update(label.getBytes(StandardCharsets.US_ASCII));mac.update(direction);
             javax.crypto.Cipher c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
             c.init(mode,new SecretKeySpec(mac.doFinal(),"AES"),new javax.crypto.spec.GCMParameterSpec(128,nonce));c.updateAAD(magic);return c;
         }catch(java.security.GeneralSecurityException e){throw new IOException("ICMP relay: encryption",e);}
@@ -272,17 +275,24 @@ final class SubscriptionRelay implements AutoCloseable {
         guard();
         if(masqueSession!=null)return masqueSession;
         try{
-            URL endpoint=Subscription.validateUrl(settings.endpoint);
-            InetAddress ip=Subscription.checkedAddresses(endpoint.getHost(),name->Arrays.asList(network.getAllByName(name))).get(0);
             Class<?> api=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
             Class<?> binding=Class.forName("io.nekohasekai.libv2ray.SubscriptionNetwork");
-            Object session=api.getMethod("openMasqueRelay",String.class,String.class,String.class,binding)
-                .invoke(null,settings.endpoint,ip.getHostAddress(),settings.keyHex,nativeNetwork(binding));
-            if(session==null)throw new IOException("MASQUE: нет сессии");
+            Object session;
+            if(turn){
+                TurnRelayEndpoint t=TurnRelayEndpoint.parse(settings.endpoint);
+                session=api.getMethod("openTurnRelay",String.class,String.class,String.class,String.class,binding)
+                    .invoke(null,t.server,t.peer,t.username,t.password,nativeNetwork(binding));
+            }else{
+                URL endpoint=Subscription.validateUrl(settings.endpoint);
+                InetAddress ip=Subscription.checkedAddresses(endpoint.getHost(),name->Arrays.asList(network.getAllByName(name))).get(0);
+                session=api.getMethod("openMasqueRelay",String.class,String.class,String.class,binding)
+                    .invoke(null,settings.endpoint,ip.getHostAddress(),settings.keyHex,nativeNetwork(binding));
+            }
+            if(session==null)throw new IOException("Datagram relay: нет сессии");
             masqueSession=session;
             try{guard();}catch(IOException stopped){closeMasque();throw stopped;}
             return session;
-        }catch(ReflectiveOperationException|LinkageError|RuntimeException failed){throw new IOException("MASQUE: сервер или AAR недоступен",failed);}
+        }catch(ReflectiveOperationException|LinkageError|RuntimeException failed){throw new IOException("Datagram relay: сервер или AAR недоступен",failed);}
     }
     private void closeMasque(){
         Object session=masqueSession;masqueSession=null;
@@ -291,11 +301,22 @@ final class SubscriptionRelay implements AutoCloseable {
     private byte[] masqueExchange(byte[] data)throws IOException{
         Object session=openMasque();
         try{
-            byte[] reply=(byte[])session.getClass().getMethod("exchange",byte[].class).invoke(session,data);
-            guard();return reply;
-        }catch(ReflectiveOperationException|LinkageError|RuntimeException failed){
+            byte[] request=data;
+            byte[] responseMagic={'T','R','0','1'};
+            if(turn){
+                byte[] magic={'T','Q','0','1'},nonce=new byte[NONCE];RANDOM.nextBytes(nonce);
+                byte[] sealed=carrierCipher("igla-turn-v1",(byte)'Q',javax.crypto.Cipher.ENCRYPT_MODE,nonce,magic).doFinal(data);
+                request=ByteBuffer.allocate(4+NONCE+sealed.length).put(magic).put(nonce).put(sealed).array();
+            }
+            byte[] reply=(byte[])session.getClass().getMethod("exchange",byte[].class).invoke(session,request);
+            guard();
+            if(!turn)return reply;
+            if(reply==null||reply.length<70||reply.length>1106||!Arrays.equals(responseMagic,Arrays.copyOf(reply,4)))
+                throw new IOException("TURN: ответ не подтверждён");
+            return carrierCipher("igla-turn-v1",(byte)'R',javax.crypto.Cipher.DECRYPT_MODE,Arrays.copyOfRange(reply,4,16),responseMagic).doFinal(reply,16,reply.length-16);
+        }catch(ReflectiveOperationException|java.security.GeneralSecurityException|LinkageError|RuntimeException failed){
             synchronized(this){if(masqueSession==session)closeMasque();}
-            throw new IOException("MASQUE: обмен не подтверждён",failed);
+            throw new IOException("Datagram relay: обмен не подтверждён",failed);
         }
     }
     private byte[] echo(byte[] data)throws IOException{

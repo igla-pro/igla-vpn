@@ -6,7 +6,8 @@
 | HTTPS API relay | yes | yes | HY2 Xray/sing-box, TUIC sing-box | yes | experimental |
 | ICMP relay | yes, IPv4 | yes | HY2 Xray/sing-box, TUIC sing-box | yes | experimental, max 1350 |
 | MASQUE relay | yes | yes | no | yes | experimental, max 1024 |
-| TURN/WebRTC | pending | pending | pending | pending | pending |
+| TURN (UDP/IPv4) | yes | yes | no | yes | experimental, max 1024 |
+| WebRTC | pending | pending | pending | pending | pending |
 | Provider-specific cloud API | pending | pending | pending | pending | pending |
 
 All relay carriers require an operator-controlled, configured server. A fixed

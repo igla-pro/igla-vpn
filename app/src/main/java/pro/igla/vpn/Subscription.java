@@ -10,6 +10,24 @@ public final class Subscription {
   try{profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
  static final int LIMIT=2097152;
+ private static volatile android.content.Context identityContext;
+ static void initIdentity(android.content.Context context){identityContext=context.getApplicationContext();}
+ private static synchronized String deviceId(String host){
+  android.content.Context context=identityContext;
+  if(context==null)return null;
+  android.content.SharedPreferences prefs=context.getSharedPreferences("subscription_identity",android.content.Context.MODE_PRIVATE);
+  String key=SubscriptionMetadata.hash(host.toLowerCase(Locale.ROOT));
+  String id=prefs.getString(key,null);
+  if(id==null){id=UUID.randomUUID().toString();if(!prefs.edit().putString(key,id).commit())throw new IllegalStateException("Cannot persist subscription identity");}
+  return id;
+ }
+ static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
+  String id=deviceId(host);
+  if(id!=null)builder.header("x-hwid",id).header("X-Device-ID",id)
+   .header("x-device-os","android").header("x-ver-os",Integer.toString(android.os.Build.VERSION.SDK_INT))
+   .header("x-client","igLA").header("x-app-version",BuildConfig.VERSION_NAME);
+  return builder.header("Accept","*/*");
+ }
  static final class Result {
   final List<Profile> profiles;
   final SubscriptionMetadata metadata;
@@ -165,7 +183,7 @@ public final class Subscription {
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
    if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
-   okhttp3.Request request=new okhttp3.Request.Builder().url(url).header("User-Agent","igLA-VPN/"+BuildConfig.VERSION_NAME)
+   okhttp3.Request request=identityHeaders(new okhttp3.Request.Builder().url(url),host).header("User-Agent","igLA-VPN/"+BuildConfig.VERSION_NAME)
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);

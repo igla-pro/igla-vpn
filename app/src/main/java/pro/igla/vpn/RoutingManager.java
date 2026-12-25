@@ -104,9 +104,12 @@ final class RoutingManager {
         return compile(base,xray,settings,geo,byePort,hybridUdp,vpnAvailable,udpPort,null);
     }
     static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo,int byePort,ByeDpiUdpPolicy hybridUdp,boolean vpnAvailable,int udpPort,ByeDpiRuleHops hops) throws JSONException,java.io.IOException {
-        if(!vpnAvailable&&settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)
+        return compile(base,xray,settings,geo,byePort,hybridUdp,vpnAvailable,udpPort,hops,false);
+    }
+    static String compile(String base,boolean xray,RoutingSettings settings,GeoStore.Snapshot geo,int byePort,ByeDpiUdpPolicy hybridUdp,boolean vpnAvailable,int udpPort,ByeDpiRuleHops hops,boolean relayTcpOnly) throws JSONException,java.io.IOException {
+        if((!vpnAvailable||relayTcpOnly)&&settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)
             throw new IllegalArgumentException("IPIfNonMatch недоступен при отключённом VPN");
-        if(!vpnAvailable&&hybridUdp==ByeDpiUdpPolicy.VPN)hybridUdp=ByeDpiUdpPolicy.BLOCK;
+        if((!vpnAvailable||relayTcpOnly)&&hybridUdp==ByeDpiUdpPolicy.VPN)hybridUdp=ByeDpiUdpPolicy.BLOCK;
         if(!settings.supports(xray))throw new IllegalArgumentException(settings.hasAppRules()&&xray?XrayAppRouting.UNSUPPORTED:"Стратегия DomainStrategy не поддерживается выбранным ядром");
         if(!settings.customRoutes()) return base;
         if(GeoStore.needed(settings)&&geo==null)throw new java.io.IOException("Установите геобазы в настройках маршрутизации");
@@ -159,13 +162,13 @@ final class RoutingManager {
             boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
                 if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
-                    appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null,hops);udpAdded=true;
+                    appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable&&!relayTcpOnly,geo,null,null,hops);udpAdded=true;
                 }
                 JSONObject item=xroute(ruleTarget(r,byePort,vpnAvailable,false,hops)).put("inboundTag",arr("tun"));
                 xmatch(item,r,geo);
                 rules.put(item);
             }
-            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,null,null,hops);
+            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,true,udpExceptions,hybridUdp,udpPort,vpnAvailable&&!relayTcpOnly,geo,null,null,hops);
             if(settings.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH){
                 if(settings.fallback()!=RoutingSettings.Action.PROXY||!"proxy".equals(out.getJSONObject(0).optString("tag")))
                     throw new IllegalArgumentException("IPIfNonMatch требует первый outbound proxy");
@@ -195,14 +198,14 @@ final class RoutingManager {
             boolean udpAdded=false;
             for(RoutingSettings.Rule r:list) {
                 if(!udpAdded&&hybridUdp!=null&&r.action!=RoutingSettings.Action.BLOCK){
-                    appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets,hops);udpAdded=true;
+                    appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable&&!relayTcpOnly,geo,seen,sets,hops);udpAdded=true;
                 }
                 JSONObject item=singRule(ruleTarget(r,byePort,vpnAvailable,false,hops)).put("inbound","tun");
                 smatch(item,r,geo,seen,sets);
                 rules.put(item);
             }
             // Explicit TUN fallback; keep non-TUN diagnostic traffic on proxy.
-            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable,geo,seen,sets,hops);
+            if(!udpAdded&&hybridUdp!=null)appendUdp(rules,false,udpExceptions,hybridUdp,udpPort,vpnAvailable&&!relayTcpOnly,geo,seen,sets,hops);
             rules.put(singRule(target(settings.fallback(),byePort,vpnAvailable)).put("inbound","tun"));
             route.put("final","proxy").put("rules",rules);
             if(sets.length()>0)route.put("rule_set",sets);

@@ -60,7 +60,13 @@ protocol bytes, not raw UDP; inner UDP behavior depends on the existing VPN prot
 Separate VPN, whitelist remote-exit and subscription configurations. In Settings → White lists, choose VPN-server exit and
 configure the independent ingress relay. Only VPN-assigned traffic uses this relay; existing Direct, ByeDPI and Block
 routes retain their semantics. This includes rule routing with a remote VPN exit, not the local-only whitelist exit.
-Standalone ByeDPI does not use the ingress relay. A local-only or general-purpose direct tunnel, generic vendor APIs /
+Standalone ByeDPI does not use the ingress relay. A general-purpose Direct tunnel, generic vendor APIs /
 serverless relays, ICMP and TURN/WebRTC remain unimplemented.
 VPN QA additionally needs actual preflight and Android TUN traffic on both engines, cancellation/recovery,
 DNS and HTTPS API transport, profile mismatch rejection, no direct TCP fallback, and routing-mode conflicts.
+
+## Local white-list exit (protocol v2; source, NOT RUN)
+The local white-list mode can assign TCP traffic from existing VPN/PROXY rules to the relay without a remote VPN server. Direct, ByeDPI and Block retain their routing behavior; UDP assigned to VPN/PROXY remains blocked. Existing local DNS policy is not replaced by the carrier. This is a TCP proxy, not a raw IP/UDP tunnel. 
+Run a **separate** operator-owned relay instance with `-local-proxy` instead of `-target`, for example `./igla-relay -local-proxy -ports 80,443 -http 127.0.0.1:8080` behind the configured TLS proxy. For DNS, use the same authoritative DNS listener and delegation options above. Configure a distinct 32-byte key. The default permitted destination ports are 80 and 443; destinations are resolved on the relay and private/special addresses are rejected before dialing. Only authenticated v2 requests are accepted on the local-proxy instance. The fixed-target v1 instance cannot accept v2 and vice versa.
+In igLA: Settings → White lists → Local TUN → Local relay. Enter DNS zone or HTTPS API and the key. No VPN profile/address/port is required. Credentials and mode are independent from the remote VPN exit and subscriptions. V2 encrypts each frame (including destination) using AES-256-GCM with random nonce and direction-separated HMAC-derived keys; authenticated headers carry session/sequence. It probes the authenticated carrier before TUN establishment, but this is not proof of a working routed website. Destination names/addresses, TCP ports and traffic remain visible to the trusted exit server. DNS throughput is very limited; use HTTPS API where available. No automatic fall back to direct TCP for relay routes.
+QA: compile Go and Android, carrier v2 interop (DNS/API), tampered frames, request retry, IP/port filtering, TLS/non-TLS TCP, UDP block, TUN routing for both engines, stop/reconnect and independent settings. All NOT RUN.

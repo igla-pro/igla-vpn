@@ -1491,12 +1491,15 @@ public final class MainActivity extends Activity {
             if(!BuildConfig.SINGLE_APK_TUN){root.addView(routeNote("Режим отсутствует в этой сборке."));break;}
             boolean local=ConnectionMode.whitelistLocal(this);
             settingsEntry(root,"Выход",local?"Локальный TUN · без VPN-сервера":"Через VPN-сервер",this::showWhitelistExit);
-            root.addView(routeNote(local?"Для локального выхода нужен пользовательский или страновой пресет; правила VPN блокируются.":"Транспорт и DNS отделены от обычного режима VPN. Профили серверов и правила маршрутизации общие."));
+            root.addView(routeNote(local?"Для локального выхода нужен пользовательский или страновой пресет; TCP VPN-правил направляется через настроенный relay, иначе блокируется.":"Транспорт и DNS отделены от обычного режима VPN. Профили серверов и правила маршрутизации общие."));
             if(!local){
                 settingsEntry(root,"CDN + ECH / TLS","Настроить транспорт VPN для белых списков",()->showSettings(1,true));
                 settingsEntry(root,"HTTP/2 · HTTP/3 · Domain Fronting","Параметры выбранного сервера",this::showSelectedTransport);
                 settingsEntry(root,"Входной relay",vpnRelayLabel(true),()->chooseVpnRelay(true));
-            }else settingsEntry(root,"Локальная сеть / TUN","MTU · IP · UDP · Sniffing",()->showLocalNetwork(true));
+            }else{
+                settingsEntry(root,"Локальный relay",localRelayLabel(),this::chooseLocalRelay);
+                settingsEntry(root,"Локальная сеть / TUN","MTU · IP · UDP · Sniffing",()->showLocalNetwork(true));
+            }
             settingsEntry(root,"DNS белых списков","DoH / DoT / DNS сети · по маршрутам",()->showModeDns(true));
             settingsEntry(root,"Маршрутизация","VPN / Direct / ByeDPI / Бан",()->showScreen(3));
             if(ByeDpiScanner.available(this)){
@@ -1505,7 +1508,7 @@ public final class MainActivity extends Activity {
                 settingsEntry(root,"Стратегия локального UDP",ByeDpiUdpStrategy.label(ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this))),this::showModeUdpStrategy);
             }
             settingsEntry(root,"Загрузка подписок","Отдельный транспорт, не требует VPN-сервера",()->openModeSettings(SETTINGS_SUBSCRIPTIONS));
-            TextView pending=routeNote("DNS-туннель и HTTPS API доступны для VPN-выхода белых списков, с отдельными настройками. Локальный выход без VPN-сервера, ICMP и TURN / WebRTC пока не поддерживаются.");
+            TextView pending=routeNote("DNS-туннель и HTTPS API имеют отдельные настройки для локального и VPN-выхода. Локальный relay передаёт только TCP VPN-правил, без VPN-сервера. ICMP и TURN / WebRTC не реализованы.");
             root.addView(pending);
             break;
         case SETTINGS_DIRECT:
@@ -1556,6 +1559,44 @@ public final class MainActivity extends Activity {
     private void showSelectedTransport(){
         if(app.selected<0||app.selected>=app.profiles.size()){importNotice("Сначала выберите сервер");return;}
         showDpiProfileEditor(app.profiles.get(app.selected));
+    }
+    private String localRelayLabel(){
+        String mode=RelaySettings.localMode(this);
+        return RelaySettings.DNS.equals(mode)?"DNS-туннель":RelaySettings.API.equals(mode)?"HTTPS API relay":"Выключен";
+    }
+    private void chooseLocalRelay(){
+        if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
+        String current=RelaySettings.localMode(this);
+        new AlertDialog.Builder(this).setTitle("Локальный relay · Белые списки")
+            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay"},RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
+                d.dismiss();if(!canChangeMode())return;
+                if(i==0){
+                    try{RelaySettings.disableLocal(this);localRelayChanged();}
+                    catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                }else showLocalRelayConfig(i==1?RelaySettings.DNS:RelaySettings.API);
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void localRelayChanged(){
+        refreshModeSettings();render();
+        if(modeReconnectPending()&&ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this))reconnectMode();
+    }
+    private void showLocalRelayConfig(String mode){
+        RelaySettings saved;
+        try{saved=RelaySettings.readLocal(this,mode);}catch(RuntimeException invalid){saved=null;}
+        boolean dns=RelaySettings.DNS.equals(mode);
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText endpoint=dpiField(panel,dns?"Делегированная DNS-зона":"HTTPS API",dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
+        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
+        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        panel.addView(routeNote("Собственный relay в режиме local-proxy. TCP маршрутов VPN идёт через зашифрованный туннель; UDP этих маршрутов блокируется. Direct, ByeDPI и Бан сохраняются."));
+        ScrollView sc=new ScrollView(this);sc.addView(panel);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(dns?"Локальный DNS-туннель":"Локальный HTTPS API").setView(sc)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!canChangeMode())return;
+            try{RelaySettings.saveLocal(this,RelaySettings.local(mode,endpoint.getText().toString(),key.getText().toString()));d.dismiss();localRelayChanged();}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
     }
     private String vpnRelayLabel(boolean whitelist){
         String mode=RelaySettings.vpnMode(this,whitelist);
@@ -4489,7 +4530,7 @@ public final class MainActivity extends Activity {
         modeInfo.setVisibility(whitelist||wanted.localSession()||wanted==ConnectionMode.HYBRID||combinedUdp?View.VISIBLE:View.GONE);
         ByeDpiUdpPolicy localUdp=udp==ByeDpiUdpPolicy.VPN||(wanted==ConnectionMode.DIRECT&&udp==ByeDpiUdpPolicy.BYEDPI)?ByeDpiUdpPolicy.BLOCK:udp;
         modeInfo.setText(wanted.localRouted()?"VPN-правила блокируются · UDP: "+localUdp.label:wanted==ConnectionMode.HYBRID?"TCP: по маршрутизации · UDP: "+udp.label:combinedUdp?"только vpn":"TCP: ByeDPI (реальный IP). UDP: "+udp.label+(udp==ByeDpiUdpPolicy.BYEDPI?" (реальный IP)":""));
-        if(whitelist)modeInfo.setText(wanted.localRouted()?"Белые списки · локальный TUN · VPN-правила блокируются · UDP: "+localUdp.label:"Белые списки · VPN-сервер · отдельный профиль транспорта и DNS");
+        if(whitelist)modeInfo.setText(wanted.localRouted()?"Белые списки · локальный TUN · "+("off".equals(RelaySettings.localMode(this))?"VPN-правила блокируются":"TCP VPN-правил через "+localRelayLabel())+" · UDP: "+localUdp.label:"Белые списки · VPN-сервер · отдельный профиль транспорта и DNS");
         if(app.state==State.ACTIVE&&app.byeDpiMode&&app.byeDpiUdpNoticePending&&resumed){
             app.byeDpiUdpNoticePending=false;themeHandler.removeCallbacks(hideUdpNotice);
             udpNotice.setVisibility(View.VISIBLE);themeHandler.postDelayed(hideUdpNotice,4000L);

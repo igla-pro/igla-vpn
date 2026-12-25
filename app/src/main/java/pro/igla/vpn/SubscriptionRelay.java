@@ -21,7 +21,7 @@ import javax.net.SocketFactory;
  * The inner HTTPS connection is still made and verified by OkHttp.
  * No direct origin DNS/connect, no fallback, no arbitrary destination. */
 final class SubscriptionRelay implements AutoCloseable {
-    private static final int HEADER=22, TAG=16, API_CHUNK=8192, DNS_UP=48, DNS_DOWN=128;
+    private static final int HEADER=22, TAG=16, API_CHUNK=8192, DNS_UP=48, DNS_DOWN=128, NONCE=12;
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final byte[] LOCAL_ADDRESS={127,0,0,1};
     private static final InetAddress ROUTE_ADDRESS;
@@ -94,6 +94,14 @@ final class SubscriptionRelay implements AutoCloseable {
     static SubscriptionRelay vpn(TunnelService service,RelaySettings cfg,Network network)throws IOException{
         return new SubscriptionRelay(service,cfg,network,null,service);
     }
+    // Confirm authenticated v2 carrier before establishing Android TUN.
+    void verifyLocalCarrier()throws IOException{
+        if(!settings.local())throw new IOException("Relay: локальный профиль обязателен");
+        byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
+        byte[] empty=new byte[0];
+        if(exchange(1,id,0,empty,0)[1]!=0)throw new IOException("Relay: сервер не поддерживает локальный режим");
+        if(exchange(3,id,1,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
+    }
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
         for(byte value:localToken)b.append(String.format(Locale.ROOT,"%02x",value&255));
@@ -164,10 +172,27 @@ final class SubscriptionRelay implements AutoCloseable {
             byte[] packet=Arrays.copyOf(raw,raw.length+TAG);System.arraycopy(full,0,packet,raw.length,TAG);return packet;
         }catch(java.security.GeneralSecurityException e){throw new IOException("Relay authentication",e);}
     }
+    private javax.crypto.Cipher aead(byte direction,int mode,byte[] nonce,byte[] header)throws IOException{
+        try{
+            Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
+            mac.update("igla-relay-v2".getBytes(StandardCharsets.US_ASCII));mac.update(direction);
+            javax.crypto.Cipher cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(mode,new SecretKeySpec(mac.doFinal(),"AES"),new javax.crypto.spec.GCMParameterSpec(128,nonce));
+            cipher.updateAAD(header);return cipher;
+        }catch(java.security.GeneralSecurityException e){throw new IOException("Relay encryption",e);}
+    }
+    private int upSize(){return dns?DNS_UP-(settings.local()?NONCE:0):API_CHUNK;}
     private byte[] frame(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
-        ByteBuffer b=ByteBuffer.allocate(HEADER+size);
-        b.put((byte)1).put((byte)op).put(id).putInt(seq).put(data,0,size);
-        return sign((byte)'Q',b.array());
+        ByteBuffer b=ByteBuffer.allocate(HEADER);
+        b.put((byte)(settings.local()?2:1)).put((byte)op).put(id).putInt(seq);
+        if(!settings.local()){
+            byte[] raw=Arrays.copyOf(b.array(),HEADER+size);System.arraycopy(data,0,raw,HEADER,size);return sign((byte)'Q',raw);
+        }
+        byte[] nonce=new byte[NONCE];RANDOM.nextBytes(nonce);
+        try{
+            byte[] sealed=aead((byte)'Q',javax.crypto.Cipher.ENCRYPT_MODE,nonce,b.array()).doFinal(data,0,size);
+            return ByteBuffer.allocate(HEADER+NONCE+sealed.length).put(b.array()).put(nonce).put(sealed).array();
+        }catch(java.security.GeneralSecurityException e){throw new IOException("Relay encryption",e);}
     }
     private byte[] exchange(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
         guard();byte[] request=frame(op,id,seq,data,size),reply=null;
@@ -180,10 +205,19 @@ final class SubscriptionRelay implements AutoCloseable {
         }
         if(reply==null)throw failure==null?new IOException("Relay: no reply"):failure;
         guard();
-        if(reply.length<HEADER+TAG||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK)||
-             !MessageDigest.isEqual(reply,sign((byte)'R',Arrays.copyOf(reply,reply.length-TAG)))||
-             reply[0]!=1||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
+        int overhead=HEADER+TAG+(settings.local()?NONCE:0);
+        if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK+(settings.local()?NONCE:0))||
+             reply[0]!=(settings.local()?2:1)||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
             throw new IOException("Relay: неподтверждённый ответ");
+        if(settings.local()){
+            try{
+                byte[] hdr=Arrays.copyOf(reply,HEADER),nonce=Arrays.copyOfRange(reply,HEADER,HEADER+NONCE);
+                byte[] plain=aead((byte)'R',javax.crypto.Cipher.DECRYPT_MODE,nonce,hdr).doFinal(reply,HEADER+NONCE,reply.length-HEADER-NONCE);
+                byte[] decoded=Arrays.copyOf(hdr,HEADER+plain.length+TAG);
+                System.arraycopy(plain,0,decoded,HEADER,plain.length);return decoded;
+            }catch(java.security.GeneralSecurityException e){throw new IOException("Relay: неподтверждённый ответ",e);}
+        }
+        if(!MessageDigest.isEqual(reply,sign((byte)'R',Arrays.copyOf(reply,reply.length-TAG))))throw new IOException("Relay: неподтверждённый ответ");
         return reply;
     }
     private byte[] post(byte[] data)throws IOException{
@@ -193,7 +227,7 @@ final class SubscriptionRelay implements AutoCloseable {
             if(r.code()!=200||r.body()==null)throw new IOException("Relay API: HTTP "+r.code());
             try(InputStream in=r.body().byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[4096];int n;
-                while((n=in.read(buf))!=-1){if(out.size()+n>HEADER+TAG+API_CHUNK)throw new IOException("Relay API: oversized reply");out.write(buf,0,n);}
+                while((n=in.read(buf))!=-1){if(out.size()+n>HEADER+TAG+API_CHUNK+(settings.local()?NONCE:0))throw new IOException("Relay API: oversized reply");out.write(buf,0,n);}
                 return out.toByteArray();
             }
         }
@@ -254,27 +288,29 @@ final class SubscriptionRelay implements AutoCloseable {
             }finally{datagrams.remove(udp);}
         }
     }
-    private boolean socks(DataInputStream in,OutputStream out)throws IOException{
-        if(in.readUnsignedByte()!=5)return false;
+    private String socks(DataInputStream in,OutputStream out)throws IOException{
+        if(in.readUnsignedByte()!=5)return null;
         int methods=in.readUnsignedByte();boolean auth=false;
         for(int i=0;i<methods;i++)if(in.readUnsignedByte()==2)auth=true;
-        out.write(new byte[]{5,(byte)(auth?2:255)});out.flush();if(!auth)return false;
-        if(in.readUnsignedByte()!=1)return false;
+        out.write(new byte[]{5,(byte)(auth?2:255)});out.flush();if(!auth)return null;
+        if(in.readUnsignedByte()!=1)return null;
         byte[] user=new byte[in.readUnsignedByte()];in.readFully(user);
         byte[] password=new byte[in.readUnsignedByte()];in.readFully(password);
         boolean accepted=MessageDigest.isEqual(user,"igla".getBytes(StandardCharsets.US_ASCII))&&
             MessageDigest.isEqual(password,localPassword().getBytes(StandardCharsets.US_ASCII));
-        out.write(new byte[]{1,(byte)(accepted?0:1)});out.flush();if(!accepted)return false;
-        if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)return false;
+        out.write(new byte[]{1,(byte)(accepted?0:1)});out.flush();if(!accepted)return null;
+        if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)return null;
         int kind=in.readUnsignedByte();String host;
         if(kind==3){byte[] name=new byte[in.readUnsignedByte()];in.readFully(name);host=new String(name,StandardCharsets.US_ASCII);}
         else if(kind==1||kind==4){byte[] ip=new byte[kind==1?4:16];in.readFully(ip);host=InetAddress.getByAddress(ip).getHostAddress();}
-        else return false;
+        else return null;
         int port=in.readUnsignedShort();
-        if(!settings.origin.equals(RelaySettings.normalizeHost(host))||port!=settings.port){
-            socksReply(out,2);return false;
+        if(port==0||(!settings.local()&&(!settings.origin.equals(RelaySettings.normalizeHost(host))||port!=settings.port))){
+            socksReply(out,2);return null;
         }
-        return true;
+        String normalized=RelaySettings.normalizeHost(host);
+        if(normalized.isEmpty()||normalized.length()>253){socksReply(out,2);return null;}
+        return (normalized.indexOf(':')>=0?"["+normalized+"]":normalized)+":"+port;
     }
     private static void socksReply(OutputStream out,int status)throws IOException{
         out.write(new byte[]{5,(byte)status,0,1,0,0,0,0,0,0});out.flush();
@@ -284,12 +320,24 @@ final class SubscriptionRelay implements AutoCloseable {
         int seq=0;boolean opened=false;
         try(Socket s=socket){
             s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+            String target=null;
             if(service==null){byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;}
-            else if(!socks(in,out))return;
-            byte[] buffer=new byte[dns?DNS_UP:API_CHUNK];
+            else {target=socks(in,out);if(target==null)return;}
+            byte[] buffer=new byte[upSize()];
             byte[] reply=exchange(1,id,0,buffer,0);
             if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
-            opened=true;if(service==null){out.write(1);out.flush();}else socksReply(out,0);
+            opened=true;
+            if(settings.local()){
+                byte[] destination=target.getBytes(StandardCharsets.US_ASCII);
+                for(int off=0;off<destination.length;){
+                    int n=Math.min(buffer.length,destination.length-off);System.arraycopy(destination,off,buffer,0,n);off+=n;
+                    reply=exchange(4,id,++seq,buffer,n);
+                    if(reply[1]!=0){socksReply(out,5);throw new IOException("Relay: destination rejected");}
+                }
+                reply=exchange(5,id,++seq,buffer,0);
+                if(reply[1]!=0){socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
+            }
+            if(service==null){out.write(1);out.flush();}else socksReply(out,0);
             s.setSoTimeout(40);
             while(!closed){
                 guard();int n;

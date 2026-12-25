@@ -1,9 +1,14 @@
-// TCP relay for one operator-configured upstream. No general-purpose proxy.
+// Authenticated TCP relay: fixed target v1 or explicitly enabled encrypted local proxy v2.
 package main
 
 import (
  "bytes"
  "crypto/hmac"
+ "crypto/aes"
+ "crypto/cipher"
+ "crypto/rand"
+ "context"
+ "strconv"
  "crypto/sha256"
  "encoding/base32"
  "encoding/base64"
@@ -25,6 +30,7 @@ import (
 
 const header=22
 const macSize=16
+const nonceSize=12
 const maxData=8192
 const dnsData=128
 const maxSessions=512
@@ -38,10 +44,13 @@ type session struct {
  lastReq,lastResp []byte
  expires time.Time
  closed bool
+ destination []byte
 }
 type relay struct {
  key []byte
  target string
+ proxy bool
+ ports map[string]bool
  mu sync.Mutex
  sessions map[string]*session
 }
@@ -54,9 +63,25 @@ func (r *relay) verify(direction byte, packet []byte) bool {
  if len(packet)<header+macSize {return false}
  return hmac.Equal(packet,r.sign(direction,packet[:len(packet)-macSize]))
 }
+// Local proxy v2 encrypts arbitrary stream data and destination separately from v1.
+func(r *relay) aead(direction byte)(cipher.AEAD,error){
+ h:=hmac.New(sha256.New,r.key);h.Write([]byte("igla-relay-v2"));h.Write([]byte{direction})
+ b,e:=aes.NewCipher(h.Sum(nil));if e!=nil{return nil,e};return cipher.NewGCM(b)
+}
+func(r *relay) decode(req []byte)([]byte,bool){
+ if len(req)<header+macSize{return nil,false}
+ if req[0]==1 {if r.proxy||!r.verify('Q',req){return nil,false};return req[header:len(req)-macSize],true}
+ if req[0]!=2||!r.proxy||len(req)<header+nonceSize+macSize{return nil,false}
+ g,e:=r.aead('Q');if e!=nil{return nil,false}
+ data,e:=g.Open(nil,req[header:header+nonceSize],req[header+nonceSize:],req[:header]);return data,e==nil
+}
 func (r *relay) reply(req []byte,status byte,payload []byte) []byte {
  frame:=append([]byte(nil),req[:header]...);frame[1]=status
- return r.sign('R',append(frame,payload...))
+ if req[0]==1{return r.sign('R',append(frame,payload...))}
+ g,e:=r.aead('R');if e!=nil{return nil};nonce:=make([]byte,nonceSize)
+ if _,e=rand.Read(nonce);e!=nil{return nil}
+ encrypted:=g.Seal(nil,nonce,payload,frame)
+ return append(append(frame,nonce...),encrypted...)
 }
 func public(ip netip.Addr) bool {
  ip=ip.Unmap()
@@ -69,10 +94,11 @@ func public(ip netip.Addr) bool {
 }
 func dialTarget(target string)(net.Conn,error){
  host,port,err:=net.SplitHostPort(target);if err!=nil{return nil,err}
- addresses,err:=net.LookupIP(host);if err!=nil||len(addresses)==0{return nil,errors.New("target DNS")}
- for _,ip:=range addresses{a,ok:=netip.AddrFromSlice(ip);if !ok||!public(a){return nil,errors.New("unsafe target")}}
- d:=net.Dialer{Timeout:4*time.Second}
- for _,ip:=range addresses{c,e:=d.Dial("tcp",net.JoinHostPort(ip.String(),port));if e==nil{return c,nil}}
+ ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second);defer cancel()
+ addresses,err:=net.DefaultResolver.LookupIPAddr(ctx,host);if err!=nil||len(addresses)==0{return nil,errors.New("target DNS")}
+ for _,ip:=range addresses{a,ok:=netip.AddrFromSlice(ip.IP);if !ok||!public(a)||ip.Zone!=""{return nil,errors.New("unsafe target")}}
+ d:=net.Dialer{}
+ for _,ip:=range addresses{c,e:=d.DialContext(ctx,"tcp",net.JoinHostPort(ip.IP.String(),port));if e==nil{return c,nil}}
  return nil,errors.New("target unavailable")
 }
 func(s *session) close(){if s.conn!=nil{s.conn.Close();s.conn=nil};s.closed=true}
@@ -86,9 +112,11 @@ func (r *relay) expire(){
  }
 }
 func(r *relay) exchange(req []byte,limit int) []byte {
- if len(req)>header+maxData+macSize||!r.verify('Q',req)||req[0]!=1{return nil}
- op:=req[1];id:=string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22]);data:=req[header:len(req)-macSize]
- if op<1||op>3||len(data)>limit||(op!=2&&len(data)!=0){return nil}
+ if len(req)>header+maxData+macSize+nonceSize{return nil}
+ data,valid:=r.decode(req);if !valid{return nil}
+ v:=req[0];op:=req[1];id:=string(req[0:1])+string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22])
+ if v==2&&limit==dnsData{limit-=nonceSize}
+ if op<1||op>5||(v==1&&op>3)||len(data)>limit||((op!=2&&op!=4)&&len(data)!=0){return nil}
  r.mu.Lock()
  s:=r.sessions[id]
  if s==nil{
@@ -98,9 +126,8 @@ func(r *relay) exchange(req []byte,limit int) []byte {
   s=&session{expires:time.Now().Add(ttl)}
   s.mu.Lock();r.sessions[id]=s;r.mu.Unlock()
   defer s.mu.Unlock()
-  c,err:=dialTarget(r.target)
   status:=byte(0)
-  if err!=nil{s.close();status=2}else{s.conn=c}
+  if v==1{c,err:=dialTarget(r.target);if err!=nil{s.close();status=2}else{s.conn=c}}
   s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,nil)
   return s.lastResp
  }
@@ -110,7 +137,17 @@ func(r *relay) exchange(req []byte,limit int) []byte {
  if s.closed||op==1||seq!=s.seq+1||seq==0{return r.reply(req,2,nil)}
  var payload []byte
  status:=byte(0)
- if op==3{s.close();status=1}else{
+ if op==3{s.close();status=1}else if v==2&&op==4{
+  if s.conn!=nil||len(data)==0||len(s.destination)+len(data)>300{s.close();status=2}else{s.destination=append(s.destination,data...)}
+ }else if v==2&&op==5{
+  if s.conn!=nil||len(s.destination)==0{s.close();status=2}else{
+   target:=string(s.destination);host,port,err:=net.SplitHostPort(target)
+   if err!=nil||host==""||!r.ports[port]{s.close();status=2}else{
+    c,e:=dialTarget(target);if e!=nil{s.close();status=2}else{s.conn=c}
+   }
+   s.destination=nil
+  }
+ }else if op!=2||s.conn==nil{s.close();status=2}else{
   if len(data)>0{
    s.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
    n,err:=s.conn.Write(data)
@@ -131,7 +168,7 @@ func(r *relay) exchange(req []byte,limit int) []byte {
 }
 func(r *relay) http(w http.ResponseWriter,q *http.Request){
  if q.Method!="POST"||q.URL.Path!="/v1/relay"{http.NotFound(w,q);return}
- b,err:=io.ReadAll(http.MaxBytesReader(w,q.Body,header+maxData+macSize))
+ b,err:=io.ReadAll(http.MaxBytesReader(w,q.Body,header+maxData+macSize+nonceSize))
  if err!=nil{http.Error(w,"bad request",400);return}
  reply:=r.exchange(b,maxData)
  if reply==nil{http.Error(w,"denied",403);return}
@@ -202,19 +239,23 @@ func(r *relay) serveDNS(addr,zone,ns string)error{
 }
 func main(){
  target:=flag.String("target","","fixed public TLS upstream host:port")
+ proxy:=flag.Bool("local-proxy",false,"authenticated encrypted public TCP relay, exclusive with -target")
+ ports:=flag.String("ports","80,443","permitted public TCP ports in local-proxy mode")
  httpAddr:=flag.String("http","127.0.0.1:8080","HTTP listener behind HTTPS reverse proxy; empty disables")
  dnsAddr:=flag.String("dns","","authoritative UDP DNS listener; empty disables")
  zone:=flag.String("zone","","delegated DNS zone (without trailing dot, max 64 chars)")
  ns:=flag.String("ns","","authoritative nameserver hostname outside delegated zone")
  flag.Parse()
  key,err:=hex.DecodeString(os.Getenv("IGLA_RELAY_KEY"))
- if err!=nil||len(key)!=32||*target==""||(*httpAddr==""&&*dnsAddr==""){log.Fatal("set IGLA_RELAY_KEY (64 hex) and -target, enable a listener")}
- if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}
+ if err!=nil||len(key)!=32||(*target!="")==*proxy||(*httpAddr==""&&*dnsAddr==""){log.Fatal("set IGLA_RELAY_KEY; choose exactly one of -target or -local-proxy")}
+ if !*proxy{if _,p,e:=net.SplitHostPort(*target);e!=nil||p==""{log.Fatal("invalid target")}}
+ allowed:=map[string]bool{}
+ for _,p:=range strings.Split(*ports,","){n,e:=strconv.Atoi(p);if e!=nil||n<1||n>65535||strconv.Itoa(n)!=p{log.Fatal("invalid allowed port")};allowed[p]=true}
  *zone=strings.TrimSuffix(strings.ToLower(*zone),".")
  *ns=strings.TrimSuffix(strings.ToLower(*ns),".")
  if *dnsAddr!=""&&(!strings.Contains(*ns,".")||len(*ns)>100||strings.HasSuffix(*ns,"."+*zone)||*ns==*zone){log.Fatal("configure external authoritative -ns hostname")}
  if *dnsAddr!=""{if len(*zone)>64||!strings.Contains(*zone,"."){log.Fatal("invalid DNS zone")};for _,l:=range strings.Split(*zone,"."){if len(l)==0||len(l)>63||strings.ContainsAny(l," /:"){log.Fatal("invalid DNS zone")}}}
- r:=&relay{key:key,target:*target,sessions:make(map[string]*session)}
+ r:=&relay{key:key,target:*target,proxy:*proxy,ports:allowed,sessions:make(map[string]*session)}
  go func(){for range time.Tick(5*time.Second){r.expire()}}()
  errs:=make(chan error,2)
  if *httpAddr!=""{srv:=&http.Server{Addr:*httpAddr,Handler:http.HandlerFunc(r.http),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:12*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:8192};go func(){errs<-srv.ListenAndServe()}()}

@@ -750,7 +750,17 @@ public final class TunnelService extends VpnService {
             final ByeDpiRuleHops ruleHops=request.mode==ConnectionMode.LOCAL_DPI?openRuleHops(network,State.STARTING):null;
             // A loopback profile provides only the native TUN template.
             // When no local hop is needed, remove the SOCKS outbound before starting the core.
-            Profile template=Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
+            boolean useRelay=ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this)&&!"off".equals(RelaySettings.localMode(this));
+            if(useRelay){
+                RelaySettings cfg=RelaySettings.readLocal(this,RelaySettings.localMode(this));
+                if(cfg==null)throw new IOException("Локальный relay: параметры не заданы");
+                if(stopping)throw new IOException("Подключение отменено");
+                SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,network);connectionRelay=relay;
+                stage(State.STARTING,"Локальный relay · проверка канала");
+                relay.verifyLocalCarrier();
+                if(stopping){closeRelayHop();throw new IOException("Подключение отменено");}
+            }
+            Profile template=useRelay?connectionRelay.vpnEntry():Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
             String engine=EngineManager.AUTO.equals(request.engineMode)?
                 (app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY):request.engineMode;
             EngineManager.ScanSelection choices=app.engines.connectSelection(template,engine);
@@ -761,12 +771,13 @@ public final class TunnelService extends VpnService {
             if(routing.hasAppRules()&&xray&&!XrayAppRouting.available())throw new IOException(XrayAppRouting.UNSUPPORTED);
             if(!routing.supports(xray)||!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
             org.json.JSONObject base=new org.json.JSONObject(candidate.config);
-            if(port==0){
+            if(!useRelay&&port==0){
                 base.put("outbounds",new org.json.JSONArray().put(new org.json.JSONObject()
                     .put("tag","proxy").put(xray?"protocol":"type",xray?"freedom":"direct")));
             }
+            if(useRelay&&!xray)base.getJSONArray("outbounds").getJSONObject(0).put("network","tcp");
             GeoStore.Snapshot geo=GeoStore.needed(routing)?GeoStore.open(this):null;
-            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,false,udpPort,ruleHops);
+            String config=RoutingManager.compile(base.toString(),xray,routing,geo,port,policy,useRelay,udpPort,ruleHops,useRelay);
             // With VPN disabled DNS reaches its configured resolver through the local path.
             // The remote VPN rules themselves are explicitly rejected.
             final DnsSettings.Endpoint operatorDns=DnsManager.ordinaryEndpoint(this,network);
@@ -812,7 +823,7 @@ public final class TunnelService extends VpnService {
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
-            final String detail=request.mode.label+" · TUN установлен · VPN-правила блокируются · UDP: "+udpLabel+
+            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+(RelaySettings.DNS.equals(RelaySettings.localMode(this))?"DNS-туннель":"HTTPS API")+" · UDP relay блокируется":"VPN-правила блокируются")+" · UDP: "+udpLabel+
                 (ruleHops!=null&&ruleHops.size()>0?" · индивидуальных стратегий "+ruleHops.size():"")+" · маршруты отдельно не проверены";
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;

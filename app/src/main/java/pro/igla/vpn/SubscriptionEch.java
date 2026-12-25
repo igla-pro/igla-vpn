@@ -57,8 +57,9 @@ final class SubscriptionEch {
                     default:throw new UnsupportedOperationException(method.getName());
                 }
             });
-            String agent="igLA-VPN/"+BuildConfig.VERSION_NAME;
-            String identity=Subscription.identityJson(address);
+            boolean compatibility=Subscription.incyCompatibility();
+            String agent=Subscription.userAgent(compatibility);
+            String identity=Subscription.identityJson(address,compatibility);
             String json;
             if(http3){
                 Method fetch=api.getMethod(h3ech?"fetchHTTP3EchSubscriptionWithHeaders":"fetchHTTP3SubscriptionWithHeaders",String.class,String.class,String.class,String.class,binding);

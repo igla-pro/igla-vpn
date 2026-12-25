@@ -96,7 +96,7 @@ public final class IglaApp extends Application {
     private ScanCheckpoint checkpoint;
     java.util.Set<String> pendingScanScope;
     String scanSourceId,scanProfileId;
-    private boolean checkpointCompatible(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&checkpoint.networkMatches(ScanNetwork.current(this));}
+    private boolean checkpointCompatible(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&checkpoint.networkMatches(ScanNetwork.current(this))&&checkpoint.settingsMatch(new SettingsRepository(this,SettingsRepository.Scope.VPN).scanSettingsSignature());}
     String checkpointNetwork(){return checkpoint==null?"":checkpoint.network();}
     boolean checkpointNetworkChanged(){return checkpoint!=null&&checkpoint.compatible(BuildConfig.VERSION_NAME,engines.mode())&&!checkpoint.networkMatches(ScanNetwork.current(this));}
     String exportProfiles() { return exportProfiles(false); }
@@ -209,12 +209,15 @@ public final class IglaApp extends Application {
         if(network.isEmpty())throw new IllegalStateException("Обычная сеть недоступна для проверки");
         try{
             ScanCheckpoint next;
+            String settingsSignature=new SettingsRepository(this,SettingsRepository.Scope.VPN).scanSettingsSignature();
+            if(resume&&checkpoint!=null&&!checkpoint.settingsMatch(settingsSignature))throw new IllegalArgumentException("Настройки поиска изменились. Начните новую проверку.");
             if(resume){
                 if(checkpoint==null||!checkpoint.matches(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi))
                     throw new IllegalArgumentException("Параметры сохранённой проверки изменились");
                 next=ScanCheckpoint.parse(checkpoint.serialize());
             }else {
                 next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
+                next.settingsSignature=settingsSignature;
                 next.setScope(scope);
                 if(next.targets(profiles).isEmpty())throw new IllegalArgumentException("Нет серверов для проверки");
                 if(byeDpi)next.byeDpiPreset=ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,"");

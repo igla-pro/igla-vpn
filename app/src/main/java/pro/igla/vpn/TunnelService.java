@@ -75,6 +75,8 @@ public final class TunnelService extends VpnService {
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
     private boolean scanByeDpi;
+    private boolean scanUseVpnDns,scanUseVpnTransport;
+    private String scanRelayMode="off";
     private boolean offerHy2Scan,hy2RetryScan,scanCaptureHy2,scanCertRejected,connectCertRejected;
     private boolean eligibleHy2(Profile p){
         return Hy2TlsPolicy.permitsTrustOffer(p)&&app.engines.available(EngineManager.SING)
@@ -361,8 +363,7 @@ public final class TunnelService extends VpnService {
                     scanning = true;
                     routing=RoutingSettings.defaults();
                     requestedRouting=routing;countryNotice="";
-                    dns=DnsSettings.defaults();
-                    connection=ConnectionSettings.defaults();
+                    loadSearchSettings();
                     double minimum = intent.getDoubleExtra("minimum", 2.0);
                     if (!Double.isFinite(minimum) || minimum < 0.1 || minimum > 1000)
                         throw new IllegalArgumentException("speed threshold");
@@ -395,22 +396,24 @@ public final class TunnelService extends VpnService {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
                     boolean checkOnly = CHECK.equals(intent.getAction());
+                    if(checkOnly){routing=RoutingSettings.defaults();requestedRouting=routing;loadSearchSettings();}
                     if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
-                        if(wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return;}
+                        if(checkOnly&&searchAwgUnsupported()){stopTunnel("AmneziaWG: настройки DNS/транспорта VPN не поддерживаются; отключите соответствующий переключатель поиска");return;}
+                        if(!checkOnly&&wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return;}
                         if(!checkOnly&&ConnectionMode.read(this)==ConnectionMode.HYBRID){stopTunnel("AmneziaWG: гибридный режим пока не поддерживается");return;}
                         worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
                     }
                     SettingsRepository settings=new SettingsRepository(this);
                     routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
                     requestedRouting=routing;countryNetwork=null;countryCode="";countryCheckedAt=0;countryNotice="";
-                    dns=checkOnly || !BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns().livePolicy();
-                    connection=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();
+                    if(!checkOnly){dns=!BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns().livePolicy();
+                        connection=!BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();}
                     recovery=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RecoverySettings.defaults():settings.recovery();
-                    chain=checkOnly || !BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
+                    if(!checkOnly)chain=!BuildConfig.SINGLE_APK_TUN ? ChainSettings.defaults():settings.chain();
                     chainEntry=chain.entry(app.profiles);
-                    if(chain.enabled&&chainEntry==null)throw new IllegalArgumentException("Входной SOCKS5-сервер отсутствует");
+                    if(!checkOnly&&chain.enabled&&chainEntry==null)throw new IllegalArgumentException("Входной SOCKS5-сервер отсутствует");
                     dns.validate(routing);
-                    connection.validateDns(dns);
+                    if(!checkOnly)connection.validateDns(dns);
                     if(AUTO_CONNECT.equals(intent.getAction())){
                         java.util.List<Profile> profiles=new java.util.ArrayList<>(app.profiles);
                         java.util.List<Integer> plan=settings.balance().plan(profiles.size(),index,app.freshScanResults());
@@ -1201,18 +1204,92 @@ public final class TunnelService extends VpnService {
         stage(State.SCANNING,scanProgress+" · "+detail);
     }
 
+    private void loadSearchSettings(){
+        SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);
+        scanUseVpnDns=repo.scanUseVpnDns();
+        scanUseVpnTransport=repo.scanUseVpnTransport();
+        // Split DNS follows actual routing; search is always global VPN.
+        dns=scanUseVpnDns?repo.dns().livePolicy().withSplit(false):DnsSettings.defaults();
+        connection=scanUseVpnTransport?repo.connection():ConnectionSettings.defaults();
+        // When DNS inheritance is off, keep the standard resolver, but respect
+        // the transport's selected IP family (the core requires matching DNS).
+        if(!scanUseVpnDns&&connection.ipMode!=ConnectionSettings.IpMode.DUAL)
+            dns=new DnsSettings(true,false,false,DnsSettings.DEFAULT_VPN_DNS,"https://1.0.0.1/dns-query",
+                connection.ipMode==ConnectionSettings.IpMode.IPV4?DnsSettings.Strategy.IPV4:DnsSettings.Strategy.IPV6,"");
+        chain=scanUseVpnTransport?repo.chain():ChainSettings.defaults();
+        chainEntry=chain.entry(app.profiles);
+        scanRelayMode=scanUseVpnTransport?RelaySettings.vpnMode(this,false):"off";
+    }
+    private boolean searchAwgUnsupported(){
+        return scanUseVpnDns||scanUseVpnTransport&&(chain.enabled||!"off".equals(scanRelayMode)
+            ||connection.optionalMask()!=0||connection.echMode!=EchOptions.Mode.PROFILE||searchTransportNeedsTun());
+    }
+    private boolean searchTransportNeedsTun(){
+        return scanUseVpnTransport&&(connection.mtu!=XrayConfig.MTU||connection.sniff
+            ||connection.ipMode!=ConnectionSettings.IpMode.DUAL||!connection.allowUdp);
+    }
+    private boolean searchNeedsTun(){return dns.enabled||searchTransportNeedsTun();}
+    private void validateSearchCandidate(EngineManager.Candidate candidate)throws XrayConfig.InvalidProfile{
+        if(!BuildConfig.SINGLE_APK_TUN&&(scanUseVpnDns||scanUseVpnTransport))
+            throw new XrayConfig.InvalidProfile("Настройки поиска требуют встроенного TUN");
+        if(!dns.supports(candidate.engine.usesHostTun()))
+            throw new XrayConfig.InvalidProfile("DNS: ядро не поддерживает выбранный DoT/FakeDNS");
+        try{connection.validateDns(dns);}
+        catch(IllegalArgumentException invalid){throw new XrayConfig.InvalidProfile(invalid.getMessage());}
+        if(chain.enabled&&chainEntry==null)throw new XrayConfig.InvalidProfile("Входной SOCKS5-сервер отсутствует");
+    }
+    private String compileSearchTun(String config,boolean xray,boolean combined)throws Exception{
+        config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,combined,false,
+            dns.vpnSource==DnsSettings.Source.NETWORK?DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null,false);
+        if(combined)config=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this)).applyCombined(config,xray);
+        return ConnectionSettings.compile(config,xray,connection);
+    }
+    private ScanPolicy.Result configuredScan(EngineManager.Candidate candidate,Profile profile,boolean combined,
+            double minimum,long maxPing,boolean throughTun,ScanPayload payload,ScanTimeouts limits)throws Exception{
+        try{
+            validateSearchCandidate(candidate);
+            String config=candidate.config;
+            if(scanUseVpnTransport){
+                // Strict: a successful check must use the requested options.
+                config=ConnectionSettings.compileOutbound(config,candidate.engine.usesHostTun(),connection);
+                if(chain.enabled&&combined)throw new XrayConfig.InvalidProfile("Цепочка прокси несовместима с ByeDPI");
+                if(chain.enabled)config=ChainSettings.compile(config,app.engines.compileVerified(candidate.engine,chainEntry,true),candidate.engine.usesHostTun());
+            }
+            if(!"off".equals(scanRelayMode)){
+                if(combined||chain.enabled)throw new XrayConfig.InvalidProfile("Relay несовместим с ByeDPI или цепочкой прокси");
+                RelaySelection relay=attachRelayHop(candidate,profile,config,State.SCANNING,true);
+                config=relay.config;
+            }
+            EngineManager.Candidate prepared=new EngineManager.Candidate(candidate.engine,config);
+            ScanPolicy.Result result=combined?scanCombined(prepared,profile,minimum,maxPing,throughTun||searchNeedsTun(),payload,limits)
+                :scanByMode(prepared,minimum,maxPing,throughTun,payload,limits);
+            // A failed test with shared settings cannot establish that the
+            // individual profile is bad. Retain it for a baseline recheck.
+            if((scanUseVpnDns||scanUseVpnTransport)&&result.ms<0&&result.unsuitable())
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
+                    " · Не подтверждена проверка с настройками VPN · "+result.note,false,result.downloadedBytes);
+            return result;
+        }catch(XrayConfig.InvalidProfile|IllegalArgumentException|org.json.JSONException invalid){
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
+                " · Настройки поиска: "+invalid.getMessage(),false);
+        }catch(Exception failure){
+            if("off".equals(scanRelayMode))throw failure;
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
+                " · Relay: "+safeReason(failure),false);
+        }finally{closeRelayHop();}
+    }
+
     private ScanPolicy.Result scanAttempt(EngineManager.Candidate candidate, double minimum,long maxPing,ScanPayload payload,ScanTimeouts limits,long proxyMs) throws Exception {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         final boolean combined=connectionByeDpi!=null;
-        if(combined){
-            config=DnsManager.compileLive(config,xray,RoutingSettings.defaults(),dns,null,true,false,DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()),false);
-            config=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this)).applyCombined(config,xray);
-            config=ConnectionSettings.compile(config,xray,connection);
-        }
         long ms = -1;
         PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
+            if(combined||searchNeedsTun()){
+                try{config=compileSearchTun(config,xray,combined);}
+                catch(Exception failure){return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+safeReason(failure),false);}
+            }
             String sessionConfig = diagnostics==null?config:diagnostics.configure(this,config,xray);
             core = candidate.engine.open(this, () -> {}, code -> {});
             int fd=xray ? hostTun(combined) : -1;
@@ -1235,7 +1312,7 @@ public final class TunnelService extends VpnService {
                     +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"
                     +(traffic==null?"":traffic.probeTrace());
             }
-            if(combined&&ScanPolicy.tunDnsFailure(checked.errors))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+checked.errors);
+            if((combined||dns.enabled)&&ScanPolicy.tunDnsFailure(checked.errors))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+checked.errors);
             ScanPolicy.Result localFailure=localProbeFailure(checked,core.connectionDiagnostic());
             if(localFailure!=null)return localFailure;
             if(ScanPolicy.timedOut(checked)||(checked.ms<0&&ScanTimeouts.expired(httpsDeadline)))return new ScanPolicy.Result(ScanPolicy.Verdict.TIMEOUT,-1,-1,"Тайм-аут · HTTPS",completedNetworkProbe(checked,core.connectionDiagnostic()));
@@ -1340,11 +1417,15 @@ public final class TunnelService extends VpnService {
     }
 
     private ScanPolicy.Result scanByMode(EngineManager.Candidate candidate,double minimum,long maxPing,boolean throughTun,ScanPayload payload,ScanTimeouts limits) throws Exception {
-        if(!throughTun)return proxyScanAttempt(candidate,minimum,maxPing,payload,limits,false);
+        if(!throughTun&&!searchNeedsTun())return proxyScanAttempt(candidate,minimum,maxPing,payload,limits,false);
         if(!BuildConfig.SINGLE_APK_TUN)return scanAttempt(candidate,minimum,maxPing,payload,limits,-1);
-        ScanPolicy.Result ping=proxyScanAttempt(candidate,minimum,maxPing,payload,limits,true);
-        if(ping.verdict!=ScanPolicy.Verdict.GOOD||stopping||cleanupFailed)return ping;
-        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing,payload,limits,ping.ms);
+        long proxyMs=-1;
+        if(!searchNeedsTun()){
+            ScanPolicy.Result ping=proxyScanAttempt(candidate,minimum,maxPing,payload,limits,true);
+            if(ping.verdict!=ScanPolicy.Verdict.GOOD||stopping||cleanupFailed)return ping;
+            proxyMs=ping.ms;
+        }
+        ScanPolicy.Result first=scanAttempt(candidate,minimum,maxPing,payload,limits,proxyMs);
         if(stopping||cleanupFailed||!ScanPolicy.needsTunConfirmation(first))return first;
         // All HTTPS targets can fail during Android network/core transition.
         // A fresh session (never a direct request) must independently confirm
@@ -1353,7 +1434,7 @@ public final class TunnelService extends VpnService {
         awaitOrdinary();
         Thread.sleep(600);
         if(stopping)return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Отмена");
-        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing,payload,limits,ping.ms);
+        ScanPolicy.Result second=scanAttempt(candidate,minimum,maxPing,payload,limits,proxyMs);
         ScanPolicy.Result confirmed=ScanPolicy.confirmTunFailure(first,second);
         android.util.Log.i("IglaScan","TUN_NEGATIVE_RECHECK_RESULT engine="+candidate.engine.name()+
             " verdict="+confirmed.verdict+" ping_ms="+confirmed.ms+" prune="+confirmed.unsuitable());
@@ -1476,11 +1557,11 @@ public final class TunnelService extends VpnService {
                 final String hy2Notice=awg?"":app.engines.hy2Notice(original.get(index));
                 if(awg){
                     closeByeDpiHop();
-                    result=scanAmnezia(original.get(index),minimum,maxPing,payload,limits);
+                    result=searchAwgUnsupported()?new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"AmneziaWG: выбранные настройки поиска DNS/транспорта не поддерживаются",false):scanAmnezia(original.get(index),minimum,maxPing,payload,limits);
                 }else{
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index));
-                tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
+                if("off".equals(scanRelayMode))tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
                 boolean combined=scanByeDpi&&!ChainSettings.udpExit(original.get(index))&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
                 if(!combined)closeByeDpiHop();
@@ -1492,8 +1573,7 @@ public final class TunnelService extends VpnService {
                     scanCaptureHy2=eligibleHy2(original.get(index));
                     scanCertRejected=false;
                     ScanPolicy.Result attempt;
-                    try{attempt=combined?scanCombined(candidate,original.get(index),minimum,maxPing,throughTun,payload,limits)
-                        :scanByMode(candidate,minimum,maxPing,throughTun,payload,limits);}
+                    try{attempt=configuredScan(candidate,original.get(index),combined,minimum,maxPing,throughTun,payload,limits);}
                     finally{scanCaptureHy2=false;}
                     certRejected|=scanCertRejected;anyHttps|=attempt.ms>=0;
                     if(attempt.verdict==ScanPolicy.Verdict.TIMEOUT){
@@ -1525,7 +1605,7 @@ public final class TunnelService extends VpnService {
                         awaitOrdinary();
                         scanStage("HY2 · повтор HTTPS без проверки сертификата");
                         // HY2 is a UDP transport and does not use ByeDPI.
-                        ScanPolicy.Result attempt=scanByMode(retry,minimum,maxPing,throughTun,payload,limits);
+                        ScanPolicy.Result attempt=configuredScan(retry,profile,false,minimum,maxPing,throughTun,payload,limits);
                         if(attempt.ms>=0){result=attempt;insecurePassed=true;anyHttps=true;
                             protectedUnknown=null;timedOut=false;uncertain=false;speedUnknown=null;
                         }
@@ -1578,7 +1658,7 @@ public final class TunnelService extends VpnService {
                     catch(Exception failure){commit.cancel(false);throw failure;}
                 }
             }
-            closeByeDpiHop(); // release the native process before publishing scan completion
+            closeRelayHop();closeByeDpiHop(); // release the native process before publishing scan completion
             if (!stopping && results.size() == plan.size()) app.main.post(() -> {
                 if (stopping || app.state != State.SCANNING) return;
                 stopping = true;
@@ -1594,7 +1674,7 @@ public final class TunnelService extends VpnService {
         } catch (Exception | LinkageError e) {
             if (!stopping) app.main.post(() -> stopTunnel(!ScanNetwork.matches(scanNetwork,ScanNetwork.current(this))?"Сеть изменилась · проверка приостановлена · резервная копия сохранена":"Проверка прервана · непроверенные сохранены · удалённые в резервной копии"));
         } finally {
-            closeByeDpiHop();
+            closeRelayHop();closeByeDpiHop();
             if(interrupted!=null){
                 ScanPayload pending=interrupted;
                 app.main.post(()->app.accountInterruptedPayload(scanOwner,pending.seal()));
@@ -1615,6 +1695,27 @@ public final class TunnelService extends VpnService {
 
     // Reuse the batch scanner's authenticated loopback proxy. No system TUN,
     // no direct traffic fallback. Failed candidates never establish a VPN.
+    private Checks.Result probeSearchCandidate(EngineManager.Candidate c,State state)throws Exception{
+        if(!searchNeedsTun())return probeBeforeTun(c,state);
+        awaitOrdinary();
+        stage(state,"Проверка DNS/транспорта через TUN · "+c.engine.name());
+        boolean xray=c.engine.usesHostTun(),combined=connectionByeDpi!=null;
+        PreflightDiagnostics diagnostics=new PreflightDiagnostics();
+        try{
+            String config=compileSearchTun(c.config,xray,combined);
+            core=c.engine.open(this,()->{},code->{});
+            core.start(diagnostics.configure(this,config,xray),xray?hostTun(combined):-1);
+            if(!core.isRunning())throw new IOException("core not running");
+            TunTraffic traffic=new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted());
+            Checks.Result result=routedRequest(traffic::verify,connection.probeSeconds*1000L);
+            requireVerified(result,"Проверка DNS/транспорта через TUN · "+c.engine.name());
+            return result;
+        }finally{
+            connectCertRejected|=diagnostics.hy2CertificateRejected();
+            try{closeScanSession();}finally{diagnostics.close();}
+        }
+    }
+
     private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state) throws Exception {
         long deadline=android.os.SystemClock.elapsedRealtime()+AlwaysOnPolicy.preflightBudgetMs(connection.probeSeconds*1000L,systemBootstrap);
         Checks.Result result=probeBeforeTunOnce(c,state,deadline);
@@ -1745,10 +1846,13 @@ public final class TunnelService extends VpnService {
         RelaySelection(String config,Checks.Result verified){this.config=config;this.verified=verified;}
     }
     private RelaySelection attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state)throws Exception{
-        boolean whitelist=ConnectionMode.whitelistEnabled(this);
-        if((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()||chain.enabled)
+        return attachRelayHop(candidate,p,compiled,state,false);
+    }
+    private RelaySelection attachRelayHop(EngineManager.Candidate candidate,Profile p,String compiled,State state,boolean forSearch)throws Exception{
+        boolean whitelist=!forSearch&&ConnectionMode.whitelistEnabled(this);
+        if((!forSearch&&((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()))||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
-        String mode=activeRelayMode();
+        String mode=forSearch?scanRelayMode:activeRelayMode();
         if(!RelaySettings.AUTO.equals(mode)){
             RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
             if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
@@ -1768,7 +1872,7 @@ public final class TunnelService extends VpnService {
                 stage(state,"Авто relay · "+RelaySettings.label(selected));
                 String config=attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
                 effectiveTransportSummary=originalSummary+" · "+RelaySettings.label(selected);
-                Checks.Result verified=probeBeforeTun(new EngineManager.Candidate(candidate.engine,config),state);
+                Checks.Result verified=forSearch?probeSearchCandidate(new EngineManager.Candidate(candidate.engine,config),state):probeBeforeTun(new EngineManager.Candidate(candidate.engine,config),state);
                 effectiveTransportSummary=originalSummary;
                 return new RelaySelection(config,verified);
             }catch(Exception|LinkageError unavailable){
@@ -2288,6 +2392,7 @@ public final class TunnelService extends VpnService {
 
     private Verified attempt(EngineManager.Candidate c, Profile p, State state, boolean checkOnly) throws Exception {
         closeRelayHop();closeByeDpiHop();
+        if(checkOnly)validateSearchCandidate(c);
         if(!BuildConfig.SINGLE_APK_TUN) return attemptLegacy(c,p,state,checkOnly);
         long startedAt=android.os.SystemClock.elapsedRealtime();
         effectiveTransportSummary=connection.outboundOptionsSummary();
@@ -2295,9 +2400,10 @@ public final class TunnelService extends VpnService {
         final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this));
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
-        if(!checkOnly||wantsByeDpiHop()||wantsRelayHop()){
+        if(!checkOnly||scanUseVpnTransport||wantsByeDpiHop()){
             // Recovery may supply a previously compiled candidate. Recompile from the profile.
-            boolean requestedByeDpi=wantsByeDpiHop(),requestedRelay=wantsRelayHop();
+            boolean requestedByeDpi=wantsByeDpiHop(),requestedRelay=checkOnly?!"off".equals(scanRelayMode):wantsRelayHop();
+            if(checkOnly&&requestedByeDpi&&(chain.enabled||requestedRelay))throw new XrayConfig.InvalidProfile("ByeDPI несовместим с выбранной входной цепочкой поиска");
             String rawBase=(requestedByeDpi||requestedRelay)?app.engines.compileVerified(c.engine,p,true):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
             boolean udpTransport=ChainSettings.udpExit(p);
@@ -2311,7 +2417,7 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaConnect","TRANSPORT_OPTIONS engine="+c.engine.name()+" requested="+requestedOptions);
             String configured;
             try {
-                ConnectionSettings.Adapted adapted=app.engines.compileOutboundWithConsent(p,c.engine,base,connection);
+                ConnectionSettings.Adapted adapted=checkOnly?new ConnectionSettings.Adapted(scanUseVpnTransport?ConnectionSettings.compileOutbound(base,c.engine.usesHostTun(),connection):base,0):app.engines.compileOutboundWithConsent(p,c.engine,base,connection);
                 configured=adapted.config;
                 if(adapted.omitted!=0){
                     effectiveTransportNotice="Без "+ConnectionSettings.optionalNames(adapted.omitted)+" · по разрешению сервера";
@@ -2327,7 +2433,7 @@ public final class TunnelService extends VpnService {
                 throw failure;
             }
             if(requestedRelay){
-                RelaySelection selected=attachRelayHop(c,p,configured,state);
+                RelaySelection selected=attachRelayHop(c,p,configured,state,checkOnly);
                 configured=selected.config;preflight=selected.verified;
                 String label=RelaySettings.label(connectionRelay==null?activeRelayMode():connectionRelay.settings.mode);
                 effectiveTransportNotice+=(effectiveTransportNotice.isEmpty()?"":" · ")+"Вход: "+label;
@@ -2355,7 +2461,7 @@ public final class TunnelService extends VpnService {
                         if(stopping||cleanupFailed||!ScanNetwork.matches(fingerprint,ScanNetwork.current(this)))throw new IOException("ByeDPI: сеть изменилась / остановлено");
                         try{
                             String chained=attachByeDpiHop(c,p,raw,state,option);
-                            preflight=probeBeforeTun(new EngineManager.Candidate(c.engine,chained),state);
+                            preflight=checkOnly?probeSearchCandidate(new EngineManager.Candidate(c.engine,chained),state):probeBeforeTun(new EngineManager.Candidate(c.engine,chained),state);
                             configured=chained;
                             break;
                         }catch(Exception failed){
@@ -2369,7 +2475,7 @@ public final class TunnelService extends VpnService {
             }
             c=new EngineManager.Candidate(c.engine,configured);
         }
-        if(preflight==null)preflight=probeBeforeTun(c,state);
+        if(preflight==null)preflight=checkOnly?probeSearchCandidate(c,state):probeBeforeTun(c,state);
         final long preflightMs=preflight.ms;
         if(checkOnly) return new Verified(c,preflight,"");
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
@@ -2648,7 +2754,7 @@ public final class TunnelService extends VpnService {
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode);
-        if(!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
+        if(checkOnly?"off".equals(scanRelayMode):!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
         boolean requireByeDpi=wantsByeDpiHop()&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
@@ -2660,7 +2766,7 @@ public final class TunnelService extends VpnService {
                 failures.append(c.engine.name()+" · "+(routing.hasAppRules()&&c.engine.usesHostTun()&&!XrayAppRouting.available()?XrayAppRouting.UNSUPPORTED:"Стратегия DomainStrategy не поддерживается"));
                 networkOnly=false;continue;
             }
-            if(!checkOnly&&!dns.supports(c.engine.usesHostTun())) {
+            if(!dns.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
                 failures.append(c.engine.name()+" · DNS: DoT/FakeDNS не поддерживается");
                 networkOnly=false;continue;

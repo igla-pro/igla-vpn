@@ -4145,7 +4145,7 @@ public final class MainActivity extends Activity {
         java.util.Set<String> scope=currentScanScope();
         if(scope.isEmpty()){importNotice("Нет серверов для проверки");return;}
         ScanCheckpoint saved=app.resumableScan();
-        if(saved!=null&&scope.equals(saved.targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))){
+        if(saved!=null&&saved.settingsMatch(new SettingsRepository(this,SettingsRepository.Scope.VPN).scanSettingsSignature())&&scope.equals(saved.targets(app.profiles).stream().map(ProfileList::identity).collect(java.util.stream.Collectors.toSet()))){
             new AlertDialog.Builder(this).setTitle("Проверка серверов")
                 .setMessage("Сохранено "+app.checkpointCount()+" из "+saved.targets(app.profiles).size()+" результатов · "+app.scanPayloadLabel()+" · "+(saved.byeDpi?"VPN + ByeDPI (где возможно)":"VPN")
                     +(app.checkpointNetworkChanged()?"\nСеть изменилась: результаты будут проверены заново.":"")
@@ -4177,6 +4177,23 @@ public final class MainActivity extends Activity {
         engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
         form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
+        SettingsRepository searchSettings=new SettingsRepository(this,SettingsRepository.Scope.VPN);
+        CheckBox vpnDns=new CheckBox(this);
+        vpnDns.setText("Использовать DNS VPN");
+        vpnDns.setTag("scan-dialog-vpn-dns");
+        vpnDns.setChecked(searchSettings.scanUseVpnDns());
+        form.addView(vpnDns);
+        CheckBox vpnTransport=new CheckBox(this);
+        vpnTransport.setText("Использовать настройки транспорта VPN");
+        vpnTransport.setTag("scan-dialog-vpn-transport");
+        vpnTransport.setChecked(searchSettings.scanUseVpnTransport());
+        form.addView(vpnTransport);
+        android.widget.CompoundButton.OnCheckedChangeListener saveSearch=(button,on)->{
+            try{searchSettings.saveScanSettings(vpnDns.isChecked(),vpnTransport.isChecked());}
+            catch(RuntimeException failure){importNotice("Не удалось сохранить настройки поиска");}
+        };
+        vpnDns.setOnCheckedChangeListener(saveSearch);vpnTransport.setOnCheckedChangeListener(saveSearch);
+        form.addView(text("Действует для всех проверок, включая отдельный сервер. DNS и параметры TUN при необходимости включают проверку через VPN. Маршрутизация проверки: весь тестовый трафик через проверяемый сервер.",12,MUTED,false));
         CheckBox byeDpi=new CheckBox(this);
         byeDpi.setText("Тестировать с ByeDPI (совместимые серверы)");
         byeDpi.setTag("scan-dialog-byedpi");
@@ -4217,6 +4234,8 @@ public final class MainActivity extends Activity {
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(ignored->{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                try{searchSettings.saveScanSettings(vpnDns.isChecked(),vpnTransport.isChecked());}
+                catch(RuntimeException failure){importNotice("Не удалось сохранить настройки поиска");return;}
                 scanByeDpi=byeDpi.isChecked();
                 scanAutoHy2Insecure=hy2Offer.isChecked();
                 getPreferences(MODE_PRIVATE).edit().putBoolean("scanAutoHy2Insecure",scanAutoHy2Insecure).apply();
@@ -4265,6 +4284,9 @@ public final class MainActivity extends Activity {
         app.scanSourceId=sourceFilter;
         if(app.pendingScanScope.isEmpty()){importNotice("Нет серверов для проверки");return;}
         app.hy2RetryTargets.clear();
+        if(resume&&saved!=null&&!saved.settingsMatch(new SettingsRepository(this,SettingsRepository.Scope.VPN).scanSettingsSignature())){
+            importNotice("Настройки поиска изменились. Начните новую проверку.");return;
+        }
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
         if(!resume)getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)

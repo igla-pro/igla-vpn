@@ -19,6 +19,29 @@ final class SettingsRepository {
     private String profileValue(String key,String base){
         return prefs.getString(key,scope!=Scope.VPN?prefs.getString(base,null):null);
     }
+    // Search preferences are shared by batch and isolated server checks, not by mode.
+    boolean scanUseVpnDns(){return prefs.getBoolean("scan_use_vpn_dns_v1",true);}
+    boolean scanUseVpnTransport(){return prefs.getBoolean("scan_use_vpn_transport_v1",true);}
+    void saveScanSettings(boolean dns,boolean transport){
+        if(!prefs.edit().putBoolean("scan_use_vpn_dns_v1",dns)
+            .putBoolean("scan_use_vpn_transport_v1",transport).commit())
+            throw new IllegalStateException("Не удалось сохранить настройки поиска");
+    }
+    String scanSettingsSignature(){
+        StringBuilder value=new StringBuilder().append(scanUseVpnDns()).append(':').append(scanUseVpnTransport());
+        // Hash the saved values (including encrypted carrier configuration) rather
+        // than persist or log credentials. DNS/transport defaults are versioned
+        // independently by ScanCheckpoint's build number.
+        if(scanUseVpnDns())value.append(':').append(prefs.getString("dns_v1","")).append(':').append(prefs.contains("connection_v1"));
+        if(scanUseVpnTransport()){
+            String relay=RelaySettings.vpnMode(context,false);
+            value.append(':').append(prefs.getString("connection_v1","")).append(':')
+                .append(prefs.contains("dns_v1")).append(':').append(prefs.getString("chain_v1","")).append(':').append(relay);
+            java.util.List<String> modes=RelaySettings.AUTO.equals(relay)?RelaySettings.autoModes(context,false,false):java.util.Collections.singletonList(relay);
+            for(String mode:modes)value.append(':').append(mode).append(':').append(prefs.getString("vpn_relay_"+mode+"_v1",""));
+        }
+        return SubscriptionMetadata.hash(value.toString());
+    }
     /** Snapshot inherited defaults once; later edits of VPN do not affect the saved profile. */
     void initializeModeProfile(){
         if(scope==Scope.VPN||prefs.contains(connectionKey)&&prefs.contains(dnsKey))return;

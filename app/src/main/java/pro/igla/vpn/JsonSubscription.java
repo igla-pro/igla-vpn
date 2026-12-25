@@ -49,6 +49,7 @@ final class JsonSubscription {
     }
     private static final class TooManyProfiles extends IllegalStateException{TooManyProfiles(){super("Too many profiles");}}
     private void add(Profile p){
+        if(p.raw.matches("(?is)^vless://00000000-0000-0000-0000-000000000000@0\\.0\\.0\\.0:1(?:[?#].*)?$")){meta.ignored++;return;}
         if(profiles.size()>=20000)throw new TooManyProfiles();
         profiles.add(p);
     }

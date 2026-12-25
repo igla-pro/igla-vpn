@@ -79,7 +79,7 @@ final class SubscriptionRelay implements AutoCloseable {
     static Subscription.Result fetch(Context c,String address,RelaySettings cfg,Network network,Subscription.Cancellation cancel)throws IOException{
         URL url=Subscription.validateUrl(address);
         if(cfg==null)throw new IOException("Relay: параметры не заданы");
-        if(cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
+        if(cfg.udp||cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
         try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel,null)){
             okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
                 .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
@@ -96,7 +96,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     // Confirm authenticated v2 carrier before establishing Android TUN.
     void verifyLocalCarrier()throws IOException{
-        if(!settings.local())throw new IOException("Relay: локальный профиль обязателен");
+        if(!v2())throw new IOException("Relay: профиль v2 обязателен");
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         byte[] empty=new byte[0];
         if(exchange(1,id,0,empty,0)[1]!=0)throw new IOException("Relay: сервер не поддерживает локальный режим");
@@ -113,6 +113,7 @@ final class SubscriptionRelay implements AutoCloseable {
         if(exchange(3,id,++seq,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
     }
     boolean udpEnabled(){return settings.udp&&!dns;}
+    private boolean v2(){return settings.local()||settings.udp;}
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
         for(byte value:localToken)b.append(String.format(Locale.ROOT,"%02x",value&255));
@@ -192,11 +193,11 @@ final class SubscriptionRelay implements AutoCloseable {
             cipher.updateAAD(header);return cipher;
         }catch(java.security.GeneralSecurityException e){throw new IOException("Relay encryption",e);}
     }
-    private int upSize(){return dns?DNS_UP-(settings.local()?NONCE:0):API_CHUNK;}
+    private int upSize(){return dns?DNS_UP-(v2()?NONCE:0):API_CHUNK;}
     private byte[] frame(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
         ByteBuffer b=ByteBuffer.allocate(HEADER);
-        b.put((byte)(settings.local()?2:1)).put((byte)op).put(id).putInt(seq);
-        if(!settings.local()){
+        b.put((byte)(v2()?2:1)).put((byte)op).put(id).putInt(seq);
+        if(!v2()){
             byte[] raw=Arrays.copyOf(b.array(),HEADER+size);System.arraycopy(data,0,raw,HEADER,size);return sign((byte)'Q',raw);
         }
         byte[] nonce=new byte[NONCE];RANDOM.nextBytes(nonce);
@@ -216,11 +217,11 @@ final class SubscriptionRelay implements AutoCloseable {
         }
         if(reply==null)throw failure==null?new IOException("Relay: no reply"):failure;
         guard();
-        int overhead=HEADER+TAG+(settings.local()?NONCE:0);
-        if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK+(settings.local()?NONCE:0))||
-             reply[0]!=(settings.local()?2:1)||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
+        int overhead=HEADER+TAG+(v2()?NONCE:0);
+        if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:API_CHUNK+(v2()?NONCE:0))||
+             reply[0]!=(v2()?2:1)||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
             throw new IOException("Relay: неподтверждённый ответ");
-        if(settings.local()){
+        if(v2()){
             try{
                 byte[] hdr=Arrays.copyOf(reply,HEADER),nonce=Arrays.copyOfRange(reply,HEADER,HEADER+NONCE);
                 byte[] plain=aead((byte)'R',javax.crypto.Cipher.DECRYPT_MODE,nonce,hdr).doFinal(reply,HEADER+NONCE,reply.length-HEADER-NONCE);
@@ -238,7 +239,7 @@ final class SubscriptionRelay implements AutoCloseable {
             if(r.code()!=200||r.body()==null)throw new IOException("Relay API: HTTP "+r.code());
             try(InputStream in=r.body().byteStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[4096];int n;
-                while((n=in.read(buf))!=-1){if(out.size()+n>HEADER+TAG+API_CHUNK+(settings.local()?NONCE:0))throw new IOException("Relay API: oversized reply");out.write(buf,0,n);}
+                while((n=in.read(buf))!=-1){if(out.size()+n>HEADER+TAG+API_CHUNK+(v2()?NONCE:0))throw new IOException("Relay API: oversized reply");out.write(buf,0,n);}
                 return out.toByteArray();
             }
         }
@@ -317,6 +318,7 @@ final class SubscriptionRelay implements AutoCloseable {
         if(in.readUnsignedByte()!=5)return null;
         int command=in.readUnsignedByte();
         if(in.readUnsignedByte()!=0)return null;
+        if(!settings.local()&&settings.udp){socksReply(out,7);return null;}
         if(command!=1&&(command!=3||!udpEnabled())){socksReply(out,7);return null;}
         int kind=in.readUnsignedByte();String host;
         if(kind==3){byte[] name=new byte[in.readUnsignedByte()];in.readFully(name);host=new String(name,StandardCharsets.US_ASCII);}
@@ -439,6 +441,56 @@ final class SubscriptionRelay implements AutoCloseable {
                 }
             }finally{datagrams.remove(udp);for(UdpFlow f:flows.values())f.finish();}
         }
+    }
+    /** Fixed VPN UDP ingress. Only the configured server can be reached;
+     * native QUIC still authenticates the original TLS identity. */
+    int rawUdpIngress()throws IOException{
+        if(service==null||settings.local()||!udpEnabled())throw new IOException("Relay: требуется фиксированный UDP-профиль");
+        verifyLocalCarrier();
+        String host=settings.origin;
+        String target=(host.indexOf(':')>=0?"["+host+"]":host)+":"+settings.port;
+        UdpPacket template=new UdpPacket(target,EMPTY,EMPTY);
+        UdpFlow probe=new UdpFlow(template);probe.finish();
+        DatagramSocket udp=new DatagramSocket(new InetSocketAddress(InetAddress.getByAddress(LOCAL_ADDRESS),0));
+        datagrams.add(udp);
+        try{
+            udp.setSoTimeout(20);
+            workers.execute(()->rawUdpLoop(udp,template));
+            return udp.getLocalPort();
+        }catch(IOException|RuntimeException e){datagrams.remove(udp);udp.close();throw e;}
+    }
+    private void rawUdpLoop(DatagramSocket udp,UdpPacket template){
+        Map<SocketAddress,UdpFlow> flows=new LinkedHashMap<>();
+        try(DatagramSocket socket=udp){
+            byte[] buffer=new byte[API_CHUNK+1];int round=0;
+            while(!closed){
+                guard();
+                DatagramPacket packet=new DatagramPacket(buffer,buffer.length);UdpFlow sent=null;
+                try{
+                    socket.receive(packet);
+                    if(!packet.getAddress().isLoopbackAddress()||packet.getLength()>API_CHUNK)continue;
+                    SocketAddress peer=packet.getSocketAddress();
+                    UdpFlow flow=flows.get(peer);
+                    if(flow==null&&flows.size()<4){
+                        try{flow=new UdpFlow(template);flows.put(peer,flow);}catch(IOException failed){continue;}
+                    }
+                    if(flow!=null){
+                        try{flow.exchangeUdp(socket,peer,Arrays.copyOf(buffer,packet.getLength()));sent=flow;}
+                        catch(IOException failed){flows.remove(peer);flow.finish();}
+                    }
+                }catch(SocketTimeoutException waiting){}
+                long now=android.os.SystemClock.elapsedRealtime();
+                Iterator<Map.Entry<SocketAddress,UdpFlow>> it=flows.entrySet().iterator();
+                while(it.hasNext()){UdpFlow f=it.next().getValue();if(now-f.last>30000){it.remove();f.finish();}}
+                if(!flows.isEmpty()){
+                    List<Map.Entry<SocketAddress,UdpFlow>> active=new ArrayList<>(flows.entrySet());
+                    Map.Entry<SocketAddress,UdpFlow> e=active.get(Math.floorMod(round++,active.size()));
+                    UdpFlow f=e.getValue();
+                    if(f!=sent)try{f.exchangeUdp(socket,e.getKey(),null);}catch(IOException failed){flows.remove(e.getKey());f.finish();}
+                }
+            }
+        }catch(IOException stopped){/* fail closed: the native VPN peer has no direct route */}
+        finally{datagrams.remove(udp);for(UdpFlow f:flows.values())f.finish();}
     }
     private void pump(Socket socket){
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);

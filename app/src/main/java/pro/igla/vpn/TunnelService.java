@@ -1738,8 +1738,12 @@ public final class TunnelService extends VpnService {
         if((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
         boolean xray=candidate.engine.usesHostTun();
+        String mode=activeRelayMode();
+        RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
+        if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
+        if(cfg.udp)return attachUdpRelayHop(p,compiled,xray,cfg,state);
         if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
-            throw new XrayConfig.InvalidProfile("Relay: требуется совместимый TCP-транспорт VPN");
+            throw new XrayConfig.InvalidProfile("Relay: требуется TCP либо отдельный UDP-вход HTTPS API");
         org.json.JSONObject exit=new org.json.JSONObject(compiled).getJSONArray("outbounds").getJSONObject(0);
         org.json.JSONObject stream=xray?exit.optJSONObject("streamSettings"):exit;
         org.json.JSONObject tls=stream==null?null:stream.optJSONObject(xray?"tlsSettings":"tls");
@@ -1749,8 +1753,6 @@ public final class TunnelService extends VpnService {
             secure=("tls".equals(security)&&tls!=null&&!tls.optBoolean("allowInsecure",false))||"reality".equals(security)&&stream.optJSONObject("realitySettings")!=null;
         }else secure=tls!=null&&tls.optBoolean("enabled",false)&&!tls.optBoolean("insecure",false);
         if(!secure)throw new XrayConfig.InvalidProfile("Relay: нужен проверяемый TLS или REALITY внутри туннеля");
-        String mode=activeRelayMode();
-        RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
         ChainSettings.Endpoint target=ChainSettings.byeDpiEndpoint(compiled,xray);
         if(cfg==null||!cfg.origin.equals(RelaySettings.normalizeHost(target.host))||cfg.port!=target.port)
             throw new XrayConfig.InvalidProfile("Relay: адрес или порт выбранного VPN-сервера не совпадает");
@@ -1763,6 +1765,34 @@ public final class TunnelService extends VpnService {
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
             stage(state,RelaySettings.DNS.equals(mode)?"DNS-туннель · подключение":"HTTPS API relay · подключение");
             return ChainSettings.compileByeDpi(compiled,entry,xray);
+        }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
+    }
+    private String attachUdpRelayHop(Profile p,String compiled,boolean xray,RelaySettings cfg,State state)throws Exception{
+        // Directly bridge the encrypted QUIC datagrams; no SOCKS detour or
+        // rewriting of TLS identity. Initially only sing-box fixed-port QUIC.
+        if(xray||!java.util.Arrays.asList("hy2","hysteria2","tuic").contains(p.protocol))
+            throw new XrayConfig.InvalidProfile("UDP relay: требуется sing-box Hysteria2 или TUIC");
+        org.json.JSONObject root=new org.json.JSONObject(compiled);
+        org.json.JSONObject exit=root.getJSONArray("outbounds").getJSONObject(0);
+        if(!"proxy".equals(exit.optString("tag"))||!java.util.Arrays.asList("hysteria2","tuic").contains(exit.optString("type"))||
+            exit.has("detour")||exit.has("server_ports")||exit.has("hop_interval")||exit.has("dialer"))
+            throw new XrayConfig.InvalidProfile("UDP relay: нужен фиксированный порт без hopping и detour");
+        String host=exit.getString("server");int port=exit.getInt("server_port");
+        if(!cfg.origin.equals(RelaySettings.normalizeHost(host))||cfg.port!=port)
+            throw new XrayConfig.InvalidProfile("UDP relay: адрес или порт выбранного VPN-сервера не совпадает");
+        org.json.JSONObject tls=exit.optJSONObject("tls");
+        if(tls==null||!tls.optBoolean("enabled",false)||tls.optBoolean("insecure",false))
+            throw new XrayConfig.InvalidProfile("UDP relay: нужна проверка TLS");
+        if(tls.optString("server_name","").isEmpty())tls.put("server_name",host);
+        awaitOrdinary();
+        if(stopping)throw new IOException("cancelled");
+        SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());connectionRelay=relay;
+        try{
+            stage(state,"HTTPS API relay · UDP вход");
+            int localPort=relay.rawUdpIngress();
+            if(stopping)throw new IOException("cancelled");
+            exit.put("server","127.0.0.1").put("server_port",localPort);
+            return root.toString();
         }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
     private int openManualByeDpiHop(ByeDpiScanner.Strategy strategy,List<String> hosts,android.net.Network network,State state,boolean standalone)throws Exception{

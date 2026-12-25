@@ -23,12 +23,12 @@ final class RelaySettings {
     final boolean udp;
     RelaySettings(String mode,String endpoint,String origin,String keyHex){this(mode,endpoint,origin,keyHex,443);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){this(mode,endpoint,origin,keyHex,port,false);}
-    private RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
+    RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
         if(!DNS.equals(mode)&&!API.equals(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
-        if(udp&&(!local()||!API.equals(mode)))throw new IllegalArgumentException("UDP доступен только для локального HTTPS API");
+        if(udp&&!API.equals(mode))throw new IllegalArgumentException("UDP доступен только для HTTPS API");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
         if((!local()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
@@ -95,6 +95,7 @@ final class RelaySettings {
     static void save(Context c,RelaySettings settings){save(c,settings,"subscription");}
     static void saveVpn(Context c,RelaySettings settings,boolean whitelist){save(c,settings,whitelist?"whitelist":"vpn");}
     private static void save(Context c,RelaySettings settings,String scope){
+        if(settings.udp&&"subscription".equals(scope))throw new IllegalArgumentException("UDP не применяется к подпискам");
         if(settings.local()!="whitelist_local".equals(scope))throw new IllegalArgumentException("Неверный профиль relay");
         try{
             String name=pref(settings.mode,scope);

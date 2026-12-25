@@ -165,7 +165,7 @@ public final class IglaApp extends Application {
     void restoreBackup() {
         if (state != State.IDLE || importing || !hasBackup()) return;
         try {
-            List<Profile> restored = ProfileList.append(builtinProfiles(),Subscription.decode(prefs.getString("scan_backup", "")));
+            List<Profile> restored = ProfileList.append(ProfileList.append(Collections.emptyList(),Subscription.decode(prefs.getString("scan_backup", ""))),builtinProfiles());
             if(!prefs.edit().putProfiles("profiles",restored).putInt("index", 0)
                     .remove("scan_backup").remove(ScanCheckpoint.KEY).remove("verified_ids").commit())
                 throw new IllegalStateException("Не удалось записать восстановление");
@@ -509,6 +509,7 @@ public final class IglaApp extends Application {
     private List<Profile> builtinProfiles(){
         List<Profile> result=new java.util.ArrayList<>();
         java.util.Set<String> ids=builtinMembers();
+        if(ids.isEmpty())return result;
         List<Profile> snapshot=profiles;
         for(int i=0;i<snapshot.size();i++)if(ids.contains(ProfileList.identityAt(snapshot,i)))result.add(snapshot.get(i));
         return result;
@@ -536,7 +537,7 @@ public final class IglaApp extends Application {
             boolean sameSource=old!=null&&old.hasSource()&&!url.isEmpty()&&url.equals(SubscriptionVault.open(id,old.cipher));
             SubscriptionSchedule schedule=url.isEmpty()?SubscriptionSchedule.defaults():
                 sameSource&&old.schedule.enabled()?old.schedule:
-                new SubscriptionSchedule(SubscriptionSchedule.FOLLOW_PROVIDER,24,true,true,System.currentTimeMillis(),0);
+                new SubscriptionSchedule(SubscriptionSchedule.FOLLOW_PROVIDER,24,false,true,System.currentTimeMillis(),0);
             SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,cipher,SubscriptionSources.BUILTIN_TITLE,
                 members,members,old==null?0:old.updatedAt,schedule);
             List<Profile> merged=ProfileList.append(profiles,seed);
@@ -1005,9 +1006,8 @@ public final class IglaApp extends Application {
     boolean queueSelectedDelete(List<Profile> targets) {
         if(importing || (state!=State.IDLE && state!=State.ACTIVE) || targets.isEmpty()
                 || !profiles.containsAll(targets)) return false;
-        pendingDelete=new java.util.ArrayList<>(targets);pendingDelete.removeIf(this::isBuiltinProfile);
+        pendingDelete=new java.util.ArrayList<>(targets);pendingDelete.removeIf(this::isBuiltinProfile);pendingClear=false;
         if(pendingDelete.isEmpty()){pendingDelete=null;return false;}
-        pendingClear=false;
         if(state==State.IDLE){applyListEdit();refresh();}
         return true;
     }
@@ -1028,8 +1028,8 @@ public final class IglaApp extends Application {
         ServerDatabase.Editor edit=prefs.edit().putProfiles("profiles",next).putInt("index",chosen);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(clear){
-            verifiedNext.clear();
-            for(String key:prefs.getAll().keySet())if(key.startsWith("hy2_tls_v1_"))edit.remove(key);
+            verifiedNext.retainAll(builtinMembers());
+            for(Profile target:previous)if(!isBuiltinProfile(target)&&Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));
         }else for(Profile target:targets){
             verifiedNext.remove(ProfileList.identity(target));
             if(Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));

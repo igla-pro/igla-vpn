@@ -49,8 +49,24 @@ final class SettingsRepository {
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
         String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
-        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
+        if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"auto_transport".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
+    }
+    // Priority is stable across loads; ordinary HTTPS is always an explicit opt-in.
+    static final String[] AUTO_SUBSCRIPTION_MODES={"http3_ech","ech","ech_fragment","ech_byedpi","fronting","fronting_byedpi",RelaySettings.MASQUE,RelaySettings.API,RelaySettings.DNS,RelaySettings.ICMP,"byedpi","http3","https"};
+    static final String[] AUTO_SUBSCRIPTION_LABELS={"HTTP/3 + ECH","CDN + ECH","ECH + TLS Fragment","ECH + ByeDPI","Domain Fronting","Domain Fronting + ByeDPI","MASQUE","HTTPS API relay","DNS-туннель","ICMP relay","HTTPS + ByeDPI","HTTP/3 без ECH","Обычный HTTPS"};
+    java.util.List<String> subscriptionAutoModes(){
+        java.util.Set<String> allowed=prefs.getStringSet("subscription_auto_modes_v1",new java.util.HashSet<>(java.util.Arrays.asList("http3_ech","ech")));
+        java.util.List<String> order=new java.util.ArrayList<>();
+        for(String mode:AUTO_SUBSCRIPTION_MODES)if(allowed.contains(mode))order.add(mode);
+        return order;
+    }
+    void saveSubscriptionAutoModes(java.util.Set<String> modes){
+        java.util.Set<String> copy=new java.util.HashSet<>(modes);
+        if(copy.isEmpty()||!java.util.Arrays.asList(AUTO_SUBSCRIPTION_MODES).containsAll(copy))
+            throw new IllegalArgumentException("Выберите хотя бы один транспорт");
+        if(!prefs.edit().putStringSet("subscription_auto_modes_v1",copy).putString("subscription_transport_v2","auto_transport")
+            .putBoolean("subscription_ech_v1",false).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionByeDpi(){
         if(!prefs.edit().putString("subscription_transport_v2","byedpi").putBoolean("subscription_ech_v1",false).commit())
@@ -94,7 +110,7 @@ final class SettingsRepository {
     void resetDefaults(){
         if(!prefs.edit().remove("connection_v1").remove("routing_v1").remove("dns_v1")
                 .remove("recovery_v1").remove("balance_v1").remove("chain_v1")
-                .remove("byedpi_connection_v1").remove("byedpi_dns_v1").remove("whitelist_connection_v1").remove("whitelist_dns_v1").remove("subscription_ech_doh_v1").remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_relay_masque_relay_v1").remove("vpn_relay_masque_relay_v1").remove("whitelist_relay_masque_relay_v1").remove("whitelist_local_relay_masque_relay_v1").remove("subscription_relay_icmp_relay_v1").remove("vpn_relay_icmp_relay_v1").remove("whitelist_local_relay_icmp_relay_v1").remove("whitelist_relay_icmp_relay_v1").remove("subscription_relay_dns_tunnel_v1").remove("subscription_relay_api_relay_v1").remove("vpn_relay_transport_v1").remove("vpn_relay_dns_tunnel_v1").remove("vpn_relay_api_relay_v1").remove("whitelist_local_relay_transport_v1").remove("whitelist_local_relay_dns_tunnel_v1").remove("whitelist_local_relay_api_relay_v1").remove("whitelist_relay_transport_v1").remove("whitelist_relay_dns_tunnel_v1").remove("whitelist_relay_api_relay_v1").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
+                .remove("byedpi_connection_v1").remove("byedpi_dns_v1").remove("whitelist_connection_v1").remove("whitelist_dns_v1").remove("subscription_ech_doh_v1").remove("subscription_ech_v1").remove("subscription_transport_v2").remove("subscription_auto_modes_v1").remove("subscription_relay_masque_relay_v1").remove("vpn_relay_masque_relay_v1").remove("whitelist_relay_masque_relay_v1").remove("whitelist_local_relay_masque_relay_v1").remove("subscription_relay_icmp_relay_v1").remove("vpn_relay_icmp_relay_v1").remove("whitelist_local_relay_icmp_relay_v1").remove("whitelist_relay_icmp_relay_v1").remove("subscription_relay_dns_tunnel_v1").remove("subscription_relay_api_relay_v1").remove("vpn_relay_transport_v1").remove("vpn_relay_dns_tunnel_v1").remove("vpn_relay_api_relay_v1").remove("whitelist_local_relay_transport_v1").remove("whitelist_local_relay_dns_tunnel_v1").remove("whitelist_local_relay_api_relay_v1").remove("whitelist_relay_transport_v1").remove("whitelist_relay_dns_tunnel_v1").remove("whitelist_relay_api_relay_v1").remove("subscription_fronting_v1").remove("auto_measure_speed_v2").remove("routing_presets_v1").commit())
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){

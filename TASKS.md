@@ -219,3 +219,7 @@ Codex выполняет только разработку. Все поруче�
 ## MASQUE-RELAY — source implemented / NOT RUN
 - HTTP/3 CONNECT-UDP with context-0 HTTP Datagrams, pinned ordinary-network socket, verified proxy TLS and authenticated fixed loopback UDP target. Android subscription, VPN fixed TCP ingress and local whitelist TCP/optional UDP profiles; local UDP max 1024 bytes. No fixed QUIC VPN ingress, CONNECT-IP, generic third-party MASQUE service or automatic fallback. Operator-owned Go proxy and loopback relay listener in tools/masque and tools/relay.
 - Native branch feature/subscription-transport-combinations commit 782e5ac28377b12f38b30a0f63607ac0165285eb. Dependency resolution, Go/AAR/APK builds and actual traffic NOT RUN. TURN/WebRTC, provider-specific cloud APIs and broad automatic selection remain pending.
+
+
+## SUBSCRIPTION-AUTO-TRANSPORT — source implemented / NOT RUN
+- Opt-in ordered list of supported subscription carriers, default HTTP/3+ECH and ECH only. Sequential attempts, cancellation rechecked, unavailable ByeDPI skipped, each candidate preserves its own domain/relay/TLS validation. Configured fronting and relay profiles are reused; ordinary HTTPS and HTTP/3 without ECH are opt-in only. Mode and choices persisted; runtime logs only transport identifiers. No automatic VPN/white-list mode switching or global latency budget yet. Source review only; builds/traffic NOT RUN.

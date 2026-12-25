@@ -1132,6 +1132,27 @@ public final class IglaApp extends Application {
     private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
         SettingsRepository repo=new SettingsRepository(this);
         String method=repo.subscriptionMode();
+        if(!"auto_transport".equals(method))return fetchSubscriptionUsing(address,network,cancellation,repo,method);
+        java.io.IOException failure=new java.io.IOException("Авто: выбранные транспорты недоступны");
+        List<String> choices=repo.subscriptionAutoModes();
+        if(choices.isEmpty())throw failure;
+        for(String candidate:choices){
+            if(cancellation!=null)cancellation.check();
+            if(candidate.contains("byedpi")&&!ByeDpiScanner.available(this))continue;
+            try{
+                Subscription.Result result=fetchSubscriptionUsing(address,network,cancellation,repo,candidate);
+                if(cancellation!=null)cancellation.check();
+                android.util.Log.i("IglaSubscription","AUTO_SELECTED "+candidate);
+                return result;
+            }catch(java.io.IOException unavailable){
+                if(cancellation!=null)cancellation.check();
+                failure.addSuppressed(unavailable);
+                android.util.Log.i("IglaSubscription","AUTO_FAILED "+candidate);
+            }
+        }
+        throw failure;
+    }
+    private Subscription.Result fetchSubscriptionUsing(String address,android.net.Network network,Subscription.Cancellation cancellation,SettingsRepository repo,String method)throws java.io.IOException{
         if("byedpi".equals(method))return SubscriptionByeDpi.fetch(this,address,network,cancellation);
         if(RelaySettings.DNS.equals(method)||RelaySettings.API.equals(method)||RelaySettings.ICMP.equals(method)||RelaySettings.MASQUE.equals(method))
             return SubscriptionRelay.fetch(this,address,RelaySettings.read(this,method),network,cancellation);
@@ -1159,7 +1180,8 @@ public final class IglaApp extends Application {
             return SubscriptionEch.fetchFronted(address,repo.subscriptionEchDoh(),front,network,cancellation);
         }
         if("ech".equals(method))return SubscriptionEch.fetch(address,repo.subscriptionEchDoh(),network,cancellation);
-        return Subscription.fetchResult(address,network,cancellation);
+        if("https".equals(method))return Subscription.fetchResult(address,network,cancellation);
+        throw new java.io.IOException("Неизвестный транспорт подписки");
     }
 }
 

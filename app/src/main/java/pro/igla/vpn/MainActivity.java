@@ -1972,9 +1972,10 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH","MASQUE"},
-                RelaySettings.MASQUE.equals(mode)?13:"http3_ech".equals(mode)?12:RelaySettings.ICMP.equals(mode)?11:"ech_fragment".equals(mode)?10:"auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
+            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH","MASQUE","Авто: выбранные транспорты"},
+                "auto_transport".equals(mode)?14:RelaySettings.MASQUE.equals(mode)?13:"http3_ech".equals(mode)?12:RelaySettings.ICMP.equals(mode)?11:"ech_fragment".equals(mode)?10:"auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
                     d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
+                    if(i==14){showSubscriptionAuto(settings,transport);return;}
                     if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
                     if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
                     if(i==4||i==5||i==11||i==13){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:i==11?RelaySettings.ICMP:i==13?RelaySettings.MASQUE:RelaySettings.API);return;}
@@ -1989,6 +1990,26 @@ public final class MainActivity extends Activity {
                         transport.setText(subscriptionTransportLabel(settings));refreshModeSettings();}
                     catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
                 }).setNegativeButton("Отмена",null).show();
+    }
+    private void showSubscriptionAuto(SettingsRepository settings,Button transport){
+        String[] modes=SettingsRepository.AUTO_SUBSCRIPTION_MODES;
+        boolean[] selected=new boolean[modes.length];
+        java.util.List<String> saved=settings.subscriptionAutoModes();
+        String[] labels=SettingsRepository.AUTO_SUBSCRIPTION_LABELS.clone();
+        for(int i=0;i<modes.length;i++){
+            selected[i]=saved.contains(modes[i]);
+            labels[i]=(i+1)+". "+labels[i];
+        }
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · порядок попыток")
+            .setMultiChoiceItems(labels,selected,(dialog,i,value)->selected[i]=value)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(subscriptionChangeBlocked()||app.importing)return;
+            java.util.Set<String> chosen=new java.util.HashSet<>();
+            for(int i=0;i<modes.length;i++)if(selected[i])chosen.add(modes[i]);
+            try{settings.saveSubscriptionAutoModes(chosen);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
     }
     private void showSubscriptionResolver(){
         if(subscriptionChangeBlocked()||app.importing)return;
@@ -2012,6 +2033,7 @@ public final class MainActivity extends Activity {
             case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
             case "http3":return "Загрузка: HTTP/3 ▾";
             case "http3_ech":return "Загрузка: HTTP/3 + ECH ▾";
+            case "auto_transport":return "Загрузка: Авто (выбранные) ▾";
             case "auto_ech":return "Загрузка: Авто (строгий ECH) ▾";
             case "ech_fragment":return "Загрузка: ECH + TLS Fragment ▾";
             case "fronting_byedpi":return "Загрузка: Domain Fronting + ByeDPI ▾";

@@ -1784,8 +1784,8 @@ public final class MainActivity extends Activity {
     }
     private void chooseSharedRelay(String id,Runnable changed){
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
-        String[] modes={"off",RelaySettings.DNS,RelaySettings.API,RelaySettings.ICMP,RelaySettings.MASQUE,RelaySettings.TURN,
-            RelaySettings.AUTO,RelaySettings.WEBRTC,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL};
+        String[] modes={"off",RelaySettings.AUTO,RelaySettings.DNS,RelaySettings.API,RelaySettings.ICMP,RelaySettings.MASQUE,RelaySettings.TURN,
+            RelaySettings.WEBRTC,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL};
         String[] labels=java.util.Arrays.stream(modes).map(RelaySettings::label).toArray(String[]::new);
         int selected=RelaySettings.shared(this,id)?java.util.Arrays.asList(modes).indexOf(RelaySettings.sharedMode(this,id)):-1;
         new AlertDialog.Builder(this).setTitle("Relay").setSingleChoiceItems(labels,selected,(d,i)->{
@@ -1797,7 +1797,7 @@ public final class MainActivity extends Activity {
                         try{RelaySettings.disableShared(this,id);relayProfileSaved(changed);}
                         catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                     }).show();
-            }else if(i==6)showSharedRelayAuto(id,changed);
+            }else if(RelaySettings.AUTO.equals(modes[i]))showSharedRelayAuto(id,changed);
             else editSharedRelay(modes[i],id,changed);
         }).setNegativeButton("Отмена",null).show();
     }

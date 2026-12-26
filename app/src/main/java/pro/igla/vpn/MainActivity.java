@@ -1770,9 +1770,8 @@ public final class MainActivity extends Activity {
     private String sharedRelayLabel(String id){
         if(RelaySettings.shared(this,id)){
             String mode=RelaySettings.sharedMode(this,id);
-            String roles=(!"off".equals(RelaySettings.vpnMode(this,false,id))?" · VPN":"")+
-                (!"off".equals(RelaySettings.localMode(this,id))?" · noVPN":"");
-            return RelaySettings.label(mode)+roles;
+            boolean vpn=!"off".equals(RelaySettings.vpnMode(this,false,id)),local=!"off".equals(RelaySettings.localMode(this,id));
+            return RelaySettings.label(mode)+(vpn!=local?(vpn?" · старый VPN":" · старый noVPN"):"");
         }
         String vpn=RelaySettings.legacyMode(this,id,"vpn"),white=RelaySettings.legacyMode(this,id,"whitelist"),local=RelaySettings.legacyMode(this,id,"whitelist_local");
         if("off".equals(vpn)&&"off".equals(white)&&"off".equals(local))return "Выключен";
@@ -1807,7 +1806,7 @@ public final class MainActivity extends Activity {
         try{
             for(String m:RelaySettings.AUTO_ORDER){
                 RelaySettings.SharedRelay cfg=RelaySettings.readShared(this,id,m);
-                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m)+(cfg.vpn!=null?" · VPN":"")+(cfg.local!=null?" · noVPN":""));}
+                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m)+(cfg.vpn==null?" · без VPN-адреса":cfg.local==null?" · старый VPN":""));}
             }
         }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
         if(modes.isEmpty()){importNotice("Сначала сохраните хотя бы один общий relay");return;}
@@ -1856,23 +1855,17 @@ public final class MainActivity extends Activity {
         if(turn||cloud)endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText key=dpiField(panel,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        CheckBox vpn=new CheckBox(this);vpn.setText("Использовать для VPN");vpn.setChecked(oldVpn!=null);panel.addView(vpn);
         LinearLayout vpnFields=box(true);panel.addView(vpnFields);
-        EditText origin=dpiField(vpnFields,"Адрес VPN-сервера","Точный адрес из профиля",oldVpn==null?"":oldVpn.origin);
+        EditText origin=dpiField(vpnFields,"Адрес VPN-сервера (для VPN)","Не требуется для noVPN",oldVpn==null?"":oldVpn.origin);
         EditText port=dpiField(vpnFields,"Порт VPN-сервера","443",oldVpn==null?"443":String.valueOf(oldVpn.port));
         port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         boolean vpnUdpAllowed=!dns&&!masque&&!turn&&!rtc&&!cloud;
         CheckBox udpIngress=new CheckBox(this);udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
         udpIngress.setChecked(vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         if(vpnUdpAllowed)vpnFields.addView(udpIngress);
-        vpnFields.setVisibility(vpn.isChecked()?View.VISIBLE:View.GONE);
-        vpn.setOnCheckedChangeListener((v,on)->vpnFields.setVisibility(on?View.VISIBLE:View.GONE));
-        CheckBox local=new CheckBox(this);local.setText("Использовать для noVPN / ByeDPI");local.setChecked(oldLocal!=null);panel.addView(local);
         CheckBox udpLocal=new CheckBox(this);udpLocal.setText("UDP через локальный relay");udpLocal.setChecked(oldLocal!=null&&oldLocal.udp);panel.addView(udpLocal);
-        udpLocal.setVisibility(local.isChecked()?View.VISIBLE:View.GONE);
-        local.setOnCheckedChangeListener((v,on)->udpLocal.setVisibility(on?View.VISIBLE:View.GONE));
-        panel.addView(routeNote("VPN: фиксированный вход к указанному серверу. noVPN: сервер relay должен поддерживать локальный выход. Включайте обе роли только если сервер и ключ действительно поддерживают обе."));
-        if(!RelaySettings.shared(this,id))panel.addView(routeNote("Сохранение заменит активные старые настройки relay этого пресета. Старые параметры сохранятся на диске; невыбранная роль будет выключена."));
+        panel.addView(routeNote("Роль определяется режимом подключения. Для VPN укажите адрес и порт VPN-сервера; для noVPN релей должен поддерживать локальный выход. Если адрес VPN не задан, подключение через этот relay в режиме VPN невозможно."));
+        if(!RelaySettings.shared(this,id))panel.addView(routeNote("Сохранение заменит активные старые настройки relay этого пресета. Старые параметры сохранятся на диске."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Relay · "+RelaySettings.label(mode)).setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -1880,9 +1873,10 @@ public final class MainActivity extends Activity {
             if(!canChangeMode())return;
             try{
                 String address=endpoint.getText().toString(),secret=key.getText().toString();
-                RelaySettings input=vpn.isChecked()?new RelaySettings(mode,address,origin.getText().toString(),secret,Integer.parseInt(port.getText().toString().trim()),vpnUdpAllowed&&udpIngress.isChecked()):null;
+                String vpnHost=origin.getText().toString().trim();
+                RelaySettings input=vpnHost.isEmpty()?null:new RelaySettings(mode,address,vpnHost,secret,Integer.parseInt(port.getText().toString().trim()),vpnUdpAllowed&&udpIngress.isChecked());
                 if(input!=null&&input.local())throw new IllegalArgumentException("Укажите адрес и порт VPN-сервера");
-                RelaySettings output=local.isChecked()?RelaySettings.local(mode,address,secret,udpLocal.isChecked()):null;
+                RelaySettings output=RelaySettings.local(mode,address,secret,udpLocal.isChecked());
                 RelaySettings.saveShared(this,id,new RelaySettings.SharedRelay(input,output));
                 d.dismiss();relayProfileSaved(changed);
             }catch(NumberFormatException invalid){port.setError("Порт 1–65535");}

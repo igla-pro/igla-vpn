@@ -1847,17 +1847,35 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("Отмена",null).show();
         }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
     }
+    private EditText relayPasteField(LinearLayout parent,String label,String hint,String value){
+        parent.addView(text(label,14,INK,false));
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        EditText input=field(hint);input.setSingleLine(true);input.setText(value);
+        row.addView(input,new LinearLayout.LayoutParams(0,-2,1));
+        Button paste=button("📋",BLUE,PANEL);paste.setPadding(0,0,0,0);
+        paste.setContentDescription("Вставить из буфера: "+label);paste.setTooltipText("Вставить");
+        row.addView(paste,dp(48),dp(48));
+        paste.setOnClickListener(v->{
+            android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+            android.content.ClipData clip=clipboard==null?null:clipboard.getPrimaryClip();
+            if(clip==null||clip.getItemCount()==0||clip.getItemAt(0).getText()==null){
+                importNotice("В буфере нет текста");return;
+            }
+            input.setText(clip.getItemAt(0).getText());input.setSelection(input.length());
+        });
+        parent.addView(row,-1,-2);return input;
+    }
     private void showSharedRelayConfig(String mode,String id,RelaySettings oldVpn,RelaySettings oldLocal,Runnable changed){
         RelaySettings base=oldVpn!=null?oldVpn:oldLocal;
         boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode),turn=RelaySettings.TURN.equals(mode),rtc=RelaySettings.WEBRTC.equals(mode),cloud=CloudRelay.mode(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",base==null?"":base.endpoint);
+        EditText endpoint=relayPasteField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",base==null?"":base.endpoint);
         if(turn||cloud)endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
+        EditText key=relayPasteField(panel,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         LinearLayout vpnFields=box(true);panel.addView(vpnFields);
-        EditText origin=dpiField(vpnFields,"Адрес VPN-сервера (для VPN)","Не требуется для noVPN",oldVpn==null?"":oldVpn.origin);
-        EditText port=dpiField(vpnFields,"Порт VPN-сервера","443",oldVpn==null?"443":String.valueOf(oldVpn.port));
+        EditText origin=relayPasteField(vpnFields,"Адрес VPN-сервера (для VPN)","Не требуется для noVPN",oldVpn==null?"":oldVpn.origin);
+        EditText port=relayPasteField(vpnFields,"Порт VPN-сервера","443",oldVpn==null?"443":String.valueOf(oldVpn.port));
         port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         boolean vpnUdpAllowed=!dns&&!masque&&!turn&&!rtc&&!cloud;
         CheckBox udpIngress=new CheckBox(this);udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");

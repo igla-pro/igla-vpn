@@ -30,9 +30,21 @@ public class SubscriptionSourcesTest{
   assertEquals(1,entries.size());assertEquals(plan.entry.id,entries.get(0).id);
   SubscriptionSources.Plan update=SubscriptionSources.plan(entries.get(0),"encrypted",result("#profile-title: Updated\n"+B),2);
   entries=SubscriptionSources.read(SubscriptionSources.write(entries,update.entry,null));
-  assertEquals(1,entries.size());assertEquals("Updated",entries.get(0).title);
+  assertEquals(1,entries.size());assertEquals("First",entries.get(0).title);
   assertEquals(2,entries.get(0).seen.size());
   assertTrue(SubscriptionSources.read(SubscriptionSources.write(entries,null,update.entry.id)).isEmpty());
+ }
+ @Test public void refreshPreservesCustomTitleAndListOrder()throws Exception{
+  SubscriptionSources.Entry first=SubscriptionSources.plan(null,"encrypted",result("#profile-title: First\n"+A),1).entry;
+  SubscriptionSources.Entry second=new SubscriptionSources.Entry(SubscriptionSources.id("https://other.example.org/sub"),"","Local",Collections.emptySet(),Collections.emptySet(),0);
+  SubscriptionSources.Entry renamed=new SubscriptionSources.Entry(first.id,first.cipher,"Custom",first.seen,first.members,first.updatedAt,first.schedule);
+  List<SubscriptionSources.Entry> ordered=Arrays.asList(second,renamed);
+  SubscriptionSources.Entry updated=SubscriptionSources.plan(renamed,"encrypted",result("#profile-title: Provider\n"+B),2).entry;
+  List<SubscriptionSources.Entry> saved=SubscriptionSources.read(SubscriptionSources.write(ordered,updated,null));
+  assertEquals(second.id,saved.get(0).id);
+  assertEquals(first.id,saved.get(1).id);
+  assertEquals("Custom",saved.get(1).title);
+  assertEquals(2,saved.get(1).seen.size());
  }
  @Test public void rejectsWrongSourceAndEmptyPayload(){
   SubscriptionSources.Entry e=SubscriptionSources.plan(null,"encrypted",result(A),1).entry;

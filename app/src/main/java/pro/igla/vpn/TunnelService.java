@@ -742,7 +742,7 @@ public final class TunnelService extends VpnService {
     private void startLocalRoutes(ByeDpiStandalone.Request request){
         try{
             SettingsRepository repo=new SettingsRepository(this);
-            routing=repo.routing();requestedRouting=routing;
+            routing=ConnectionMode.localRouting(this,repo.routing());requestedRouting=routing;
             if(!RoutingPresetEditor.editable(routing.mode))throw new IOException("Выберите пользовательский или страновой пресет");
             connection=repo.connection();dns=repo.dns().livePolicy();
             dns.validate(routing);connection.validateDns(dns);
@@ -755,7 +755,7 @@ public final class TunnelService extends VpnService {
             final int udpCount=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
             if(request.mode==ConnectionMode.LOCAL_DPI&&(routing.usesDefaultByeDpi()||(localUdp&&udpCount==ByeDpiUdpStrategy.SHARED))){
                 ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
-                    ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                    ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI)),
                     request.hosts.isEmpty()?"":request.hosts.get(0));
                 port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp&&udpCount==ByeDpiUdpStrategy.SHARED):
                     openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,localUdp&&udpCount==ByeDpiUdpStrategy.SHARED);
@@ -765,7 +765,7 @@ public final class TunnelService extends VpnService {
             final ByeDpiRuleHops ruleHops=request.mode==ConnectionMode.LOCAL_DPI?openRuleHops(network,State.STARTING):null;
             // A loopback profile provides only the native TUN template.
             // When no local hop is needed, remove the SOCKS outbound before starting the core.
-            boolean useRelay=ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this)&&!"off".equals(RelaySettings.localMode(this));
+            boolean useRelay=(ConnectionMode.whitelistEnabled(this)||ConnectionMode.noVpnEnabled(this)&&request.mode==ConnectionMode.DIRECT)&&!"off".equals(RelaySettings.localMode(this));
             boolean relayUdp=false;
             if(useRelay){
                 if(routing.domainStrategy==RoutingSettings.DomainStrategy.IP_IF_NON_MATCH)throw new IOException("IPIfNonMatch недоступен при локальном выходе");
@@ -874,7 +874,7 @@ public final class TunnelService extends VpnService {
             int count=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
             boolean shared=count==ByeDpiUdpStrategy.SHARED;
             ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
-                ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI)),
                 request.hosts.isEmpty()?"":request.hosts.get(0));
             int tcp=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,shared)
                 :openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,shared);
@@ -971,7 +971,7 @@ public final class TunnelService extends VpnService {
             }
             phase="native / SOCKS / IPC / HTTPS";
             ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
-                ByeDpiPresets.selected(ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.CONNECTION,"")),
+                ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI)),
                 request.hosts.isEmpty()?"":request.hosts.get(0));
             boolean localUdp=request.udp==ByeDpiUdpPolicy.BYEDPI;
             int port=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,localUdp)
@@ -1205,7 +1205,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void loadSearchSettings(){
-        SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);
+        SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.SCAN);
         scanUseVpnDns=repo.scanUseVpnDns();
         scanUseVpnTransport=repo.scanUseVpnTransport();
         // Split DNS follows actual routing; search is always global VPN.
@@ -1218,7 +1218,7 @@ public final class TunnelService extends VpnService {
                 connection.ipMode==ConnectionSettings.IpMode.IPV4?DnsSettings.Strategy.IPV4:DnsSettings.Strategy.IPV6,"");
         chain=scanUseVpnTransport?repo.chain():ChainSettings.defaults();
         chainEntry=chain.entry(app.profiles);
-        scanRelayMode=scanUseVpnTransport?RelaySettings.vpnMode(this,false):"off";
+        scanRelayMode=scanUseVpnTransport?RelaySettings.vpnMode(this,false,repo.transportId()):"off";
     }
     private boolean searchAwgUnsupported(){
         return scanUseVpnDns||scanUseVpnTransport&&(chain.enabled||!"off".equals(scanRelayMode)
@@ -1866,13 +1866,14 @@ public final class TunnelService extends VpnService {
         if((!forSearch&&((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()))||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
         String mode=forSearch?scanRelayMode:activeRelayMode();
+        String relayProfile=forSearch?new SettingsRepository(this,SettingsRepository.Scope.SCAN).transportId():null;
         if(!RelaySettings.AUTO.equals(mode)){
-            RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist);
+            RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist,relayProfile);
             if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
             return new RelaySelection(attachConfiguredRelay(candidate,p,compiled,state,cfg,false),null);
         }
         IOException failure=new IOException("Авто relay: нет совместимого доступного входа");
-        java.util.List<String> modes=RelaySettings.autoModes(this,false,whitelist);
+        java.util.List<String> modes=RelaySettings.autoModes(this,false,whitelist,relayProfile);
         // Recovery prefers another explicitly permitted carrier, not a direct path.
         String last=recoveryRelayLast;
         if(!last.isEmpty()&&modes.remove(last))modes.add(last);
@@ -1880,7 +1881,7 @@ public final class TunnelService extends VpnService {
         for(String selected:modes){
             if(stopping)throw new IOException("Подключение отменено");
             try{
-                RelaySettings cfg=RelaySettings.readVpn(this,selected,whitelist);
+                RelaySettings cfg=RelaySettings.readVpn(this,selected,whitelist,relayProfile);
                 if(cfg==null)continue;
                 stage(state,"Авто relay · "+RelaySettings.label(selected));
                 String config=attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
@@ -2215,7 +2216,7 @@ public final class TunnelService extends VpnService {
             List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
             ByeDpiScanner.Strategy cached=ByeDpiCatalog.verified(prefs,fingerprint,hosts);
             List<ByeDpiScanner.Strategy> catalog=ByeDpiCatalog.merged(prefs,prefs.getString("strategies",ByeDpiScanner.DEFAULT_STRATEGIES));
-            ByeDpiScanner.Strategy selected=ByeDpiPresets.selected(ByeDpiPresets.vpnPreset(prefs));
+            ByeDpiScanner.Strategy selected=ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.VPN));
             ByeDpiComparison.Plan plan=ByeDpiComparison.plan(selected!=null?selected:cached,catalog);
             EngineManager.ScanSelection selection=app.engines.connectSelection(request.profile,request.engineMode);
             ConnectionSettings options=new SettingsRepository(this,false).connection();
@@ -2273,7 +2274,7 @@ public final class TunnelService extends VpnService {
     // An empty country pool deliberately never falls back to untested presets.
     private List<ByeDpiScanner.Strategy> countryByeDpiCandidates(State state,String fingerprint){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
-        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:ByeDpiPresets.vpnPreset(prefs);
+        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
         if(!key.isEmpty())return null;
         RoutingSettings.Mode mode=state==State.SCANNING?new SettingsRepository(this).routing().mode:requestedRouting.mode;
         String country=CountryByeDpi.country(mode);
@@ -2292,7 +2293,7 @@ public final class TunnelService extends VpnService {
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         boolean scan=state==State.SCANNING;
-        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:ByeDpiPresets.vpnPreset(prefs);
+        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
         ChainSettings.Endpoint endpoint=ChainSettings.byeDpiEndpoint(compiled,candidate.engine.usesHostTun());
         ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(forced!=null?forced:ByeDpiPresets.selected(key),endpoint.sni);
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
@@ -2397,7 +2398,7 @@ public final class TunnelService extends VpnService {
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
-            ByeDpiPresets.selected(prefs.getString(ByeDpiPresets.CONNECTION,"")),
+            ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI)),
             hosts.isEmpty()?"":hosts.get(0));
         return manual!=null?openManualByeDpiHop(manual,hosts,network,state,true,udp):
             openVerifiedByeDpiHop(ByeDpiCatalog.verified(prefs,fingerprint,hosts),hosts,fingerprint,network,state,udp);

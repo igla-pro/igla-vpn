@@ -7,7 +7,7 @@ import org.json.*;
 
 /** Immutable, versioned, engine-independent routing settings. No arbitrary JSON. */
 final class RoutingSettings {
-    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED, COUNTRY_IR, COUNTRY_TM, COUNTRY_MM, COUNTRY_BY, COUNTRY_TR, COUNTRY_PK }
+    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, WHITELIST, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED, COUNTRY_IR, COUNTRY_TM, COUNTRY_MM, COUNTRY_BY, COUNTRY_TR, COUNTRY_PK }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
@@ -47,7 +47,7 @@ final class RoutingSettings {
         this(mode,apps,sites,packages,rules,blockAds,ads,strategy,countryRulesLoaded,fallbackOverride,Collections.emptyList());
     }
     RoutingSettings(Mode mode,Apps apps,List<String> sites,List<String> packages,List<Rule> rules,boolean blockAds,List<String> ads,DomainStrategy strategy,boolean countryRulesLoaded,Action fallbackOverride,List<Rule> udpRules) {
-        if(fallbackOverride!=null&&(mode!=Mode.CUSTOM&&(!CountryRouting.isPreset(mode)||CountryRouting.isAuto(mode))))
+        if(fallbackOverride!=null&&(mode!=Mode.CUSTOM&&mode!=Mode.WHITELIST&&(!CountryRouting.isPreset(mode)||CountryRouting.isAuto(mode))))
             throw new IllegalArgumentException("Отдельный маршрут по умолчанию требует пользовательский или страновой пресет");
         this.fallbackOverride=fallbackOverride;
         this.mode=Objects.requireNonNull(mode);
@@ -120,7 +120,7 @@ final class RoutingSettings {
     List<Rule> effectiveRules() {
         List<Rule> all=new ArrayList<>();
         if(blockAds) for(String domain:ads) all.add(new Rule(Action.BLOCK,Kind.DOMAIN,domain));
-        if(mode==Mode.CUSTOM) all.addAll(rules);
+        if(mode==Mode.CUSTOM||mode==Mode.WHITELIST) all.addAll(rules);
         if(countryPreset()) {
             all.addAll(countryRulesLoaded?rules:CountryRouting.rules(mode));
             for(String domain:sites) all.add(new Rule(Action.PROXY,Kind.DOMAIN,domain));

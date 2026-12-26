@@ -1,0 +1,124 @@
+package pro.igla.vpn;
+
+import android.net.Network;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import javax.net.ssl.*;
+import okhttp3.*;
+
+/** DNS policy for HTTPS subscription requests. A custom source is never
+ * retried using the system resolver. The HTTP origin still undergoes the
+ * existing public-address and certificate checks. */
+final class SubscriptionDns implements okhttp3.Dns {
+    private final DnsSettings settings;
+    private final Network network;
+    SubscriptionDns(DnsSettings settings,Network network){this.settings=settings;this.network=network;}
+    @Override public List<InetAddress> lookup(String hostname)throws UnknownHostException{
+        try{
+            if(settings==null)return network==null?okhttp3.Dns.SYSTEM.lookup(hostname):Arrays.asList(network.getAllByName(hostname));
+            String host=IDN.toASCII(hostname).toLowerCase(Locale.ROOT);
+            List<String> overrides=settings.hosts.get(host);
+            List<InetAddress> result=new ArrayList<>();
+            if(overrides!=null){for(String v:overrides)result.add(InetAddress.getByName(v));}
+            else if(settings.vpnSource==DnsSettings.Source.NETWORK||settings.vpnSource==DnsSettings.Source.AUTO){
+                result.addAll(network==null?okhttp3.Dns.SYSTEM.lookup(hostname):Arrays.asList(network.getAllByName(hostname)));
+            }else{
+                if(settings.vpnSource==DnsSettings.Source.VPN)throw new IOException("DNS VPN недоступен для локальной загрузки");
+                DnsSettings.Endpoint ep=settings.vpnEndpoint();
+                if(settings.strategy!=DnsSettings.Strategy.IPV6)result.addAll(query(ep,host,1));
+                if(settings.strategy!=DnsSettings.Strategy.IPV4)result.addAll(query(ep,host,28));
+            }
+            result.removeIf(ip->settings.strategy==DnsSettings.Strategy.IPV4&&!(ip instanceof Inet4Address)||
+                settings.strategy==DnsSettings.Strategy.IPV6&&!(ip instanceof Inet6Address));
+            if(result.isEmpty())throw new UnknownHostException(hostname);
+            return result;
+        }catch(IOException|IllegalArgumentException e){
+            UnknownHostException failure=new UnknownHostException("DNS профиля: "+e.getClass().getSimpleName());
+            failure.initCause(e);throw failure;
+        }
+    }
+    private List<InetAddress> query(DnsSettings.Endpoint endpoint,String host,int type)throws IOException{
+        byte[] req=request(host,type),reply;
+        InetAddress server=InetAddress.getByName(endpoint.host);
+        if("https".equals(endpoint.type)){
+            OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
+                .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
+                .dns(h->{if(!h.equalsIgnoreCase(endpoint.host))throw new UnknownHostException(h);return Collections.singletonList(server);});
+            if(network!=null)b.socketFactory(network.getSocketFactory());
+            OkHttpClient client=b.build();
+            try(Response response=client.newCall(new Request.Builder().url(endpoint.address())
+                .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build()).execute()){
+                if(!response.isSuccessful()||response.body()==null||response.body().contentLength()>65535)throw new IOException("DoH response");
+                try(InputStream in=response.body().byteStream()){reply=readBounded(in,65535);}
+            }finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
+        }else if("udp".equals(endpoint.type)){
+            try(DatagramSocket socket=new DatagramSocket(null)){
+                if(network!=null)network.bindSocket(socket);
+                socket.connect(server,endpoint.port);socket.setSoTimeout(4000);
+                socket.send(new DatagramPacket(req,req.length));
+                DatagramPacket packet=new DatagramPacket(new byte[65535],65535);socket.receive(packet);
+                reply=Arrays.copyOf(packet.getData(),packet.getLength());
+            }
+            if(reply.length>=12&&(reply[2]&2)!=0)reply=tcp(endpoint,server,req,false);
+        }else reply=tcp(endpoint,server,req,"tls".equals(endpoint.type));
+        return parse(req,reply,type);
+    }
+    private byte[] tcp(DnsSettings.Endpoint ep,InetAddress server,byte[] req,boolean tls)throws IOException{
+        try(Socket raw=network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket()){
+            raw.connect(new InetSocketAddress(server,ep.port),4000);raw.setSoTimeout(4000);
+            if(tls){
+                SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
+                try(SSLSocket socket=(SSLSocket)factory.createSocket(raw,ep.host,ep.port,false)){
+                    SSLParameters parameters=socket.getSSLParameters();parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                    socket.setSSLParameters(parameters);socket.startHandshake();return exchange(socket,req);
+                }
+            }
+            return exchange(raw,req);
+        }
+    }
+    private static byte[] exchange(Socket socket,byte[] req)throws IOException{
+        DataOutputStream out=new DataOutputStream(socket.getOutputStream());
+        out.writeShort(req.length);out.write(req);out.flush();
+        DataInputStream in=new DataInputStream(socket.getInputStream());byte[] reply=new byte[in.readUnsignedShort()];in.readFully(reply);return reply;
+    }
+    private static byte[] readBounded(InputStream in,int max)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[4096];int n;
+        while((n=in.read(buf))!=-1){if(out.size()+n>max)throw new IOException("DNS response too large");out.write(buf,0,n);}return out.toByteArray();
+    }
+    static byte[] request(String host,int type)throws IOException{
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
+        out.writeShort(new java.security.SecureRandom().nextInt(65536));out.writeShort(0x0100);out.writeShort(1);out.writeShort(0);out.writeShort(0);out.writeShort(0);
+        if(host.length()>253)throw new IOException("DNS name too long");
+        for(String l:host.split("\\.")){byte[] label=l.getBytes(StandardCharsets.US_ASCII);if(label.length==0||label.length>63)throw new IOException("DNS label");out.writeByte(label.length);out.write(label);}
+        out.writeByte(0);out.writeShort(type);out.writeShort(1);return bytes.toByteArray();
+    }
+    private static int u16(byte[] data,int pos)throws IOException{
+        if(pos<0||pos+2>data.length)throw new IOException("DNS response truncated");
+        return ((data[pos]&255)<<8)|(data[pos+1]&255);
+    }
+    private static int skipName(byte[] data,int pos)throws IOException{
+        for(int i=0;i<128;i++){
+            if(pos>=data.length)throw new IOException("DNS name truncated");
+            int n=data[pos++]&255;if(n==0)return pos;
+            if((n&192)==192){if(pos>=data.length||(((n&63)<<8)|(data[pos]&255))>=data.length)throw new IOException("DNS pointer");return pos+1;}
+            if(n>63||pos+n>data.length)throw new IOException("DNS label");pos+=n;
+        }
+        throw new IOException("DNS name too long");
+    }
+    static List<InetAddress> parse(byte[] req,byte[] reply,int type)throws IOException{
+        if(reply.length<req.length||u16(req,0)!=u16(reply,0)||(reply[2]&128)==0||(reply[2]&2)!=0||
+                u16(reply,4)!=1||!Arrays.equals(Arrays.copyOfRange(req,12,req.length),Arrays.copyOfRange(reply,12,req.length)))
+            throw new IOException("DNS response mismatch");
+        int code=reply[3]&15;if(code==3)return Collections.emptyList();if(code!=0)throw new IOException("DNS error");
+        List<InetAddress> result=new ArrayList<>();int pos=req.length,answers=u16(reply,6);
+        for(int i=0;i<answers;i++){
+            pos=skipName(reply,pos);int answerType=u16(reply,pos),clazz=u16(reply,pos+2),len=u16(reply,pos+8);pos+=10;
+            if(pos+len>reply.length)throw new IOException("DNS answer truncated");
+            if(clazz==1&&answerType==type&&(type==1&&len==4||type==28&&len==16))result.add(InetAddress.getByAddress(Arrays.copyOfRange(reply,pos,pos+len)));
+            pos+=len;
+        }
+        return result;
+    }
+}

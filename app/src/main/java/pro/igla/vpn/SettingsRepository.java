@@ -3,22 +3,35 @@ import android.content.Context;
 final class SettingsRepository {
     private final android.content.SharedPreferences prefs;
     private final Context context;
-    enum Scope { VPN, BYEDPI, WHITELIST }
+    enum Scope { VPN, BYEDPI, DIRECT, WHITELIST, SCAN }
     private final Scope scope;
-    private final String connectionKey,dnsKey;
+    private final String connectionKey,dnsKey,transportId,dnsId;
+    private final ProfileCatalog catalog;
+    private final ProfileCatalog.Use use;
+    private final boolean editingProfile;
+    private final String subscriptionId;
     SettingsRepository(Context context) {
-        this(context,ConnectionMode.whitelistEnabled(context)?Scope.WHITELIST:ConnectionMode.explicitByeDpiEnabled(context)?Scope.BYEDPI:Scope.VPN);
+        this(context,ConnectionMode.whitelistEnabled(context)?Scope.WHITELIST:ConnectionMode.noVpnEnabled(context)?(ConnectionMode.explicitByeDpiEnabled(context)?Scope.BYEDPI:Scope.DIRECT):Scope.VPN);
     }
     SettingsRepository(Context context,boolean whitelist) {this(context,whitelist?Scope.WHITELIST:Scope.VPN);}
-    SettingsRepository(Context context,Scope scope) {
+    SettingsRepository(Context context,Scope scope) {this(context,scope,null,null);}
+    SettingsRepository(Context context,Scope scope,String selectedDns,String selectedTransport) {
         this.context=context.getApplicationContext();this.scope=scope;
         prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
-        String prefix=scope==Scope.WHITELIST?"whitelist_":scope==Scope.BYEDPI?"byedpi_":"";
-        connectionKey=prefix+"connection_v1";dnsKey=prefix+"dns_v1";
+        catalog=new ProfileCatalog(context);
+        use=scope==Scope.WHITELIST?ProfileCatalog.Use.WHITE:scope==Scope.BYEDPI?ProfileCatalog.Use.BYEDPI:
+            scope==Scope.DIRECT?ProfileCatalog.Use.DIRECT:scope==Scope.SCAN?ProfileCatalog.Use.SCAN:ProfileCatalog.Use.VPN;
+        editingProfile=selectedDns!=null||selectedTransport!=null;
+        dnsId=selectedDns==null?catalog.id(ProfileCatalog.Kind.DNS,use):selectedDns;
+        transportId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,use):selectedTransport;
+        subscriptionId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SUBSCRIPTIONS):selectedTransport;
+        connectionKey=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,transportId,"connection_v1");
+        dnsKey=ProfileCatalog.key(ProfileCatalog.Kind.DNS,dnsId,"value");
     }
-    private String profileValue(String key,String base){
-        return prefs.getString(key,scope!=Scope.VPN?prefs.getString(base,null):null);
-    }
+    String transportId(){return transportId;}
+    String subscriptionId(){return subscriptionId;}
+    private String subscriptionKey(String key){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,subscriptionId,key);}
+    private String chainKey(){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,transportId,"chain_v1");}
     // Search preferences are shared by batch and isolated server checks, not by mode.
     boolean scanUseVpnDns(){return prefs.getBoolean("scan_use_vpn_dns_v1",true);}
     boolean scanUseVpnTransport(){return prefs.getBoolean("scan_use_vpn_transport_v1",true);}
@@ -28,42 +41,33 @@ final class SettingsRepository {
             throw new IllegalStateException("Не удалось сохранить настройки поиска");
     }
     String scanSettingsSignature(){
-        StringBuilder value=new StringBuilder().append(scanUseVpnDns()).append(':').append(scanUseVpnTransport());
-        // Hash the saved values (including encrypted carrier configuration) rather
-        // than persist or log credentials. DNS/transport defaults are versioned
-        // independently by ScanCheckpoint's build number.
-        if(scanUseVpnDns())value.append(':').append(prefs.getString("dns_v1","")).append(':').append(prefs.contains("connection_v1"));
+        SettingsRepository scan=new SettingsRepository(context,Scope.SCAN);
+        StringBuilder v=new StringBuilder().append(scanUseVpnDns()).append(':').append(scanUseVpnTransport());
+        if(scanUseVpnDns())v.append(':').append(prefs.getString(scan.dnsKey,""));
         if(scanUseVpnTransport()){
-            String relay=RelaySettings.vpnMode(context,false);
-            value.append(':').append(prefs.getString("connection_v1","")).append(':')
-                .append(prefs.contains("dns_v1")).append(':').append(prefs.getString("chain_v1","")).append(':').append(relay);
-            java.util.List<String> modes=RelaySettings.AUTO.equals(relay)?RelaySettings.autoModes(context,false,false):java.util.Collections.singletonList(relay);
-            for(String mode:modes)value.append(':').append(mode).append(':').append(prefs.getString("vpn_relay_"+mode+"_v1",""));
+            v.append(':').append(prefs.getString(scan.connectionKey,"")).append(':').append(prefs.getString(scan.chainKey(),""));
+            String prefix=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,scan.transportId,"");
+            java.util.TreeMap<String,Object> all=new java.util.TreeMap<>();
+            for(java.util.Map.Entry<String,?> item:prefs.getAll().entrySet())if(item.getKey().startsWith(prefix))all.put(item.getKey(),item.getValue());
+            v.append(':').append(all).append(':').append(catalog.preset(ProfileCatalog.Use.SCAN));
         }
-        return SubscriptionMetadata.hash(value.toString());
+        return SubscriptionMetadata.hash(v.toString());
     }
-    /** Snapshot inherited defaults once; later edits of VPN do not affect the saved profile. */
-    void initializeModeProfile(){
-        if(scope==Scope.VPN||prefs.contains(connectionKey)&&prefs.contains(dnsKey))return;
-        // Keep the independent ByeDPI TUN's dual-stack default when there was no prior transport setting.
-        ConnectionSettings c=scope==Scope.BYEDPI?
-            connectionForPureByeDpi():connection();
-        DnsSettings d=dns();c.validateDns(d);
-        try{
-            if(!prefs.edit().putString(connectionKey,c.serialize()).putString(dnsKey,d.serialize()).commit())
-                throw new IllegalStateException("Не удалось сохранить профиль режима");
-        }catch(org.json.JSONException invalid){throw new IllegalArgumentException("Некорректные настройки режима",invalid);}
-    }
-    private void validateLocalRouting(RoutingSettings.Mode mode){
-        if(ConnectionMode.whitelistEnabled(context)&&ConnectionMode.whitelistLocal(context)&&!RoutingPresetEditor.editable(mode))
-            throw new IllegalArgumentException("Для локального режима Белые списки нужен пользовательский или страновой пресет");
-    }
+    /** Named profiles were already snapshotted during catalog migration. */
+    void initializeModeProfile(){}
+    private void validateLocalRouting(RoutingSettings.Mode mode){}
     String subscriptionEchDoh(){
-        String saved=prefs.getString("subscription_ech_doh_v1",null);
-        return saved==null?new SettingsRepository(context,false).connection().echDoh:EchOptions.resolver(saved);
+        DnsSettings d=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.SUBSCRIPTIONS));
+        if(d.vpnSource!=DnsSettings.Source.NETWORK&&d.vpnSource!=DnsSettings.Source.AUTO){
+            DnsSettings.Endpoint endpoint=d.vpnEndpoint();
+            if("https".equals(endpoint.type))return EchOptions.resolver(endpoint.address());
+            throw new IllegalArgumentException("ECH / HTTP3: выбранный профиль DNS должен использовать DoH");
+        }
+        return subscriptionFallbackDoh();
     }
+    String subscriptionFallbackDoh(){return EchOptions.resolver(prefs.getString(subscriptionKey("subscription_ech_doh_v1"),catalog.transport(subscriptionId).echDoh));}
     void saveSubscriptionEchDoh(String value){
-        if(!prefs.edit().putString("subscription_ech_doh_v1",EchOptions.resolver(value)).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_ech_doh_v1"),EchOptions.resolver(value)).commit())
             throw new IllegalStateException("Не удалось сохранить DNS подписок");
     }
     // 0.9.9.45 enables one automatic measurement after verified connection.
@@ -71,7 +75,7 @@ final class SettingsRepository {
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
-        String mode=prefs.getString("subscription_transport_v2",prefs.getBoolean("subscription_ech_v1",false)?"ech":"https");
+        String mode=prefs.getString(subscriptionKey("subscription_transport_v2"),prefs.getBoolean(subscriptionKey("subscription_ech_v1"),false)?"ech":"https");
         if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"auto_transport".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode)&&!RelaySettings.TURN.equals(mode)&&!RelaySettings.WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }
@@ -79,7 +83,7 @@ final class SettingsRepository {
     static final String[] AUTO_SUBSCRIPTION_MODES={"http3_ech","ech","ech_fragment","ech_byedpi","fronting","fronting_byedpi",RelaySettings.MASQUE,RelaySettings.WEBRTC,RelaySettings.TURN,RelaySettings.API,RelaySettings.DNS,RelaySettings.ICMP,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL,"byedpi","http3","https"};
     static final String[] AUTO_SUBSCRIPTION_LABELS={"HTTP/3 + ECH","CDN + ECH","ECH + TLS Fragment","ECH + ByeDPI","Domain Fronting","Domain Fronting + ByeDPI","MASQUE","WebRTC","TURN","HTTPS API relay","DNS-туннель","ICMP relay","Yandex Cloud S3","VK Cloud S3","Selectel S3","HTTPS + ByeDPI","HTTP/3 без ECH","Обычный HTTPS"};
     java.util.List<String> subscriptionAutoModes(){
-        java.util.Set<String> allowed=prefs.getStringSet("subscription_auto_modes_v1",new java.util.HashSet<>(java.util.Arrays.asList("http3_ech","ech")));
+        java.util.Set<String> allowed=prefs.getStringSet(subscriptionKey("subscription_auto_modes_v1"),new java.util.HashSet<>(java.util.Arrays.asList("http3_ech","ech")));
         java.util.List<String> order=new java.util.ArrayList<>();
         for(String mode:AUTO_SUBSCRIPTION_MODES)if(allowed.contains(mode))order.add(mode);
         return order;
@@ -88,45 +92,45 @@ final class SettingsRepository {
         java.util.Set<String> copy=new java.util.HashSet<>(modes);
         if(copy.isEmpty()||!java.util.Arrays.asList(AUTO_SUBSCRIPTION_MODES).containsAll(copy))
             throw new IllegalArgumentException("Выберите хотя бы один транспорт");
-        if(!prefs.edit().putStringSet("subscription_auto_modes_v1",copy).putString("subscription_transport_v2","auto_transport")
-            .putBoolean("subscription_ech_v1",false).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
+        if(!prefs.edit().putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy).putString(subscriptionKey("subscription_transport_v2"),"auto_transport")
+            .putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionByeDpi(){
-        if(!prefs.edit().putString("subscription_transport_v2","byedpi").putBoolean("subscription_ech_v1",false).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"byedpi").putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     boolean subscriptionEch(){return "ech".equals(subscriptionMode())||"ech_byedpi".equals(subscriptionMode())||"auto_ech".equals(subscriptionMode())||"ech_fragment".equals(subscriptionMode())||"http3_ech".equals(subscriptionMode());}
     void saveSubscriptionEchFragment(){
-        if(!prefs.edit().putString("subscription_transport_v2","ech_fragment").putBoolean("subscription_ech_v1",true).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"ech_fragment").putBoolean(subscriptionKey("subscription_ech_v1"),true).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionAutoEch(){
-        if(!prefs.edit().putString("subscription_transport_v2","auto_ech").putBoolean("subscription_ech_v1",true).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"auto_ech").putBoolean(subscriptionKey("subscription_ech_v1"),true).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionHttp3Ech(){
-        if(!prefs.edit().putString("subscription_transport_v2","http3_ech").putBoolean("subscription_ech_v1",true).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"http3_ech").putBoolean(subscriptionKey("subscription_ech_v1"),true).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionHttp3(){
-        if(!prefs.edit().putString("subscription_transport_v2","http3").putBoolean("subscription_ech_v1",false).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"http3").putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionEchByeDpi(){
-        if(!prefs.edit().putString("subscription_transport_v2","ech_byedpi").putBoolean("subscription_ech_v1",true).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"ech_byedpi").putBoolean(subscriptionKey("subscription_ech_v1"),true).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionEch(boolean enabled){
-        if(!prefs.edit().putString("subscription_transport_v2",enabled?"ech":"https").putBoolean("subscription_ech_v1",enabled).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),enabled?"ech":"https").putBoolean(subscriptionKey("subscription_ech_v1"),enabled).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     SubscriptionFronting subscriptionFronting(){
-        String value=prefs.getString("subscription_fronting_v1",null);
+        String value=prefs.getString(subscriptionKey("subscription_fronting_v1"),null);
         return value==null?null:SubscriptionFronting.parse(value);
     }
     void saveSubscriptionFronting(SubscriptionFronting value){saveSubscriptionFronting(value,false);}
     void saveSubscriptionFronting(SubscriptionFronting value,boolean byeDpi){
-        if(!prefs.edit().putString("subscription_transport_v2",byeDpi?"fronting_byedpi":"fronting").putBoolean("subscription_ech_v1",false)
-            .putString("subscription_fronting_v1",value.serialize()).commit())
+        if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),byeDpi?"fronting_byedpi":"fronting").putBoolean(subscriptionKey("subscription_ech_v1"),false)
+            .putString(subscriptionKey("subscription_fronting_v1"),value.serialize()).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     /** Reset only global VPN preferences, never profiles, subscriptions, or Android policy. */
@@ -148,26 +152,19 @@ final class SettingsRepository {
         try { return RoutingSettings.deserialize(saved); }
         catch(Exception e) { throw new IllegalArgumentException("Повреждены настройки маршрутизации"); }
     }
-    ConnectionSettings connection() {
-        String saved=profileValue(connectionKey,"connection_v1");
-        if(saved==null)return profileValue(dnsKey,"dns_v1")==null?ConnectionSettings.liveDefaults():ConnectionSettings.defaults();
-        try {return ConnectionSettings.deserialize(saved);}
-        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки подключения");}
-    }
-    ConnectionSettings connectionForPureByeDpi(){
-        // Independent tun2socks requires dual stack. Do not impose the
-        // standard VPN's new IPv4 default on an unconfigured pure session.
-        return profileValue(connectionKey,"connection_v1")!=null?connection():ConnectionSettings.defaults();
-    }
+    ConnectionSettings connection(){return catalog.transport(transportId);}
+    ConnectionSettings connectionForPureByeDpi(){return connection();}
     void saveConnection(ConnectionSettings value) {
-        try {
-            DnsSettings paired=dns();value.validateDns(paired);
-            android.content.SharedPreferences.Editor editor=prefs.edit().putString(connectionKey,value.serialize());
-            if(!prefs.contains(dnsKey))editor.putString(dnsKey,paired.serialize());
-            if(!editor.commit())
-                throw new IllegalStateException("Не удалось сохранить подключение");
-        } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения");}
+        if(!editingProfile)value.validateDns(dns());
+        try{if(!prefs.edit().putString(connectionKey,value.serialize()).commit())throw new IllegalStateException("Не удалось сохранить подключение");}
+        catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки подключения",e);}
     }
+    void saveChain(ChainSettings value){
+        try{if(!prefs.edit().putString(chainKey(),value.serialize()).commit())throw new IllegalStateException("Не удалось сохранить цепочку");}
+        catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректная цепочка",e);}
+    }
+    void saveRecovery(RecoverySettings value){try{if(!prefs.edit().putString("recovery_v1",value.serialize()).commit())throw new IllegalStateException("Не удалось сохранить");}catch(org.json.JSONException invalid){throw new IllegalArgumentException(invalid);}}
+    void saveBalance(BalanceSettings value){try{if(!prefs.edit().putString("balance_v1",value.serialize()).commit())throw new IllegalStateException("Не удалось сохранить");}catch(org.json.JSONException invalid){throw new IllegalArgumentException(invalid);}}
     RecoverySettings recovery() {
         String saved=prefs.getString("recovery_v1",null);
         if(saved==null)return RecoverySettings.defaults();
@@ -187,7 +184,7 @@ final class SettingsRepository {
         saveAll(connection,routing,dns,recovery,balance());
     }
     ChainSettings chain() {
-        String saved=prefs.getString("chain_v1",null);
+        String saved=prefs.getString(chainKey(),null);
         if(saved==null)return ChainSettings.defaults();
         try{return ChainSettings.deserialize(saved);}
         catch(Exception e){throw new IllegalArgumentException("Повреждены настройки цепочки");}
@@ -199,25 +196,36 @@ final class SettingsRepository {
         validateLocalRouting(routing.mode);dns.validate(routing);connection.validateDns(dns);
         try {
             if(!prefs.edit().putString(connectionKey,connection.serialize())
-                .putString("routing_v1",routing.serialize()).putString(dnsKey,dns.serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).putString("chain_v1",chain.serialize()).commit())
+                .putString("routing_v1",routing.serialize()).putString(dnsKey,ProfileCatalog.singleFrom(dns,ProfileCatalog.Use.VPN).serialize()).putString("recovery_v1",recovery.serialize()).putString("balance_v1",balance.serialize()).putString(chainKey(),chain.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить настройки");
         } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }
-    DnsSettings dns() {
-        String saved=profileValue(dnsKey,"dns_v1");
-        if(saved==null)return profileValue(connectionKey,"connection_v1")==null?DnsSettings.liveDefaults():DnsSettings.defaults();
-        try {return DnsSettings.deserialize(saved);}
-        catch(Exception e){throw new IllegalArgumentException("Повреждены настройки DNS");}
+    DnsSettings dns(){
+        DnsSettings primary=catalog.dns(dnsId);
+        if(editingProfile)return primary;
+        DnsSettings direct=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.DIRECT));
+        DnsSettings bye=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.BYEDPI));
+        boolean local=scope==Scope.DIRECT||scope==Scope.BYEDPI||scope==Scope.WHITELIST&&ConnectionMode.whitelistLocal(context);
+        ConnectionSettings transport=connection();
+        if(transport.ipMode!=ConnectionSettings.IpMode.DUAL){
+            DnsSettings.Strategy strategy=transport.ipMode==ConnectionSettings.IpMode.IPV4?DnsSettings.Strategy.IPV4:DnsSettings.Strategy.IPV6;
+            // The selected IP-family is authoritative for traffic and DNS.
+            // The saved DNS profile remains unchanged.
+            if(primary.strategy!=strategy||primary.fake)android.util.Log.i("IglaSettings","DNS: IP strategy inherited from transport; incompatible FakeDNS omitted");
+            primary=ProfileCatalog.single(primary.vpnSource,primary.remote.address(),strategy,false,primary.hostText());
+        }
+        if(scope==Scope.WHITELIST&&local)direct=primary;
+        return ProfileCatalog.aggregate(primary,direct,bye,local);
     }
-    void saveDns(DnsSettings settings) {
-        settings.validate(routing());
-        ConnectionSettings paired=connection();paired.validateDns(settings);
-        try {
-            android.content.SharedPreferences.Editor editor=prefs.edit().putString(dnsKey,settings.serialize());
-            if(!prefs.contains(connectionKey))editor.putString(connectionKey,paired.serialize());
-            if(!editor.commit())
-                throw new IllegalStateException("Не удалось сохранить DNS");
-        } catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки DNS");}
+    DnsSettings subscriptionDns(){return catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.SUBSCRIPTIONS));}
+    void saveDns(DnsSettings settings){
+        if(editingProfile){catalog.saveDns(dnsId,settings);return;}
+        settings.validate(routing());connection().validateDns(settings);
+        catalog.saveDns(dnsId,ProfileCatalog.singleFrom(settings,ProfileCatalog.Use.VPN));
+        String direct=catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.DIRECT);
+        String bye=catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.BYEDPI);
+        if(!dnsId.equals(direct))catalog.saveDns(direct,ProfileCatalog.singleFrom(settings,ProfileCatalog.Use.DIRECT));
+        if(!dnsId.equals(bye)&&!direct.equals(bye))catalog.saveDns(bye,ProfileCatalog.singleFrom(settings,ProfileCatalog.Use.BYEDPI));
     }
     /** Keep inactive presets intact; active settings and snapshot change in one transaction. */
     RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode) {
@@ -240,15 +248,16 @@ final class SettingsRepository {
             RoutingSettings next=drafts.has(mode.name())?
                 RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
                 RoutingPresetEditor.fresh(old,mode,destination,fallback);
-            dns().validate(next);
+            if(mode!=RoutingSettings.Mode.WHITELIST)dns().validate(next);
             if(!prefs.edit().putString("routing_v1",next.serialize())
                     .putString("routing_presets_v1",drafts.toString()).commit())
                 throw new IllegalStateException("Не удалось сохранить пресет");
+            if(mode!=RoutingSettings.Mode.GLOBAL)ConnectionMode.saveNoVpn(context,false,false);
             return next;
         }catch(org.json.JSONException e){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
     }
     void saveRouting(RoutingSettings settings) {
-        validateLocalRouting(settings.mode);dns().validate(settings);
+        validateLocalRouting(settings.mode);if(settings.mode!=RoutingSettings.Mode.WHITELIST)dns().validate(settings);
         try {
             if(!prefs.edit().putString("routing_v1",settings.serialize()).commit())
                 throw new IllegalStateException("Не удалось сохранить маршрутизацию");

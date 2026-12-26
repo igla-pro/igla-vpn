@@ -21,19 +21,31 @@ enum ConnectionMode {
         catch(RuntimeException invalid){return false;}
     }
     private static final String WHITELIST="whitelist_enabled_v1", LOCAL="whitelist_local_v1", VPN_DPI="vpn_byedpi_enabled_v1";
-    static boolean whitelistEnabled(Context context){
-        return BuildConfig.SINGLE_APK_TUN&&ByeDpiCatalog.prefs(context).getBoolean(WHITELIST,false);
+    private static final String NO_VPN="no_vpn_v1";
+    private static RoutingSettings.Mode routingMode(Context context){
+        String saved=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("routing_v1",null);
+        try{return saved==null?RoutingSettings.Mode.GLOBAL:RoutingSettings.Mode.valueOf(new org.json.JSONObject(saved).getString("mode"));}
+        catch(Exception invalid){return null;}
     }
-    static boolean whitelistLocal(Context context){return ByeDpiCatalog.prefs(context).getBoolean(LOCAL,false);}
+    static boolean whitelistEnabled(Context context){return BuildConfig.SINGLE_APK_TUN&&routingMode(context)==RoutingSettings.Mode.WHITELIST;}
+    static boolean whitelistLocal(Context context){return whitelistEnabled(context);}
     private static ConnectionMode savedMode(Context context){
         SharedPreferences p=ByeDpiCatalog.prefs(context);
         try{return valueOf(p.getString("connection_mode",p.getBoolean("combined",false)?COMBINED.name():VPN.name()));}
         catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
     }
-    // Preserve the old combined selection during upgrade, separately from standalone ByeDPI.
+    static boolean noVpnEnabled(Context context){
+        return BuildConfig.SINGLE_APK_TUN&&globalRouting(context)&&ByeDpiCatalog.prefs(context).getBoolean(NO_VPN,savedMode(context)==ONLY||savedMode(context)==LOCAL_DPI);
+    }
+    static void saveNoVpn(Context context,boolean enabled,boolean dpi){
+        if(enabled&&!globalRouting(context))throw new IllegalArgumentException("noVPN доступен только при глобальном пресете");
+        if(!ByeDpiCatalog.prefs(context).edit().putBoolean(NO_VPN,enabled)
+                .putString("connection_mode",VPN.name()).putBoolean(WHITELIST,false).commit())
+            throw new IllegalStateException("Не удалось сохранить режим");
+    }
     static boolean vpnByeDpiEnabled(Context context){
-        ConnectionMode old=savedMode(context);
-        return BuildConfig.SINGLE_APK_TUN&&ByeDpiCatalog.prefs(context).getBoolean(VPN_DPI,old==COMBINED||old==HYBRID);
+        ProfileCatalog profiles=new ProfileCatalog(context);
+        return BuildConfig.SINGLE_APK_TUN&&profiles.byeDpi(profiles.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.VPN));
     }
     static ConnectionMode normalVpnMode(Context context){
         if(!BuildConfig.SINGLE_APK_TUN)return VPN;
@@ -41,51 +53,43 @@ enum ConnectionMode {
         return globalRouting(context)&&vpnByeDpiEnabled(context)?COMBINED:VPN;
     }
     static void saveVpnByeDpi(Context context,boolean enabled){
-        SharedPreferences.Editor edit=ByeDpiCatalog.prefs(context).edit().putBoolean(VPN_DPI,enabled);
-        // An inactive VPN option must not exit an active standalone/whitelist mode.
-        if(!whitelistEnabled(context)&&savedMode(context)!=ONLY&&savedMode(context)!=LOCAL_DPI)
-            edit.putString("connection_mode",enabled?COMBINED.name():VPN.name()).putBoolean("combined",enabled);
-        if(!edit.commit())throw new IllegalStateException("Не удалось сохранить ByeDPI для VPN");
+        ProfileCatalog profiles=new ProfileCatalog(context);
+        profiles.saveByeDpi(profiles.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.VPN),enabled);
     }
-    static boolean globalRouting(Context context){
-        try{return new SettingsRepository(context,false).routingMode()==RoutingSettings.Mode.GLOBAL;}
-        catch(RuntimeException invalid){return false;}
-    }
+    static boolean globalRouting(Context context){return routingMode(context)==RoutingSettings.Mode.GLOBAL;}
     static boolean explicitByeDpiEnabled(Context context){
-        if(!BuildConfig.SINGLE_APK_TUN||whitelistEnabled(context)||!globalRouting(context))return false;
-        ConnectionMode saved=savedMode(context);
-        return saved==ONLY||saved==LOCAL_DPI;
+        if(!noVpnEnabled(context))return false;
+        ProfileCatalog profiles=new ProfileCatalog(context);
+        return profiles.byeDpi(profiles.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT));
     }
     static ConnectionMode whitelistRoute(Context context,boolean local){
-        if(!local)return routingLocked(context)?HYBRID:VPN;
         try{
             RoutingSettings routing=new SettingsRepository(context,true).routing();
             return routing.usesByeDpi()||routing.usesByeDpiUdp()||
                 ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(context))==ByeDpiUdpPolicy.BYEDPI?LOCAL_DPI:DIRECT;
-        }catch(RuntimeException invalid){return DIRECT;} // service rejects invalid routing before creating TUN
+        }catch(RuntimeException invalid){return DIRECT;}
     }
-    static void saveWhitelistExit(Context context,boolean local){
-        if(!ByeDpiCatalog.prefs(context).edit().putBoolean(LOCAL,local).commit())
-            throw new IllegalStateException("Не удалось сохранить выход");
-    }
+    static void saveWhitelistExit(Context context,boolean local){}
     static void saveWhitelist(Context context,boolean enabled,boolean local){
-        // Both main-screen switches are mutually exclusive in persisted state.
-        if(!ByeDpiCatalog.prefs(context).edit().putBoolean(WHITELIST,enabled).putBoolean(LOCAL,local)
-            .putBoolean(VPN_DPI,vpnByeDpiEnabled(context)).putString("connection_mode",VPN.name()).putBoolean("combined",false).commit())
-            throw new IllegalStateException("Не удалось сохранить режим");
+        if(enabled)throw new IllegalArgumentException("Выберите пресет Белые списки");
+        saveNoVpn(context,false,false);
     }
     static ConnectionMode read(Context context){
         if(!BuildConfig.SINGLE_APK_TUN)return VPN;
-        if(whitelistEnabled(context))return whitelistRoute(context,whitelistLocal(context));
-        if(explicitByeDpiEnabled(context))return ONLY;
+        if(whitelistEnabled(context))return whitelistRoute(context,true);
+        if(noVpnEnabled(context))return explicitByeDpiEnabled(context)?LOCAL_DPI:DIRECT;
         return normalVpnMode(context);
     }
+    /** noVPN uses a transient local route, never modifies the saved GLOBAL preset. */
+    static RoutingSettings localRouting(Context context,RoutingSettings saved){
+        if(!noVpnEnabled(context))return saved;
+        return new RoutingSettings(RoutingSettings.Mode.CUSTOM,saved.apps,saved.sites,saved.packages,
+            java.util.Collections.emptyList(),saved.blockAds,saved.ads,RoutingSettings.DomainStrategy.AS_IS,false,
+            explicitByeDpiEnabled(context)?RoutingSettings.Action.BYEDPI:!"off".equals(RelaySettings.localMode(context))?RoutingSettings.Action.PROXY:RoutingSettings.Action.DIRECT,saved.udpRules);
+    }
     void save(Context context){
-        // Entering standalone ByeDPI preserves the previously chosen VPN transport option.
-        boolean vpnDpi=this==COMBINED||this!=VPN&&vpnByeDpiEnabled(context);
-        SharedPreferences.Editor edit=ByeDpiCatalog.prefs(context).edit().putBoolean(WHITELIST,false)
-            .putBoolean(VPN_DPI,vpnDpi).putString("connection_mode",name()).putBoolean("combined",this==COMBINED);
-        if(!edit.commit())throw new IllegalStateException("Не удалось сохранить режим");
+        if(this==ONLY||this==LOCAL_DPI||this==DIRECT){ProfileCatalog p=new ProfileCatalog(context);p.saveByeDpi(p.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT),this!=DIRECT);saveNoVpn(context,true,this!=DIRECT);return;}
+        saveNoVpn(context,false,false);saveVpnByeDpi(context,this==COMBINED);
     }
     static boolean compatible(EngineManager.Candidate c){
         try{return ChainSettings.byeDpiUnsupported(c.config,c.engine.usesHostTun())==null;}

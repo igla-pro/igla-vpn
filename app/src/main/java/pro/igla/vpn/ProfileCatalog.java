@@ -1,0 +1,219 @@
+package pro.igla.vpn;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.util.*;
+import org.json.*;
+
+/** Stable IDs let many uses share a profile without copying its settings.
+ * Old keys remain on disk for migration/rollback; relay ciphertext retains
+ * its original authenticated scope. Never export credentials through names. */
+final class ProfileCatalog {
+    enum Use {
+        VPN("VPN"), DIRECT("noVPN / Direct"), BYEDPI("ByeDPI"), SUBSCRIPTIONS("Загрузка подписок"),
+        SCAN("Проверка серверов"), WHITE("Белые списки · пресет");
+        final String label;
+        Use(String label){this.label=label;}
+    }
+    enum Kind { DNS, TRANSPORT }
+    static final String INHERIT="inherit_vpn";
+    private static final String READY="named_profiles_v1";
+    private final Context context;
+    private final SharedPreferences prefs;
+    ProfileCatalog(Context c){
+        context=c.getApplicationContext();
+        prefs=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
+        ensure();
+    }
+    private static String prefix(Kind k){return k==Kind.DNS?"named_dns_":"named_transport_";}
+    static String key(Kind kind,String id,String field){return prefix(kind)+id+"_"+field;}
+    private static String namesKey(Kind k){return prefix(k)+"names_v1";}
+    private static String assignKey(Kind k,Use u){return prefix(k)+"use_"+(u==Use.BYEDPI?Use.DIRECT:u).name();}
+    private JSONObject names(Kind k){
+        try{return new JSONObject(prefs.getString(namesKey(k),"{}"));}
+        catch(JSONException e){throw new IllegalStateException("Повреждён каталог профилей",e);}
+    }
+    private static DnsSettings decodeDns(String raw,DnsSettings fallback)throws JSONException{
+        return raw==null?fallback:DnsSettings.deserialize(raw);
+    }
+    private static ConnectionSettings decodeTransport(String raw,ConnectionSettings fallback)throws JSONException{
+        return raw==null?fallback:ConnectionSettings.deserialize(raw);
+    }
+    static DnsSettings single(DnsSettings.Source source,String address,DnsSettings.Strategy strategy,boolean fake,String hosts){
+        return new DnsSettings(true,false,fake,address,address,strategy,hosts,source,source,address,source!=DnsSettings.Source.AUTO,source);
+    }
+    static DnsSettings singleFrom(DnsSettings d,Use u){
+        DnsSettings.Source source=u==Use.DIRECT?d.directSource:u==Use.BYEDPI?d.byeDpiSource:d.vpnSource;
+        DnsSettings.Endpoint ep=u==Use.DIRECT?d.domestic:u==Use.BYEDPI?d.byeDpi:d.remote;
+        return single(source,ep.address(),d.strategy,d.fake,d.hostText());
+    }
+    static DnsSettings aggregate(DnsSettings primary,DnsSettings direct,DnsSettings bye,boolean local){
+        return new DnsSettings(primary.enabled,false,!local&&primary.fake,primary.remote.address(),direct.remote.address(),
+            primary.strategy,primary.hostText(),direct.vpnSource,bye.vpnSource,bye.remote.address(),primary.vpnCustom,primary.vpnSource);
+    }
+    private static void copy(SharedPreferences.Editor out,String dest,Object value){
+        if(value instanceof String)out.putString(dest,(String)value);
+        else if(value instanceof Boolean)out.putBoolean(dest,(Boolean)value);
+        else if(value instanceof Integer)out.putInt(dest,(Integer)value);
+        else if(value instanceof Long)out.putLong(dest,(Long)value);
+        else if(value instanceof Float)out.putFloat(dest,(Float)value);
+        else if(value instanceof Set){Set<String> s=new HashSet<>();for(Object v:(Set<?>)value)if(v instanceof String)s.add((String)v);out.putStringSet(dest,s);}
+    }
+    private void copyLegacy(SharedPreferences.Editor out,String id,String legacyPrefix, String targetPrefix){
+        for(Map.Entry<String,?> e:prefs.getAll().entrySet())if(e.getKey().startsWith(legacyPrefix))
+            copy(out,key(Kind.TRANSPORT,id,targetPrefix+e.getKey().substring(legacyPrefix.length())),e.getValue());
+    }
+    private void putEntry(SharedPreferences.Editor e,JSONObject names,Kind kind,String id,String label,String raw)throws JSONException{
+        names.put(id,label);e.putString(key(kind,id,kind==Kind.DNS?"value":"connection_v1"),raw);
+    }
+    private void ensure(){
+        synchronized(ProfileCatalog.class){
+            if(prefs.getBoolean(READY,false))return;
+            try{
+                SharedPreferences.Editor e=prefs.edit();
+                JSONObject dn=new JSONObject(),tn=new JSONObject();
+                DnsSettings v=decodeDns(prefs.getString("dns_v1",null),prefs.contains("connection_v1")?DnsSettings.defaults():DnsSettings.liveDefaults()).livePolicy();
+                DnsSettings b=decodeDns(prefs.getString("byedpi_dns_v1",null),v).livePolicy();
+                DnsSettings w=decodeDns(prefs.getString("whitelist_dns_v1",null),v).livePolicy();
+                ConnectionSettings cv=decodeTransport(prefs.getString("connection_v1",null),prefs.contains("dns_v1")?ConnectionSettings.defaults():ConnectionSettings.liveDefaults());
+                ConnectionSettings cb=decodeTransport(prefs.getString("byedpi_connection_v1",null),prefs.contains("connection_v1")?cv:ConnectionSettings.defaults());
+                ConnectionSettings cw=decodeTransport(prefs.getString("whitelist_connection_v1",null),cv);
+                putEntry(e,dn,Kind.DNS,"vpn","VPN",singleFrom(v,Use.VPN).serialize());
+                putEntry(e,dn,Kind.DNS,"direct","noVPN / Direct",singleFrom(v,Use.DIRECT).serialize());
+                putEntry(e,dn,Kind.DNS,"byedpi","ByeDPI",singleFrom(b,Use.BYEDPI).serialize());
+                boolean oldWhiteLocal=ByeDpiCatalog.prefs(context).getBoolean("whitelist_local_v1",false);
+                putEntry(e,dn,Kind.DNS,"white","Белые списки",singleFrom(w,oldWhiteLocal?Use.DIRECT:Use.VPN).serialize());
+                String doh=prefs.getString("subscription_ech_doh_v1",cv.echDoh);
+                // The legacy ECH resolver belongs to the subscription DNS profile.
+                // Ordinary HTTPS historically used network DNS; preserve this
+                // default via the transport-specific ECH resolver.
+                putEntry(e,dn,Kind.DNS,"subscriptions","Подписки",single(DnsSettings.Source.NETWORK,DnsSettings.DEFAULT_VPN_DNS,DnsSettings.Strategy.AUTO,false,"").serialize());
+                putEntry(e,tn,Kind.TRANSPORT,"vpn","VPN",cv.serialize());
+                putEntry(e,tn,Kind.TRANSPORT,"direct","noVPN / Direct",ConnectionSettings.defaults().serialize());
+                putEntry(e,tn,Kind.TRANSPORT,"byedpi","ByeDPI",cb.serialize());
+                putEntry(e,tn,Kind.TRANSPORT,"white","Белые списки",cw.serialize());
+                putEntry(e,tn,Kind.TRANSPORT,"subscriptions","Подписки",ConnectionSettings.defaults().serialize());
+                String chain=prefs.getString("chain_v1",null);
+                if(chain!=null){e.putString(key(Kind.TRANSPORT,"vpn","chain_v1"),chain);e.putString(key(Kind.TRANSPORT,"white","chain_v1"),chain);}
+                copyLegacy(e,"vpn","vpn_relay_","vpn_relay_");
+                copyLegacy(e,"white","whitelist_relay_","whitelist_relay_");
+                copyLegacy(e,"white","whitelist_local_relay_","whitelist_local_relay_");
+                copyLegacy(e,"subscriptions","subscription_","subscription_");
+                e.putString(key(Kind.TRANSPORT,"subscriptions","subscription_ech_doh_v1"),doh);
+                SharedPreferences dpi=ByeDpiCatalog.prefs(context);
+                String oldMode=dpi.getString("connection_mode",dpi.getBoolean("combined",false)?"COMBINED":"VPN");
+                e.putBoolean(key(Kind.TRANSPORT,"vpn","byedpi_enabled"),dpi.getBoolean("vpn_byedpi_enabled_v1","COMBINED".equals(oldMode)||"HYBRID".equals(oldMode)));
+                e.putBoolean(key(Kind.TRANSPORT,"byedpi","byedpi_enabled"),true);
+                for(Use u:Use.values()){
+                    if(u==Use.BYEDPI)continue;
+                    String id=u==Use.SCAN?INHERIT:u==Use.WHITE?"white":u==Use.DIRECT&&("ONLY".equals(oldMode)||"LOCAL_DPI".equals(oldMode))?"byedpi":u.name().toLowerCase(Locale.ROOT);
+                    e.putString(assignKey(Kind.DNS,u),id).putString(assignKey(Kind.TRANSPORT,u),id);
+                }
+                e.putString(namesKey(Kind.DNS),dn.toString()).putString(namesKey(Kind.TRANSPORT),tn.toString());
+                // Preserve the previous routing preset and snapshot the legacy
+                // whitelist rules as their own editable preset. Never turn a
+                // previously remote-VPN session into an unexpected local exit.
+                if(dpi.getBoolean("whitelist_enabled_v1",false)){
+                    String raw=prefs.getString("routing_v1",null);
+                    RoutingSettings old=raw==null?RoutingSettings.defaults():RoutingSettings.deserialize(raw);
+                    JSONObject drafts=new JSONObject(prefs.getString("routing_presets_v1","{}"));
+                    drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
+                    RoutingSettings white=new RoutingSettings(RoutingSettings.Mode.WHITELIST,old.apps,
+                        Collections.emptyList(),old.packages,RoutingPresetEditor.entries(old),false,old.ads,
+                        RoutingSettings.DomainStrategy.AS_IS,false,old.mode==RoutingSettings.Mode.GLOBAL?RoutingSettings.Action.PROXY:old.fallback(),old.udpRules);
+                    drafts.put(RoutingSettings.Mode.WHITELIST.name(),white.serialize());
+                    e.putString("routing_presets_v1",drafts.toString());
+                    if(oldWhiteLocal)e.putString("routing_v1",white.serialize());
+                }
+                // Store strategy references in the existing catalog preference
+                // store; named keys are consumed by the preset picker directly.
+                SharedPreferences.Editor de=dpi.edit();
+                de.putString(presetKey("vpn"),ByeDpiPresets.vpnPreset(dpi))
+                    .putString(presetKey("byedpi"),dpi.getString(ByeDpiPresets.CONNECTION,""))
+                    .putString(presetKey("direct"),dpi.getString(ByeDpiPresets.CONNECTION,""))
+                    .putString(presetKey("subscriptions"),dpi.getString(SubscriptionByeDpi.PRESET,""));
+                if(!de.commit())throw new IllegalStateException("Не удалось перенести пресеты ByeDPI");
+                if(!e.putBoolean(READY,true).commit())throw new IllegalStateException("Не удалось перенести настройки");
+            }catch(JSONException invalid){throw new IllegalStateException("Не удалось перенести настройки",invalid);}
+        }
+    }
+    static String presetKey(String id){return "named_transport_preset_"+id;}
+    String assignment(Kind kind,Use use){return prefs.getString(assignKey(kind,use),use==Use.SCAN?INHERIT:use==Use.WHITE?"white":use==Use.BYEDPI?"direct":use.name().toLowerCase(Locale.ROOT));}
+    String id(Kind kind,Use use){
+        String id=assignment(kind,use);
+        if(INHERIT.equals(id))id=assignment(kind,Use.VPN);
+        if(!names(kind).has(id))throw new IllegalStateException("Не найден назначенный профиль: "+use.label);
+        return id;
+    }
+    List<String> ids(Kind k){
+        JSONObject names=names(k);List<String> values=new ArrayList<>();
+        Iterator<String> iter=names.keys();while(iter.hasNext())values.add(iter.next());
+        values.sort(Comparator.comparing(id->label(k,id),String.CASE_INSENSITIVE_ORDER));return values;
+    }
+    String label(Kind k,String id){return INHERIT.equals(id)?"Как VPN":names(k).optString(id,id);}
+    private String name(Kind kind,String raw,String except){
+        String value=raw.trim();if(value.isEmpty()||value.length()>80)throw new IllegalArgumentException("Название: 1–80 символов");
+        for(String id:ids(kind))if(!id.equals(except)&&label(kind,id).equalsIgnoreCase(value))throw new IllegalArgumentException("Профиль с таким названием уже есть");
+        return value;
+    }
+    void assign(Kind kind,Use use,String id){
+        if(!(use==Use.SCAN&&INHERIT.equals(id))&&!names(kind).has(id))throw new IllegalArgumentException("Профиль не найден");
+        if(!prefs.edit().putString(assignKey(kind,use),id).commit())throw new IllegalStateException("Не удалось назначить профиль");
+    }
+    String create(Kind kind,String title,String from){
+        synchronized(ProfileCatalog.class){
+            String id=UUID.randomUUID().toString(),label=name(kind,title,"");
+            try{
+                JSONObject n=names(kind);n.put(id,label);
+                SharedPreferences.Editor e=prefs.edit().putString(namesKey(kind),n.toString());
+                if(from!=null){
+                    if(!n.has(from))throw new IllegalArgumentException("Исходный профиль не найден");
+                    String old=prefix(kind)+from+"_",dest=prefix(kind)+id+"_";
+                    for(Map.Entry<String,?> item:prefs.getAll().entrySet())if(item.getKey().startsWith(old))
+                        copy(e,dest+item.getKey().substring(old.length()),item.getValue());
+                    if(kind==Kind.TRANSPORT&&!ByeDpiCatalog.prefs(context).edit().putString(presetKey(id),ByeDpiCatalog.prefs(context).getString(presetKey(from),"")).commit())
+                        throw new IllegalStateException("Не удалось скопировать пресет");
+                }else if(kind==Kind.DNS)e.putString(key(kind,id,"value"),single(DnsSettings.Source.AUTO,DnsSettings.DEFAULT_VPN_DNS,DnsSettings.Strategy.AUTO,false,"").serialize());
+                else e.putString(key(kind,id,"connection_v1"),ConnectionSettings.defaults().serialize());
+                if(!e.commit())throw new IllegalStateException("Не удалось создать профиль");return id;
+            }catch(JSONException invalid){throw new IllegalStateException("Не удалось создать профиль",invalid);}
+        }
+    }
+    void rename(Kind kind,String id,String title){
+        synchronized(ProfileCatalog.class){
+            try{JSONObject n=names(kind);if(!n.has(id))throw new IllegalArgumentException("Профиль не найден");
+                n.put(id,name(kind,title,id));if(!prefs.edit().putString(namesKey(kind),n.toString()).commit())throw new IllegalStateException("Не удалось переименовать");
+            }catch(JSONException e){throw new IllegalStateException("Не удалось переименовать",e);}
+        }
+    }
+    void delete(Kind kind,String id){
+        synchronized(ProfileCatalog.class){
+            for(Use u:Use.values())if(id.equals(id(kind,u)))throw new IllegalArgumentException("Сначала назначьте другой профиль: "+u.label);
+            JSONObject n=names(kind);n.remove(id);SharedPreferences.Editor e=prefs.edit().putString(namesKey(kind),n.toString());
+            String p=prefix(kind)+id+"_";for(String k:prefs.getAll().keySet())if(k.startsWith(p))e.remove(k);
+            if(!e.commit())throw new IllegalStateException("Не удалось удалить профиль");
+            if(kind==Kind.TRANSPORT)ByeDpiCatalog.prefs(context).edit().remove(presetKey(id)).apply();
+        }
+    }
+    DnsSettings dns(String id){try{return DnsSettings.deserialize(prefs.getString(key(Kind.DNS,id,"value"),""));}catch(Exception e){throw new IllegalStateException("Повреждён профиль DNS",e);}}
+    void saveDns(String id,DnsSettings d){
+        try{if(!prefs.edit().putString(key(Kind.DNS,id,"value"),d.serialize()).commit())throw new IllegalStateException("Не удалось сохранить DNS");}
+        catch(JSONException e){throw new IllegalArgumentException("Некорректный DNS",e);}
+    }
+    ConnectionSettings transport(String id){try{return ConnectionSettings.deserialize(prefs.getString(key(Kind.TRANSPORT,id,"connection_v1"),""));}catch(Exception e){throw new IllegalStateException("Повреждён профиль транспорта",e);}}
+    boolean byeDpi(String id){return prefs.getBoolean(key(Kind.TRANSPORT,id,"byedpi_enabled"),false);}
+    void saveByeDpi(String id,boolean enabled){if(!prefs.edit().putBoolean(key(Kind.TRANSPORT,id,"byedpi_enabled"),enabled).commit())throw new IllegalStateException("Не удалось сохранить ByeDPI");}
+    String preset(Use u){return ByeDpiCatalog.prefs(context).getString(presetKey(id(Kind.TRANSPORT,u)),"");}
+    static String preset(Context c,Use u){return new ProfileCatalog(c).preset(u);}
+    static String relayKey(Context c,String scope,String field,String explicitId){
+        ProfileCatalog p=new ProfileCatalog(c);
+        Use u="subscription".equals(scope)?Use.SUBSCRIPTIONS:"whitelist".equals(scope)?Use.WHITE:
+            "whitelist_local".equals(scope)?(ConnectionMode.whitelistEnabled(c)?Use.WHITE:Use.DIRECT):Use.VPN;
+        return key(Kind.TRANSPORT,explicitId==null?p.id(Kind.TRANSPORT,u):explicitId,scope+"_relay_"+field);
+    }
+    static void clear(Context c){
+        SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY);
+        for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_transport_"))e.remove(k);
+        if(!e.commit())throw new IllegalStateException("Не удалось сбросить профили");
+    }
+}

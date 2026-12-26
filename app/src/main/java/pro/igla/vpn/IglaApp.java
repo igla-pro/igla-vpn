@@ -220,7 +220,7 @@ public final class IglaApp extends Application {
                 next.settingsSignature=settingsSignature;
                 next.setScope(scope);
                 if(next.targets(profiles).isEmpty())throw new IllegalArgumentException("Нет серверов для проверки");
-                if(byeDpi)next.byeDpiPreset=ByeDpiCatalog.prefs(this).getString(ByeDpiPresets.SCAN,"");
+                if(byeDpi)next.byeDpiPreset=ProfileCatalog.preset(this,ProfileCatalog.Use.SCAN);
                 ByeDpiPresets.selected(next.byeDpiPreset);
             }
             if(next.removed()>0&&!hasBackup())throw new IllegalStateException("Нет резервной копии проверки");
@@ -1269,7 +1269,7 @@ public final class IglaApp extends Application {
             return SubscriptionEch.fetchFronted(address,repo.subscriptionEchDoh(),front,network,cancellation);
         }
         if("ech".equals(method))return SubscriptionEch.fetch(address,repo.subscriptionEchDoh(),network,cancellation);
-        if("https".equals(method))return Subscription.fetchResult(address,network,cancellation);
+        if("https".equals(method))return Subscription.fetchResult(address,network,cancellation,repo.subscriptionDns());
         throw new java.io.IOException("Неизвестный транспорт подписки");
     }
 }

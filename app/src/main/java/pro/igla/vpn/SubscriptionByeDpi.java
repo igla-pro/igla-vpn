@@ -27,7 +27,7 @@ final class SubscriptionByeDpi {
             // configured strategy's reference host in fronting mode.
             String host=front==null?url.getHost().toLowerCase(Locale.ROOT):front.sni;
             android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
-            String selected=prefs.getString(PRESET,"");
+            String selected=ProfileCatalog.preset(context,ProfileCatalog.Use.SUBSCRIPTIONS);
             ByeDpiScanner.Strategy strategy=selected.isEmpty()?
                 ByeDpiCatalog.verified(prefs,ScanNetwork.current(context),Collections.singletonList(host)):
                 ByeDpiPresets.resolve(ByeDpiPresets.selected(selected),host);
@@ -47,7 +47,7 @@ final class SubscriptionByeDpi {
             Network network=hop.subscriptionNetwork(preferred);
             String host=url.getHost().toLowerCase(Locale.ROOT);
             android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(context);
-            String selected=prefs.getString(PRESET,"");
+            String selected=ProfileCatalog.preset(context,ProfileCatalog.Use.SUBSCRIPTIONS);
             ByeDpiScanner.Strategy strategy=selected.isEmpty()?
                 ByeDpiCatalog.verified(prefs,ScanNetwork.current(context),Collections.singletonList(host)):
                 ByeDpiPresets.resolve(ByeDpiPresets.selected(selected),host);
@@ -100,7 +100,7 @@ final class SubscriptionByeDpi {
             };
             client=new okhttp3.OkHttpClient.Builder()
                 .dns(h->{try{hop.requireUnderlyingNetwork(network);}catch(IOException invalid){UnknownHostException e=new UnknownHostException("Network changed");e.initCause(invalid);throw e;}
-                    return Subscription.checkedAddresses(h,name->Arrays.asList(network.getAllByName(name)));})
+                    return Subscription.checkedAddresses(h,name->new SubscriptionDns(new SettingsRepository(context).subscriptionDns(),network).lookup(name));})
                 .socketFactory(sockets).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
                 .connectTimeout(15,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS).callTimeout(90,TimeUnit.SECONDS).build();

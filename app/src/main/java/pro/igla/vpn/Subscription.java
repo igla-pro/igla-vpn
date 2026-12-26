@@ -191,8 +191,11 @@ public final class Subscription {
  }
  static Result fetchResult(String address)throws IOException{return fetchResult(address,null,null);}
  static Result fetchResult(String address,android.net.Network network,Cancellation cancellation)throws IOException{
+  return fetchResult(address,network,cancellation,null);
+ }
+ static Result fetchResult(String address,android.net.Network network,Cancellation cancellation,DnsSettings dns)throws IOException{
   URL url=validateUrl(address);
-  okhttp3.Dns resolver=network==null?okhttp3.Dns.SYSTEM:host->Arrays.asList(network.getAllByName(host));
+  okhttp3.Dns resolver=new SubscriptionDns(dns,network);
   okhttp3.OkHttpClient.Builder builder=new okhttp3.OkHttpClient.Builder()
    .dns(host->checkedAddresses(host,resolver))
    .proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)

@@ -6,7 +6,7 @@ import org.json.*;
 /** Preset editor working on the same rules consumed by the existing VPN engines. */
 final class RoutingPresetEditor {
     static final RoutingSettings.Mode[] MODES={
-        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.CUSTOM,
+        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.CUSTOM, RoutingSettings.Mode.WHITELIST,
         RoutingSettings.Mode.COUNTRY_BY_BLOCKED, RoutingSettings.Mode.COUNTRY_IR_BLOCKED,
         RoutingSettings.Mode.COUNTRY_CN_BLOCKED, RoutingSettings.Mode.COUNTRY_MM_BLOCKED,
         RoutingSettings.Mode.COUNTRY_PK_BLOCKED, RoutingSettings.Mode.COUNTRY_RU_BLOCKED,
@@ -16,12 +16,13 @@ final class RoutingPresetEditor {
         return CountryRouting.variant(mode,true);
     }
     static boolean editable(RoutingSettings.Mode mode){
-        return mode==RoutingSettings.Mode.CUSTOM ||
+        return mode==RoutingSettings.Mode.CUSTOM || mode==RoutingSettings.Mode.WHITELIST ||
             (CountryRouting.isPreset(mode)&&!CountryRouting.isAuto(mode));
     }
     static String label(RoutingSettings.Mode mode){
         if(mode==RoutingSettings.Mode.GLOBAL)return "Весь трафик через VPN";
         if(mode==RoutingSettings.Mode.CUSTOM)return "Пользовательский";
+        if(mode==RoutingSettings.Mode.WHITELIST)return "Белые списки";
         if(CountryRouting.isPreset(mode)&&!CountryRouting.isAuto(mode))
             return CountryRouting.label(mode).split(" — ",2)[0];
         return "Прежний пресет";
@@ -69,6 +70,7 @@ final class RoutingPresetEditor {
         }
         return new RoutingSettings(mode,old.apps,Collections.emptyList(),old.packages,list,
             false,Collections.emptyList(),RoutingSettings.DomainStrategy.AS_IS,CountryRouting.isPreset(mode),
+            mode==RoutingSettings.Mode.WHITELIST?RoutingSettings.Action.PROXY:
             mode==RoutingSettings.Mode.CUSTOM?(fallback==null?RoutingSettings.Action.DIRECT:fallback):
             editable(mode)?fallback:null);
     }

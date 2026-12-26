@@ -1582,9 +1582,10 @@ public final class MainActivity extends Activity {
         CheckBox bye=new CheckBox(this);bye.setText("Использовать ByeDPI");bye.setChecked(catalog.byeDpi(id));root.addView(bye,-1,-2);
         Button preset=routingButton("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(id),""))+"  ▾",
             ()->chooseByeDpiPreset(ProfileCatalog.presetKey(id),()->{}));
-        preset.setEnabled(bye.isChecked()&&ByeDpiScanner.available(this));root.addView(preset);
+        preset.setEnabled(ByeDpiScanner.available(this));preset.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);root.addView(preset);
+        Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);downloadBye.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);root.addView(downloadBye);
         preset.setOnClickListener(v->chooseByeDpiPreset(ProfileCatalog.presetKey(id),()->preset.setText("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(id),""))+"  ▾")));
-        bye.setOnCheckedChangeListener((v,on)->{try{if(!profileEditAllowed())return;catalog.saveByeDpi(id,on);preset.setEnabled(on&&ByeDpiScanner.available(this));}catch(RuntimeException invalid){importNotice(invalid.getMessage());}});
+        bye.setOnCheckedChangeListener((v,on)->{try{if(!profileEditAllowed())return;catalog.saveByeDpi(id,on);preset.setVisibility(on?View.VISIBLE:View.GONE);downloadBye.setVisibility(on?View.VISIBLE:View.GONE);}catch(RuntimeException invalid){importNotice(invalid.getMessage());}});
         settingsEntry(root,"Входной relay VPN",RelaySettings.label(RelaySettings.vpnMode(this,false,id)),()->chooseVpnRelay(false,id));
         settingsEntry(root,"Локальный relay Direct",RelaySettings.label(RelaySettings.localMode(this,id)),()->chooseLocalRelay(id));
         settingsEntry(root,"Загрузка подписок","HTTPS / CDN / ECH / Fronting / relay",()->{

@@ -346,7 +346,7 @@ public final class MainActivity extends Activity {
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
         subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
         ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(3));
-        subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmDelete(null,true);});
+        subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmClearSubscription();});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
             int width=right-l;int actions=subscriptionToolbar.getChildCount()-2;
             int actionWidth=Math.min(dp(30),width/Math.max(12,actions*2));
@@ -727,7 +727,7 @@ public final class MainActivity extends Activity {
                 }
                 LinearLayout title=box(true);TextView name=text(entry.title,15,INK,entry.group);
                 title.addView(name,-1,-2);
-                String detail=entry.group?entry.members.size()+" правил":item.kind==RoutingSettings.Kind.APP?item.value:
+                String detail=entry.group?app.subscriptionCount(entry)+" правил":item.kind==RoutingSettings.Kind.APP?item.value:
                     item.kind==RoutingSettings.Kind.DOMAIN?"Домен и поддомены":item.kind==RoutingSettings.Kind.EXACT?"Точный домен":item.kind.name();
                 if(!entry.group&&!item.strategy.isEmpty())detail+=" · "+routeStrategyLabel(item.strategy);
                 title.addView(text(detail,12,MUTED,false),-1,-2);title.setPadding(0,dp(4),0,dp(4));flex(row,title);
@@ -2060,11 +2060,13 @@ public final class MainActivity extends Activity {
 
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
-        p.getMenu().add(0,1,0,"Вставить из буфера");
+        p.getMenu().add(0,7,0,"Управление подписками");
+        p.getMenu().add(0,1,1,"Вставить из буфера");
         p.getMenu().add(0,2,1,"Сканировать QR-код");
         p.getMenu().add(0,3,2,"Импорт из файла");
         p.getMenu().add(0,6,3,"Ввести вручную");
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
+            case 7:showSubscriptionManagement();break;
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
@@ -2121,6 +2123,26 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{if(!subscriptionChangeBlocked()&&canRefreshSource())app.removeSubscriptionSource(entry.id);}).show();
     }
+    private void confirmClearSubscription(){
+        SubscriptionSources.Entry entry=activeSubscription();
+        if(entry==null){importNotice("Сначала выберите подписку");return;}
+        if(SubscriptionSources.isBuiltin(entry.id)){importNotice("Встроенную подписку нельзя очистить");return;}
+        new AlertDialog.Builder(this).setTitle("Очистить подписку?").setMessage(entry.title+" · серверы в других подписках и общем пуле сохранятся.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Очистить",(d,w)->{
+                if(subscriptionChangeBlocked())return;
+                try{app.clearSubscription(entry.id);}catch(RuntimeException e){importNotice(e.getMessage());}
+            }).show();
+    }
+    private void renameSubscription(SubscriptionSources.Entry entry){
+        EditText name=field("Название подписки");name.setText(entry.title);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Переименовать подписку").setView(name)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+            if(subscriptionChangeBlocked())return;
+            try{app.renameSubscription(entry.id,name.getText().toString());dialog.dismiss();showSubscriptionManagement();}
+            catch(RuntimeException e){name.setError(e.getMessage());}
+        }));dialog.show();
+    }
     private void showSubscriptionManagement(){
         if(subscriptionChangeBlocked())return;
         try{
@@ -2131,10 +2153,30 @@ public final class MainActivity extends Activity {
             AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Управление подписками").setView(content).setNegativeButton("Закрыть",null).create();
             for(SubscriptionSources.Entry entry:entries){
                 boolean selected=entry.id.equals(sourceFilter);
-                Button row=button(entry.title+" · "+entry.members.size()+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                Button row=button(entry.title+" · "+app.subscriptionCount(entry)+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
                 row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
+                LinearLayout line=box(false);line.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(line,lp);
+                line.addView(row,new LinearLayout.LayoutParams(0,-1,1f));
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
+                Button rename=button("✎",BLUE,PANEL);rename.setContentDescription("Переименовать "+entry.title);
+                rename.setEnabled(!SubscriptionSources.isBuiltin(entry.id));line.addView(rename,dp(44),-1);
+                rename.setOnClickListener(v->{dialog.dismiss();renameSubscription(entry);});
+                Button drag=button("☰",INK,PANEL);drag.setContentDescription("Перетащить "+entry.title);line.addView(drag,dp(44),-1);
+                drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("subscription",entry.id),new View.DragShadowBuilder(line),entry.id,0));
+                line.setOnDragListener((v,event)->{
+                    if(!(event.getLocalState() instanceof String))return false;
+                    switch(event.getAction()){
+                        case android.view.DragEvent.ACTION_DRAG_STARTED:return true;
+                        case android.view.DragEvent.ACTION_DRAG_ENTERED:line.setAlpha(.55f);return true;
+                        case android.view.DragEvent.ACTION_DRAG_EXITED:case android.view.DragEvent.ACTION_DRAG_ENDED:line.setAlpha(1f);return true;
+                        case android.view.DragEvent.ACTION_DROP:
+                            line.setAlpha(1f);if(subscriptionChangeBlocked())return false;
+                            try{app.reorderSubscription((String)event.getLocalState(),entry.id);dialog.dismiss();showSubscriptionManagement();return true;}
+                            catch(RuntimeException e){importNotice(e.getMessage());return false;}
+                        default:return true;
+                    }
+                });
             }
             addProfileSelectors(content,()->ProfileCatalog.Use.SUBSCRIPTIONS);
             refreshProfileSelectors(content,ProfileCatalog.Use.SUBSCRIPTIONS);
@@ -2331,7 +2373,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<=entries.size();i++){
                 final SubscriptionSources.Entry entry=i==0?null:entries.get(i-1);
                 String id=entry==null?"":entry.id;boolean selected=id.equals(sourceFilter);
-                Button row=button(entry==null?"Все серверы":entry.title+" · "+entry.members.size()+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                Button row=button(entry==null?"Все серверы":entry.title+" · "+app.subscriptionCount(entry)+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
                 row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
                 if(entry!=null){row.setContentDescription(row.getText()+", удерживайте для сведений");row.setOnLongClickListener(v->{if(!subscriptionChangeBlocked()){picker.dismiss();sourceActions(entry);}return true;});}
@@ -2626,7 +2668,7 @@ public final class MainActivity extends Activity {
         LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));body.addView(wrap);
         LinearLayout info=routeCard(wrap);
         info.addView(text("Информация",16,INK,true));
-        info.addView(text("Серверов: "+entry.members.size(),14,INK,false));
+        info.addView(text("Серверов: "+app.subscriptionCount(entry),14,INK,false));
         java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
         info.addView(routeNote("Последнее обновление: "+(entry.updatedAt>0?date.format(new java.util.Date(entry.updatedAt)):"не было")));
         if(!entry.hasSource())info.addView(routeNote("Локальная подписка · без источника"));
@@ -5011,14 +5053,14 @@ public final class MainActivity extends Activity {
     private void renderSources(){
         renderAnnouncement();
         String revision=app.subscriptionRevision();
-        if(java.util.Objects.equals(renderedSourceRevision,revision)&&java.util.Objects.equals(renderedSourceFilter,sourceFilter))return;
+        // Counts depend on the live shared pool as well as membership.
         java.util.List<SubscriptionSources.Entry> entries;
         try{entries=app.subscriptionSources();}catch(RuntimeException e){return;}
         SubscriptionSources.Entry selected=sourceFilter.isEmpty()?null:SubscriptionSources.find(entries,sourceFilter);
         if(selected==null&&!sourceFilter.isEmpty()){sourceFilter="";getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();}
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
-        providerStatus.setText(selected==null?"Все подписки  ▾":selected.title+"  ▾");
+        providerStatus.setText(selected==null?"Все подписки · "+app.profiles.size()+"  ▾":selected.title+" · "+app.subscriptionCount(selected)+"  ▾");
         subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";

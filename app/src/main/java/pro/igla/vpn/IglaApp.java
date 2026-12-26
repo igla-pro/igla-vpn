@@ -662,6 +662,46 @@ public final class IglaApp extends Application {
         refresh();
         return true;
     }
+    int subscriptionCount(SubscriptionSources.Entry entry){
+        int count=0;for(Profile p:profiles)if(entry.members.contains(ProfileList.identity(p)))count++;return count;
+    }
+    private void checkSubscriptionEdit(){
+        if(importing||savingSubscription||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
+            throw new IllegalStateException("Завершите текущую операцию");
+    }
+    private void saveSubscriptionEntries(List<SubscriptionSources.Entry> entries){
+        try{if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,null,null)).commit())throw new IllegalStateException();}
+        catch(Exception failure){throw new IllegalStateException("Не удалось сохранить подписки");}
+        refresh();
+    }
+    void renameSubscription(String id,String raw){
+        checkSubscriptionEdit();
+        if(SubscriptionSources.isBuiltin(id))throw new IllegalArgumentException("Встроенную подписку нельзя переименовать");
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
+        SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
+        if(old==null)throw new IllegalArgumentException("Подписка не найдена");
+        String title=raw.trim(),key=ProfileList.groupKey(title);
+        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
+        for(String reserved:new String[]{"Все серверы","Все подписки","Общий пул"})if(key.equals(ProfileList.groupKey(reserved)))throw new IllegalArgumentException("Это название зарезервировано");
+        for(SubscriptionSources.Entry e:entries)if(!e.id.equals(id)&&key.equals(ProfileList.groupKey(e.title)))throw new IllegalArgumentException("Подписка с таким названием уже существует");
+        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,title,old.seen,old.members,old.updatedAt,old.schedule));
+        saveSubscriptionEntries(entries);
+    }
+    void reorderSubscription(String from,String to){
+        checkSubscriptionEdit();List<SubscriptionSources.Entry> entries=subscriptionSources();
+        SubscriptionSources.Entry a=SubscriptionSources.find(entries,from),b=SubscriptionSources.find(entries,to);
+        if(a==null||b==null||a==b)return;
+        int position=entries.indexOf(b);entries.remove(a);entries.add(position,a);saveSubscriptionEntries(entries);
+    }
+    void clearSubscription(String id){
+        checkSubscriptionEdit();
+        if(SubscriptionSources.isBuiltin(id))throw new IllegalArgumentException("Встроенную подписку нельзя очистить");
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
+        SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
+        if(old==null)throw new IllegalArgumentException("Сначала выберите подписку");
+        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,old.title,old.seen,Collections.emptySet(),old.updatedAt,old.schedule));
+        saveSubscriptionEntries(entries);
+    }
     void removeSubscriptionSource(String id){
         if(SubscriptionSources.isBuiltin(id)){error("Встроенную подписку нельзя удалить");refresh();return;}
         if(importing||checking||speedChecking||state!=State.IDLE)return;

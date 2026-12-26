@@ -68,8 +68,9 @@ final class SubscriptionSources {
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
   if(isBuiltin(remove))throw new IllegalArgumentException("Встроенную подписку нельзя удалить");
-  List<Entry> next=new ArrayList<>();if(update!=null)next.add(update);
-  for(Entry e:entries)if(!e.id.equals(remove)&&(update==null||!e.id.equals(update.id)))next.add(e);
+  List<Entry> next=new ArrayList<>();boolean replaced=false;
+  for(Entry e:entries)if(!e.id.equals(remove)){if(update!=null&&e.id.equals(update.id)){next.add(update);replaced=true;}else next.add(e);}
+  if(update!=null&&!replaced)next.add(update);
   if(ordinaryCount(next)>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
   validateTotal(next);
   JSONArray a=new JSONArray();for(Entry e:next)a.put(e.serialize());return a.toString();
@@ -108,7 +109,7 @@ final class SubscriptionSources {
   seen.addAll(members);
   if(seen.size()>MAX_IDS)throw new IllegalArgumentException("Too many historical source members");
   Object name=result.metadata.values.get("profile-title");
-  String title=name instanceof String?(String)name:previous==null?"Подписка "+result.sourceId.substring(0,8):previous.title;
+  String title=previous!=null?previous.title:name instanceof String?(String)name:"Подписка "+result.sourceId.substring(0,8);
   Object interval=result.metadata.values.get("profile-update-interval");
   int provider=interval instanceof Number?((Number)interval).intValue():0;
   if(builtin){title=BUILTIN_TITLE;if(provider<=0)provider=24;}

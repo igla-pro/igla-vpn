@@ -17,6 +17,7 @@ import android.view.*;
 import android.widget.*;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -50,7 +51,7 @@ public final class MainActivity extends Activity {
     private View homeScreen,serverScreen,routingScreen,settingsScreen;
     private int screen;
     private LinearLayout subscriptionToolbar;
-    private Button subscriptionRefresh,subscriptionDelete,subscriptionInfo;
+    private Button subscriptionRefresh,subscriptionDelete,subscriptionInfo,subscriptionClear;
     private LinearLayout announcementBanner;
     private String announcementKey="";
     private TextView homeServer,homeProtocol,homeMeasured,homeStatus,providerStatus,homeGatewayTotal;
@@ -340,13 +341,13 @@ public final class MainActivity extends Activity {
         subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
         subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
-        subscriptionInfo=subscriptionIcon("ⓘ","Информация о подписке",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
+        subscriptionInfo=subscriptionIcon("gear","Свойства подписки",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});
         subscriptionIcon("+","Добавить подписку",MINT,()->showAddSubscription());
         subscriptionIcon("save","Сохранить как…",MINT,()->showSaveSubscriptionAs());
         subscriptionIcon("export","Экспорт",BLUE,()->{if(canExport())showExport();});
         subscriptionDelete=subscriptionIcon("trash","Удалить подписку",0xffd32f2f,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)confirmSubscriptionDelete(e);});
         ((LinearLayout.LayoutParams)subscriptionDelete.getLayoutParams()).setMarginStart(dp(3));
-        subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmClearSubscription();});
+        subscriptionClear=subscriptionIcon("clear","Очистить список",0xffd32f2f,()->{if(!subscriptionChangeBlocked())confirmClearSubscription();});
         subscriptionToolbar.addOnLayoutChangeListener((v,l,top,right,bottom,ol,ot,or,ob)->{
             int width=right-l;int actions=subscriptionToolbar.getChildCount()-2;
             int actionWidth=Math.min(dp(30),width/Math.max(12,actions*2));
@@ -1445,10 +1446,10 @@ public final class MainActivity extends Activity {
         if(BuildConfig.SINGLE_APK_TUN){
             settingsEntry(root,"Профили DNS","Источники DNS, IP-стратегия, Hosts, FakeDNS",()->showProfileCatalog(ProfileCatalog.Kind.DNS));
             settingsEntry(root,"Профили транспорта","TCP, TLS, ECH, CDN, relay, цепочки и ByeDPI",()->showProfileCatalog(ProfileCatalog.Kind.TRANSPORT));
-            settingsEntry(root,"Назначение профилей","VPN · noVPN / ByeDPI · подписки · проверка",this::showProfileAssignments);
+            settingsEntry(root,"Назначение профилей","VPN · noVPN / ByeDPI · проверка",this::showProfileAssignments);
             if(ByeDpiScanner.available(this))settingsEntry(root,"Пресеты ByeDPI","Каталог стратегий и тестирование",this::showByeDpiLab);
             settingsEntry(root,"Пресеты маршрутизации","VPN · noVPN / ByeDPI · пользовательский · страны",this::chooseHomeRoutingPreset);
-            settingsEntry(root,"Подписки","Источники, импорт, заголовки клиента",this::showSubscriptionSettingsHome);
+            settingsEntry(root,"Подписки","Подключение, транспорт, резервные серверы",this::showSubscriptionSettingsHome);
             settingsEntry(root,"Подключение","Ядро, стабильность, балансировка, системный VPN",this::showGeneralConnectionSettings);
             settingsEntry(root,"UDP / ByeDPI","Политика UDP и локальные стратегии",this::showUdpSettingsHome);
             settingsEntry(root,"Проверка серверов","Настройки новой проверки",()->showNewScan(null));
@@ -1588,11 +1589,6 @@ public final class MainActivity extends Activity {
         bye.setOnCheckedChangeListener((v,on)->{try{if(!profileEditAllowed())return;catalog.saveByeDpi(id,on);preset.setVisibility(on?View.VISIBLE:View.GONE);downloadBye.setVisibility(on?View.VISIBLE:View.GONE);}catch(RuntimeException invalid){importNotice(invalid.getMessage());}});
         settingsEntry(root,"Входной relay VPN",RelaySettings.label(RelaySettings.vpnMode(this,false,id)),()->chooseVpnRelay(false,id));
         settingsEntry(root,"Локальный relay Direct",RelaySettings.label(RelaySettings.localMode(this,id)),()->chooseLocalRelay(id));
-        settingsEntry(root,"Загрузка подписок","HTTPS / CDN / ECH / Fronting / relay",()->{
-            Button value=button(subscriptionTransportLabel(repo),INK,PANEL);
-            chooseSubscriptionTransport(repo,value);
-        });
-        settingsEntry(root,"DoH для ECH подписок","Резолвер для режима Auto / DNS сети",()->showSubscriptionResolver(repo));
         root.addView(routeNote("Настройки сервера (SNI, Host, сертификат, CDN) сохраняются в его конфигурации. Режимы используют совместимые разделы профиля. Входной и локальный relay имеют разные требования к серверу."));
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
@@ -1646,7 +1642,10 @@ public final class MainActivity extends Activity {
                     try{
                         if(!canAssignTransport(use))return;
                         catalog.assign(kind,use,choices.get(i));
-                        refreshProfileSelectors(parent,use);d.dismiss();render();
+                        refreshProfileSelectors(parent,use);
+                        Button method=(Button)parent.findViewWithTag("subscription-method");
+                        if(method!=null)method.setText(subscriptionTransportLabel(new SettingsRepository(this)));
+                        d.dismiss();render();
                         if(screen==3)renderRoutingScreen();
                     }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                 }).setNegativeButton("Отмена",null).show();
@@ -1655,7 +1654,7 @@ public final class MainActivity extends Activity {
     private void showProfileAssignments(){
         LinearLayout root=box(true);
         for(ProfileCatalog.Use use:ProfileCatalog.Use.values()){
-            if(use==ProfileCatalog.Use.BYEDPI||(use==ProfileCatalog.Use.WHITE&&!ConnectionMode.whitelistEnabled(this)))continue;
+            if(use==ProfileCatalog.Use.SUBSCRIPTIONS||use==ProfileCatalog.Use.BYEDPI||(use==ProfileCatalog.Use.WHITE&&!ConnectionMode.whitelistEnabled(this)))continue;
             LinearLayout card=routeCard(root);routeHeading(card,use.label,"",MINT);
             addProfileSelectors(card,()->use);refreshProfileSelectors(card,use);
         }
@@ -1663,15 +1662,64 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Назначение профилей").setView(scroll).setNegativeButton("Закрыть",null).show();
     }
     private void showSubscriptionSettingsHome(){
-        LinearLayout root=box(true);
+        LinearLayout root=box(true);root.setPadding(dp(16),dp(8),dp(16),dp(12));
+        SubscriptionConnection options=new SubscriptionConnection(this);
+        Button type=routingButton("Подключение: "+options.mode().label+"  ▾",()->{});
+        root.addView(type,-1,-2);
+        type.setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            SubscriptionConnection.Mode[] modes=SubscriptionConnection.Mode.values();
+            String[] labels=Arrays.stream(modes).map(m->m.label).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Тип подключения").setSingleChoiceItems(labels,options.mode().ordinal(),(d,i)->{
+                if(!profileEditAllowed())return;options.saveMode(modes[i]);type.setText("Подключение: "+labels[i]+"  ▾");d.dismiss();
+            }).setNegativeButton("Отмена",null).show();
+        });
         addProfileSelectors(root,()->ProfileCatalog.Use.SUBSCRIPTIONS);
         refreshProfileSelectors(root,ProfileCatalog.Use.SUBSCRIPTIONS);
-        settingsEntry(root,"Управление подписками","Источники и автообновление",this::showSubscriptionManagement);
-        settingsEntry(root,"Импорт","HTTPS, буфер, файл, QR",this::showSubscriptionsMenu);
-        settingsEntry(root,"Заголовки клиента",Subscription.incyCompatibility(this)?"Совместимость INCY":"igLA VPN",()->{
-            new AlertDialog.Builder(this).setTitle("Заголовки клиента").setSingleChoiceItems(new String[]{"igLA VPN","Совместимость INCY"},Subscription.incyCompatibility(this)?1:0,(d,i)->{Subscription.setIncyCompatibility(this,i==1);d.dismiss();}).show();
+        Button transport=routingButton("Способ загрузки  ▾",()->{});
+        transport.setTag("subscription-method");transport.setText(subscriptionTransportLabel(new SettingsRepository(this)));
+        root.addView(transport,-1,-2);
+        transport.setOnClickListener(v->chooseSubscriptionTransport(new SettingsRepository(this),transport));
+        settingsEntry(root,"DoH для ECH","Резервный резолвер выбранного пресета",()->showSubscriptionResolver(new SettingsRepository(this)));
+        Button sources=routingButton("Резервные серверы: "+options.source().label+"  ▾",()->{});
+        root.addView(sources,-1,-2);
+        Button selected=routingButton("Выбрать подписки…",()->showBackupSubscriptionChoices(options));
+        selected.setVisibility(options.source()==SubscriptionConnection.Source.SELECTED?View.VISIBLE:View.GONE);root.addView(selected,-1,-2);
+        sources.setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            SubscriptionConnection.Source[] choices=SubscriptionConnection.Source.values();
+            String[] labels=Arrays.stream(choices).map(m->m.label).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Резервные серверы").setSingleChoiceItems(labels,options.source().ordinal(),(d,i)->{
+                if(!profileEditAllowed())return;options.saveSource(choices[i]);sources.setText("Резервные серверы: "+labels[i]+"  ▾");
+                selected.setVisibility(choices[i]==SubscriptionConnection.Source.SELECTED?View.VISIBLE:View.GONE);d.dismiss();
+            }).setNegativeButton("Отмена",null).show();
         });
-        new AlertDialog.Builder(this).setTitle("Подписки").setView(root).setNegativeButton("Закрыть",null).show();
+        CheckBox verified=new CheckBox(this);verified.setText("Только проверенные резервные серверы");verified.setChecked(options.verifiedOnly());root.addView(verified);
+        CheckBox retry=new CheckBox(this);retry.setText("Перебирать резервные серверы при ошибке");retry.setChecked(options.retry());root.addView(retry);
+        verified.setEnabled(canResetVpnSettings());retry.setEnabled(canResetVpnSettings());
+        verified.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveVerified(on);});
+        retry.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveRetry(on);});
+        root.addView(routeNote("Авто: при активном VPN — через его закрытый прокси; без VPN — выбранный транспорт, затем резервные серверы. Прокси VPN поддерживает HTTPS; несовместимые способы не заменяются автоматически. DNS разрешается по выбранному пресету в обычной сети."));
+        Button headers=routingButton("Заголовки: "+(Subscription.incyCompatibility(this)?"Совместимость INCY":"igLA VPN")+"  ▾",()->{});
+        root.addView(headers,-1,-2);
+        headers.setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            new AlertDialog.Builder(this).setTitle("Заголовки клиента").setSingleChoiceItems(new String[]{"igLA VPN","Совместимость INCY"},Subscription.incyCompatibility(this)?1:0,(d,i)->{Subscription.setIncyCompatibility(this,i==1);headers.setText("Заголовки: "+(i==1?"Совместимость INCY":"igLA VPN")+"  ▾");d.dismiss();}).setNegativeButton("Отмена",null).show();
+        });
+        ScrollView scroll=new ScrollView(this);scroll.addView(root);
+        new AlertDialog.Builder(this).setTitle("Подписки").setView(scroll).setNegativeButton("Закрыть",null).show();
+    }
+    private void showBackupSubscriptionChoices(SubscriptionConnection options){
+        if(!profileEditAllowed())return;
+        List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+        String[] labels=new String[entries.size()];boolean[] selected=new boolean[entries.size()];
+        java.util.Set<String> saved=options.selected();
+        for(int i=0;i<entries.size();i++){labels[i]=entries.get(i).title;selected[i]=saved.contains(entries.get(i).id);}
+        new AlertDialog.Builder(this).setTitle("Резервные подписки").setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on)
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+                if(!profileEditAllowed())return;
+                java.util.Set<String> ids=new java.util.HashSet<>();for(int i=0;i<entries.size();i++)if(selected[i])ids.add(entries.get(i).id);options.saveSelected(ids);
+            }).show();
     }
     private void showGeneralConnectionSettings(){
         LinearLayout root=box(true);SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);
@@ -2103,6 +2151,7 @@ public final class MainActivity extends Activity {
                 else if(symbol.equals("save")){c.drawRoundRect(4,3,20,21,2,2,p);c.drawRect(8,3,16,10,p);c.drawRect(7,14,17,21,p);c.drawLine(13,5,13,8,p);}
                 else if(symbol.equals("export")){c.drawLine(12,3,12,15,p);c.drawLine(7,8,12,3,p);c.drawLine(12,3,17,8,p);c.drawLine(4,14,4,21,p);c.drawLine(4,21,20,21,p);c.drawLine(20,21,20,14,p);}
                 else if(symbol.equals("clear")){c.drawLine(4,5,20,5,p);c.drawLine(4,10,20,10,p);c.drawLine(4,15,12,15,p);c.drawLine(4,20,12,20,p);c.drawLine(15,14,21,20,p);c.drawLine(21,14,15,20,p);}
+                else if(symbol.equals("gear")){c.drawCircle(12,12,5.5f,p);c.drawCircle(12,12,2.2f,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine(12+(float)Math.cos(a)*6,12+(float)Math.sin(a)*6,12+(float)Math.cos(a)*9,12+(float)Math.sin(a)*9,p);}}
                 else if(symbol.equals("clock")){c.drawCircle(12,12,9,p);c.drawLine(12,6,12,12,p);c.drawLine(12,12,16,14,p);}
                 else if(symbol.equals("+")){c.drawLine(5,12,19,12,p);c.drawLine(12,5,12,19,p);}
                 else if(symbol.equals("↻")){c.drawArc(4,4,20,20,-45,300,false,p);c.drawLine(20,3,20,9,p);c.drawLine(20,9,14,9,p);}
@@ -2160,9 +2209,9 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(line,lp);
                 line.addView(row,new LinearLayout.LayoutParams(0,-1,1f));
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
-                Button rename=button("✎",BLUE,PANEL);rename.setContentDescription("Переименовать "+entry.title);
-                rename.setEnabled(!SubscriptionSources.isBuiltin(entry.id));line.addView(rename,dp(44),-1);
-                rename.setOnClickListener(v->{dialog.dismiss();renameSubscription(entry);});
+                Button properties=button("⚙",BLUE,PANEL);properties.setContentDescription("Свойства "+entry.title);
+                line.addView(properties,dp(44),-1);
+                properties.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
                 Button drag=button("☰",INK,PANEL);drag.setContentDescription("Перетащить "+entry.title);line.addView(drag,dp(44),-1);
                 drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("subscription",entry.id),new View.DragShadowBuilder(line),entry.id,0));
                 line.setOnDragListener((v,event)->{
@@ -2179,15 +2228,13 @@ public final class MainActivity extends Activity {
                     }
                 });
             }
-            addProfileSelectors(content,()->ProfileCatalog.Use.SUBSCRIPTIONS);
-            refreshProfileSelectors(content,ProfileCatalog.Use.SUBSCRIPTIONS);
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть управление подписками");}
     }
     private void chooseSubscriptionTransport(SettingsRepository settings,Button transport){
-        if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
+        if(!profileEditAllowed())return;
         String mode=settings.subscriptionMode();
         new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
             .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH","MASQUE","Авто: выбранные транспорты","TURN","WebRTC","Yandex Cloud S3","VK Cloud S3","Selectel S3"},
@@ -2231,7 +2278,7 @@ public final class MainActivity extends Activity {
     }
     private void showSubscriptionResolver(){showSubscriptionResolver(new SettingsRepository(this));}
     private void showSubscriptionResolver(SettingsRepository settings){
-        if(subscriptionChangeBlocked()||app.importing)return;
+        if(!profileEditAllowed())return;
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText value=dpiField(panel,"DoH для ECH и CDN DNS","https://1.1.1.1/dns-query",settings.subscriptionFallbackDoh());
         AlertDialog d=new AlertDialog.Builder(this).setTitle("DNS подписок").setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -2425,8 +2472,8 @@ public final class MainActivity extends Activity {
                     .setMessage("Подписка уже существует. Обновить подписку из сохранённого источника?")
                     .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
                         if(subscriptionChangeBlocked())return;
-                        if(!canRefreshSource()){
-                            importNotice("Отключите VPN и завершите проверки");return;
+                        if(!canDownloadSubscription()){
+                            importNotice("Завершите текущие операции");return;
                         }
                         showScreen(1);app.refreshSubscription(entry.id);
                     }).show();
@@ -2669,6 +2716,8 @@ public final class MainActivity extends Activity {
         LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));body.addView(wrap);
         LinearLayout info=routeCard(wrap);
         info.addView(text("Информация",16,INK,true));
+        Button rename=button("Переименовать",BLUE,PANEL);
+        if(!SubscriptionSources.isBuiltin(entry.id))info.addView(rename,-1,-2);
         info.addView(text("Серверов: "+app.subscriptionCount(entry),14,INK,false));
         java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
         info.addView(routeNote("Последнее обновление: "+(entry.updatedAt>0?date.format(new java.util.Date(entry.updatedAt)):"не было")));
@@ -2692,7 +2741,7 @@ public final class MainActivity extends Activity {
             schedule.addView(routeNote("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан")));
             wifi.setText("Только Wi-Fi");wifi.setTextColor(INK);wifi.setChecked(entry.schedule.wifiOnly);schedule.addView(wifi);
             consent.setText("Разрешить фоновые запросы без igLA VPN");consent.setTextColor(INK);consent.setChecked(entry.schedule.directAllowed);schedule.addView(consent);
-            schedule.addView(routeNote("Обновление выполняется без активного VPN и проверок. При ошибке старый список сохраняется."));
+            schedule.addView(routeNote("Обновление использует общие настройки подписок. При проверках оно откладывается; при ошибке старый список сохраняется."));
             hours.setEnabled(editable);wifi.setEnabled(editable);consent.setEnabled(editable);
         }
         LinearLayout historyCard=routeCard(wrap);
@@ -2702,6 +2751,7 @@ public final class MainActivity extends Activity {
         AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(entry.title).setView(body).setNegativeButton("Закрыть",null);
         if(editable)builder.setPositiveButton("Сохранить",null);
         AlertDialog dialog=builder.create();
+        rename.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();renameSubscription(entry);}});
         dialog.setOnShowListener(v->{if(editable)dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
             try{
                 int interval=Integer.parseInt(hours.getText().toString().trim());
@@ -5062,7 +5112,7 @@ public final class MainActivity extends Activity {
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
         java.util.Set<String> next=selected==null?null:selected.members;
         providerStatus.setText(selected==null?"Все подписки · "+app.profiles.size()+"  ▾":selected.title+" · "+app.subscriptionCount(selected)+"  ▾");
-        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);
+        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);subscriptionClear.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
             if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}
@@ -5072,9 +5122,13 @@ public final class MainActivity extends Activity {
     private boolean canRefreshSource(){
         return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this);
     }
+    private boolean canDownloadSubscription(){
+        return canRefreshSource()||app.state==State.ACTIVE&&!app.importing&&!app.checking&&!app.speedChecking&&!GatewaySharingService.blocksVpn(this)
+            &&new SubscriptionConnection(this).usesActiveVpn();
+    }
     private void refreshCurrentSource(){
         if(subscriptionChangeBlocked())return;
-        if(!canRefreshSource()){importNotice("Отключите VPN и завершите проверки");return;}
+        if(!canDownloadSubscription()){importNotice("Завершите текущие операции или выберите совместимый тип подключения");return;}
         try{
             SubscriptionSources.Entry current=sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);
             if(current==null){importNotice("Сначала выберите подписку");return;}
@@ -5085,10 +5139,10 @@ public final class MainActivity extends Activity {
         if(subscriptionChangeBlocked())return;
         if(!entry.hasSource()){importNotice("У подписки нет источника");return;}
         new AlertDialog.Builder(this).setTitle(entry.title)
-            .setMessage("Запрос может идти напрямую без VPN. Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
+            .setMessage("Подключение: "+new SubscriptionConnection(this).mode().label+". Отсутствующие серверы будут добавлены заново, существующие не удаляются.")
             .setNegativeButton("Отмена",null).setPositiveButton("Обновить",(d,w)->{
                 if(subscriptionChangeBlocked())return;
-                if(!canRefreshSource()){importNotice("Отключите VPN и завершите проверки");return;}
+                if(!canDownloadSubscription()){importNotice("Завершите текущие операции");return;}
                 showScreen(1);app.refreshSubscription(entry.id);
             }).show();
     }

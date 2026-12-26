@@ -23,16 +23,16 @@ final class BuiltinSubscriptionProxy {
         Network network=preferred==null?cm.getActiveNetwork():preferred;
         guard(app,cm,network,cancellation);
         IOException failure=new IOException("Встроенные серверы: загрузка недоступна");
-        int attempts=0;
+        int attempts=0;int limit=new SubscriptionConnection(app).retry()?MAX_ATTEMPTS:1;
         for(Profile profile:profiles){
-            if(attempts>=MAX_ATTEMPTS)break;
+            if(attempts>=limit)break;
             guard(app,cm,network,cancellation);
             if(profile.isAwg())continue;
             for(EngineManager.Candidate candidate:app.engines.candidates(profile,app.engines.dual()?EngineManager.AUTO:app.engines.mode())){
-                if(attempts++>=MAX_ATTEMPTS)break;
+                if(attempts++>=limit)break;
                 try{return attempt(app,cm,network,candidate,profile,address,url,cancellation);}
                 catch(CleanupFailure fatal){throw fatal;}
-                catch(IOException unavailable){guard(app,cm,network,cancellation);failure.addSuppressed(unavailable);}
+                catch(IOException unavailable){guard(app,cm,network,cancellation);String m=unavailable.getMessage();if(m!=null&&(m.startsWith("HTTP ")||m.startsWith("Unsafe ")||m.toLowerCase(Locale.ROOT).contains("redirect")||m.equals("Subscription too large")))throw unavailable;failure.addSuppressed(unavailable);}
                 catch(Exception|LinkageError unavailable){guard(app,cm,network,cancellation);failure.addSuppressed(new IOException("Автономное ядро недоступно"));}
             }
         }
@@ -122,8 +122,9 @@ final class BuiltinSubscriptionProxy {
                 @Override public Socket createSocket(InetAddress h,int p)throws IOException{throw new IOException("Resolved route required");}
                 @Override public Socket createSocket(InetAddress h,int p,InetAddress l,int lp)throws IOException{throw new IOException("Resolved route required");}
             };
+            okhttp3.Dns resolver=new SubscriptionDns(new SettingsRepository(app).subscriptionDns(),network);
             client=new okhttp3.OkHttpClient.Builder().socketFactory(factory).proxy(Proxy.NO_PROXY)
-                .dns(h->Subscription.checkedAddresses(h,name->Arrays.asList(network.getAllByName(name))))
+                .dns(h->Subscription.checkedAddresses(h,resolver))
                 .cookieJar(okhttp3.CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false).connectTimeout(12,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
                 .callTimeout(25,TimeUnit.SECONDS).build();

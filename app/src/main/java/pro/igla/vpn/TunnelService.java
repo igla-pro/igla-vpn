@@ -1193,7 +1193,7 @@ public final class TunnelService extends VpnService {
             AwgSession old=awgSession;awgSession=null;
             try{old.close();}catch(RuntimeException|LinkageError failure){cleanupFailed=true;throw new IOException("AWG cleanup failed",failure);}
         }
-        invalidateAttached();stopSharing();shareUpstream=null;
+        app.subscriptionUpstream=null;invalidateAttached();stopSharing();shareUpstream=null;
         sessionGeneration++;
         XrayScanProxy proxy=activeSpeedProxy;
         activeSpeedProxy=null;
@@ -3190,6 +3190,7 @@ public final class TunnelService extends VpnService {
         app.recordConnectionError(profile,"");
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));
+        app.subscriptionUpstream=shareUpstream==null||ordinaryNetwork==null?null:new ActiveSubscriptionProxy(shareUpstream,ordinaryNetwork);
         app.update(State.ACTIVE,"Подключено · "+engine.name()+" · "+verified.result.ms+" мс · "+verified.traffic+(chain.enabled?" · 2 прокси":"")+(verified.transportNotice.isEmpty()?"":" · "+verified.transportNotice)+(countryNotice.isEmpty()?"":" · "+countryNotice));
         final ByeDpiScanner hop=connectionByeDpi;
         if(hop!=null){

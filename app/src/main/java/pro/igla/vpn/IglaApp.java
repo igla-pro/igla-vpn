@@ -9,6 +9,9 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.text.DateFormat;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
@@ -89,6 +92,7 @@ public final class IglaApp extends Application {
     String pendingSwitchDispatchError; // set only if Android rejects a manual switch dispatch
     String pendingHandoffTarget; // main-thread-only latest requested profile identity
     volatile GatewayAttachedSession attachedSession;
+    volatile ActiveSubscriptionProxy subscriptionUpstream;
     volatile ShareGateway shareGateway; // ephemeral LAN session, never persisted
     volatile WireguardExperiment qaWireguard; // only read with the dedicated QA build flag
 
@@ -742,7 +746,9 @@ public final class IglaApp extends Application {
                            String selectedId,ImportResultListener listener,Subscription.Result prepared,String localTitle) {
         final boolean interactive=listener!=null;
         if(GatewaySharingService.blocksVpn(this)||importing || (state!=State.IDLE && state!=State.ACTIVE) || speedChecking){finishAuto(ticket);return;}
-        if((register||sourceId!=null||clear)&&(state!=State.IDLE||checking)){finishAuto(ticket);return;}
+        if(clear&&state!=State.IDLE){finishAuto(ticket);return;}
+        if((register||sourceId!=null)&&(checking||(state!=State.IDLE&&
+            !(state==State.ACTIVE&&new SubscriptionConnection(this).usesActiveVpn())))){finishAuto(ticket);return;}
         if(interactive&&checking)return;
         final String value=input.trim();
         if(value.isEmpty()&&sourceId==null&&prepared==null){finishAuto(ticket);return;}
@@ -1232,6 +1238,7 @@ public final class IglaApp extends Application {
         if (m != null && (m.matches("HTTP [0-9]{3}") || Arrays.asList(
                 "Server returned HTML, not a subscription", "Invalid JSON subscription", "No supported JSON profiles",
                 "Unsupported subscription format", "No supported profiles", "Too many redirects",
+                "Активный VPN недоступен", "Отключите VPN для выбранного типа загрузки", "Активный VPN: требуется доступный прокси и HTTPS в пресете", "Резервный VPN: требуется HTTPS в пресете", "Нет подходящих резервных серверов", "Обычная сеть недоступна",
                 "Insecure redirect rejected", "Redirect without Location", "Subscription too large",
                 "HTTPS required", "Unsafe subscription URL", "Unsafe subscription address", "Cross-origin redirect rejected", "Too many profiles",
                 "ByeDPI подписок: библиотека отсутствует", "ByeDPI подписок: выберите пресет или проверьте домен", "Отключите VPN; требуется обычная сеть",
@@ -1240,22 +1247,69 @@ public final class IglaApp extends Application {
                 "Domain Fronting: ошибка нативного загрузчика", "Domain Fronting: ответ не подтверждён", "HTTP/3: требуется обновление нативного AAR", "HTTP/3: не удалось загрузить подписку", "HTTP/3 не подтверждён", "HTTP/3: ошибка нативного загрузчика").contains(m))) return m;
         return e.getClass().getSimpleName();
     }
+    private List<Profile> subscriptionFallbackProfiles(SubscriptionConnection options){
+        List<Profile> candidates=new ArrayList<>();
+        if(options.source()==SubscriptionConnection.Source.BUILTIN)candidates.addAll(builtinProfiles());
+        else{
+            Set<String> members=new HashSet<>(),selected=options.selected();
+            for(SubscriptionSources.Entry entry:subscriptionSources())
+                if(options.source()==SubscriptionConnection.Source.ALL||selected.contains(entry.id))members.addAll(entry.members);
+            for(Profile profile:profiles)if(members.contains(ProfileList.identity(profile)))candidates.add(profile);
+        }
+        candidates.removeIf(p->p.isAwg()||(options.verifiedOnly()&&!isVerified(p)));
+        return candidates;
+    }
+    private static boolean terminalSubscriptionFailure(java.io.IOException failure){
+        String message=failure.getMessage();
+        return message!=null&&(message.startsWith("HTTP ")||message.startsWith("Unsafe ")||
+            message.toLowerCase(java.util.Locale.ROOT).contains("redirect")||message.equals("Subscription too large")||message.equals("Cancelled"));
+    }
     private Subscription.Result fetchSubscription(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
         Subscription.validateUrl(address);
-        try{return fetchSubscriptionPrimary(address,network,cancellation);}
-        catch(java.io.IOException failure){
-            if(cancellation!=null)cancellation.check();
-            String message=failure.getMessage();
-            if(message!=null&&(message.startsWith("HTTP ")||message.startsWith("Unsafe ")||
-                    message.contains("redirect")||message.equals("Subscription too large")||message.equals("Cancelled")))throw failure;
-            if(state!=State.IMPORTING)throw failure;
-            List<Profile> fallback=builtinProfiles();
-            if(fallback.isEmpty())throw failure;
-            try{
-                Subscription.Result result=TunnelService.fetchBuiltinSubscription(this,fallback,address,network,cancellation);
-                android.util.Log.i("IglaSubscription","BUILTIN_PROXY_SELECTED");
-                return result;
-            }catch(java.io.IOException unavailable){failure.addSuppressed(unavailable);throw failure;}
+        SubscriptionConnection options=new SubscriptionConnection(this);
+        SettingsRepository repo=new SettingsRepository(this);
+        SubscriptionConnection.Mode mode=options.mode();
+        if(cancellation!=null)cancellation.check();
+        if(state==State.ACTIVE){
+            if(!options.usesActiveVpn())throw new java.io.IOException("Отключите VPN для выбранного типа загрузки");
+            ActiveSubscriptionProxy active=subscriptionUpstream;
+            if(active==null||!options.httpsCompatible(repo))throw new java.io.IOException("Активный VPN: требуется доступный прокси и HTTPS в пресете");
+            return active.fetch(this,address,repo,cancellation);
+        }
+        if(mode==SubscriptionConnection.Mode.ACTIVE)throw new java.io.IOException("Активный VPN недоступен");
+        if(state!=State.IMPORTING||systemLockdown)throw new java.io.IOException("Обычная сеть недоступна");
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        if(cm==null)throw new java.io.IOException("Network changed");
+        android.net.Network ordinary=network==null?cm.getActiveNetwork():network;
+        android.net.NetworkCapabilities caps=ordinary==null?null:cm.getNetworkCapabilities(ordinary);
+        if(caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)||!ordinary.equals(cm.getActiveNetwork()))
+            throw new java.io.IOException("Network changed");
+        for(android.net.Network n:cm.getAllNetworks()){
+            android.net.NetworkCapabilities c=cm.getNetworkCapabilities(n);
+            if(c!=null&&c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))throw new java.io.IOException("VPN present");
+        }
+        java.io.IOException failure=null;
+        if(mode!=SubscriptionConnection.Mode.BACKUP){
+            try{return fetchSubscriptionPrimary(address,ordinary,cancellation);}
+            catch(java.io.IOException unavailable){
+                if(cancellation!=null)cancellation.check();
+                if(mode==SubscriptionConnection.Mode.DIRECT||terminalSubscriptionFailure(unavailable))throw unavailable;
+                failure=unavailable;
+            }
+        }
+        if(!options.httpsCompatible(repo)){
+            if(failure!=null)throw failure;
+            throw new java.io.IOException("Резервный VPN: требуется HTTPS в пресете");
+        }
+        List<Profile> fallback=subscriptionFallbackProfiles(options);
+        if(fallback.isEmpty()){
+            if(failure!=null)throw failure;
+            throw new java.io.IOException("Нет подходящих резервных серверов");
+        }
+        try{return TunnelService.fetchBuiltinSubscription(this,fallback,address,ordinary,cancellation);}
+        catch(java.io.IOException unavailable){
+            if(failure==null)throw unavailable;
+            failure.addSuppressed(unavailable);throw failure;
         }
     }
     private Subscription.Result fetchSubscriptionPrimary(String address,android.net.Network network,Subscription.Cancellation cancellation)throws java.io.IOException{
@@ -1275,6 +1329,7 @@ public final class IglaApp extends Application {
                 return result;
             }catch(java.io.IOException unavailable){
                 if(cancellation!=null)cancellation.check();
+                if(terminalSubscriptionFailure(unavailable))throw unavailable;
                 failure.addSuppressed(unavailable);
                 android.util.Log.i("IglaSubscription","AUTO_FAILED "+candidate);
             }

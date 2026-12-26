@@ -332,13 +332,13 @@ public final class MainActivity extends Activity {
         root.addView(toolbar,-1,dp(narrow?62:66));
         if(stacked)root.addView(toolbarActions,-1,dp(44));
         providerStatus=text("Все подписки",13,MUTED,true);providerStatus.setTag("active-subscription");
-        providerStatus.setPadding(dp(2),dp(4),dp(2),dp(6));
-        providerStatus.setTranslationY(-dp(2));
+        providerStatus.setPadding(dp(2),0,dp(2),0);
+        providerStatus.setIncludeFontPadding(false);providerStatus.setGravity(Gravity.CENTER_VERTICAL);
         providerStatus.setMaxWidth(Integer.MAX_VALUE);providerStatus.setSingleLine(true);
         providerStatus.setEllipsize(TextUtils.TruncateAt.END);
         providerStatus.setOnClickListener(v->showSubscriptionPicker());providerStatus.setClickable(true);
         subscriptionToolbar=box(false);subscriptionToolbar.setGravity(Gravity.CENTER_VERTICAL);
-        subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,-2));
+        subscriptionToolbar.addView(providerStatus,new LinearLayout.LayoutParams(-2,dp(42)));
         subscriptionToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         subscriptionRefresh=subscriptionIcon("↻","Обновить подписку",BLUE,()->refreshCurrentSource());
         subscriptionInfo=subscriptionIcon("gear","Свойства подписки",BLUE,()->{SubscriptionSources.Entry e=activeSubscription();if(e!=null)sourceActions(e);});

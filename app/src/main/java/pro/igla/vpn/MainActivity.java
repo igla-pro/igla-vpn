@@ -1455,7 +1455,7 @@ public final class MainActivity extends Activity {
             settingsEntry(root,"Проверка серверов","Настройки новой проверки",()->showNewScan(null));
             if(!ConnectionMode.noVpnEnabled(this))settingsEntry(root,"Параметры выбранного сервера","CDN · TLS · ECH · HTTP",this::showSelectedTransport);
         }else settingsEntry(root,"Ядро VPN","Xray · sing-box",()->showSettings(0,false));
-            LinearLayout geoCard=routeCard(root);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
+            settingsEntry(root,"Геоданные","GeoIP · GeoSite · установка и автообновление",this::showGeoDataSettings);
             settingsEntry(root,"Реестр параметров Xray","Фоновые проверки новых параметров · отдельное хранилище",()->startActivity(new Intent(this,XrayParameterRegistryActivity.class)));
             settingsEntry(root,"Проверка возможностей ядер","Локальные тесты Xray и sing-box",()->startActivity(new Intent(this,NativeCapabilityActivity.class)));
             settingsEntry(root,"UDP / звонки","STUN, новые UDP-сессии, сравнение ядер",()->startActivity(new Intent(this,UdpCallTestActivity.class)));
@@ -4127,6 +4127,13 @@ public final class MainActivity extends Activity {
                     ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
                     !selectionChanged[0]&&directFallback.isChecked()==(initial.fallback()==RoutingSettings.Action.DIRECT)?initial.fallbackOverride:null,
                     !selectionChanged[0]?initial.udpRules:java.util.Collections.emptyList()));
+    }
+
+    private void showGeoDataSettings(){
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout root=box(true);root.setPadding(dp(16),dp(8),dp(16),dp(12));scroll.addView(root);
+        addGeoControls(root);
+        new AlertDialog.Builder(this).setTitle("Геоданные").setView(scroll).setPositiveButton("Закрыть",null).show();
     }
 
     private void addGeoControls(LinearLayout wrap){

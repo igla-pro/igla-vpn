@@ -2191,6 +2191,7 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private void renameSubscription(SubscriptionSources.Entry entry){
+        if(SubscriptionSources.isBuiltin(entry.id))return;
         EditText name=field("Название подписки");name.setText(entry.title);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Переименовать подписку").setView(name)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -2219,6 +2220,7 @@ public final class MainActivity extends Activity {
                 Button properties=button("⚙",BLUE,PANEL);properties.setContentDescription("Свойства "+entry.title);
                 line.addView(properties,dp(44),-1);
                 properties.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
+                if(SubscriptionSources.isBuiltin(entry.id)){line.addView(new View(this),dp(44),-1);continue;}
                 Button drag=button("☰",INK,PANEL);drag.setContentDescription("Перетащить "+entry.title);line.addView(drag,dp(44),-1);
                 drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("subscription",entry.id),new View.DragShadowBuilder(line),entry.id,0));
                 line.setOnDragListener((v,event)->{

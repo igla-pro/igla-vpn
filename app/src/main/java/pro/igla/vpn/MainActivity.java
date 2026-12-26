@@ -2060,7 +2060,7 @@ public final class MainActivity extends Activity {
 
     private void showSubscriptionsMenu(){
         PopupMenu p=new PopupMenu(this,load);
-        p.getMenu().add(0,7,0,"Управление подписками");
+        p.getMenu().add(0,7,4,"Управление подписками");
         p.getMenu().add(0,1,1,"Вставить из буфера");
         p.getMenu().add(0,2,1,"Сканировать QR-код");
         p.getMenu().add(0,3,2,"Импорт из файла");

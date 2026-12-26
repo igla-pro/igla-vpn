@@ -1881,7 +1881,7 @@ public final class MainActivity extends Activity {
         homeRoutingPreset=routingButton("Пресет маршрутизации  ▾",this::chooseHomeRoutingPreset);
         homeRoutingPreset.setTag("home-routing-preset");homeRoutingPreset.setSingleLine(false);
         addCard(homeSection,homeRoutingPreset);
-        presetChoice=button("Настройки VPN  ›",MINT,SELECTED);presetChoice.setTag("active-mode-settings");
+        presetChoice=button("Пресет настроек VPN  ›",MINT,SELECTED);presetChoice.setTag("active-mode-settings");
         presetChoice.setOnClickListener(v->showProfileAssignments());
         addCard(homeSection,presetChoice);
         modeInfo=text("",12,MUTED,false);modeInfo.setSingleLine(false);
@@ -4712,7 +4712,7 @@ public final class MainActivity extends Activity {
         homeServerCard.setEnabled(serverNeeded);homeServerCard.setClickable(serverNeeded);
         homeServerCard.setAlpha(serverNeeded?1f:.45f);
         presetChoice.setVisibility(View.VISIBLE);
-        presetChoice.setText("Настройки профилей  ›");
+        presetChoice.setText("Пресет настроек VPN  ›");
         presetChoice.setEnabled(true);
         ByeDpiUdpPolicy udp=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this));
         int modeProfile=connected?app.active:app.selected;

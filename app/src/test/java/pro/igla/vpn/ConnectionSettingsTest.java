@@ -90,4 +90,10 @@ public class ConnectionSettingsTest {
     }
     @Test(expected=IllegalArgumentException.class) public void rejectSmallMtu(){new ConnectionSettings(1200,18,false);}
     @Test(expected=IllegalArgumentException.class) public void rejectBadTimeout(){new ConnectionSettings(1500,61,false);}
+    @Test public void scanTunOnlyForInterfacePolicy() {
+        assertFalse(ConnectionSettings.defaults().requiresScanTun());
+        assertFalse(ConnectionSettings.liveDefaults().requiresScanTun());
+        assertTrue(new ConnectionSettings(1360,18,false).requiresScanTun());
+        assertTrue(new ConnectionSettings(XrayConfig.MTU,18,true).requiresScanTun());
+    }
 }

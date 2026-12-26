@@ -37,6 +37,52 @@ final class DnsManager {
         if(e.type.equals("udp"))j.put("port",e.port);
         return j;
     }
+    /** Apply the inherited VPN resolver only to an already validated, isolated
+     * loopback HTTP check. Resolve the CONNECT destination in the core while
+     * leaving the original HTTPS hostname/SNI and proxy endpoint unchanged.
+     * The resolver itself is reached through the selected proxy, not Direct. */
+    static String compileScanProxy(String standalone,boolean xray,DnsSettings settings,
+                                   DnsSettings.Endpoint operator)throws JSONException,java.io.IOException{
+        if(!settings.enabled)return standalone;
+        settings=settings.withSplit(false).resolveVpnNetwork(operator);
+        if(settings.fake)throw new IllegalArgumentException("FakeDNS требует проверку через TUN");
+        JSONObject input=new JSONObject(standalone);
+        JSONArray inbounds=input.getJSONArray("inbounds");
+        if(inbounds.length()!=1||!"scan-http".equals(inbounds.getJSONObject(0).optString("tag"))
+            ||!"http".equals(inbounds.getJSONObject(0).optString(xray?"protocol":"type")))
+            throw new JSONException("Expected isolated scan HTTP inbound");
+        JSONObject root=new JSONObject(compile(standalone,xray,RoutingSettings.defaults(),settings,null));
+        if(xray){
+            JSONArray previous=root.getJSONArray("outbounds"),out=new JSONArray();
+            JSONObject primary=previous.getJSONObject(0);
+            if(!"proxy".equals(primary.optString("tag")))throw new JSONException("Expected scan proxy outbound");
+            // Keep the chain, but DNS hijacking is not needed without a TUN.
+            for(int i=0;i<previous.length();i++){
+                JSONObject item=previous.getJSONObject(i);
+                if(!"vpn-dns".equals(item.optString("tag")))out.put(item);
+            }
+            // DnsSettings.Endpoint only accepts literal IP upstreams, so
+            // their requests never trigger target-domain resolution. Use one
+            // proxy instance (including stateful WireGuard/Mux), not a clone.
+            String strategy=settings.strategy==DnsSettings.Strategy.IPV4?"ForceIPv4":
+                settings.strategy==DnsSettings.Strategy.IPV6?"ForceIPv6":"ForceIP";
+            primary.put("targetStrategy",strategy);
+            root.put("outbounds",out);
+            root.put("routing",new JSONObject().put("rules",new JSONArray()
+                .put(xroute("dns-remote","proxy"))
+                .put(xroute("scan-http","proxy"))));
+        }else{
+            // Keep the existing bootstrap resolver for the VPN endpoint and
+            // ECH, but resolve scan traffic via VPN DNS or the user's Hosts.
+            // No server override here: that would skip DNS routing/Hosts.
+            JSONObject route=root.getJSONObject("route");
+            if(!"proxy".equals(route.optString("final")))throw new JSONException("Expected proxy-only route");
+            route.put("rules",new JSONArray().put(new JSONObject()
+                .put("inbound","scan-http").put("action","resolve")));
+        }
+        return root.toString();
+    }
+
     /** The chained TCP carrier must not depend on remote UDP DNS. Use the
      * existing tunnel-routed DoH adapter only when no custom DNS was selected. */
     static boolean combinedDefaultDoh(boolean combined,boolean xray,DnsSettings settings) {

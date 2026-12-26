@@ -1222,13 +1222,21 @@ public final class TunnelService extends VpnService {
     }
     private boolean searchAwgUnsupported(){
         return scanUseVpnDns||scanUseVpnTransport&&(chain.enabled||!"off".equals(scanRelayMode)
-            ||connection.optionalMask()!=0||connection.echMode!=EchOptions.Mode.PROFILE||searchTransportNeedsTun());
+            ||connection.optionalMask()!=0||connection.echMode!=EchOptions.Mode.PROFILE
+            ||connection.ipMode!=ConnectionSettings.IpMode.DUAL||searchTransportNeedsTun());
     }
     private boolean searchTransportNeedsTun(){
-        return scanUseVpnTransport&&(connection.mtu!=XrayConfig.MTU||connection.sniff
-            ||connection.ipMode!=ConnectionSettings.IpMode.DUAL||!connection.allowUdp);
+        return scanUseVpnTransport&&connection.requiresScanTun();
     }
-    private boolean searchNeedsTun(){return dns.enabled||searchTransportNeedsTun();}
+    // DNS, Hosts and the IP-family preference can be enforced by both local
+    // proxy cores. FakeDNS and TUN-specific network policy need the interface.
+    private boolean searchNeedsTun(){return dns.fake||searchTransportNeedsTun();}
+    private String compileSearchProxy(XrayScanProxy proxy,String config,boolean xray)throws Exception{
+        String standalone=proxy.configureStandalone(config,xray);
+        if(!dns.enabled)return standalone;
+        return DnsManager.compileScanProxy(standalone,xray,dns,
+            dns.vpnSource==DnsSettings.Source.NETWORK?DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null);
+    }
     private void validateSearchCandidate(EngineManager.Candidate candidate)throws XrayConfig.InvalidProfile{
         if(!BuildConfig.SINGLE_APK_TUN&&(scanUseVpnDns||scanUseVpnTransport))
             throw new XrayConfig.InvalidProfile("Настройки поиска требуют встроенного TUN");
@@ -1286,7 +1294,7 @@ public final class TunnelService extends VpnService {
         long ms = -1;
         PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
-            if(combined||searchNeedsTun()){
+            if(combined||dns.enabled||searchNeedsTun()){
                 try{config=compileSearchTun(config,xray,combined);}
                 catch(Exception failure){return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+safeReason(failure),false);}
             }
@@ -1362,14 +1370,15 @@ public final class TunnelService extends VpnService {
             awaitOrdinary();
             proxy=new XrayScanProxy(this);
             activeScanProxy=proxy;
-            String config=proxy.configureStandalone(candidate.config,candidate.engine.usesHostTun());
+            String config=compileSearchProxy(proxy,candidate.config,candidate.engine.usesHostTun());
             core=candidate.engine.open(this,()->{},code->{});
             long coreStarted=android.os.SystemClock.elapsedRealtime();
             core.startProxyScan(diagnostics==null?config:diagnostics.configure(this,config,candidate.engine.usesHostTun()));
             long coreMs=android.os.SystemClock.elapsedRealtime()-coreStarted;
             if(!core.isRunning() || tun!=null) throw new IOException("unexpected proxy scan state");
             ensureOrdinaryNetwork();
-            android.util.Log.i("IglaScan","mode=proxy system_vpn=false");
+            android.util.Log.i("IglaScan","mode=proxy system_vpn=false vpn_dns="+dns.enabled+" dns_strategy="+dns.strategy);
+            scanStage("HTTPS через локальный прокси"+(dns.enabled?" · DNS VPN":""));
             long probeStarted=android.os.SystemClock.elapsedRealtime();
             Checks.Result ping;
             try{ping=proxy.quickVerify(()->stopping,limits.https*1000L);}
@@ -1420,7 +1429,7 @@ public final class TunnelService extends VpnService {
         if(!throughTun&&!searchNeedsTun())return proxyScanAttempt(candidate,minimum,maxPing,payload,limits,false);
         if(!BuildConfig.SINGLE_APK_TUN)return scanAttempt(candidate,minimum,maxPing,payload,limits,-1);
         long proxyMs=-1;
-        if(!searchNeedsTun()){
+        if(!dns.enabled&&!searchNeedsTun()){
             ScanPolicy.Result ping=proxyScanAttempt(candidate,minimum,maxPing,payload,limits,true);
             if(ping.verdict!=ScanPolicy.Verdict.GOOD||stopping||cleanupFailed)return ping;
             proxyMs=ping.ms;
@@ -1480,7 +1489,7 @@ public final class TunnelService extends VpnService {
                 if(activeHop!=null){strategy=activeHop.strategyDiagnostic();if(!stopping){try{endpointEvidence="\n"+activeHop.endpointDiagnostic(ChainSettings.byeDpiEndpoint(candidate.config,candidate.engine.usesHostTun()),coreUnderlyingNetwork());}catch(Exception ignored){endpointEvidence="\nSOCKS endpoint: диагностика недоступна";}}}
                 closeByeDpiHop();
             }
-            if(!incomplete&&result!=null&&result.noConnection()&&!stopping&&scanOwner!=null
+            if(!searchNeedsTun()&&!incomplete&&result!=null&&result.noConnection()&&!stopping&&scanOwner!=null
                     &&!scanOwner.byeDpiPreset.isEmpty()&&ScanNetwork.matches(fingerprint,ScanNetwork.current(this))){
                 // Diagnose the selected strategy, not an automatic VPN fallback.
                 // A working ordinary HTTPS path means the profile must be kept.
@@ -1696,7 +1705,7 @@ public final class TunnelService extends VpnService {
     // Reuse the batch scanner's authenticated loopback proxy. No system TUN,
     // no direct traffic fallback. Failed candidates never establish a VPN.
     private Checks.Result probeSearchCandidate(EngineManager.Candidate c,State state)throws Exception{
-        if(!searchNeedsTun())return probeBeforeTun(c,state);
+        if(!searchNeedsTun())return probeBeforeTun(c,state,true);
         awaitOrdinary();
         stage(state,"Проверка DNS/транспорта через TUN · "+c.engine.name());
         boolean xray=c.engine.usesHostTun(),combined=connectionByeDpi!=null;
@@ -1717,22 +1726,25 @@ public final class TunnelService extends VpnService {
     }
 
     private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state) throws Exception {
+        return probeBeforeTun(c,state,false);
+    }
+    private Checks.Result probeBeforeTun(EngineManager.Candidate c,State state,boolean search) throws Exception {
         long deadline=android.os.SystemClock.elapsedRealtime()+AlwaysOnPolicy.preflightBudgetMs(connection.probeSeconds*1000L,systemBootstrap);
-        Checks.Result result=probeBeforeTunOnce(c,state,deadline);
+        Checks.Result result=probeBeforeTunOnce(c,state,deadline,search);
         long remaining=deadline-android.os.SystemClock.elapsedRealtime();
         if(!stopping&&!cleanupFailed&&Checks.retryFastPreflight(result,remaining)){
             android.util.Log.w("IglaConnect","PREFLIGHT_RESET_RETRY engine="+c.engine.name()+" remaining_ms="+remaining);
             stage(state,"Повторная предварительная проверка · "+c.engine.name());
             Thread.sleep(600);
             if(stopping||prepare(this)!=null)throw new IOException("cancelled or VPN permission revoked");
-            result=probeBeforeTunOnce(c,state,deadline);
+            result=probeBeforeTunOnce(c,state,deadline,search);
         }
         requireVerified(result,"Проверка сервера без VPN · "+c.engine.name());
         android.util.Log.i("IglaConnect","PREFLIGHT_PASS engine="+c.engine.name()+" system_vpn=false https_ms="+result.ms);
         return result;
     }
 
-    private Checks.Result probeBeforeTunOnce(EngineManager.Candidate c,State state,long deadline) throws Exception {
+    private Checks.Result probeBeforeTunOnce(EngineManager.Candidate c,State state,long deadline,boolean search) throws Exception {
         if(stopping || cleanupFailed || prepare(this)!=null) throw new IOException("VPN permission revoked");
         if(tun!=null) throw new IllegalStateException("preflight requires ordinary default network");
         awaitOrdinary();
@@ -1746,7 +1758,8 @@ public final class TunnelService extends VpnService {
             if(stopping) throw new IOException("cancelled");
             core=c.engine.open(this,()->{},code->{});
             checkpoint="формирование конфигурации локального прокси";
-            String standalone=proxy.configureStandalone(c.config,c.engine.usesHostTun());
+            String standalone=search?compileSearchProxy(proxy,c.config,c.engine.usesHostTun())
+                :proxy.configureStandalone(c.config,c.engine.usesHostTun());
             checkpoint="запуск ядра";
             core.startProxyScan(diagnostics.configure(this,standalone,c.engine.usesHostTun()));
             checkpoint="HTTPS через локальный прокси";

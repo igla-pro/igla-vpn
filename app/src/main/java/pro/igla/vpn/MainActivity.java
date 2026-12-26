@@ -4193,7 +4193,7 @@ public final class MainActivity extends Activity {
             catch(RuntimeException failure){importNotice("Не удалось сохранить настройки поиска");}
         };
         vpnDns.setOnCheckedChangeListener(saveSearch);vpnTransport.setOnCheckedChangeListener(saveSearch);
-        form.addView(text("Действует для всех проверок, включая отдельный сервер. DNS и параметры TUN при необходимости включают проверку через VPN. Маршрутизация проверки: весь тестовый трафик через проверяемый сервер.",12,MUTED,false));
+        form.addView(text("Действует для всех проверок, включая отдельный сервер. DNS и IPv4/IPv6 работают через локальный прокси. Системный VPN включается при проверке через TUN, использовании FakeDNS или параметров интерфейса (MTU, Sniffing, ограничение UDP). Весь тестовый трафик идёт через проверяемый сервер.",12,MUTED,false));
         CheckBox byeDpi=new CheckBox(this);
         byeDpi.setText("Тестировать с ByeDPI (совместимые серверы)");
         byeDpi.setTag("scan-dialog-byedpi");

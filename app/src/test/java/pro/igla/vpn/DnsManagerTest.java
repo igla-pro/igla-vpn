@@ -97,5 +97,47 @@ public class DnsManagerTest {
     }
     @Test(expected=IllegalArgumentException.class) public void rejectResolverHostname() {new DnsSettings.Endpoint("https://dns.example/dns-query");}
     @Test(expected=IllegalArgumentException.class) public void rejectInsecureHttp() {new DnsSettings.Endpoint("http://1.1.1.1");}
+    @Test public void searchProxyUsesVpnDnsWithoutTun() throws Exception {
+        Profile p=Profile.parse("socks://192.0.2.1:1080");
+        for(boolean xray:new boolean[]{true,false}){
+            JSONObject base=new JSONObject(xray?XrayConfig.create(p):PreflightConfig.singBox(SingBoxConfig.create(p)));
+            if(xray){
+                base.put("outbounds",new JSONArray().put(base.getJSONArray("outbounds").getJSONObject(0)));
+                base.remove("routing");base.remove("dns");
+            }
+            base.put("inbounds",new JSONArray().put(new JSONObject().put("tag","scan-http")
+                .put(xray?"protocol":"type","http")));
+            DnsSettings settings=new DnsSettings(true,false,false,"tcp://198.51.100.53:53",
+                "https://1.0.0.1/dns-query",DnsSettings.Strategy.IPV4,"static.example 192.0.2.44");
+            JSONObject result=new JSONObject(DnsManager.compileScanProxy(base.toString(),xray,settings,null));
+            assertEquals(1,result.getJSONArray("inbounds").length());
+            assertEquals("scan-http",result.getJSONArray("inbounds").getJSONObject(0).getString("tag"));
+            JSONObject dns=result.getJSONObject("dns");
+            assertTrue(dns.toString().contains("198.51.100.53"));
+            assertTrue(dns.toString().contains("static.example"));
+            if(xray){
+                JSONArray out=result.getJSONArray("outbounds");
+                assertEquals(1,out.length());
+                assertEquals("ForceIPv4",out.getJSONObject(0).getString("targetStrategy"));
+                assertEquals(new JSONObject(base.getJSONArray("outbounds").getJSONObject(0).toString())
+                    .put("targetStrategy","ForceIPv4").toString(),out.getJSONObject(0).toString());
+                assertEquals("UseIPv4",dns.getString("queryStrategy"));
+                JSONArray rules=result.getJSONObject("routing").getJSONArray("rules");
+                assertEquals("dns-remote",rules.getJSONObject(0).getJSONArray("inboundTag").getString(0));
+                assertEquals("proxy",rules.getJSONObject(0).getString("outboundTag"));
+                assertEquals("scan-http",rules.getJSONObject(1).getJSONArray("inboundTag").getString(0));
+                assertEquals("proxy",rules.getJSONObject(1).getString("outboundTag"));
+            }else{
+                assertEquals("ipv4_only",dns.getString("strategy"));
+                assertEquals("proxy",dns.getJSONArray("servers").getJSONObject(0).getString("detour"));
+                JSONObject route=result.getJSONObject("route");
+                assertEquals("proxy",route.getString("final"));
+                JSONObject resolve=route.getJSONArray("rules").getJSONObject(0);
+                assertEquals("scan-http",resolve.getString("inbound"));
+                assertEquals("resolve",resolve.getString("action"));
+                assertFalse(resolve.has("server"));
+            }
+            assertEquals(base.toString(),DnsManager.compileScanProxy(base.toString(),xray,DnsSettings.defaults(),null));
+        }
+    }
 }
-

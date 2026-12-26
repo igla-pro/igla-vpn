@@ -181,6 +181,11 @@ final class ConnectionSettings {
         }
         return root.toString();
     }
+    // The HTTP proxy uses the selected DNS IP strategy. Only options
+    // applied to the actual TUN interface require creating that interface.
+    boolean requiresScanTun(){
+        return mtu!=XrayConfig.MTU||sniff||!allowUdp;
+    }
     static String compile(String base,boolean xray,ConnectionSettings options) throws JSONException {
         if(options.mtu==XrayConfig.MTU&&!options.sniff&&options.ipMode==IpMode.DUAL&&options.allowUdp)return base;
         JSONObject root=new JSONObject(base);

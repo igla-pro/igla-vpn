@@ -727,7 +727,7 @@ public final class MainActivity extends Activity {
                 }
                 LinearLayout title=box(true);TextView name=text(entry.title,15,INK,entry.group);
                 title.addView(name,-1,-2);
-                String detail=entry.group?app.subscriptionCount(entry)+" правил":item.kind==RoutingSettings.Kind.APP?item.value:
+                String detail=entry.group?entry.members.size()+" правил":item.kind==RoutingSettings.Kind.APP?item.value:
                     item.kind==RoutingSettings.Kind.DOMAIN?"Домен и поддомены":item.kind==RoutingSettings.Kind.EXACT?"Точный домен":item.kind.name();
                 if(!entry.group&&!item.strategy.isEmpty())detail+=" · "+routeStrategyLabel(item.strategy);
                 title.addView(text(detail,12,MUTED,false),-1,-2);title.setPadding(0,dp(4),0,dp(4));flex(row,title);

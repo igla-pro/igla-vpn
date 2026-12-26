@@ -1654,7 +1654,7 @@ public final class MainActivity extends Activity {
     private void showProfileAssignments(){
         LinearLayout root=box(true);
         for(ProfileCatalog.Use use:ProfileCatalog.Use.values()){
-            if(use==ProfileCatalog.Use.BYEDPI)continue;
+            if(use==ProfileCatalog.Use.BYEDPI||(use==ProfileCatalog.Use.WHITE&&!ConnectionMode.whitelistEnabled(this)))continue;
             LinearLayout card=routeCard(root);routeHeading(card,use.label,"",MINT);
             addProfileSelectors(card,()->use);refreshProfileSelectors(card,use);
         }

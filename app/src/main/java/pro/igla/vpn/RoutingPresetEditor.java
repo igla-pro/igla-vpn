@@ -6,7 +6,7 @@ import org.json.*;
 /** Preset editor working on the same rules consumed by the existing VPN engines. */
 final class RoutingPresetEditor {
     static final RoutingSettings.Mode[] MODES={
-        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.NO_VPN, RoutingSettings.Mode.CUSTOM, RoutingSettings.Mode.WHITELIST,
+        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.NO_VPN, RoutingSettings.Mode.CUSTOM,
         RoutingSettings.Mode.COUNTRY_BY_BLOCKED, RoutingSettings.Mode.COUNTRY_IR_BLOCKED,
         RoutingSettings.Mode.COUNTRY_CN_BLOCKED, RoutingSettings.Mode.COUNTRY_MM_BLOCKED,
         RoutingSettings.Mode.COUNTRY_PK_BLOCKED, RoutingSettings.Mode.COUNTRY_RU_BLOCKED,
@@ -23,7 +23,8 @@ final class RoutingPresetEditor {
         if(mode==RoutingSettings.Mode.GLOBAL)return "Весь трафик через VPN";
         if(mode==RoutingSettings.Mode.NO_VPN)return "noVPN / ByeDPI";
         if(mode==RoutingSettings.Mode.CUSTOM)return "Пользовательский";
-        if(mode==RoutingSettings.Mode.WHITELIST)return "Белые списки";
+        // Keep the legacy mode readable without making it selectable as a routing preset.
+        if(mode==RoutingSettings.Mode.WHITELIST)return "Прежний режим белых списков";
         if(CountryRouting.isPreset(mode)&&!CountryRouting.isAuto(mode))
             return CountryRouting.label(mode).split(" — ",2)[0];
         return "Прежний пресет";

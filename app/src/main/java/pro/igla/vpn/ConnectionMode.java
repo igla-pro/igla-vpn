@@ -22,9 +22,33 @@ enum ConnectionMode {
     }
     private static final String WHITELIST="whitelist_enabled_v1", LOCAL="whitelist_local_v1", VPN_DPI="vpn_byedpi_enabled_v1";
     private static final String NO_VPN="no_vpn_v1";
+    /** One-time migration: the old noVPN switch becomes a saved routing preset. */
+    static synchronized void migrateNoVpn(Context context){
+        if(!BuildConfig.SINGLE_APK_TUN)return;
+        SharedPreferences settings=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
+        if(settings.getBoolean("no_vpn_routing_migrated_v1",false))return;
+        try{
+            String raw=settings.getString("routing_v1",null);
+            SharedPreferences.Editor e=settings.edit();
+            boolean legacy=ByeDpiCatalog.prefs(context).getBoolean(NO_VPN,savedMode(context)==ONLY||savedMode(context)==LOCAL_DPI);
+            if(legacy&&(raw==null||RoutingSettings.Mode.GLOBAL.name().equals(new org.json.JSONObject(raw).getString("mode")))){
+                RoutingSettings old=raw==null?RoutingSettings.defaults():RoutingSettings.deserialize(raw);
+                org.json.JSONObject drafts=new org.json.JSONObject(settings.getString("routing_presets_v1","{}"));
+                drafts.put(RoutingSettings.Mode.GLOBAL.name(),old.serialize());
+                RoutingSettings next=new RoutingSettings(RoutingSettings.Mode.NO_VPN,old.apps,old.sites,old.packages,
+                    java.util.Collections.emptyList(),old.blockAds,old.ads,RoutingSettings.DomainStrategy.AS_IS,false,null,old.udpRules);
+                e.putString("routing_v1",next.serialize()).putString("routing_presets_v1",drafts.toString());
+            }
+            if(!e.putBoolean("no_vpn_routing_migrated_v1",true).commit())
+                throw new IllegalStateException("Не удалось перенести режим noVPN");
+        }catch(org.json.JSONException invalid){throw new IllegalArgumentException("Повреждены настройки маршрутизации",invalid);}
+    }
     private static RoutingSettings.Mode routingMode(Context context){
-        String saved=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("routing_v1",null);
-        try{return saved==null?RoutingSettings.Mode.GLOBAL:RoutingSettings.Mode.valueOf(new org.json.JSONObject(saved).getString("mode"));}
+        try{
+            migrateNoVpn(context);
+            String saved=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString("routing_v1",null);
+            return saved==null?RoutingSettings.Mode.GLOBAL:RoutingSettings.Mode.valueOf(new org.json.JSONObject(saved).getString("mode"));
+        }
         catch(Exception invalid){return null;}
     }
     static boolean whitelistEnabled(Context context){return BuildConfig.SINGLE_APK_TUN&&routingMode(context)==RoutingSettings.Mode.WHITELIST;}
@@ -35,13 +59,14 @@ enum ConnectionMode {
         catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
     }
     static boolean noVpnEnabled(Context context){
-        return BuildConfig.SINGLE_APK_TUN&&globalRouting(context)&&ByeDpiCatalog.prefs(context).getBoolean(NO_VPN,savedMode(context)==ONLY||savedMode(context)==LOCAL_DPI);
+        return BuildConfig.SINGLE_APK_TUN&&routingMode(context)==RoutingSettings.Mode.NO_VPN;
     }
     static void saveNoVpn(Context context,boolean enabled,boolean dpi){
-        if(enabled&&!globalRouting(context))throw new IllegalArgumentException("noVPN доступен только при глобальном пресете");
-        if(!ByeDpiCatalog.prefs(context).edit().putBoolean(NO_VPN,enabled)
-                .putString("connection_mode",VPN.name()).putBoolean(WHITELIST,false).commit())
-            throw new IllegalStateException("Не удалось сохранить режим");
+        // Compatibility with legacy callers: never reset unrelated routing presets.
+        if(enabled||noVpnEnabled(context)){
+            new SettingsRepository(context,false).selectRoutingPreset(enabled?
+                RoutingSettings.Mode.NO_VPN:RoutingSettings.Mode.GLOBAL);
+        }
     }
     static boolean vpnByeDpiEnabled(Context context){
         ProfileCatalog profiles=new ProfileCatalog(context);
@@ -80,7 +105,7 @@ enum ConnectionMode {
         if(noVpnEnabled(context))return explicitByeDpiEnabled(context)?LOCAL_DPI:DIRECT;
         return normalVpnMode(context);
     }
-    /** noVPN uses a transient local route, never modifies the saved GLOBAL preset. */
+    /** noVPN uses a transient local route, never modifies either saved preset. */
     static RoutingSettings localRouting(Context context,RoutingSettings saved){
         if(!noVpnEnabled(context))return saved;
         return new RoutingSettings(RoutingSettings.Mode.CUSTOM,saved.apps,saved.sites,saved.packages,

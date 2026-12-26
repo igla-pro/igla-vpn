@@ -6,7 +6,7 @@ import org.json.*;
 /** Preset editor working on the same rules consumed by the existing VPN engines. */
 final class RoutingPresetEditor {
     static final RoutingSettings.Mode[] MODES={
-        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.CUSTOM, RoutingSettings.Mode.WHITELIST,
+        RoutingSettings.Mode.GLOBAL, RoutingSettings.Mode.NO_VPN, RoutingSettings.Mode.CUSTOM, RoutingSettings.Mode.WHITELIST,
         RoutingSettings.Mode.COUNTRY_BY_BLOCKED, RoutingSettings.Mode.COUNTRY_IR_BLOCKED,
         RoutingSettings.Mode.COUNTRY_CN_BLOCKED, RoutingSettings.Mode.COUNTRY_MM_BLOCKED,
         RoutingSettings.Mode.COUNTRY_PK_BLOCKED, RoutingSettings.Mode.COUNTRY_RU_BLOCKED,
@@ -21,6 +21,7 @@ final class RoutingPresetEditor {
     }
     static String label(RoutingSettings.Mode mode){
         if(mode==RoutingSettings.Mode.GLOBAL)return "Весь трафик через VPN";
+        if(mode==RoutingSettings.Mode.NO_VPN)return "noVPN / ByeDPI";
         if(mode==RoutingSettings.Mode.CUSTOM)return "Пользовательский";
         if(mode==RoutingSettings.Mode.WHITELIST)return "Белые списки";
         if(CountryRouting.isPreset(mode)&&!CountryRouting.isAuto(mode))
@@ -35,7 +36,7 @@ final class RoutingPresetEditor {
             all.addAll(r.editableRules());
             if(r.countryPreset())for(String site:r.sites)
                 all.add(new RoutingSettings.Rule(RoutingSettings.Action.PROXY,RoutingSettings.Kind.DOMAIN,site));
-        }else if(r.mode!=RoutingSettings.Mode.GLOBAL) {
+        }else if(r.mode!=RoutingSettings.Mode.GLOBAL&&r.mode!=RoutingSettings.Mode.NO_VPN) {
             for(String site:r.sites)all.add(new RoutingSettings.Rule(
                 r.mode==RoutingSettings.Mode.EXCLUDED?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY,
                 RoutingSettings.Kind.DOMAIN,site));

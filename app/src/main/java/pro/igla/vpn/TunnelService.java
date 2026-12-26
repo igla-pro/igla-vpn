@@ -464,7 +464,7 @@ public final class TunnelService extends VpnService {
         started=true;
         app.update(State.STARTING,ConnectionMode.read(this).label+" · подключение");
         startForeground(NOTIFICATION,notification(app.detail));
-        final Profile selected=app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
+        final Profile selected=!ConnectionMode.noVpnEnabled(this)&&app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
         final String mode=app.engines.mode();
         worker.execute(()->{
             try{

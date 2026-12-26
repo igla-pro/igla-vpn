@@ -10,7 +10,7 @@ import org.json.*;
  * its original authenticated scope. Never export credentials through names. */
 final class ProfileCatalog {
     enum Use {
-        VPN("VPN"), DIRECT("noVPN / Direct"), BYEDPI("ByeDPI"), SUBSCRIPTIONS("Загрузка подписок"),
+        VPN("VPN"), DIRECT("noVPN / ByeDPI"), BYEDPI("ByeDPI"), SUBSCRIPTIONS("Загрузка подписок"),
         SCAN("Проверка серверов"), WHITE("Белые списки · пресет");
         final String label;
         Use(String label){this.label=label;}

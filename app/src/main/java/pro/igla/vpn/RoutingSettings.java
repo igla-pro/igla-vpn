@@ -7,7 +7,7 @@ import org.json.*;
 
 /** Immutable, versioned, engine-independent routing settings. No arbitrary JSON. */
 final class RoutingSettings {
-    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, WHITELIST, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED, COUNTRY_IR, COUNTRY_TM, COUNTRY_MM, COUNTRY_BY, COUNTRY_TR, COUNTRY_PK }
+    enum Mode { GLOBAL, SELECTED, EXCLUDED, CUSTOM, WHITELIST, COUNTRY_RU, COUNTRY_CN, COUNTRY_AUTO, COUNTRY_RU_BLOCKED, COUNTRY_IR_BLOCKED, COUNTRY_TM_BLOCKED, COUNTRY_MM_BLOCKED, COUNTRY_BY_BLOCKED, COUNTRY_TR_BLOCKED, COUNTRY_PK_BLOCKED, COUNTRY_CN_BLOCKED, COUNTRY_AUTO_BLOCKED, COUNTRY_IR, COUNTRY_TM, COUNTRY_MM, COUNTRY_BY, COUNTRY_TR, COUNTRY_PK, NO_VPN }
     enum Apps { ALL, INCLUDE, EXCLUDE }
     enum DomainStrategy { AS_IS, IP_IF_NON_MATCH, IP_ON_DEMAND, SING_RESOLVE }
     enum Action { BLOCK, PROXY, BYEDPI, DIRECT }
@@ -100,7 +100,7 @@ final class RoutingSettings {
     boolean customRoutes() { return mode!=Mode.GLOBAL || blockAds || domainStrategy!=DomainStrategy.AS_IS; }
     boolean supports(boolean xray) { if(xray&&hasAppRules()&&!XrayAppRouting.available())return false; return domainStrategy==DomainStrategy.AS_IS || (xray?domainStrategy!=DomainStrategy.SING_RESOLVE:domainStrategy==DomainStrategy.SING_RESOLVE); }
     boolean custom() { return customRoutes() || apps!=Apps.ALL; }
-    Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
+    Action fallback() { if(fallbackOverride!=null)return fallbackOverride;return mode==Mode.NO_VPN||mode==Mode.SELECTED||CountryRouting.isBlockedOnly(mode)?Action.DIRECT:Action.PROXY; }
     boolean usesByeDpi() { return fallback()==Action.BYEDPI||effectiveRules().stream().anyMatch(r->r.action==Action.BYEDPI); }
     RoutingSettings withUdpRules(List<Rule> next){
         if(!RoutingPresetEditor.editable(mode))throw new IllegalArgumentException("Сначала выберите пользовательский или страновой пресет");

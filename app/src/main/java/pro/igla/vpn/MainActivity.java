@@ -95,8 +95,10 @@ public final class MainActivity extends Activity {
     private TextView status, heroName, summary, report,gatewayTraffic;
     private ProgressBar scanProgressBar;
     private GatewayTrafficGraph gatewayGraph;
-    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed, presetChoice;
-    private Switch noVpnSwitch,vpnByeDpiSwitch;
+    private Button load, stop, scan, engineChoice, protocolChoice, share, transparentShare, homeSpeed;
+    private LinearLayout homeProfileSelectors,routingProfileSelectors;
+    private ProfileCatalog.Use routingProfileUse;
+    private Switch vpnByeDpiSwitch;
     private int modeSettingsTab=0;
     private static final int SETTINGS_VPN=0,SETTINGS_DPI=1,SETTINGS_WHITELIST=2,SETTINGS_DIRECT=3,SETTINGS_SUBSCRIPTIONS=4,SETTINGS_GENERAL=5;
     private View homeServerCard;
@@ -485,8 +487,10 @@ public final class MainActivity extends Activity {
         navRouting.setVisibility(routingAvailable?View.VISIBLE:View.GONE);
         if(next==3&&!routingAvailable)next=0;
         if(next==1&&!serverListAvailable())next=0;
+        navServers.setVisibility(ConnectionMode.noVpnEnabled(this)?View.GONE:View.VISIBLE);
         navServers.setEnabled(serverListAvailable());
         navServers.setAlpha(navServers.isEnabled()?1f:.45f);
+        refreshHomeProfileSelectors();
         if(screen==1&&next!=1){
             if(filter!=null&&filter.hasFocus()){
                 android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -586,13 +590,14 @@ public final class MainActivity extends Activity {
     }
     private void renderRoutingScreen(){
         LinearLayout root=(LinearLayout)routingScreen;root.removeAllViews();
+        routingProfileSelectors=null;routingProfileUse=null;
         if(!BuildConfig.SINGLE_APK_TUN){root.addView(text("Маршрутизация недоступна в этой сборке",14,MUTED,false));return;}
         SettingsRepository repo=new SettingsRepository(this);
         final RoutingSettings r;
         try{r=repo.routing();}catch(Exception e){root.addView(text("Не удалось прочитать правила",14,PEACH,false));return;}
         TextView heading=text("Маршрутизация",24,INK,true);heading.setPadding(0,0,0,dp(10));root.addView(heading);
         String[] tabs={"","VPN","ByeDPI","Direct","Бан","UDP Трафик"};
-        if(r.mode==RoutingSettings.Mode.GLOBAL)routingTab=0;
+        if(r.mode==RoutingSettings.Mode.GLOBAL||r.mode==RoutingSettings.Mode.NO_VPN)routingTab=0;
         else {
             if(routingTab==0)routingTab=1;
             if(RoutingPresetEditor.editable(r.mode)){
@@ -621,9 +626,15 @@ public final class MainActivity extends Activity {
             scroll.post(()->{if(routingTab>0&&routingTab-1<tabRow.getChildCount()){View selected=tabRow.getChildAt(routingTab-1);scroll.smoothScrollTo(Math.max(0,selected.getLeft()-dp(12)),0);}});
         }
         if(routingTab==0)return;
+        if(routingTab>=1&&routingTab<=3){
+            final ProfileCatalog.Use use=routingTab==1?(r.mode==RoutingSettings.Mode.WHITELIST?ProfileCatalog.Use.WHITE:ProfileCatalog.Use.VPN):ProfileCatalog.Use.DIRECT;
+            LinearLayout profiles=routeCard(root);
+            routingProfileSelectors=profiles;routingProfileUse=use;
+            addProfileSelectors(profiles,()->use);
+            refreshProfileSelectors(profiles,use);
+            if(routingTab!=1)profiles.addView(routeNote("Direct и ByeDPI используют общие профили. Общие параметры TUN задаёт основной транспорт."));
+        }
         if(routingTab==2){
-            String preset=ByeDpiPresets.title(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI));
-            root.addView(routingButton("Стратегия: "+preset+"  ▾",()->chooseByeDpiPreset(profilePresetKey(ProfileCatalog.Use.BYEDPI),()->{renderRoutingScreen();render();if(modeReconnectPending()&&ConnectionMode.read(this).byeDpiEnabled())reconnectMode();})),-1,-2);
             if(!CountryByeDpi.country(r.mode).isEmpty())root.addView(routingButton("Поиск стратегий страны",()->showCountryByeDpi(r.mode)),-1,-2);
             TextView note=text("ByeDPI используется для правил с соответствующим выходом.",13,MUTED,false);note.setSingleLine(false);root.addView(note);
         }
@@ -758,7 +769,7 @@ public final class MainActivity extends Activity {
     }
     private boolean routingVisible(){
         if(!BuildConfig.SINGLE_APK_TUN)return false;
-        try{return new SettingsRepository(this).routing().mode!=RoutingSettings.Mode.GLOBAL;}catch(Exception e){return true;}
+        try{RoutingSettings.Mode mode=new SettingsRepository(this).routingMode();return mode!=RoutingSettings.Mode.GLOBAL&&mode!=RoutingSettings.Mode.NO_VPN;}catch(Exception e){return true;}
     }
     private void updateRoutingNavigation(){
         if(homeRoutingPreset!=null){
@@ -799,7 +810,17 @@ public final class MainActivity extends Activity {
     }
     private void applyRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode,RoutingSettings.Action destination,boolean directFallback){
         if(!routingEditable())return;
-        try{repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingChanged();}
+        try{
+            if(mode==RoutingSettings.Mode.NO_VPN){
+                if(app.systemAlwaysOn||app.systemLockdown)throw new IllegalArgumentException("noVPN недоступен при Always-on / Lockdown");
+                ProfileCatalog p=new ProfileCatalog(this);
+                if(p.byeDpi(p.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT))&&!ByeDpiScanner.available(this))
+                    throw new IllegalArgumentException("ByeDPI отсутствует в сборке");
+            }
+            if(mode!=RoutingSettings.Mode.NO_VPN&&mode!=RoutingSettings.Mode.WHITELIST&&modeReconnectPending()&&app.profiles.isEmpty())
+                throw new IllegalArgumentException("Сначала отключите текущий сеанс и добавьте VPN-сервер");
+            repo.selectRoutingPreset(mode,destination,directFallback?RoutingSettings.Action.DIRECT:RoutingSettings.Action.PROXY);routingQuery="";routingChanged();
+        }
         catch(Exception e){routeError(e);}
     }
     private String routeLabel(RoutingSettings.Action action){
@@ -1363,7 +1384,7 @@ public final class MainActivity extends Activity {
         if(!canStartStandaloneByeDpi(prefs)){
             importNotice("ByeDPI: проверьте стратегии, обычную сеть и отключите Always-on");return;
         }
-        Profile selected=app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
+        Profile selected=!ConnectionMode.noVpnEnabled(this)&&app.selected>=0&&app.selected<app.profiles.size()?app.profiles.get(app.selected):null;
         try{
             app.pendingByeDpi=ByeDpiStandalone.requested(this,selected,app.engines.mode());
         }catch(IllegalArgumentException invalid){
@@ -1424,14 +1445,14 @@ public final class MainActivity extends Activity {
         if(BuildConfig.SINGLE_APK_TUN){
             settingsEntry(root,"Профили DNS","Источники DNS, IP-стратегия, Hosts, FakeDNS",()->showProfileCatalog(ProfileCatalog.Kind.DNS));
             settingsEntry(root,"Профили транспорта","TCP, TLS, ECH, CDN, relay, цепочки и ByeDPI",()->showProfileCatalog(ProfileCatalog.Kind.TRANSPORT));
-            settingsEntry(root,"Назначение профилей","VPN · Direct · ByeDPI · подписки · проверка",this::showProfileAssignments);
+            settingsEntry(root,"Назначение профилей","VPN · noVPN / ByeDPI · подписки · проверка",this::showProfileAssignments);
             if(ByeDpiScanner.available(this))settingsEntry(root,"Пресеты ByeDPI","Каталог стратегий и тестирование",this::showByeDpiLab);
-            settingsEntry(root,"Пресеты маршрутизации","Глобальный · пользовательский · белые списки · страны",this::chooseHomeRoutingPreset);
+            settingsEntry(root,"Пресеты маршрутизации","VPN · noVPN / ByeDPI · пользовательский · страны",this::chooseHomeRoutingPreset);
             settingsEntry(root,"Подписки","Источники, импорт, заголовки клиента",this::showSubscriptionSettingsHome);
             settingsEntry(root,"Подключение","Ядро, стабильность, балансировка, системный VPN",this::showGeneralConnectionSettings);
             settingsEntry(root,"UDP / ByeDPI","Политика UDP и локальные стратегии",this::showUdpSettingsHome);
             settingsEntry(root,"Проверка серверов","Настройки новой проверки",()->showNewScan(null));
-            settingsEntry(root,"Параметры выбранного сервера","CDN · TLS · ECH · HTTP",this::showSelectedTransport);
+            if(!ConnectionMode.noVpnEnabled(this))settingsEntry(root,"Параметры выбранного сервера","CDN · TLS · ECH · HTTP",this::showSelectedTransport);
         }else settingsEntry(root,"Ядро VPN","Xray · sing-box",()->showSettings(0,false));
             LinearLayout geoCard=routeCard(root);routeHeading(geoCard,"Геобазы","",BLUE);addGeoControls(geoCard);
             settingsEntry(root,"Реестр параметров Xray","Фоновые проверки новых параметров · отдельное хранилище",()->startActivity(new Intent(this,XrayParameterRegistryActivity.class)));
@@ -1552,26 +1573,73 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
     }
-    private void showProfileAssignments(){
+    private ProfileCatalog.Use homeProfileUse(){
+        return ConnectionMode.noVpnEnabled(this)?ProfileCatalog.Use.DIRECT:ProfileCatalog.Use.VPN;
+    }
+    private void refreshHomeProfileSelectors(){
+        if(homeProfileSelectors==null)return;
+        boolean visible=BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.globalRouting(this)||ConnectionMode.noVpnEnabled(this));
+        homeProfileSelectors.setVisibility(visible?View.VISIBLE:View.GONE);
+        if(visible)refreshProfileSelectors(homeProfileSelectors,homeProfileUse());
+    }
+    private String profileKindLabel(ProfileCatalog.Kind kind){
+        return kind==ProfileCatalog.Kind.DNS?"DNS":"Транспорт";
+    }
+    private void addProfileSelectors(LinearLayout parent,java.util.function.Supplier<ProfileCatalog.Use> use){
+        for(ProfileCatalog.Kind kind:ProfileCatalog.Kind.values()){
+            LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+            Button value=routingButton(profileKindLabel(kind)+"  ▾",()->{});
+            value.setTag("profile-choice-"+kind.name());flex(row,value);
+            value.setOnClickListener(v->chooseAssignedProfile(kind,use.get(),parent));
+            Button gear=button("⚙",MINT,PANEL);gear.setTag("profile-gear-"+kind.name());
+            gear.setContentDescription("Редактировать пресет "+profileKindLabel(kind));
+            gear.setPadding(0,0,0,0);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMarginStart(dp(6));
+            row.addView(gear,lp);
+            gear.setOnClickListener(v->{
+                if(!profileEditAllowed())return;
+                try{
+                    String id=new ProfileCatalog(this).id(kind,use.get());
+                    if(kind==ProfileCatalog.Kind.DNS)showNamedDnsProfile(id);else showNamedTransportProfile(id);
+                }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            });
+            parent.addView(row,-1,-2);
+        }
+    }
+    private void refreshProfileSelectors(LinearLayout parent,ProfileCatalog.Use use){
         ProfileCatalog catalog=new ProfileCatalog(this);
+        for(ProfileCatalog.Kind kind:ProfileCatalog.Kind.values()){
+            Button value=(Button)parent.findViewWithTag("profile-choice-"+kind.name());
+            Button gear=(Button)parent.findViewWithTag("profile-gear-"+kind.name());
+            value.setText(profileKindLabel(kind)+": "+catalog.label(kind,catalog.assignment(kind,use))+"  ▾");
+            boolean enabled=canResetVpnSettings();
+            value.setEnabled(enabled);gear.setEnabled(enabled);
+        }
+    }
+    private void chooseAssignedProfile(ProfileCatalog.Kind kind,ProfileCatalog.Use use,LinearLayout parent){
+        if(!profileEditAllowed())return;
+        try{
+            ProfileCatalog catalog=new ProfileCatalog(this);
+            List<String> choices=new ArrayList<>(catalog.ids(kind));
+            if(use==ProfileCatalog.Use.SCAN)choices.add(0,ProfileCatalog.INHERIT);
+            String[] labels=choices.stream().map(id->catalog.label(kind,id)).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle(use.label+" · "+profileKindLabel(kind)).setSingleChoiceItems(labels,
+                choices.indexOf(catalog.assignment(kind,use)),(d,i)->{
+                    try{
+                        if(!profileEditAllowed())return;
+                        catalog.assign(kind,use,choices.get(i));
+                        refreshProfileSelectors(parent,use);d.dismiss();render();
+                        if(screen==3)renderRoutingScreen();
+                    }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                }).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+    }
+    private void showProfileAssignments(){
         LinearLayout root=box(true);
         for(ProfileCatalog.Use use:ProfileCatalog.Use.values()){
             if(use==ProfileCatalog.Use.BYEDPI)continue;
             LinearLayout card=routeCard(root);routeHeading(card,use.label,"",MINT);
-            for(ProfileCatalog.Kind kind:ProfileCatalog.Kind.values()){
-                String label=kind==ProfileCatalog.Kind.DNS?"DNS":"Транспорт";
-                Button value=routingButton(label+": "+catalog.label(kind,catalog.assignment(kind,use))+"  ▾",()->{});
-                value.setOnClickListener(v->{
-                    if(!profileEditAllowed())return;List<String> choices=new ArrayList<>(catalog.ids(kind));
-                    if(use==ProfileCatalog.Use.SCAN)choices.add(0,ProfileCatalog.INHERIT);
-                    String[] labels=choices.stream().map(id->catalog.label(kind,id)).toArray(String[]::new);
-                    new AlertDialog.Builder(this).setTitle(use.label+" · "+label).setSingleChoiceItems(labels,
-                        choices.indexOf(catalog.assignment(kind,use)),(d,i)->{
-                            try{if(!profileEditAllowed())return;catalog.assign(kind,use,choices.get(i));value.setText(label+": "+labels[i]+"  ▾");d.dismiss();render();}
-                            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                        }).setNegativeButton("Отмена",null).show();
-                });card.addView(value);
-            }
+            addProfileSelectors(card,()->use);refreshProfileSelectors(card,use);
         }
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle("Назначение профилей").setView(scroll).setNegativeButton("Закрыть",null).show();
@@ -1873,17 +1941,14 @@ public final class MainActivity extends Activity {
         labels.addView(heroName,-1,-2);heroName.setVisibility(View.GONE);
         card.addView(labels, -1, -2);
         addCard(homeSection,card);
-        LinearLayout toggles=box(true);toggles.setPadding(dp(12),dp(6),dp(12),dp(6));toggles.setBackground(shape(PANEL,18,EDGE));
-        noVpnSwitch=new Switch(this);noVpnSwitch.setText("Режим noVPN");noVpnSwitch.setTextColor(INK);noVpnSwitch.setTag("novpn-enabled");
-        toggles.addView(noVpnSwitch,-1,dp(44));
-        noVpnSwitch.setOnClickListener(v->changeRouteSwitches());
-        addCard(homeSection,toggles);
         homeRoutingPreset=routingButton("Пресет маршрутизации  ▾",this::chooseHomeRoutingPreset);
         homeRoutingPreset.setTag("home-routing-preset");homeRoutingPreset.setSingleLine(false);
         addCard(homeSection,homeRoutingPreset);
-        presetChoice=button("Пресет настроек VPN  ›",MINT,SELECTED);presetChoice.setTag("active-mode-settings");
-        presetChoice.setOnClickListener(v->showProfileAssignments());
-        addCard(homeSection,presetChoice);
+        homeProfileSelectors=box(true);
+        homeProfileSelectors.setPadding(dp(12),dp(8),dp(12),dp(8));
+        homeProfileSelectors.setBackground(shape(PANEL,18,EDGE));
+        addProfileSelectors(homeProfileSelectors,this::homeProfileUse);
+        addCard(homeSection,homeProfileSelectors);
         modeInfo=text("",12,MUTED,false);modeInfo.setSingleLine(false);
         modeInfo.setPadding(dp(8),0,dp(8),dp(5));homeSection.addView(modeInfo,-1,-2);modeInfo.setVisibility(View.GONE);
         LinearLayout chosen=infoCard("Сервер");homeServerCard=chosen;homeServer=detailLine(chosen,"—",17);chosen.setOnClickListener(v->showScreen(1));chosen.setClickable(true);chosen.setFocusable(true);addCard(homeSection,chosen);
@@ -2365,6 +2430,7 @@ public final class MainActivity extends Activity {
             &&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))!=ByeDpiUdpPolicy.VPN);
     }
     private boolean serverListAvailable(){
+        if(ConnectionMode.noVpnEnabled(this))return false;
         ConnectionMode mode=ConnectionMode.read(this);
         return mode.vpnEnabled()||app.state==State.IDLE||mode==ConnectionMode.ONLY&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN;
     }
@@ -2373,7 +2439,7 @@ public final class MainActivity extends Activity {
             throw new IllegalArgumentException("Этот режим отсутствует в сборке");
         if(mode.byeDpiEnabled()&&!ByeDpiScanner.available(this)&&mode!=ConnectionMode.HYBRID)
             throw new IllegalArgumentException("ByeDPI отсутствует в сборке");
-        if(mode.localRouted()&&!ConnectionMode.routingLocked(this)&&!ConnectionMode.globalRouting(this))
+        if(mode.localRouted()&&!ConnectionMode.routingLocked(this)&&!ConnectionMode.noVpnEnabled(this)&&!ConnectionMode.globalRouting(this))
             throw new IllegalArgumentException("Для локального режима выберите пользовательский или страновой пресет");
         SettingsRepository repo=new SettingsRepository(this,whitelist?SettingsRepository.Scope.WHITELIST:mode==ConnectionMode.ONLY?SettingsRepository.Scope.BYEDPI:SettingsRepository.Scope.VPN);
         repo.dns().validate(repo.routing());(mode==ConnectionMode.ONLY?repo.connectionForPureByeDpi():repo.connection()).validateDns(repo.dns());
@@ -2383,18 +2449,6 @@ public final class MainActivity extends Activity {
                 &&(app.selected<0||app.selected>=app.profiles.size()||!ByeDpiUdpPolicy.supports(app.profiles.get(app.selected))))
                 throw new IllegalArgumentException("Выберите совместимый сервер для UDP");
         }
-    }
-    private void changeRouteSwitches(){
-        if(!canChangeMode()||!ConnectionMode.globalRouting(this)){render();return;}
-        try{
-            boolean enabled=noVpnSwitch.isChecked();
-            ProfileCatalog p=new ProfileCatalog(this);boolean dpi=enabled&&p.byeDpi(p.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT));
-            if(dpi&&!ByeDpiScanner.available(this))throw new IllegalArgumentException("ByeDPI отсутствует в сборке");
-            if(enabled&&app.systemLockdown)throw new IllegalArgumentException("noVPN недоступен при Lockdown");
-            ConnectionMode.saveNoVpn(this,enabled,enabled&&dpi);
-            if(modeReconnectPending())reconnectMode();
-        }catch(RuntimeException failure){importNotice(failure.getMessage());}
-        render();
     }
     private void showWhitelistExit(){
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
@@ -4704,16 +4758,17 @@ public final class MainActivity extends Activity {
 
         ConnectionMode wanted=ConnectionMode.read(this);
         boolean whitelist=ConnectionMode.whitelistEnabled(this);int activeTab=activeModeSettings();
-        noVpnSwitch.setChecked(ConnectionMode.noVpnEnabled(this));
+        boolean noVpn=ConnectionMode.noVpnEnabled(this);
         updateVpnByeDpiSwitch();
-        noVpnSwitch.setEnabled(canChangeMode()&&BuildConfig.SINGLE_APK_TUN&&ConnectionMode.globalRouting(this));
+        navServers.setVisibility(noVpn?View.GONE:View.VISIBLE);
         navServers.setEnabled(serverListAvailable());navServers.setAlpha(navServers.isEnabled()?1f:.45f);
+        if(noVpn&&screen==1)showScreen(0);
         boolean serverNeeded=wanted.vpnEnabled();
+        homeServerCard.setVisibility(noVpn?View.GONE:View.VISIBLE);
         homeServerCard.setEnabled(serverNeeded);homeServerCard.setClickable(serverNeeded);
         homeServerCard.setAlpha(serverNeeded?1f:.45f);
-        presetChoice.setVisibility(View.VISIBLE);
-        presetChoice.setText("Пресет настроек VPN  ›");
-        presetChoice.setEnabled(true);
+        refreshHomeProfileSelectors();
+        if(screen==3&&routingProfileSelectors!=null)refreshProfileSelectors(routingProfileSelectors,routingProfileUse);
         ByeDpiUdpPolicy udp=ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this));
         int modeProfile=connected?app.active:app.selected;
         boolean combinedUdp=wanted==ConnectionMode.COMBINED&&modeProfile>=0&&modeProfile<displayed.size()
@@ -4733,7 +4788,7 @@ public final class MainActivity extends Activity {
         boolean pending=app.state==State.PERMISSION || app.state==State.STARTING || app.state==State.SWITCHING;
         heroName.setText(pending && !empty ? name(app.selected) : connected ? name(app.active)+" · "+app.activeEngine : empty ? "Добавьте подписку или профиль" : name(app.selected));
         int current=pending?app.selected:connected?app.active:app.selected;
-        boolean validIndex=current>=0&&current<displayed.size();
+        boolean validIndex=!noVpn&&current>=0&&current<displayed.size();
         homeServer.setText(validIndex?name(current)+"  ›":"Добавьте сервер  ›");
         boolean homeInsecure=validIndex&&Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(displayed.get(current)).mode);
         homeProtocol.setText(validIndex?XrayConfig.connectionLabel(displayed.get(current))+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
@@ -4746,6 +4801,11 @@ public final class MainActivity extends Activity {
             homeServer.setText(wanted.localRouted()?"VPN отключён":udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси");
             homeProtocol.setText(app.specialVpnLabel()+(app.byeDpiMode&&!app.activeEngine.isEmpty()?" · "+app.activeEngine:""));
             homeProtocol.setTextColor(INK);homeMeasured.setText(app.awgLatency>=0?"HTTPS: "+app.awgLatency+" мс":"HTTPS: —");
+        }
+        if(noVpn&&!app.byeDpiMode){
+            heroName.setText("noVPN / ByeDPI");
+            homeProtocol.setText(wanted==ConnectionMode.LOCAL_DPI?"Локальный TUN · ByeDPI":"Локальный TUN · Direct");
+            homeMeasured.setText("Нет измерений");
         }
         if(!wanted.vpnEnabled()&&!app.byeDpiMode)homeServer.setText(serverNeeded?"Сервер для UDP  ›":"VPN-сервер не используется");
         homeSpeed.setVisibility(app.state==State.ACTIVE&&!app.byeDpiMode?View.VISIBLE:View.GONE);

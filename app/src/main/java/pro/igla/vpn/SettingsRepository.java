@@ -141,12 +141,14 @@ final class SettingsRepository {
             throw new IllegalStateException("Не удалось вернуть настройки");
     }
     RoutingSettings.Mode routingMode(){
+        ConnectionMode.migrateNoVpn(context);
         String saved=prefs.getString("routing_v1",null);
         if(saved==null)return RoutingSettings.Mode.GLOBAL;
         try{return RoutingSettings.Mode.valueOf(new org.json.JSONObject(saved).getString("mode"));}
         catch(Exception invalid){throw new IllegalArgumentException("Повреждены настройки маршрутизации");}
     }
     RoutingSettings routing() {
+        ConnectionMode.migrateNoVpn(context);
         String saved=prefs.getString("routing_v1",null);
         if(saved==null) return RoutingSettings.defaults();
         try { return RoutingSettings.deserialize(saved); }
@@ -248,11 +250,16 @@ final class SettingsRepository {
             RoutingSettings next=drafts.has(mode.name())?
                 RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
                 RoutingPresetEditor.fresh(old,mode,destination,fallback);
-            if(mode!=RoutingSettings.Mode.WHITELIST)dns().validate(next);
+            if(mode==RoutingSettings.Mode.NO_VPN){
+                SettingsRepository local=new SettingsRepository(context,Scope.DIRECT);
+                local.dns().validate(next);local.connection().validateDns(local.dns());
+            }else if(mode!=RoutingSettings.Mode.WHITELIST){
+                SettingsRepository vpn=new SettingsRepository(context,Scope.VPN);
+                vpn.dns().validate(next);
+            }
             if(!prefs.edit().putString("routing_v1",next.serialize())
                     .putString("routing_presets_v1",drafts.toString()).commit())
                 throw new IllegalStateException("Не удалось сохранить пресет");
-            if(mode!=RoutingSettings.Mode.GLOBAL)ConnectionMode.saveNoVpn(context,false,false);
             return next;
         }catch(org.json.JSONException e){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}
     }

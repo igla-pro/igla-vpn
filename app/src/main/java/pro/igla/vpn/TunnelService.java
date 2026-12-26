@@ -265,6 +265,12 @@ public final class TunnelService extends VpnService {
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(app.detail));
                 return START_STICKY;
             }
+            if(ConnectionMode.noVpnEnabled(this)){
+                started=true;
+                startForeground(NOTIFICATION,notification("noVPN"));
+                stopTunnel("noVPN: автоматический запуск удалённого VPN отключён");
+                return START_NOT_STICKY;
+            }
             // Android has selected this VPN. Never substitute a browsed or
             // unrelated profile for the last verified stable identity.
             int saved=app.alwaysOnProfileIndex();
@@ -334,6 +340,10 @@ public final class TunnelService extends VpnService {
         } else if (intent != null && SWITCH.equals(intent.getAction()) && started && !stopping) {
             invalidateAttached();stopSharing();cancelHealth();
             cancelSpeed();
+            if(ConnectionMode.noVpnEnabled(this)){
+                restartMode=true;app.modeRestartPending=true;stopTunnel(null);
+                return START_NOT_STICKY;
+            }
             int next = app.selected;
             int previous = app.active;
             if(next<0 || next>=app.profiles.size() || previous<0 || previous>=app.profiles.size()) {
@@ -355,6 +365,16 @@ public final class TunnelService extends VpnService {
 
     // Invoked on the main thread after the previous scan worker has fully unwound.
     private void startRequested(Intent intent) {
+        if(ConnectionMode.noVpnEnabled(this)){
+            if(systemAlwaysOn()||systemLockdown()||prepare(this)!=null){
+                started=true;
+                startForeground(NOTIFICATION,notification("Локальная маршрутизация"));
+                stopTunnel("noVPN: отключите Always-on / блокировку VPN и проверьте разрешение");
+                return;
+            }
+            startModeAfterStop();
+            return;
+        }
         started = true;
         try {
             startForeground(NOTIFICATION, notification("Проверка сервера…"));

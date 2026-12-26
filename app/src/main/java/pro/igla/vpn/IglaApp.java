@@ -692,7 +692,9 @@ public final class IglaApp extends Application {
         saveSubscriptionEntries(entries);
     }
     void reorderSubscription(String from,String to){
-        checkSubscriptionEdit();List<SubscriptionSources.Entry> entries=subscriptionSources();
+        checkSubscriptionEdit();
+        if(SubscriptionSources.isBuiltin(from)||SubscriptionSources.isBuiltin(to))return;
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry a=SubscriptionSources.find(entries,from),b=SubscriptionSources.find(entries,to);
         if(a==null||b==null||a==b)return;
         int position=entries.indexOf(b);entries.remove(a);entries.add(position,a);saveSubscriptionEntries(entries);

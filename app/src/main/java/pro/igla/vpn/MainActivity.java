@@ -2722,9 +2722,11 @@ public final class MainActivity extends Activity {
         ScrollView body=new ScrollView(this);body.setFillViewport(false);
         LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));body.addView(wrap);
         LinearLayout info=routeCard(wrap);
-        info.addView(text("Информация",16,INK,true));
-        Button rename=button("Переименовать",BLUE,PANEL);
-        if(!SubscriptionSources.isBuiltin(entry.id))info.addView(rename,-1,-2);
+        LinearLayout infoHeader=box(false);infoHeader.setGravity(Gravity.CENTER_VERTICAL);
+        infoHeader.addView(text("Информация",16,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button rename=button("✎",BLUE,PANEL);rename.setContentDescription("Переименовать");rename.setTooltipText("Переименовать");
+        if(!SubscriptionSources.isBuiltin(entry.id))infoHeader.addView(rename,dp(44),dp(44));
+        info.addView(infoHeader,-1,-2);
         info.addView(text("Серверов: "+app.subscriptionCount(entry),14,INK,false));
         java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
         info.addView(routeNote("Последнее обновление: "+(entry.updatedAt>0?date.format(new java.util.Date(entry.updatedAt)):"не было")));
@@ -2735,7 +2737,17 @@ public final class MainActivity extends Activity {
             LinearLayout sourceRow=box(false);sourceRow.setGravity(Gravity.CENTER_VERTICAL);
             TextView link=text(url,13,BLUE,false);link.setSingleLine(false);link.setMaxLines(3);link.setEllipsize(TextUtils.TruncateAt.END);
             sourceRow.addView(link,new LinearLayout.LayoutParams(0,-2,1f));
-            Button copy=button("Копировать",MINT,PANEL);copy.setOnClickListener(v->copySensitiveProfileText(url));sourceRow.addView(copy,-2,-2);info.addView(sourceRow,-1,-2);
+            Button copy=button("",MINT,PANEL);copy.setPadding(0,0,0,0);copy.setMinWidth(0);copy.setMinimumWidth(0);
+            copy.setContentDescription("Копировать ссылку");copy.setTooltipText("Копировать ссылку");
+            android.graphics.drawable.Drawable copyIcon=new android.graphics.drawable.Drawable(){
+                final android.graphics.Paint p=new android.graphics.Paint(3);
+                @Override public void draw(android.graphics.Canvas c){c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(MINT);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.8f);c.drawRoundRect(8,8,21,21,2,2,p);c.drawRoundRect(3,3,16,16,2,2,p);c.restore();}
+                @Override public void setAlpha(int alpha){p.setAlpha(alpha);}
+                @Override public void setColorFilter(android.graphics.ColorFilter f){p.setColorFilter(f);}
+                @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+            };
+            android.graphics.drawable.LayerDrawable copyLayer=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{copyIcon});copyLayer.setLayerSize(0,dp(22),dp(22));copyLayer.setLayerGravity(0,Gravity.CENTER);copy.setBackground(copyLayer);
+            copy.setOnClickListener(v->copySensitiveProfileText(url));sourceRow.addView(copy,dp(44),dp(44));info.addView(sourceRow,-1,-2);
         }catch(Exception unavailable){info.addView(routeNote("Ссылка недоступна"));}
         EditText hours=field("Интервал, ч");
         CheckBox wifi=new CheckBox(this),consent=new CheckBox(this);
@@ -2746,8 +2758,8 @@ public final class MainActivity extends Activity {
             schedule.addView(routeNote("Интервал в часах · 0 — выключено, −1 — по провайдеру"));
             hours.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);hours.setText(String.valueOf(entry.schedule.choiceHours));schedule.addView(hours,-1,-2);
             schedule.addView(routeNote("Интервал провайдера: "+(entry.schedule.providerHours>0?entry.schedule.providerHours+" ч":"не задан")));
-            wifi.setText("Только Wi-Fi");wifi.setTextColor(INK);wifi.setChecked(entry.schedule.wifiOnly);schedule.addView(wifi);
-            consent.setText("Разрешить фоновые запросы без igLA VPN");consent.setTextColor(INK);consent.setChecked(entry.schedule.directAllowed);schedule.addView(consent);
+            wifi.setText("Только Wi-Fi");palette.check(wifi);wifi.setTextColor(INK);wifi.setChecked(entry.schedule.wifiOnly);schedule.addView(wifi);
+            consent.setText("Разрешить фоновые запросы без igLA VPN");palette.check(consent);consent.setTextColor(INK);consent.setChecked(entry.schedule.directAllowed);schedule.addView(consent);
             schedule.addView(routeNote("Обновление использует общие настройки подписок. При проверках оно откладывается; при ошибке старый список сохраняется."));
             hours.setEnabled(editable);wifi.setEnabled(editable);consent.setEnabled(editable);
         }
@@ -2766,7 +2778,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
             }catch(Exception invalid){hours.setError("Введите −1, 0 или 1–8760 и разрешите фоновые запросы");}
         });});
-        dialog.show();
+        dialog.show();styleRouteDialog(dialog);
     }
     private void showRoutingImport(){
         if(!BuildConfig.SINGLE_APK_TUN||!routingEditable())return;

@@ -18,12 +18,15 @@ final class ProfileCatalog {
     enum Kind { DNS, TRANSPORT }
     static final String INHERIT="inherit_vpn";
     private static final String READY="named_profiles_v1";
+    private static final String TRANSPORT_DNS_READY="transport_dns_links_v1";
+    private static final String DEFAULT_DNS="baseline_dns", DEFAULT_TRANSPORT="baseline_scan";
     private final Context context;
     private final SharedPreferences prefs;
     ProfileCatalog(Context c){
         context=c.getApplicationContext();
         prefs=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
         ensure();
+        ensureTransportDns();
     }
     private static String prefix(Kind k){return k==Kind.DNS?"named_dns_":"named_transport_";}
     static String key(Kind kind,String id,String field){return prefix(kind)+id+"_"+field;}
@@ -137,8 +140,107 @@ final class ProfileCatalog {
             }catch(JSONException invalid){throw new IllegalStateException("Не удалось перенести настройки",invalid);}
         }
     }
+    private String legacyAssignment(Kind kind,Use use){
+        return prefs.getString(assignKey(kind,use),use==Use.SCAN?INHERIT:use==Use.WHITE?"white":use==Use.BYEDPI?"direct":use.name().toLowerCase(Locale.ROOT));
+    }
+    private String legacyId(Kind kind,Use use,JSONObject names){
+        String id=legacyAssignment(kind,use);
+        if(INHERIT.equals(id))id=legacyAssignment(kind,Use.VPN);
+        if(!names.has(id))throw new IllegalStateException("Не найден прежний профиль: "+use.label);
+        return id;
+    }
+    private static String dnsLink(String transport){return key(Kind.TRANSPORT,transport,"dns_id");}
+    private String migrationName(JSONObject names,String base,Use use){
+        String ending=" · "+use.label;
+        String title=base.substring(0,Math.min(base.length(),Math.max(1,80-ending.length()-5)))+ending;
+        String result=title;int suffix=2;
+        while(true){
+            boolean exists=false;
+            for(Iterator<String> i=names.keys();i.hasNext();)if(names.optString(i.next()).equalsIgnoreCase(result)){exists=true;break;}
+            if(!exists)return result;
+            result=title+" "+suffix++;
+        }
+    }
+    private String copyForMigration(SharedPreferences.Editor e,SharedPreferences.Editor dpi,
+            JSONObject names,String from,Use use,boolean baseline)throws JSONException{
+        String id=UUID.randomUUID().toString();
+        names.put(id,migrationName(names,names.getString(from),use));
+        if(baseline){
+            e.putString(key(Kind.TRANSPORT,id,"connection_v1"),ConnectionSettings.defaults().serialize())
+                .putBoolean(key(Kind.TRANSPORT,id,"scan_baseline"),true)
+                .putBoolean(key(Kind.TRANSPORT,id,"byedpi_enabled"),byeDpi(from));
+        }else{
+            String old=key(Kind.TRANSPORT,from,""),dest=key(Kind.TRANSPORT,id,"");
+            for(Map.Entry<String,?> entry:prefs.getAll().entrySet())
+                if(entry.getKey().startsWith(old))copy(e,dest+entry.getKey().substring(old.length()),entry.getValue());
+        }
+        dpi.putString(presetKey(id),ByeDpiCatalog.prefs(context).getString(presetKey(from),""));
+        return id;
+    }
+    /** Keep each previous transport+DNS pair. A shared transport with different
+     * DNS assignments becomes independent copies; the original IDs/credentials remain. */
+    private void ensureTransportDns(){
+        synchronized(ProfileCatalog.class){
+            if(prefs.getBoolean(TRANSPORT_DNS_READY,false))return;
+            try{
+                JSONObject dn=names(Kind.DNS),tn=names(Kind.TRANSPORT);
+                SharedPreferences.Editor e=prefs.edit(),dpi=ByeDpiCatalog.prefs(context).edit();
+                Map<String,String> links=new LinkedHashMap<>(),pairs=new HashMap<>();
+                String fallback=legacyId(Kind.DNS,Use.VPN,dn);
+                putEntry(e,dn,Kind.DNS,DEFAULT_DNS,"DNS без дополнительных настроек",DnsSettings.defaults().serialize());
+                putEntry(e,tn,Kind.TRANSPORT,DEFAULT_TRANSPORT,"Без дополнительных настроек",ConnectionSettings.defaults().serialize());
+                e.putBoolean(key(Kind.TRANSPORT,DEFAULT_TRANSPORT,"scan_baseline"),true);
+                links.put(DEFAULT_TRANSPORT,DEFAULT_DNS);
+                for(Use use:new Use[]{Use.VPN,Use.DIRECT,Use.WHITE,Use.SUBSCRIPTIONS,Use.SCAN}){
+                    String oldTransport=legacyId(Kind.TRANSPORT,use,tn),oldDns=legacyId(Kind.DNS,use,dn);
+                    boolean scan=use==Use.SCAN;
+                    boolean dnsOn=!scan||prefs.getBoolean("scan_use_vpn_dns_v1",true);
+                    boolean transportOn=!scan||prefs.getBoolean("scan_use_vpn_transport_v1",true);
+                    String wantedDns=dnsOn?oldDns:DEFAULT_DNS;
+                    String pair=oldTransport+"|"+wantedDns;
+                    String target=pairs.get(pair);
+                    if(!transportOn){
+                        // Retain the user's old selection (including independent
+                        // ByeDPI) but do not activate previously disabled options.
+                        target=copyForMigration(e,dpi,tn,oldTransport,use,true);
+                    }else if(target==null){
+                        target=oldTransport;
+                        if(links.containsKey(target)&&!wantedDns.equals(links.get(target)))
+                            target=copyForMigration(e,dpi,tn,oldTransport,use,false);
+                        pairs.put(pair,target);
+                    }
+                    links.put(target,wantedDns);
+                    boolean inherit=scan&&transportOn&&dnsOn&&INHERIT.equals(legacyAssignment(Kind.TRANSPORT,use))
+                        &&INHERIT.equals(legacyAssignment(Kind.DNS,use));
+                    e.putString(assignKey(Kind.TRANSPORT,use),inherit?INHERIT:target);
+                }
+                for(Iterator<String> i=tn.keys();i.hasNext();){
+                    String id=i.next();
+                    if(!links.containsKey(id))links.put(id,dn.has(id)?id:fallback);
+                }
+                for(Map.Entry<String,String> link:links.entrySet())e.putString(dnsLink(link.getKey()),link.getValue());
+                e.putString(namesKey(Kind.DNS),dn.toString()).putString(namesKey(Kind.TRANSPORT),tn.toString());
+                if(!dpi.commit()||!e.putBoolean(TRANSPORT_DNS_READY,true).commit())
+                    throw new IllegalStateException("Не удалось перенести DNS транспортных профилей");
+            }catch(JSONException invalid){throw new IllegalStateException("Не удалось перенести DNS транспортных профилей",invalid);}
+        }
+    }
+    String dnsId(String transport){
+        if(!names(Kind.TRANSPORT).has(transport))throw new IllegalArgumentException("Транспортный профиль не найден");
+        String id=prefs.getString(dnsLink(transport),"");
+        if(!names(Kind.DNS).has(id))throw new IllegalStateException("DNS транспортного профиля не найден");
+        return id;
+    }
+    void setDnsId(String transport,String dns){
+        if(!names(Kind.TRANSPORT).has(transport)||!names(Kind.DNS).has(dns))
+            throw new IllegalArgumentException("Профиль не найден");
+        if(!prefs.edit().putString(dnsLink(transport),dns).commit())throw new IllegalStateException("Не удалось назначить DNS");
+    }
+    boolean scanBaseline(String transport){return prefs.getBoolean(key(Kind.TRANSPORT,transport,"scan_baseline"),false);}
     static String presetKey(String id){return "named_transport_preset_"+id;}
-    String assignment(Kind kind,Use use){return prefs.getString(assignKey(kind,use),use==Use.SCAN?INHERIT:use==Use.WHITE?"white":use==Use.BYEDPI?"direct":use.name().toLowerCase(Locale.ROOT));}
+    String assignment(Kind kind,Use use){
+        return kind==Kind.DNS?dnsId(id(Kind.TRANSPORT,use)):legacyAssignment(kind,use);
+    }
     String id(Kind kind,Use use){
         String id=assignment(kind,use);
         if(INHERIT.equals(id))id=assignment(kind,Use.VPN);
@@ -157,6 +259,7 @@ final class ProfileCatalog {
         return value;
     }
     void assign(Kind kind,Use use,String id){
+        if(kind==Kind.DNS){setDnsId(id(Kind.TRANSPORT,use),id);return;}
         if(!(use==Use.SCAN&&INHERIT.equals(id))&&!names(kind).has(id))throw new IllegalArgumentException("Профиль не найден");
         if(!prefs.edit().putString(assignKey(kind,use),id).commit())throw new IllegalStateException("Не удалось назначить профиль");
     }
@@ -174,7 +277,8 @@ final class ProfileCatalog {
                     if(kind==Kind.TRANSPORT&&!ByeDpiCatalog.prefs(context).edit().putString(presetKey(id),ByeDpiCatalog.prefs(context).getString(presetKey(from),"")).commit())
                         throw new IllegalStateException("Не удалось скопировать пресет");
                 }else if(kind==Kind.DNS)e.putString(key(kind,id,"value"),single(DnsSettings.Source.AUTO,DnsSettings.DEFAULT_VPN_DNS,DnsSettings.Strategy.AUTO,false,"").serialize());
-                else e.putString(key(kind,id,"connection_v1"),ConnectionSettings.defaults().serialize());
+                else e.putString(key(kind,id,"connection_v1"),ConnectionSettings.defaults().serialize())
+                    .putString(dnsLink(id),dnsId(id(Kind.TRANSPORT,Use.VPN)));
                 if(!e.commit())throw new IllegalStateException("Не удалось создать профиль");return id;
             }catch(JSONException invalid){throw new IllegalStateException("Не удалось создать профиль",invalid);}
         }
@@ -188,7 +292,10 @@ final class ProfileCatalog {
     }
     void delete(Kind kind,String id){
         synchronized(ProfileCatalog.class){
-            for(Use u:Use.values())if(id.equals(id(kind,u)))throw new IllegalArgumentException("Сначала назначьте другой профиль: "+u.label);
+            if(kind==Kind.DNS){
+                for(String transport:ids(Kind.TRANSPORT))if(id.equals(dnsId(transport)))
+                    throw new IllegalArgumentException("DNS используется транспортным пресетом: "+label(Kind.TRANSPORT,transport));
+            }else for(Use u:Use.values())if(id.equals(id(kind,u)))throw new IllegalArgumentException("Сначала назначьте другой профиль: "+u.label);
             JSONObject n=names(kind);n.remove(id);SharedPreferences.Editor e=prefs.edit().putString(namesKey(kind),n.toString());
             String p=prefix(kind)+id+"_";for(String k:prefs.getAll().keySet())if(k.startsWith(p))e.remove(k);
             if(!e.commit())throw new IllegalStateException("Не удалось удалить профиль");
@@ -212,7 +319,7 @@ final class ProfileCatalog {
         return key(Kind.TRANSPORT,explicitId==null?p.id(Kind.TRANSPORT,u):explicitId,scope+"_relay_"+field);
     }
     static void clear(Context c){
-        SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY);
+        SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY).remove(TRANSPORT_DNS_READY);
         for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_transport_"))e.remove(k);
         if(!e.commit())throw new IllegalStateException("Не удалось сбросить профили");
     }

@@ -76,6 +76,8 @@ public final class TunnelService extends VpnService {
     private boolean scanning;
     private boolean scanByeDpi;
     private boolean scanUseVpnDns,scanUseVpnTransport;
+    private boolean searchSession;
+    private String searchTransportId="",searchByeDpiPreset="";
     private String scanRelayMode="off";
     private boolean offerHy2Scan,hy2RetryScan,scanCaptureHy2,scanCertRejected,connectCertRejected;
     private boolean eligibleHy2(Profile p){
@@ -371,7 +373,7 @@ public final class TunnelService extends VpnService {
                     if(maxPing<1 || maxPing>60000) throw new IllegalArgumentException("ping threshold");
                     java.util.List<Profile> original = new java.util.ArrayList<>(app.profiles);
                     boolean throughTun=intent.getBooleanExtra("scan_tun",false);
-                    scanByeDpi=intent.getBooleanExtra("scan_byedpi",false);
+                    // The selected transport, resolved in loadSearchSettings, owns ByeDPI.
                     boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
                     ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",10),intent.getIntExtra("scan_speed_seconds",10));
                     java.util.Set<String> retryTargets=new java.util.LinkedHashSet<>(app.hy2RetryTargets);
@@ -396,9 +398,10 @@ public final class TunnelService extends VpnService {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
                     boolean checkOnly = CHECK.equals(intent.getAction());
+                    searchSession=false;
                     if(checkOnly){routing=RoutingSettings.defaults();requestedRouting=routing;loadSearchSettings();}
                     if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
-                        if(checkOnly&&searchAwgUnsupported()){stopTunnel("AmneziaWG: настройки DNS/транспорта VPN не поддерживаются; отключите соответствующий переключатель поиска");return;}
+                        if(checkOnly&&searchAwgUnsupported()){stopTunnel("AmneziaWG: выбранный транспортный пресет проверки несовместим; выберите пресет без дополнительных настроек");return;}
                         if(!checkOnly&&wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return;}
                         if(!checkOnly&&ConnectionMode.read(this)==ConnectionMode.HYBRID){stopTunnel("AmneziaWG: гибридный режим пока не поддерживается");return;}
                         worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
@@ -453,6 +456,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void startModeAfterStop(){
+        searchSession=false;
         app.active=-1;app.activeEngine="";app.activeHostTun=false;app.actualConnectionMode="";
         app.report="";app.awgLatency=-1;app.byeDpiUdpNoticePending=false;
         app.awgMode=false;app.pendingByeDpi=null;
@@ -1206,8 +1210,13 @@ public final class TunnelService extends VpnService {
 
     private void loadSearchSettings(){
         SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.SCAN);
+        searchSession=true;
+        searchTransportId=repo.transportId();
         scanUseVpnDns=repo.scanUseVpnDns();
         scanUseVpnTransport=repo.scanUseVpnTransport();
+        scanByeDpi=repo.scanByeDpi();
+        searchByeDpiPreset=ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(searchTransportId),"");
+        if(scanByeDpi&&!ByeDpiScanner.available(this))throw new IllegalStateException("ByeDPI отсутствует в сборке");
         // Split DNS follows actual routing; search is always global VPN.
         dns=scanUseVpnDns?repo.dns().livePolicy().withSplit(false):DnsSettings.defaults();
         connection=scanUseVpnTransport?repo.connection():ConnectionSettings.defaults();
@@ -1866,7 +1875,7 @@ public final class TunnelService extends VpnService {
         if((!forSearch&&((!whitelist&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()))||chain.enabled)
             throw new XrayConfig.InvalidProfile("Relay: обычный VPN требует глобальной маршрутизации; другая входная цепочка несовместима");
         String mode=forSearch?scanRelayMode:activeRelayMode();
-        String relayProfile=forSearch?new SettingsRepository(this,SettingsRepository.Scope.SCAN).transportId():null;
+        String relayProfile=forSearch?searchTransportId:null;
         if(!RelaySettings.AUTO.equals(mode)){
             RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist,relayProfile);
             if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
@@ -2274,7 +2283,7 @@ public final class TunnelService extends VpnService {
     // An empty country pool deliberately never falls back to untested presets.
     private List<ByeDpiScanner.Strategy> countryByeDpiCandidates(State state,String fingerprint){
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
-        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
+        String key=state==State.SCANNING&&scanOwner!=null?scanOwner.byeDpiPreset:searchSession?searchByeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
         if(!key.isEmpty())return null;
         RoutingSettings.Mode mode=state==State.SCANNING?new SettingsRepository(this).routing().mode:requestedRouting.mode;
         String country=CountryByeDpi.country(mode);
@@ -2293,7 +2302,7 @@ public final class TunnelService extends VpnService {
         android.content.SharedPreferences prefs=ByeDpiCatalog.prefs(this);
         List<String> hosts=ByeDpiScanner.hosts(prefs.getString("hosts",ByeDpiScanner.DEFAULT_HOSTS));
         boolean scan=state==State.SCANNING;
-        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
+        String key=scan&&scanOwner!=null?scanOwner.byeDpiPreset:searchSession?searchByeDpiPreset:ProfileCatalog.preset(this,ProfileCatalog.Use.VPN);
         ChainSettings.Endpoint endpoint=ChainSettings.byeDpiEndpoint(compiled,candidate.engine.usesHostTun());
         ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(forced!=null?forced:ByeDpiPresets.selected(key),endpoint.sni);
         ByeDpiScanner.Strategy strategy=manual!=null?manual:ByeDpiCatalog.verified(prefs,network,hosts);
@@ -2414,9 +2423,10 @@ public final class TunnelService extends VpnService {
         final ByeDpiUdpPolicy byeUdp=ByeDpiUdpPolicy.readVpn(ByeDpiCatalog.prefs(this));
         Checks.Result preflight=null;
         // Compile once so the same TCP/Mux options are verified before and after TUN.
-        if(!checkOnly||scanUseVpnTransport||wantsByeDpiHop()){
+        boolean requestedByeDpi=checkOnly?scanByeDpi:wantsByeDpiHop();
+        if(!checkOnly||scanUseVpnTransport||requestedByeDpi){
             // Recovery may supply a previously compiled candidate. Recompile from the profile.
-            boolean requestedByeDpi=wantsByeDpiHop(),requestedRelay=checkOnly?!"off".equals(scanRelayMode):wantsRelayHop();
+            boolean requestedRelay=checkOnly?!"off".equals(scanRelayMode):wantsRelayHop();
             if(checkOnly&&requestedByeDpi&&(chain.enabled||requestedRelay))throw new XrayConfig.InvalidProfile("ByeDPI несовместим с выбранной входной цепочкой поиска");
             String rawBase=(requestedByeDpi||requestedRelay)?app.engines.compileVerified(c.engine,p,true):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
@@ -2771,7 +2781,7 @@ public final class TunnelService extends VpnService {
         if(checkOnly?"off".equals(scanRelayMode):!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
-        boolean requireByeDpi=wantsByeDpiHop()&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
+        boolean requireByeDpi=(checkOnly?scanByeDpi:wantsByeDpiHop())&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->
             routing.supports(c.engine.usesHostTun())&&dns.supports(c.engine.usesHostTun())&&ConnectionMode.compatible(c));
         for(EngineManager.Candidate c:selection.candidates) {
             if(requireByeDpi&&!ConnectionMode.compatible(c))continue;

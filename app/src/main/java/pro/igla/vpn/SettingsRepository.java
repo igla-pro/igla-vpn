@@ -22,8 +22,8 @@ final class SettingsRepository {
         use=scope==Scope.WHITELIST?ProfileCatalog.Use.WHITE:scope==Scope.BYEDPI?ProfileCatalog.Use.BYEDPI:
             scope==Scope.DIRECT?ProfileCatalog.Use.DIRECT:scope==Scope.SCAN?ProfileCatalog.Use.SCAN:ProfileCatalog.Use.VPN;
         editingProfile=selectedDns!=null||selectedTransport!=null;
-        dnsId=selectedDns==null?catalog.id(ProfileCatalog.Kind.DNS,use):selectedDns;
         transportId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,use):selectedTransport;
+        dnsId=selectedDns==null?catalog.dnsId(transportId):selectedDns;
         subscriptionId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SUBSCRIPTIONS):selectedTransport;
         connectionKey=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,transportId,"connection_v1");
         dnsKey=ProfileCatalog.key(ProfileCatalog.Kind.DNS,dnsId,"value");
@@ -32,32 +32,41 @@ final class SettingsRepository {
     String subscriptionId(){return subscriptionId;}
     private String subscriptionKey(String key){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,subscriptionId,key);}
     private String chainKey(){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,transportId,"chain_v1");}
-    // Search preferences are shared by batch and isolated server checks, not by mode.
-    boolean scanUseVpnDns(){return prefs.getBoolean("scan_use_vpn_dns_v1",true);}
-    boolean scanUseVpnTransport(){return prefs.getBoolean("scan_use_vpn_transport_v1",true);}
-    void saveScanSettings(boolean dns,boolean transport){
-        if(!prefs.edit().putBoolean("scan_use_vpn_dns_v1",dns)
-            .putBoolean("scan_use_vpn_transport_v1",transport).commit())
-            throw new IllegalStateException("Не удалось сохранить настройки поиска");
+    // Both single-server and batch checks resolve one transport and its DNS.
+    boolean scanUseVpnDns(){
+        SettingsRepository scan=scope==Scope.SCAN?this:new SettingsRepository(context,Scope.SCAN);
+        return BuildConfig.SINGLE_APK_TUN&&scan.catalog.dns(scan.dnsId).enabled;
+    }
+    boolean scanUseVpnTransport(){
+        if(!BuildConfig.SINGLE_APK_TUN)return false;
+        SettingsRepository scan=scope==Scope.SCAN?this:new SettingsRepository(context,Scope.SCAN);
+        if(!scan.catalog.scanBaseline(scan.transportId))return true;
+        // The migrated baseline stays unmodified until the user actually
+        // configures network options, a chain or a relay in its editor.
+        try{return !scan.connection().serialize().equals(ConnectionSettings.defaults().serialize())
+            ||scan.chain().enabled||!"off".equals(RelaySettings.vpnMode(context,false,scan.transportId));}
+        catch(org.json.JSONException invalid){throw new IllegalStateException("Некорректный транспорт проверки",invalid);}
+    }
+    boolean scanByeDpi(){
+        SettingsRepository scan=scope==Scope.SCAN?this:new SettingsRepository(context,Scope.SCAN);
+        return BuildConfig.SINGLE_APK_TUN&&scan.catalog.byeDpi(scan.transportId);
     }
     String scanSettingsSignature(){
         SettingsRepository scan=new SettingsRepository(context,Scope.SCAN);
-        StringBuilder v=new StringBuilder().append(scanUseVpnDns()).append(':').append(scanUseVpnTransport());
-        if(scanUseVpnDns())v.append(':').append(prefs.getString(scan.dnsKey,""));
-        if(scanUseVpnTransport()){
-            v.append(':').append(prefs.getString(scan.connectionKey,"")).append(':').append(prefs.getString(scan.chainKey(),""));
-            String prefix=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,scan.transportId,"");
-            java.util.TreeMap<String,Object> all=new java.util.TreeMap<>();
-            for(java.util.Map.Entry<String,?> item:prefs.getAll().entrySet())if(item.getKey().startsWith(prefix))all.put(item.getKey(),item.getValue());
-            v.append(':').append(all).append(':').append(catalog.preset(ProfileCatalog.Use.SCAN));
-        }
+        StringBuilder v=new StringBuilder("transport-dns-v1:").append(scan.transportId).append(':').append(scan.dnsId)
+            .append(':').append(scan.scanUseVpnDns()).append(':').append(scan.scanUseVpnTransport()).append(':').append(scan.scanByeDpi());
+        v.append(':').append(prefs.getString(scan.dnsKey,""));
+        String prefix=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,scan.transportId,"");
+        java.util.TreeMap<String,Object> all=new java.util.TreeMap<>();
+        for(java.util.Map.Entry<String,?> item:prefs.getAll().entrySet())if(item.getKey().startsWith(prefix))all.put(item.getKey(),item.getValue());
+        v.append(':').append(all).append(':').append(catalog.preset(ProfileCatalog.Use.SCAN));
         return SubscriptionMetadata.hash(v.toString());
     }
     /** Named profiles were already snapshotted during catalog migration. */
     void initializeModeProfile(){}
     private void validateLocalRouting(RoutingSettings.Mode mode){}
     String subscriptionEchDoh(){
-        DnsSettings d=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.SUBSCRIPTIONS));
+        DnsSettings d=catalog.dns(catalog.dnsId(subscriptionId));
         if(d.vpnSource!=DnsSettings.Source.NETWORK&&d.vpnSource!=DnsSettings.Source.AUTO){
             DnsSettings.Endpoint endpoint=d.vpnEndpoint();
             if("https".equals(endpoint.type))return EchOptions.resolver(endpoint.address());
@@ -219,7 +228,7 @@ final class SettingsRepository {
         if(scope==Scope.WHITELIST&&local)direct=primary;
         return ProfileCatalog.aggregate(primary,direct,bye,local);
     }
-    DnsSettings subscriptionDns(){return catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.SUBSCRIPTIONS));}
+    DnsSettings subscriptionDns(){return catalog.dns(catalog.dnsId(subscriptionId));}
     void saveDns(DnsSettings settings){
         if(editingProfile){catalog.saveDns(dnsId,settings);return;}
         settings.validate(routing());connection().validateDns(settings);

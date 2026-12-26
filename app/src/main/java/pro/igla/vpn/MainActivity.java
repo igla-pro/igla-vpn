@@ -1537,10 +1537,15 @@ public final class MainActivity extends Activity {
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));strategy.setSelection(initial.strategy.ordinal());
         wrap.addView(routeNote("IP-стратегия"));wrap.addView(strategy);
         CheckBox fake=new CheckBox(this);fake.setText("FakeDNS (sing-box / TUN)");fake.setChecked(initial.fake);wrap.addView(fake);
+        CheckBox scanDns=new CheckBox(this);scanDns.setText("Применять DNS при проверке серверов");scanDns.setChecked(initial.enabled);wrap.addView(scanDns);
         wrap.addView(routeNote("Hosts · домен и IP, по одному на строку"));
         EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts);
         SettingsPage<DnsSettings> page=new SettingsPage<>("DNS","Авто: защищённый DNS для VPN, DNS сети для Direct и ByeDPI. В смешанной маршрутизации IP-стратегия и Hosts основного профиля общие. ECH требует DoH.",
-            wrap,()->ProfileCatalog.single(selectedDnsSource(source),address.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],fake.isChecked(),hosts.getText().toString()));
+            wrap,()->{
+                DnsSettings chosen=ProfileCatalog.single(selectedDnsSource(source),address.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],fake.isChecked(),hosts.getText().toString());
+                return scanDns.isChecked()?chosen:new DnsSettings(false,false,chosen.fake,chosen.remote.address(),chosen.domestic.address(),
+                    chosen.strategy,chosen.hostText(),chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
+            });
         settingsDialog(Collections.singletonList(page),0,()->{if(!profileEditAllowed())throw new IllegalStateException("Отключите VPN");catalog.saveDns(id,page.read.get());},catalog.label(ProfileCatalog.Kind.DNS,id),()->false);
     }
     private void showNamedTransportProfile(String id){
@@ -1548,6 +1553,24 @@ public final class MainActivity extends Activity {
         ProfileCatalog catalog=new ProfileCatalog(this);
         SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id);
         LinearLayout root=box(true);
+        LinearLayout dnsRow=box(false);
+        Button dnsChoice=routingButton("DNS: "+catalog.label(ProfileCatalog.Kind.DNS,catalog.dnsId(id))+"  ▾",()->{});
+        flex(dnsRow,dnsChoice);
+        Button dnsGear=button("⚙",MINT,PANEL);dnsGear.setContentDescription("Редактировать DNS-пресет");
+        dnsGear.setPadding(0,0,0,0);
+        LinearLayout.LayoutParams dnsGearParams=new LinearLayout.LayoutParams(dp(48),dp(48));dnsGearParams.setMarginStart(dp(6));
+        dnsRow.addView(dnsGear,dnsGearParams);root.addView(dnsRow,-1,-2);
+        dnsChoice.setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            List<String> ids=catalog.ids(ProfileCatalog.Kind.DNS);
+            String[] labels=ids.stream().map(dns->catalog.label(ProfileCatalog.Kind.DNS,dns)).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Пресет DNS").setSingleChoiceItems(labels,ids.indexOf(catalog.dnsId(id)),(d,i)->{
+                try{if(!profileEditAllowed())return;catalog.setDnsId(id,ids.get(i));
+                    dnsChoice.setText("DNS: "+labels[i]+"  ▾");d.dismiss();app.refresh();}
+                catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            }).setNegativeButton("Отмена",null).show();
+        });
+        dnsGear.setOnClickListener(v->{if(profileEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
         settingsEntry(root,"Сеть, TLS и ECH","TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
             SettingsPage<ConnectionSettings> page=connectionPage(repo);
             settingsDialog(Collections.singletonList(page),0,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->false);
@@ -1582,51 +1605,45 @@ public final class MainActivity extends Activity {
         homeProfileSelectors.setVisibility(visible?View.VISIBLE:View.GONE);
         if(visible)refreshProfileSelectors(homeProfileSelectors,homeProfileUse());
     }
-    private String profileKindLabel(ProfileCatalog.Kind kind){
-        return kind==ProfileCatalog.Kind.DNS?"DNS":"Транспорт";
+    private boolean canAssignTransport(ProfileCatalog.Use use){
+        return canResetVpnSettings()||use==ProfileCatalog.Use.SCAN&&app.state==State.ACTIVE&&canChoose()
+            &&!app.checking&&!app.speedChecking&&!app.systemAlwaysOn&&!app.systemLockdown;
     }
     private void addProfileSelectors(LinearLayout parent,java.util.function.Supplier<ProfileCatalog.Use> use){
-        for(ProfileCatalog.Kind kind:ProfileCatalog.Kind.values()){
-            LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
-            Button value=routingButton(profileKindLabel(kind)+"  ▾",()->{});
-            value.setTag("profile-choice-"+kind.name());flex(row,value);
-            value.setOnClickListener(v->chooseAssignedProfile(kind,use.get(),parent));
-            Button gear=button("⚙",MINT,PANEL);gear.setTag("profile-gear-"+kind.name());
-            gear.setContentDescription("Редактировать пресет "+profileKindLabel(kind));
-            gear.setPadding(0,0,0,0);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMarginStart(dp(6));
-            row.addView(gear,lp);
-            gear.setOnClickListener(v->{
-                if(!profileEditAllowed())return;
-                try{
-                    String id=new ProfileCatalog(this).id(kind,use.get());
-                    if(kind==ProfileCatalog.Kind.DNS)showNamedDnsProfile(id);else showNamedTransportProfile(id);
-                }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-            });
-            parent.addView(row,-1,-2);
-        }
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        Button value=routingButton("Транспорт  ▾",()->{});
+        value.setTag("profile-choice-TRANSPORT");flex(row,value);
+        value.setOnClickListener(v->chooseAssignedTransport(use.get(),parent));
+        Button gear=button("⚙",MINT,PANEL);gear.setTag("profile-gear-TRANSPORT");
+        gear.setContentDescription("Редактировать пресет транспорта");
+        gear.setPadding(0,0,0,0);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMarginStart(dp(6));
+        row.addView(gear,lp);
+        gear.setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            try{showNamedTransportProfile(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,use.get()));}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+        parent.addView(row,-1,-2);
     }
     private void refreshProfileSelectors(LinearLayout parent,ProfileCatalog.Use use){
         ProfileCatalog catalog=new ProfileCatalog(this);
-        for(ProfileCatalog.Kind kind:ProfileCatalog.Kind.values()){
-            Button value=(Button)parent.findViewWithTag("profile-choice-"+kind.name());
-            Button gear=(Button)parent.findViewWithTag("profile-gear-"+kind.name());
-            value.setText(profileKindLabel(kind)+": "+catalog.label(kind,catalog.assignment(kind,use))+"  ▾");
-            boolean enabled=canResetVpnSettings();
-            value.setEnabled(enabled);gear.setEnabled(enabled);
-        }
+        Button value=(Button)parent.findViewWithTag("profile-choice-TRANSPORT");
+        Button gear=(Button)parent.findViewWithTag("profile-gear-TRANSPORT");
+        value.setText("Транспорт: "+catalog.label(ProfileCatalog.Kind.TRANSPORT,catalog.assignment(ProfileCatalog.Kind.TRANSPORT,use))+"  ▾");
+        value.setEnabled(canAssignTransport(use));gear.setEnabled(canResetVpnSettings());
     }
-    private void chooseAssignedProfile(ProfileCatalog.Kind kind,ProfileCatalog.Use use,LinearLayout parent){
-        if(!profileEditAllowed())return;
+    private void chooseAssignedTransport(ProfileCatalog.Use use,LinearLayout parent){
+        if(!canAssignTransport(use)){importNotice("Завершите текущие операции");return;}
         try{
-            ProfileCatalog catalog=new ProfileCatalog(this);
+            ProfileCatalog catalog=new ProfileCatalog(this);ProfileCatalog.Kind kind=ProfileCatalog.Kind.TRANSPORT;
             List<String> choices=new ArrayList<>(catalog.ids(kind));
             if(use==ProfileCatalog.Use.SCAN)choices.add(0,ProfileCatalog.INHERIT);
             String[] labels=choices.stream().map(id->catalog.label(kind,id)).toArray(String[]::new);
-            new AlertDialog.Builder(this).setTitle(use.label+" · "+profileKindLabel(kind)).setSingleChoiceItems(labels,
+            new AlertDialog.Builder(this).setTitle(use.label+" · Транспорт").setSingleChoiceItems(labels,
                 choices.indexOf(catalog.assignment(kind,use)),(d,i)->{
                     try{
-                        if(!profileEditAllowed())return;
+                        if(!canAssignTransport(use))return;
                         catalog.assign(kind,use,choices.get(i));
                         refreshProfileSelectors(parent,use);d.dismiss();render();
                         if(screen==3)renderRoutingScreen();
@@ -1645,9 +1662,9 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Назначение профилей").setView(scroll).setNegativeButton("Закрыть",null).show();
     }
     private void showSubscriptionSettingsHome(){
-        LinearLayout root=box(true);SettingsRepository repo=new SettingsRepository(this);
-        Button transport=button(subscriptionTransportLabel(repo),INK,PANEL);
-        transport.setOnClickListener(v->chooseSubscriptionTransport(repo,transport));root.addView(transport);
+        LinearLayout root=box(true);
+        addProfileSelectors(root,()->ProfileCatalog.Use.SUBSCRIPTIONS);
+        refreshProfileSelectors(root,ProfileCatalog.Use.SUBSCRIPTIONS);
         settingsEntry(root,"Управление подписками","Источники и автообновление",this::showSubscriptionManagement);
         settingsEntry(root,"Импорт","HTTPS, буфер, файл, QR",this::showSubscriptionsMenu);
         settingsEntry(root,"Заголовки клиента",Subscription.incyCompatibility(this)?"Совместимость INCY":"igLA VPN",()->{
@@ -2119,10 +2136,8 @@ public final class MainActivity extends Activity {
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
                 row.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
             }
-            SettingsRepository settings=new SettingsRepository(this);
-            Button transport=button(subscriptionTransportLabel(settings),INK,PANEL);
-            content.addView(transport,-1,-2);
-            transport.setOnClickListener(v->chooseSubscriptionTransport(settings,transport));
+            addProfileSelectors(content,()->ProfileCatalog.Use.SUBSCRIPTIONS);
+            refreshProfileSelectors(content,ProfileCatalog.Use.SUBSCRIPTIONS);
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
@@ -4274,36 +4289,14 @@ public final class MainActivity extends Activity {
         engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
         form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));
-        SettingsRepository searchSettings=new SettingsRepository(this,SettingsRepository.Scope.VPN);
-        CheckBox vpnDns=new CheckBox(this);
-        vpnDns.setText("Использовать назначенный DNS");
-        vpnDns.setTag("scan-dialog-vpn-dns");
-        vpnDns.setChecked(searchSettings.scanUseVpnDns());
-        form.addView(vpnDns);
-        CheckBox vpnTransport=new CheckBox(this);
-        vpnTransport.setText("Использовать назначенный транспорт");
-        vpnTransport.setTag("scan-dialog-vpn-transport");
-        vpnTransport.setChecked(searchSettings.scanUseVpnTransport());
-        form.addView(vpnTransport);
-        android.widget.CompoundButton.OnCheckedChangeListener saveSearch=(button,on)->{
-            try{searchSettings.saveScanSettings(vpnDns.isChecked(),vpnTransport.isChecked());}
-            catch(RuntimeException failure){importNotice("Не удалось сохранить настройки поиска");}
-        };
-        vpnDns.setOnCheckedChangeListener(saveSearch);vpnTransport.setOnCheckedChangeListener(saveSearch);
-        form.addView(text("Действует для всех проверок, включая отдельный сервер. DNS и IPv4/IPv6 работают через локальный прокси. Системный VPN включается при проверке через TUN, использовании FakeDNS или параметров интерфейса (MTU, Sniffing, ограничение UDP). Весь тестовый трафик идёт через проверяемый сервер.",12,MUTED,false));
-        CheckBox byeDpi=new CheckBox(this);
-        byeDpi.setText("Тестировать с ByeDPI (совместимые серверы)");
-        byeDpi.setTag("scan-dialog-byedpi");
-        boolean byeAvailable=BuildConfig.SINGLE_APK_TUN&&ByeDpiScanner.available(this);
-        byeDpi.setEnabled(byeAvailable);
-        byeDpi.setChecked(byeAvailable&&new ProfileCatalog(this).byeDpi(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SCAN)));
-        form.addView(byeDpi);
-        Button scanPreset=button("Пресет: "+ByeDpiPresets.title(ProfileCatalog.preset(this,ProfileCatalog.Use.SCAN))+" ▾",MINT,PANEL);
-        scanPreset.setEnabled(byeDpi.isChecked());
-        byeDpi.setOnCheckedChangeListener((v,on)->scanPreset.setEnabled(on));
-        scanPreset.setOnClickListener(v->chooseByeDpiPreset(profilePresetKey(ProfileCatalog.Use.SCAN),()->scanPreset.setText(
-            "Пресет: "+ByeDpiPresets.title(ProfileCatalog.preset(this,ProfileCatalog.Use.SCAN))+" ▾")));
-        form.addView(scanPreset);
+        if(BuildConfig.SINGLE_APK_TUN){
+            LinearLayout profiles=box(true);
+            addProfileSelectors(profiles,()->ProfileCatalog.Use.SCAN);
+            refreshProfileSelectors(profiles,ProfileCatalog.Use.SCAN);
+            form.addView(profiles,-1,-2);
+        }
+        TextView searchNote=routeNote("DNS и ByeDPI определяются выбранным транспортным пресетом. Системный VPN используется только при проверке через TUN или когда выбранные параметры требуют интерфейса. Тестовый трафик идёт через проверяемый сервер.");
+        form.addView(searchNote,-1,-2);
         CheckBox hy2Offer=new CheckBox(this);
         hy2Offer.setText("Разрешить HY2 без проверки сертификата");
         hy2Offer.setChecked(scanAutoHy2Insecure);form.addView(hy2Offer);
@@ -4331,9 +4324,8 @@ public final class MainActivity extends Activity {
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(ignored->{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-                try{searchSettings.saveScanSettings(vpnDns.isChecked(),vpnTransport.isChecked());}
-                catch(RuntimeException failure){importNotice("Не удалось сохранить настройки поиска");return;}
-                scanByeDpi=byeDpi.isChecked();
+                scanByeDpi=new SettingsRepository(this,SettingsRepository.Scope.SCAN).scanByeDpi();
+                if(scanByeDpi&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в этой сборке");return;}
                 scanAutoHy2Insecure=hy2Offer.isChecked();
                 getPreferences(MODE_PRIVATE).edit().putBoolean("scanAutoHy2Insecure",scanAutoHy2Insecure).apply();
                 applyScanDialog(dialog,page,engine,modes,saved,true);
@@ -4347,22 +4339,15 @@ public final class MainActivity extends Activity {
     private void applyScanDialog(AlertDialog dialog,SettingsPage<ScanOptions> page,Spinner engine,
                                  java.util.List<String> modes,ScanCheckpoint saved,boolean forceNew){
         if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn)return;
-        if(saved!=null&&app.resumableScan()!=saved){
+        if(!forceNew&&saved!=null&&app.resumableScan()!=saved){
             importNotice("Прогресс изменился. Откройте проверку заново.");return;
         }
         try{
             ScanOptions draft=page.read.get();
             String mode=modes.get(engine.getSelectedItemPosition());
             if(!app.engines.available(mode))throw new IllegalArgumentException("Ядро недоступно");
-            // Keep existing shared core, checkpoint and candidate selection semantics.
-            if(BuildConfig.SINGLE_APK_TUN&&!mode.equals(app.engines.mode())){
-                SettingsRepository repo=new SettingsRepository(this);
-                ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
-                if(EngineManager.SING.equals(mode)&&!route.supports(false))
-                    throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
-                if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))
-                    throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
-            }
+            // The selected scan transport is validated by the isolated
+            // candidate checker, not by the currently active VPN routing.
             boolean resume=saved!=null&&!forceNew&&saved.matches(BuildConfig.VERSION_NAME,mode,draft.minimum,draft.ping,draft.tun,draft.delete,draft.timeouts,scanByeDpi);
             if(saved!=null&&!forceNew&&!resume){
                 new AlertDialog.Builder(this).setTitle("Начать новую проверку?")
@@ -4376,7 +4361,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startScanDraft(AlertDialog dialog,ScanOptions options,String mode,boolean resume,ScanCheckpoint saved){
-        if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(saved!=null&&app.resumableScan()!=saved))return;
+        if(!canChoose()||app.checking||app.profiles.isEmpty()||app.systemAlwaysOn||(resume&&saved!=null&&app.resumableScan()!=saved))return;
         app.pendingScanScope=currentScanScope();
         app.scanSourceId=sourceFilter;
         if(app.pendingScanScope.isEmpty()){importNotice("Нет серверов для проверки");return;}
@@ -4385,6 +4370,8 @@ public final class MainActivity extends Activity {
             importNotice("Настройки поиска изменились. Начните новую проверку.");return;
         }
         if(resume&&saved!=null)scanByeDpi=saved.byeDpi;
+        else scanByeDpi=new SettingsRepository(this,SettingsRepository.Scope.SCAN).scanByeDpi();
+        if(scanByeDpi&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
         scanMinimum=options.minimum;scanMaxPing=options.ping;scanThroughTun=options.tun;scanDeleteBad=options.delete;scanTimeouts=options.timeouts;
         if(!resume)getPreferences(MODE_PRIVATE).edit().putLong("scanMaxPing",scanMaxPing)
             .putString("scanMinimum",Double.toString(scanMinimum)).putBoolean("scanThroughTun",scanThroughTun)

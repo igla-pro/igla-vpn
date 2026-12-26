@@ -1587,9 +1587,12 @@ public final class MainActivity extends Activity {
         Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);downloadBye.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);root.addView(downloadBye);
         preset.setOnClickListener(v->chooseByeDpiPreset(ProfileCatalog.presetKey(id),()->preset.setText("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(id),""))+"  ▾")));
         bye.setOnCheckedChangeListener((v,on)->{try{if(!profileEditAllowed())return;catalog.saveByeDpi(id,on);preset.setVisibility(on?View.VISIBLE:View.GONE);downloadBye.setVisibility(on?View.VISIBLE:View.GONE);}catch(RuntimeException invalid){importNotice(invalid.getMessage());}});
-        settingsEntry(root,"Входной relay VPN",RelaySettings.label(RelaySettings.vpnMode(this,false,id)),()->chooseVpnRelay(false,id));
-        settingsEntry(root,"Локальный relay Direct",RelaySettings.label(RelaySettings.localMode(this,id)),()->chooseLocalRelay(id));
-        root.addView(routeNote("Настройки сервера (SNI, Host, сертификат, CDN) сохраняются в его конфигурации. Режимы используют совместимые разделы профиля. Входной и локальный relay имеют разные требования к серверу."));
+        LinearLayout relayCard=infoCard(sharedRelayLabel(id));
+        detailLine(relayCard,"Relay  ›",16);
+        relayCard.setContentDescription("Relay");relayCard.setClickable(true);relayCard.setFocusable(true);
+        relayCard.setOnClickListener(v->chooseSharedRelay(id,()->((TextView)relayCard.getChildAt(0)).setText(sharedRelayLabel(id))));
+        addCard(root,relayCard);
+        root.addView(routeNote("Настройки сервера (SNI, Host, сертификат, CDN) сохраняются в его конфигурации. Relay использует общие адрес и ключ; VPN и noVPN требуют соответствующей серверной роли."));
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
     }
@@ -1764,132 +1767,124 @@ public final class MainActivity extends Activity {
         try{RelaySettings cfg=RelaySettings.readLocal(this,mode);return cfg!=null&&cfg.udp;}
         catch(RuntimeException invalid){return false;}
     }
-    private void chooseLocalRelay(){chooseLocalRelay(null);}
-    private void chooseLocalRelay(String profileId){
+    private String sharedRelayLabel(String id){
+        if(RelaySettings.shared(this,id)){
+            String mode=RelaySettings.sharedMode(this,id);
+            String roles=(!"off".equals(RelaySettings.vpnMode(this,false,id))?" · VPN":"")+
+                (!"off".equals(RelaySettings.localMode(this,id))?" · noVPN":"");
+            return RelaySettings.label(mode)+roles;
+        }
+        String vpn=RelaySettings.legacyMode(this,id,"vpn"),white=RelaySettings.legacyMode(this,id,"whitelist"),local=RelaySettings.legacyMode(this,id,"whitelist_local");
+        if("off".equals(vpn)&&"off".equals(white)&&"off".equals(local))return "Выключен";
+        return "Старые настройки: VPN "+RelaySettings.label(vpn)+
+            (!"off".equals(white)?" / "+RelaySettings.label(white):"")+" · noVPN "+RelaySettings.label(local);
+    }
+    private void relayProfileSaved(Runnable changed){
+        changed.run();refreshModeSettings();render();
+        if(modeReconnectPending())reconnectMode();else app.refresh();
+    }
+    private void chooseSharedRelay(String id,Runnable changed){
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
-        String current=RelaySettings.localMode(this,profileId);
-        new AlertDialog.Builder(this).setTitle("Локальный relay · Direct")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN","Авто: выбранные relay","WebRTC","Yandex Cloud S3","VK Cloud S3","Selectel S3"},RelaySettings.SELECTEL.equals(current)?10:RelaySettings.VK.equals(current)?9:RelaySettings.YANDEX.equals(current)?8:RelaySettings.WEBRTC.equals(current)?7:RelaySettings.AUTO.equals(current)?6:RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
-                d.dismiss();if(!canChangeMode())return;
-                if(i==0){
-                    try{RelaySettings.disableLocal(this,profileId);localRelayChanged();}
-                    catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                }else if(i==6){showRelayAuto(true,true,profileId);}
-                else showLocalRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:i==5?RelaySettings.TURN:i==7?RelaySettings.WEBRTC:i==8?RelaySettings.YANDEX:i==9?RelaySettings.VK:i==10?RelaySettings.SELECTEL:RelaySettings.API,profileId);
-            }).setNegativeButton("Отмена",null).show();
+        String[] modes={"off",RelaySettings.DNS,RelaySettings.API,RelaySettings.ICMP,RelaySettings.MASQUE,RelaySettings.TURN,
+            RelaySettings.AUTO,RelaySettings.WEBRTC,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL};
+        String[] labels=java.util.Arrays.stream(modes).map(RelaySettings::label).toArray(String[]::new);
+        int selected=RelaySettings.shared(this,id)?java.util.Arrays.asList(modes).indexOf(RelaySettings.sharedMode(this,id)):-1;
+        new AlertDialog.Builder(this).setTitle("Relay").setSingleChoiceItems(labels,selected,(d,i)->{
+            d.dismiss();if(!canChangeMode())return;
+            if(i==0){
+                new AlertDialog.Builder(this).setTitle("Выключить relay?").setMessage("Relay будет выключен для VPN и noVPN в этом пресете. Сохранённые параметры останутся.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Выключить",(dialog,n)->{
+                        if(!canChangeMode())return;
+                        try{RelaySettings.disableShared(this,id);relayProfileSaved(changed);}
+                        catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                    }).show();
+            }else if(i==6)showSharedRelayAuto(id,changed);
+            else editSharedRelay(modes[i],id,changed);
+        }).setNegativeButton("Отмена",null).show();
     }
-    private void localRelayChanged(){
-        refreshModeSettings();render();
-        if(modeReconnectPending()&&ConnectionMode.whitelistEnabled(this)&&ConnectionMode.whitelistLocal(this))reconnectMode();
-    }
-    private void showRelayAuto(boolean local,boolean whitelist){showRelayAuto(local,whitelist,null);}
-    private void showRelayAuto(boolean local,boolean whitelist,String profileId){
-        java.util.List<String> modes=new java.util.ArrayList<>();
-        java.util.List<String> names=new java.util.ArrayList<>();
-        for(String m:RelaySettings.AUTO_ORDER)try{
-            RelaySettings cfg=local?RelaySettings.readLocal(this,m,profileId):RelaySettings.readVpn(this,m,whitelist,profileId);
-            if(cfg!=null){modes.add(m);names.add(RelaySettings.label(m)+(cfg.udp?" · UDP":" · TCP"));}
-        }catch(RuntimeException invalid){}
-        if(modes.isEmpty()){importNotice("Сначала настройте хотя бы один relay");return;}
+    private void showSharedRelayAuto(String id,Runnable changed){
+        List<String> modes=new ArrayList<>(),labels=new ArrayList<>();
+        try{
+            for(String m:RelaySettings.AUTO_ORDER){
+                RelaySettings.SharedRelay cfg=RelaySettings.readShared(this,id,m);
+                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m)+(cfg.vpn!=null?" · VPN":"")+(cfg.local!=null?" · noVPN":""));}
+            }
+        }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
+        if(modes.isEmpty()){importNotice("Сначала сохраните хотя бы один общий relay");return;}
         boolean[] enabled=new boolean[modes.size()];
-        java.util.List<String> saved=RelaySettings.autoModes(this,local,whitelist,profileId);
+        java.util.Set<String> saved=RelaySettings.sharedAuto(this,id);
         for(int i=0;i<enabled.length;i++)enabled[i]=saved.contains(modes.get(i));
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · порядок проверки relay")
-            .setMultiChoiceItems(names.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
-            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(!canChangeMode()||(!local&&profileId==null&&!canConfigureRelay(whitelist)))return;
-            java.util.Set<String> chosen=new java.util.HashSet<>();
-            for(int i=0;i<enabled.length;i++)if(enabled[i])chosen.add(modes.get(i));
-            try{
-                RelaySettings.saveAuto(this,local,whitelist,chosen,profileId);d.dismiss();
-                if(local)localRelayChanged();
-                else{refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
-            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-        });
-    }
-    private void showLocalRelayConfig(String mode,String profileId){
-        RelaySettings saved;
-        try{saved=RelaySettings.readLocal(this,mode,profileId);}catch(RuntimeException invalid){saved=null;}
-        boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode),turn=RelaySettings.TURN.equals(mode),rtc=RelaySettings.WEBRTC.equals(mode),cloud=CloudRelay.mode(mode);
-        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
-        if(turn||cloud)endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
-        key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        android.widget.CheckBox udp=new android.widget.CheckBox(this);
-        udp.setText(cloud?"UDP через S3 (очень медленно)":rtc?"UDP через WebRTC (до 1024 байт)":turn?"UDP через TURN (до 1024 байт)":masque?"UDP через MASQUE (до 1024 байт)":icmp?"UDP через ICMP (экспериментально)":dns?"UDP через DNS (очень медленно, экспериментально)":"UDP через HTTPS API (экспериментально)");
-        udp.setChecked(saved!=null&&saved.udp);
-        panel.addView(udp);
-        panel.addView(routeNote(cloud?"Собственный закрытый S3 bucket и relay worker. Запросы и ответы зашифрованы; возможны высокая задержка и плата за API.":rtc?"Собственный WebRTC DataChannel с HTTPS-сигнализацией и DTLS. UDP до 1024 байт.":turn?"TURN UDP и собственный зашифрованный relay. TCP и UDP до 1024 байт.":masque?"Собственный HTTP/3 CONNECT-UDP relay. TCP и опционально UDP до 1024 байт.":icmp?"Собственный ICMP relay, доступ по IPv4, AES-GCM. UDP до 1350 байт; требует разрешённых UDP-портов на сервере.":dns?"DNS UDP требует сервер с -udp-dns. Датаграммы до 1500 байт делятся на запросы; очень высокая задержка. Без переключателя только TCP. Direct, ByeDPI и Бан сохраняются.":"TCP VPN-правил через зашифрованный relay; UDP опционально, требуется поддержка сервера и разрешение UDP в настройках соединения. Direct, ByeDPI и Бан сохраняются."));
-        ScrollView sc=new ScrollView(this);sc.addView(panel);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Локальный "+RelaySettings.label(mode)).setView(sc)
+            .setMultiChoiceItems(labels.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!canChangeMode())return;
-            try{RelaySettings.saveLocal(this,RelaySettings.local(mode,endpoint.getText().toString(),key.getText().toString(),udp.isChecked()),profileId);d.dismiss();localRelayChanged();}
+            java.util.Set<String> chosen=new java.util.HashSet<>();
+            for(int i=0;i<enabled.length;i++)if(enabled[i])chosen.add(modes.get(i));
+            try{RelaySettings.saveSharedAuto(this,id,chosen);d.dismiss();relayProfileSaved(changed);}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private String vpnRelayLabel(boolean whitelist){
-        String mode=RelaySettings.vpnMode(this,whitelist);
-        return RelaySettings.label(mode);
+    private void editSharedRelay(String mode,String id,Runnable changed){
+        try{
+            RelaySettings.SharedRelay saved=RelaySettings.readShared(this,id,mode);
+            if(saved!=null){showSharedRelayConfig(mode,id,saved.vpn,saved.local,changed);return;}
+            RelaySettings vpn=RelaySettings.readLegacy(this,mode,"vpn",id);
+            RelaySettings white=RelaySettings.readLegacy(this,mode,"whitelist",id);
+            RelaySettings local=RelaySettings.readLegacy(this,mode,"whitelist_local",id);
+            List<RelaySettings> choices=new ArrayList<>();List<String> names=new ArrayList<>();
+            if(vpn!=null){choices.add(vpn);names.add("Старый входной VPN");}
+            if(white!=null){choices.add(white);names.add("Старый входной VPN белых списков");}
+            if(local!=null){choices.add(local);names.add("Старый локальный noVPN");}
+            if(choices.isEmpty()){showSharedRelayConfig(mode,id,null,null,changed);return;}
+            boolean same=true;
+            for(RelaySettings cfg:choices)if(!cfg.endpoint.equals(choices.get(0).endpoint)||!cfg.keyHex.equals(choices.get(0).keyHex))same=false;
+            if(vpn!=null&&white!=null&&(!vpn.origin.equals(white.origin)||vpn.port!=white.port||vpn.udp!=white.udp))same=false;
+            if(same){showSharedRelayConfig(mode,id,vpn!=null?vpn:white,local,changed);return;}
+            new AlertDialog.Builder(this).setTitle("Старые relay различаются")
+                .setItems(names.toArray(new String[0]),(d,i)->{
+                    RelaySettings cfg=choices.get(i);
+                    showSharedRelayConfig(mode,id,cfg.local()?null:cfg,cfg.local()?cfg:null,changed);
+                }).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
     }
-    private boolean canConfigureRelay(boolean whitelist){
-        return !new SettingsRepository(this,whitelist).chain().enabled&&
-            (whitelist?!ConnectionMode.whitelistLocal(this):ConnectionMode.globalRouting(this)&&!ConnectionMode.vpnByeDpiEnabled(this));
-    }
-    private boolean relayScopeActive(boolean whitelist){
-        return whitelist?ConnectionMode.whitelistEnabled(this)&&!ConnectionMode.whitelistLocal(this):activeSettingsScope()==SettingsRepository.Scope.VPN;
-    }
-    private void chooseVpnRelay(boolean whitelist){chooseVpnRelay(whitelist,null);}
-    private void chooseVpnRelay(boolean whitelist,String profileId){
-        if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
-        String current=RelaySettings.vpnMode(this,whitelist,profileId);
-        new AlertDialog.Builder(this).setTitle(whitelist?"Входной relay · Белые списки":"Входной relay VPN")
-            .setSingleChoiceItems(new String[]{"Выключено","DNS-туннель","HTTPS API relay","ICMP relay","MASQUE","TURN","Авто: выбранные relay","WebRTC","Yandex Cloud S3","VK Cloud S3","Selectel S3"},RelaySettings.SELECTEL.equals(current)?10:RelaySettings.VK.equals(current)?9:RelaySettings.YANDEX.equals(current)?8:RelaySettings.WEBRTC.equals(current)?7:RelaySettings.AUTO.equals(current)?6:RelaySettings.TURN.equals(current)?5:RelaySettings.MASQUE.equals(current)?4:RelaySettings.ICMP.equals(current)?3:RelaySettings.DNS.equals(current)?1:RelaySettings.API.equals(current)?2:0,(d,i)->{
-                d.dismiss();if(!canChangeMode())return;
-                if(i==0){
-                    try{RelaySettings.disableVpn(this,whitelist,profileId);refreshModeSettings();render();if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();}
-                    catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                    return;
-                }
-                if(profileId==null&&!canConfigureRelay(whitelist)){
-                    importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
-                }
-                if(i==6){showRelayAuto(false,whitelist,profileId);return;}
-                showVpnRelayConfig(i==1?RelaySettings.DNS:i==3?RelaySettings.ICMP:i==4?RelaySettings.MASQUE:i==5?RelaySettings.TURN:i==7?RelaySettings.WEBRTC:i==8?RelaySettings.YANDEX:i==9?RelaySettings.VK:i==10?RelaySettings.SELECTEL:RelaySettings.API,whitelist,profileId);
-            }).setNegativeButton("Отмена",null).show();
-    }
-    private void showVpnRelayConfig(String mode,boolean whitelist,String profileId){
-        RelaySettings saved;
-        try{saved=RelaySettings.readVpn(this,mode,whitelist,profileId);}catch(RuntimeException invalid){saved=null;}
+    private void showSharedRelayConfig(String mode,String id,RelaySettings oldVpn,RelaySettings oldLocal,Runnable changed){
+        RelaySettings base=oldVpn!=null?oldVpn:oldLocal;
         boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode),turn=RelaySettings.TURN.equals(mode),rtc=RelaySettings.WEBRTC.equals(mode),cloud=CloudRelay.mode(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText endpoint=dpiField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",saved==null?"":saved.endpoint);
+        EditText endpoint=dpiField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay",base==null?"":base.endpoint);
         if(turn||cloud)endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText origin=dpiField(panel,"Адрес VPN-сервера","Точный адрес из профиля",saved==null?"":saved.origin);
-        EditText port=dpiField(panel,"Порт VPN-сервера","443",saved==null?"443":String.valueOf(saved.port));
-        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",saved==null?"":saved.keyHex);
+        EditText key=dpiField(panel,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        android.widget.CheckBox udpIngress=new android.widget.CheckBox(this);
-        udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
-        udpIngress.setChecked(!dns&&!masque&&!turn&&!rtc&&!cloud&&saved!=null&&saved.udp);
-        if(!dns&&!masque&&!turn&&!rtc&&!cloud)panel.addView(udpIngress);
-        panel.addView(routeNote(cloud?"Закрытый S3 mailbox: фиксированный TCP-вход. UDP-вход QUIC VPN не поддержан.":rtc?"WebRTC DataChannel: фиксированный TCP-вход; QUIC VPN не поддержан.":turn?"Собственный TURN relay. Фиксированный TCP-вход; QUIC VPN пока не поддержан.":masque?"Собственный HTTP/3 CONNECT-UDP relay. Фиксированный TCP-вход; QUIC VPN пока не поддержан.":icmp?"Собственный ICMP relay: фиксированный TCP с TLS/REALITY или UDP-вход Hysteria2 (Xray/sing-box) или TUIC (sing-box), до 1350 байт.":dns?"Собственный relay с фиксированным адресом и портом; только TCP с TLS/REALITY.":"TCP: relay с фиксированным адресом; UDP: отдельный сервер в local-proxy с разрешённым UDP-портом. Проверка TLS обязательна, без прямого fallback."));
+        CheckBox vpn=new CheckBox(this);vpn.setText("Использовать для VPN");vpn.setChecked(oldVpn!=null);panel.addView(vpn);
+        LinearLayout vpnFields=box(true);panel.addView(vpnFields);
+        EditText origin=dpiField(vpnFields,"Адрес VPN-сервера","Точный адрес из профиля",oldVpn==null?"":oldVpn.origin);
+        EditText port=dpiField(vpnFields,"Порт VPN-сервера","443",oldVpn==null?"443":String.valueOf(oldVpn.port));
+        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        boolean vpnUdpAllowed=!dns&&!masque&&!turn&&!rtc&&!cloud;
+        CheckBox udpIngress=new CheckBox(this);udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
+        udpIngress.setChecked(vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
+        if(vpnUdpAllowed)vpnFields.addView(udpIngress);
+        vpnFields.setVisibility(vpn.isChecked()?View.VISIBLE:View.GONE);
+        vpn.setOnCheckedChangeListener((v,on)->vpnFields.setVisibility(on?View.VISIBLE:View.GONE));
+        CheckBox local=new CheckBox(this);local.setText("Использовать для noVPN / ByeDPI");local.setChecked(oldLocal!=null);panel.addView(local);
+        CheckBox udpLocal=new CheckBox(this);udpLocal.setText("UDP через локальный relay");udpLocal.setChecked(oldLocal!=null&&oldLocal.udp);panel.addView(udpLocal);
+        udpLocal.setVisibility(local.isChecked()?View.VISIBLE:View.GONE);
+        local.setOnCheckedChangeListener((v,on)->udpLocal.setVisibility(on?View.VISIBLE:View.GONE));
+        panel.addView(routeNote("VPN: фиксированный вход к указанному серверу. noVPN: сервер relay должен поддерживать локальный выход. Включайте обе роли только если сервер и ключ действительно поддерживают обе."));
+        if(!RelaySettings.shared(this,id))panel.addView(routeNote("Сохранение заменит активные старые настройки relay этого пресета. Старые параметры сохранятся на диске; невыбранная роль будет выключена."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("VPN · "+RelaySettings.label(mode)).setView(sc)
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Relay · "+RelaySettings.label(mode)).setView(sc)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!canChangeMode())return;
-            if(profileId==null&&!canConfigureRelay(whitelist)){
-                importNotice("Relay: нужен совместимый VPN-выход без дополнительной входной цепочки");return;
-            }
             try{
-                RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString(),Integer.parseInt(port.getText().toString().trim()),!dns&&!masque&&!turn&&!rtc&&!cloud&&udpIngress.isChecked());
-                RelaySettings.saveVpn(this,cfg,whitelist,profileId);d.dismiss();refreshModeSettings();render();
-                if(modeReconnectPending()&&relayScopeActive(whitelist))reconnectMode();
+                String address=endpoint.getText().toString(),secret=key.getText().toString();
+                RelaySettings input=vpn.isChecked()?new RelaySettings(mode,address,origin.getText().toString(),secret,Integer.parseInt(port.getText().toString().trim()),vpnUdpAllowed&&udpIngress.isChecked()):null;
+                if(input!=null&&input.local())throw new IllegalArgumentException("Укажите адрес и порт VPN-сервера");
+                RelaySettings output=local.isChecked()?RelaySettings.local(mode,address,secret,udpLocal.isChecked()):null;
+                RelaySettings.saveShared(this,id,new RelaySettings.SharedRelay(input,output));
+                d.dismiss();relayProfileSaved(changed);
             }catch(NumberFormatException invalid){port.setError("Порт 1–65535");}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });

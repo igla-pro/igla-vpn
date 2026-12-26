@@ -312,11 +312,14 @@ final class ProfileCatalog {
     void saveByeDpi(String id,boolean enabled){if(!prefs.edit().putBoolean(key(Kind.TRANSPORT,id,"byedpi_enabled"),enabled).commit())throw new IllegalStateException("Не удалось сохранить ByeDPI");}
     String preset(Use u){return ByeDpiCatalog.prefs(context).getString(presetKey(id(Kind.TRANSPORT,u)),"");}
     static String preset(Context c,Use u){return new ProfileCatalog(c).preset(u);}
-    static String relayKey(Context c,String scope,String field,String explicitId){
+    static String relayProfileId(Context c,String scope,String explicitId){
         ProfileCatalog p=new ProfileCatalog(c);
         Use u="subscription".equals(scope)?Use.SUBSCRIPTIONS:"whitelist".equals(scope)?Use.WHITE:
             "whitelist_local".equals(scope)?(ConnectionMode.whitelistEnabled(c)?Use.WHITE:Use.DIRECT):Use.VPN;
-        return key(Kind.TRANSPORT,explicitId==null?p.id(Kind.TRANSPORT,u):explicitId,scope+"_relay_"+field);
+        return explicitId==null?p.id(Kind.TRANSPORT,u):explicitId;
+    }
+    static String relayKey(Context c,String scope,String field,String explicitId){
+        return key(Kind.TRANSPORT,relayProfileId(c,scope,explicitId),scope+"_relay_"+field);
     }
     static void clear(Context c){
         SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY).remove(TRANSPORT_DNS_READY);

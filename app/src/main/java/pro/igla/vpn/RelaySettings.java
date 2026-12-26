@@ -74,13 +74,24 @@ final class RelaySettings {
     static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
     static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}
     static String localMode(Context c){return localMode(c,null);}
-    static String localMode(Context c,String id){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString(storage(c,"whitelist_local","transport_v1",id),"off");}
+    static String localMode(Context c,String id){return roleMode(c,"whitelist_local",id);}
     private static String storage(Context c,String scope,String suffix,String id){return ProfileCatalog.relayKey(c,scope,suffix,id);}
     static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,ICMP,YANDEX,VK,SELECTEL};
     static String autoScope(boolean local,boolean whitelist){return local?"whitelist_local":whitelist?"whitelist":"vpn";}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist){return autoModes(c,local,whitelist,null);}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist,String id){
         String scope=autoScope(local,whitelist);
+        String profile=ProfileCatalog.relayProfileId(c,scope,id);
+        if(shared(c,profile)){
+            java.util.List<String> result=new java.util.ArrayList<>();
+            if(!AUTO.equals(roleMode(c,scope,id)))return result;
+            java.util.Set<String> chosen=prefs(c).getStringSet(sharedKey(profile,"auto"),java.util.Collections.emptySet());
+            for(String m:AUTO_ORDER)if(chosen.contains(m)){
+                SharedRelay cfg=readShared(c,profile,m);
+                if(cfg!=null&&(local?cfg.local:cfg.vpn)!=null)result.add(m);
+            }
+            return result;
+        }
         java.util.Set<String> chosen=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE)
             .getStringSet(storage(c,scope,"auto_v1",id),java.util.Collections.emptySet());
         java.util.List<String> result=new java.util.ArrayList<>();
@@ -108,6 +119,85 @@ final class RelaySettings {
     }
     static RelaySettings readLocal(Context c,String mode){return readLocal(c,mode,null);}
     static RelaySettings readLocal(Context c,String mode,String id){RelaySettings cfg=read(c,mode,"whitelist_local",id);if(cfg!=null&&!cfg.local())throw new IllegalStateException("Неверный локальный relay");return cfg;}
+
+    // One encrypted endpoint and key per carrier, with independent role
+    // capabilities. Existing role-scoped ciphertext is never rewritten.
+    static final class SharedRelay {
+        final RelaySettings vpn,local;
+        SharedRelay(RelaySettings vpn,RelaySettings local){
+            if(vpn==null&&local==null)throw new IllegalArgumentException("Выберите применение relay");
+            if(vpn!=null&&vpn.local()||local!=null&&!local.local())throw new IllegalArgumentException("Неверная роль relay");
+            if(vpn!=null&&local!=null&&(!vpn.mode.equals(local.mode)||!vpn.endpoint.equals(local.endpoint)||!vpn.keyHex.equals(local.keyHex)))
+                throw new IllegalArgumentException("Адрес и ключ relay должны совпадать");
+            this.vpn=vpn;this.local=local;
+        }
+        RelaySettings base(){return vpn!=null?vpn:local;}
+    }
+    private static android.content.SharedPreferences prefs(Context c){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);}
+    private static String sharedKey(String id,String field){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,id,"shared_relay_"+field);}
+    static boolean shared(Context c,String id){return prefs(c).contains(sharedKey(id,"mode"));}
+    static String sharedMode(Context c,String id){return prefs(c).getString(sharedKey(id,"mode"),"off");}
+    static String legacyMode(Context c,String id,String scope){return prefs(c).getString(storage(c,scope,"transport_v1",id),"off");}
+    private static String roleMode(Context c,String scope,String id){
+        String profile=ProfileCatalog.relayProfileId(c,scope,id);
+        return shared(c,profile)?prefs(c).getString(sharedKey(profile,"whitelist_local".equals(scope)?"local_mode":"vpn_mode"),"off"):legacyMode(c,profile,scope);
+    }
+    static SharedRelay readShared(Context c,String id,String mode){
+        try{
+            String data=prefs(c).getString(sharedKey(id,mode+"_v1"),null);
+            if(data==null)return null;
+            String[] parts=data.split("\\.",-1);
+            if(parts.length!=2||data.length()>16000)throw new IllegalArgumentException();
+            byte[] iv=Base64.getDecoder().decode(parts[0]);if(iv.length!=12)throw new IllegalArgumentException();
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE,secret(false),new GCMParameterSpec(128,iv));
+            cipher.updateAAD(pref(mode,"shared").getBytes(StandardCharsets.UTF_8));
+            JSONObject j=new JSONObject(new String(cipher.doFinal(Base64.getDecoder().decode(parts[1])),StandardCharsets.UTF_8));
+            String endpoint=j.getString("endpoint"),key=j.getString("key");
+            RelaySettings vpn=j.getBoolean("vpn")?new RelaySettings(mode,endpoint,j.getString("origin"),key,j.getInt("port"),j.getBoolean("vpn_udp")):null;
+            RelaySettings local=j.getBoolean("local")?local(mode,endpoint,key,j.getBoolean("local_udp")):null;
+            return new SharedRelay(vpn,local);
+        }catch(Exception invalid){throw new IllegalStateException("Не удалось прочитать общий relay");}
+    }
+    private static void setSharedMode(android.content.SharedPreferences.Editor e,String id,String mode,boolean vpn,boolean local){
+        e.putString(sharedKey(id,"mode"),mode)
+            .putString(sharedKey(id,"vpn_mode"),vpn?mode:"off")
+            .putString(sharedKey(id,"local_mode"),local?mode:"off");
+    }
+    static void saveShared(Context c,String id,SharedRelay cfg){
+        try{
+            RelaySettings base=cfg.base(),v=cfg.vpn,l=cfg.local;
+            JSONObject j=new JSONObject().put("endpoint",base.endpoint).put("key",base.keyHex)
+                .put("vpn",v!=null).put("local",l!=null).put("origin",v==null?"":v.origin)
+                .put("port",v==null?0:v.port).put("vpn_udp",v!=null&&v.udp).put("local_udp",l!=null&&l.udp);
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secret(true));
+            cipher.updateAAD(pref(base.mode,"shared").getBytes(StandardCharsets.UTF_8));
+            String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(j.toString().getBytes(StandardCharsets.UTF_8)));
+            android.content.SharedPreferences.Editor e=prefs(c).edit().putString(sharedKey(id,base.mode+"_v1"),sealed);
+            setSharedMode(e,id,base.mode,v!=null,l!=null);
+            if(!e.commit())throw new IllegalStateException();
+        }catch(Exception unavailable){throw new IllegalStateException("Не удалось сохранить общий relay");}
+    }
+    static void disableShared(Context c,String id){
+        android.content.SharedPreferences.Editor e=prefs(c).edit();
+        setSharedMode(e,id,"off",false,false);
+        if(!e.commit())throw new IllegalStateException("Не удалось выключить relay");
+    }
+    static java.util.Set<String> sharedAuto(Context c,String id){
+        return new java.util.HashSet<>(prefs(c).getStringSet(sharedKey(id,"auto"),java.util.Collections.emptySet()));
+    }
+    static void saveSharedAuto(Context c,String id,java.util.Set<String> chosen){
+        if(chosen.isEmpty()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(chosen))throw new IllegalArgumentException("Выберите настроенные relay");
+        boolean vpn=false,local=false;
+        for(String m:chosen){
+            SharedRelay cfg=readShared(c,id,m);
+            if(cfg==null)throw new IllegalArgumentException("Сначала настройте "+label(m));
+            vpn|=cfg.vpn!=null;local|=cfg.local!=null;
+        }
+        android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),new java.util.HashSet<>(chosen));
+        setSharedMode(e,id,AUTO,vpn,local);
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить авто relay");
+    }
     static String normalizeHost(String input){
         String host=input.trim().toLowerCase(Locale.ROOT);
         if(host.startsWith("[")&&host.endsWith("]"))host=host.substring(1,host.length()-1);
@@ -123,7 +213,7 @@ final class RelaySettings {
     static String vpnMode(Context c){return vpnMode(c,false);}
     static String vpnMode(Context c,boolean whitelist){return vpnMode(c,whitelist,null);}
     static String vpnMode(Context c,boolean whitelist,String id){
-        return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString(storage(c,whitelist?"whitelist":"vpn","transport_v1",id),"off");
+        return roleMode(c,whitelist?"whitelist":"vpn",id);
     }
     static void disableVpn(Context c,boolean whitelist){disableVpn(c,whitelist,null);}
     static void disableVpn(Context c,boolean whitelist,String id){
@@ -172,6 +262,16 @@ final class RelaySettings {
     static RelaySettings readVpn(Context c,String mode,boolean whitelist){return readVpn(c,mode,whitelist,null);}
     static RelaySettings readVpn(Context c,String mode,boolean whitelist,String id){return read(c,mode,whitelist?"whitelist":"vpn",id);}
     private static RelaySettings read(Context c,String mode,String scope,String id){
+        if(!"subscription".equals(scope)){
+            String profile=ProfileCatalog.relayProfileId(c,scope,id);
+            if(shared(c,profile)){
+                SharedRelay cfg=readShared(c,profile,mode);
+                return cfg==null?null:"whitelist_local".equals(scope)?cfg.local:cfg.vpn;
+            }
+        }
+        return readLegacy(c,mode,scope,id);
+    }
+    static RelaySettings readLegacy(Context c,String mode,String scope,String id){
         try{
             String name=pref(mode,scope);
             String data=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).getString(storage(c,scope,mode+"_v1",id),null);

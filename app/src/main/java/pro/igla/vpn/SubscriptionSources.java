@@ -48,6 +48,7 @@ final class SubscriptionSources {
   for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
   if(ordinaryCount(result)>MAX_SOURCES)throw new JSONException("Too many sources");
   validateTotal(result);
+  result.sort((a1,b1)->Boolean.compare(isBuiltin(b1.id),isBuiltin(a1.id)));
   return result;
  }
  private static void validateTotal(List<Entry> entries){

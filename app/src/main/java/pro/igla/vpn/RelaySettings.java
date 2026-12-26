@@ -174,7 +174,9 @@ final class RelaySettings {
             cipher.updateAAD(pref(base.mode,"shared").getBytes(StandardCharsets.UTF_8));
             String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(j.toString().getBytes(StandardCharsets.UTF_8)));
             android.content.SharedPreferences.Editor e=prefs(c).edit().putString(sharedKey(id,base.mode+"_v1"),sealed);
-            setSharedMode(e,id,base.mode,v!=null,l!=null);
+            // Both usages select the same mode; missing role-specific configuration
+            // must fail rather than silently disable the selected relay.
+            setSharedMode(e,id,base.mode,true,true);
             if(!e.commit())throw new IllegalStateException();
         }catch(Exception unavailable){throw new IllegalStateException("Не удалось сохранить общий relay");}
     }
@@ -188,14 +190,12 @@ final class RelaySettings {
     }
     static void saveSharedAuto(Context c,String id,java.util.Set<String> chosen){
         if(chosen.isEmpty()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(chosen))throw new IllegalArgumentException("Выберите настроенные relay");
-        boolean vpn=false,local=false;
         for(String m:chosen){
             SharedRelay cfg=readShared(c,id,m);
             if(cfg==null)throw new IllegalArgumentException("Сначала настройте "+label(m));
-            vpn|=cfg.vpn!=null;local|=cfg.local!=null;
         }
         android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),new java.util.HashSet<>(chosen));
-        setSharedMode(e,id,AUTO,vpn,local);
+        setSharedMode(e,id,AUTO,true,true);
         if(!e.commit())throw new IllegalStateException("Не удалось сохранить авто relay");
     }
     static String normalizeHost(String input){

@@ -5127,7 +5127,7 @@ public final class MainActivity extends Activity {
             ordered=adapter.allOrdered.indexOf(index);if(ordered>=0){serverPage=ordered/pageSize;adapter.renderPage();}
             position=adapter.indices.indexOf(index);
         }
-        if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(position+servers.getHeaderViewsCount(),dp(8));}
+        if(position>=0){lastScanFocus=id;servers.setSelectionFromTop(Math.max(0,position-1)+servers.getHeaderViewsCount(),dp(8));}
     }
     private void renderAnnouncement(){
         if(announcementBanner==null)return;

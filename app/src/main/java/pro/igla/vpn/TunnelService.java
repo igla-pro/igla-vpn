@@ -1015,7 +1015,7 @@ public final class TunnelService extends VpnService {
         }
     }
     private HevTunSession independentTun;
-    private LocalSocksSplit independentSocks;
+    private volatile LocalSocksSplit independentSocks;
     /** Whole-device local-only path. No VpnEngine candidate or remote profile. */
     private void startPureByeDpi(ByeDpiStandalone.Request request){
         String phase="подготовка tun2socks";
@@ -1323,10 +1323,10 @@ public final class TunnelService extends VpnService {
 
     private void disposeCore() throws Exception {
         app.liveDnsSnapshot=null;
+        if(independentSocks!=null){independentSocks.close();independentSocks=null;}
         try{
             if(independentTun!=null){independentTun.close();independentTun=null;}
         }catch(Exception|LinkageError failure){cleanupFailed=true;throw new IOException("tun2socks cleanup failed",failure);}
-        finally{if(independentSocks!=null){independentSocks.close();independentSocks=null;}}
         if(awgSession!=null){
             AwgSession old=awgSession;awgSession=null;
             try{old.close();}catch(RuntimeException|LinkageError failure){cleanupFailed=true;throw new IOException("AWG cleanup failed",failure);}
@@ -3422,6 +3422,7 @@ public final class TunnelService extends VpnService {
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
         stopping = true;
+        LocalSocksSplit localSplit=independentSocks;if(localSplit!=null)localSplit.close();
         cancelAwgWatch();
         SubscriptionRelay relay=connectionRelay;if(relay!=null)relay.close();
         ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();

@@ -58,7 +58,7 @@ final class LocalSocksSplit implements AutoCloseable {
             error instanceof UnknownHostException?"DNS":error instanceof java.net.ConnectException?"CONNECT":error instanceof java.net.SocketException?"сокет":error.getClass().getSimpleName();
         String message=error.getMessage();
         if(message!=null&&message.toLowerCase(Locale.ROOT).contains("reset"))kind+=" · Connection reset";
-        else if(message!=null&&(message.matches("DoH HTTP [0-9]{3}")||message.matches("SOCKS REP=[0-9]+")||message.equals("DNS: protect failed")||message.equals("DNS response mismatch")))kind+=" · "+message;
+        else if(message!=null&&(message.matches("DoH HTTP [0-9]{3}")||message.matches("SOCKS REP=[0-9]+")||message.matches("(TCP|UDP): (protect failed|bind failed|socket initialization failed)")||message.equals("physical network changed")||message.equals("DNS response mismatch")))kind+=" · "+message;
         String key=phase+" / "+route+" / "+kind;
         long now=android.os.SystemClock.elapsedRealtime();
         synchronized(lastDiagnostic){
@@ -150,8 +150,7 @@ final class LocalSocksSplit implements AutoCloseable {
             if(dnsEndpoint!=null&&destination.isUnresolved()){reply(out,4);return;}
             if(service!=null&&cmd==1&&(tcp==DIRECT||dns)){
                 phase="TCP protect/bind";upstream=new Socket(Proxy.NO_PROXY);if(!register(upstream))return;
-                if(!service.protect(upstream))throw new IOException("SOCKS: protect TCP failed");
-                network.bindSocket(upstream);
+                LocalPhysicalSockets.prepare(service,network,upstream);
                 phase="TCP CONNECT";upstream.connect(resolved(destination,dns),6000);
                 reply(out,0);replied=true;
                 client.setSoTimeout(300000);upstream.setSoTimeout(300000);
@@ -188,7 +187,7 @@ final class LocalSocksSplit implements AutoCloseable {
             // Preserve TCP half-close; an error or stop closes both sockets.
             reverse.join();
         }catch(IOException failure){report(phase,route,target,failure);
-            if(!replied&&phase.equals("TCP CONNECT"))try{reply(client.getOutputStream(),5);}catch(IOException ignored){}
+            if(!replied&&(phase.equals("TCP CONNECT")||phase.equals("TCP protect/bind")))try{reply(client.getOutputStream(),phase.equals("TCP CONNECT")?5:1);}catch(IOException ignored){}
             /* No alternate outbound. */}
         catch(InterruptedException stop){Thread.currentThread().interrupt();}
         finally{release(upstream);release(client);}
@@ -244,7 +243,7 @@ final class LocalSocksSplit implements AutoCloseable {
     private synchronized boolean register(DatagramSocket socket){
         if(closed){socket.close();return false;}datagrams.add(socket);return true;
     }
-    private synchronized void release(DatagramSocket socket){datagrams.remove(socket);socket.close();}
+    private synchronized void release(DatagramSocket socket){if(socket!=null){datagrams.remove(socket);socket.close();}}
     /** A separate local UDP association to the chosen data hop. DNS does not
      * use this association, regardless of the configured application UDP policy. */
     private final class UdpHop implements AutoCloseable {
@@ -307,36 +306,17 @@ final class LocalSocksSplit implements AutoCloseable {
     /** DNS always has its own protected route, even when data UDP is blocked
      * or delegated to a SOCKS hop. Never fall back from a failed hop to direct data. */
     private void splitUdp(Socket control,OutputStream out)throws IOException{
-        DatagramSocket local=new DatagramSocket(null), remote=new DatagramSocket(null);
-        if(!register(local)){remote.close();return;}
-        if(!register(remote)){release(local);return;}
+        DatagramSocket local=new DatagramSocket(null), remote=null;
+        if(!register(local))return;
         UdpHop hop=null;
         long nextHopAttempt=0;
         try{
             local.bind(new InetSocketAddress("127.0.0.1",0));
-            if(!service.protect(remote))throw new IOException("SOCKS: protect UDP failed");
-            network.bindSocket(remote);if(!remote.isBound())remote.bind(new InetSocketAddress(0));
             int p=local.getLocalPort();out.write(new byte[]{5,0,0,1,127,0,0,1,(byte)(p>>8),(byte)p});out.flush();
-            control.setSoTimeout(0);local.setSoTimeout(1000);remote.setSoTimeout(1000);
+            control.setSoTimeout(0);local.setSoTimeout(1000);
             final java.util.concurrent.atomic.AtomicReference<InetSocketAddress> peer=new java.util.concurrent.atomic.AtomicReference<>();
             final Set<InetSocketAddress> allowed=Collections.synchronizedSet(new HashSet<>());
-            Thread receive=new Thread(()->{
-                byte[] buf=new byte[65507];
-                while(!closed&&!remote.isClosed()){
-                    try{
-                        DatagramPacket packet=new DatagramPacket(buf,buf.length);remote.receive(packet);
-                        InetSocketAddress source=(InetSocketAddress)packet.getSocketAddress(),target=peer.get();
-                        if(target==null||!allowed.contains(source))continue;
-                        byte[] ip=source.getAddress().getAddress();
-                        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-                        bytes.write(new byte[]{0,0,0,(byte)(ip.length==4?1:4)});bytes.write(ip);
-                        bytes.write(source.getPort()>>8);bytes.write(source.getPort());bytes.write(buf,0,packet.getLength());
-                        byte[] result=bytes.toByteArray();
-                        if(result.length<=65507)local.send(new DatagramPacket(result,result.length,target));
-                    }catch(SocketTimeoutException idle){}catch(IOException stop){break;}
-                }
-            },"igla-local-udp-receive");receive.setDaemon(true);receive.start();
-            Thread monitor=new Thread(()->{try{while(control.getInputStream().read()!=-1){}}catch(IOException ignored){}finally{local.close();remote.close();}},"igla-local-udp-control");
+            Thread monitor=new Thread(()->{try{while(control.getInputStream().read()!=-1){}}catch(IOException ignored){}finally{local.close();}},"igla-local-udp-control");
             monitor.setDaemon(true);monitor.start();
             byte[] buf=new byte[65507];
             while(!closed&&!local.isClosed()){
@@ -374,12 +354,44 @@ final class LocalSocksSplit implements AutoCloseable {
                         hop.data.send(new DatagramPacket(data,data.length));continue;
                     }
                     dest=resolved(dest,dns);
+                    if(remote==null||remote.isClosed()){
+                        release(remote);remote=null;allowed.clear();
+                        remote=openDirectUdp(local,peer,allowed);
+                    }
                     if(allowed.size()>=256&&!allowed.contains(dest))continue;
                     peer.compareAndSet(null,sender);allowed.add(dest);
                     remote.send(new DatagramPacket(data,offset,data.length-offset,dest));
-                }catch(SocketTimeoutException idle){}catch(IOException invalid){if(local.isClosed()||remote.isClosed())break;report(target!=null&&target.getPort()==443?"UDP 443 / QUIC":"UDP send/associate",udpRoute(),target,invalid);}
+                }catch(SocketTimeoutException idle){}catch(IOException invalid){if(local.isClosed())break;report(target!=null&&target.getPort()==443?"UDP 443 / QUIC":"UDP send/associate",target!=null&&isDns(target)?dnsRoute():udpRoute(),target,invalid);}
             }
         }finally{if(hop!=null)hop.close();release(local);release(remote);}
+    }
+    /** Direct UDP is opened lazily; a failed physical socket must not kill DNS or a hop. */
+    private DatagramSocket openDirectUdp(DatagramSocket local,java.util.concurrent.atomic.AtomicReference<InetSocketAddress> peer,Set<InetSocketAddress> allowed)throws IOException{
+        final DatagramSocket remote=new DatagramSocket(null);
+        if(!register(remote))throw new IOException("SOCKS stopped");
+        boolean ready=false;
+        try{
+            LocalPhysicalSockets.prepare(service,network,remote);
+            if(!remote.isBound())remote.bind(new InetSocketAddress(0));
+            remote.setSoTimeout(1000);
+            Thread receive=new Thread(()->{
+                byte[] buf=new byte[65507];
+                while(!closed&&!local.isClosed()&&!remote.isClosed()){
+                    try{
+                        DatagramPacket packet=new DatagramPacket(buf,buf.length);remote.receive(packet);
+                        InetSocketAddress source=(InetSocketAddress)packet.getSocketAddress(),target=peer.get();
+                        if(target==null||!allowed.contains(source))continue;
+                        byte[] ip=source.getAddress().getAddress();
+                        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                        bytes.write(new byte[]{0,0,0,(byte)(ip.length==4?1:4)});bytes.write(ip);
+                        bytes.write(source.getPort()>>8);bytes.write(source.getPort());bytes.write(buf,0,packet.getLength());
+                        byte[] result=bytes.toByteArray();
+                        if(result.length<=65507)local.send(new DatagramPacket(result,result.length,target));
+                    }catch(SocketTimeoutException idle){}catch(IOException stop){remote.close();break;}
+                }
+            },"igla-local-udp-receive");receive.setDaemon(true);receive.start();
+            ready=true;return remote;
+        }finally{if(!ready)release(remote);}
     }
     private void pump(Socket src,Socket dst,String phase,String route,InetSocketAddress target){
         byte[] bytes=new byte[16384];

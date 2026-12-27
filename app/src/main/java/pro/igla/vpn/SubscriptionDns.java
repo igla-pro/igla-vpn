@@ -20,6 +20,19 @@ final class SubscriptionDns implements okhttp3.Dns {
     private OkHttpClient dohClient;
     private String dohAddress;
     private boolean closed;
+    private final Set<Closeable> activeSockets=Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<Call> activeCalls=new HashSet<>();
+    private synchronized <T extends Closeable> T track(T socket)throws IOException{
+        if(closed){socket.close();throw new IOException("DNS stopped");}
+        if(pooled)activeSockets.add(socket);
+        return socket;
+    }
+    private synchronized void checkOpen()throws IOException{if(closed)throw new IOException("DNS stopped");}
+    private synchronized Call startCall(OkHttpClient client,Request request)throws IOException{
+        checkOpen();Call call=client.newCall(request);if(pooled)activeCalls.add(call);return call;
+    }
+    private synchronized void finishCall(Call call){activeCalls.remove(call);}
+
     SubscriptionDns(DnsSettings settings,Network network){this(settings,network,null);}
     SubscriptionDns(DnsSettings settings,Network network,TunnelService service){this(settings,network,service,0);}
     SubscriptionDns(DnsSettings settings,Network network,TunnelService service,int socksPort){this(settings,network,service,socksPort,false);}
@@ -27,8 +40,8 @@ final class SubscriptionDns implements okhttp3.Dns {
     private Proxy dnsProxy(){return socksPort>0?new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",socksPort)):Proxy.NO_PROXY;}
     private Socket physicalSocket()throws IOException{
         if(service==null)return network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket();
-        Socket socket=new Socket(Proxy.NO_PROXY);
-        try{if(!service.protect(socket))throw new IOException("DNS: protect failed");network.bindSocket(socket);return socket;}
+        Socket socket=track(new Socket(Proxy.NO_PROXY));
+        try{LocalPhysicalSockets.prepare(service,network,socket);return socket;}
         catch(IOException|RuntimeException failure){try{socket.close();}catch(IOException ignored){}throw failure;}
     }
     private javax.net.SocketFactory physicalFactory(){
@@ -84,6 +97,9 @@ final class SubscriptionDns implements okhttp3.Dns {
     }
     synchronized void close(){
         closed=true;
+        for(Call call:activeCalls)call.cancel();activeCalls.clear();
+        for(Closeable socket:activeSockets)try{socket.close();}catch(IOException ignored){}
+        activeSockets.clear();
         if(dohClient!=null){
             dohClient.dispatcher().cancelAll();dohClient.connectionPool().evictAll();
             dohClient.dispatcher().executorService().shutdownNow();dohClient=null;
@@ -102,20 +118,23 @@ final class SubscriptionDns implements okhttp3.Dns {
     }
     byte[] exchangeWire(DnsSettings.Endpoint endpoint,byte[] req)throws IOException{
         if(req.length<12||req.length>65535)throw new IOException("DNS query length");
+        checkOpen();
         byte[] reply;
-        InetAddress server=InetAddress.getByName(endpoint.host);
+        // Resolve only the resolver endpoint on the captured physical network (bootstrap).
+        InetAddress server=network==null?InetAddress.getByName(endpoint.host):network.getByName(endpoint.host);
         if("https".equals(endpoint.type)){
             OkHttpClient client=doh(endpoint,server);
-            try(Response response=client.newCall(new Request.Builder().url(endpoint.address())
-                .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build()).execute()){
+            Call call=startCall(client,new Request.Builder().url(endpoint.address())
+                .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build());
+            try(Response response=call.execute()){
                 if(!response.isSuccessful())throw new IOException("DoH HTTP "+response.code());
                 if(response.body()==null||response.body().contentLength()>65535)throw new IOException("DoH response");
                 try(InputStream in=response.body().byteStream()){reply=readBounded(in,65535);}
-            }finally{if(!pooled){client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}}
+            }finally{finishCall(call);if(!pooled){client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}}
         }else if("udp".equals(endpoint.type)){
-            try(DatagramSocket socket=new DatagramSocket(null)){
-                if(service!=null&&!service.protect(socket))throw new IOException("DNS: protect UDP failed");
-                if(network!=null)network.bindSocket(socket);
+            try(DatagramSocket socket=track(new DatagramSocket(null))){
+                if(service!=null)LocalPhysicalSockets.prepare(service,network,socket);
+                else if(network!=null)network.bindSocket(socket);
                 socket.connect(server,endpoint.port);socket.setSoTimeout(4000);
                 socket.send(new DatagramPacket(req,req.length));
                 DatagramPacket packet=new DatagramPacket(new byte[65535],65535);socket.receive(packet);
@@ -129,7 +148,7 @@ final class SubscriptionDns implements okhttp3.Dns {
     private byte[] tcp(DnsSettings.Endpoint ep,InetAddress server,byte[] req,boolean tls)throws IOException{
         // UDP DNS uses its own protected physical socket, including TCP on truncation.
         // Explicit TCP/DoT and HTTPS use the selected ByeDPI TCP hop when present.
-        try(Socket raw=socksPort>0&&!"udp".equals(ep.type)?new Socket(dnsProxy()):physicalSocket()){
+        try(Socket raw=socksPort>0&&!"udp".equals(ep.type)?track(new Socket(dnsProxy())):physicalSocket()){
             raw.connect(new InetSocketAddress(server,ep.port),4000);raw.setSoTimeout(4000);
             if(tls){
                 SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();

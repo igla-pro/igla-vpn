@@ -46,7 +46,7 @@ final class ScanPolicy {
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.
         boolean speedUnmeasured() { return verdict==Verdict.UNKNOWN && ms>=0 && !(mbps>0); }
-        boolean unsuitable() { return bad() || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
+        boolean unsuitable() { return (bad() && !(verdict==Verdict.TIMEOUT && ms>=0)) || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
     static final String LOCAL_NETWORK_ERROR="Локальная ошибка сети";

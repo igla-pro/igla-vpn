@@ -260,6 +260,8 @@ final class XrayScanProxy implements AutoCloseable {
                 || ("bytes 0-"+(size-1)+"/104857600").equals(range));
     }
 
+    private volatile String speedDiagnostic="";
+    String speedDiagnostic(){return speedDiagnostic;}
     double download(int size,BooleanSupplier cancelled) throws Exception { return download(size,cancelled,SPEED_BUDGET_MS); }
     double download(int size,BooleanSupplier cancelled,long budgetMs) throws Exception {
         return download(size,cancelled,budgetMs,false);
@@ -277,6 +279,7 @@ final class XrayScanProxy implements AutoCloseable {
         return download(size,cancelled,budgetMs,batch,n->{});
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
+        speedDiagnostic="";
         return ProbeDeadline.run(()->downloadWithin(size,()->cancelled.getAsBoolean()||Thread.currentThread().isInterrupted(),budgetMs,batch,payload),
                 budgetMs,cancelled,this::cancel);
     }
@@ -319,7 +322,12 @@ final class XrayScanProxy implements AutoCloseable {
         Call call=speedClient.newCall(request);
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS);
         attach(call,cancelled);
+        int status=-1,total=0;
+        long began=System.nanoTime();
+        String phase="ожидание HTTP";
+        speedDiagnostic=host+" · HTTP — · 0/"+size+" байт · лимит "+timeoutMs+" мс · "+phase;
         try(Response response=call.execute()) {
+            status=response.code();phase="проверка ответа";
             ResponseBody body=response.body();
             if(body==null || (cloudflare
                     ? response.code()!=200 || (body.contentLength()!=-1 && body.contentLength()!=size)
@@ -327,7 +335,7 @@ final class XrayScanProxy implements AutoCloseable {
                     : response.code()!=206 || !validRange(size,response.header("Content-Range"),body.contentLength(),response.header("Content-Encoding"))))
                 throw new IOException("speed endpoint range unsupported");
             long start=System.nanoTime();
-            int total=0;
+            phase="чтение тела";
             byte[] buffer=new byte[8192];
             try(InputStream in=body.byteStream()) {
                 while(total<size) {
@@ -335,6 +343,7 @@ final class XrayScanProxy implements AutoCloseable {
                     int n=in.read(buffer,0,Math.min(buffer.length,size-total));
                     if(n<0) throw new IOException("speed sample truncated");
                     total+=n;payload.accept(n);
+                    speedDiagnostic=host+" · HTTP "+status+" · "+total+"/"+size+" байт · "+phase;
                 }
             }
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
@@ -342,7 +351,10 @@ final class XrayScanProxy implements AutoCloseable {
         } catch(java.io.InterruptedIOException timeout) {
             if(cancelled.getAsBoolean()) throw new IOException("cancelled",timeout);
             throw new SocketTimeoutException("speed timeout");
-        } finally { detach(call); }
+        } finally {
+            speedDiagnostic=host+" · HTTP "+(status<0?"—":status)+" · "+total+"/"+size+" байт · "+phase+" · "+((System.nanoTime()-began)/1_000_000L)+"/"+timeoutMs+" мс";
+            detach(call);
+        }
     }
 }
 

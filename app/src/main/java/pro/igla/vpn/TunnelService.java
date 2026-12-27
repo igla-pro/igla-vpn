@@ -2567,6 +2567,8 @@ public final class TunnelService extends VpnService {
         final boolean combined=combinedHop!=null;
         if(combined)combinedHop.requireUnderlyingNetwork(coreUnderlyingNetwork());
         final boolean automaticDns=dns.enabled&&!dns.split&&!systemLockdown()&&DnsManager.canAutoSplit(routing,dns,hybrid);
+        if(dns.enabled&&dns.vpnNetworkDirect()&&systemLockdown())
+            throw new IOException("DNS сети напрямую недоступен в Lockdown");
         final DnsSettings.Endpoint operatorDns=(dns.vpnSource==DnsSettings.Source.NETWORK||dns.enabled&&!systemLockdown())?
             DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null;
         liveConfig=DnsManager.compileLive(liveConfig,c.engine.usesHostTun(),routing,dns,geo,combined,!systemLockdown(),operatorDns,hybrid);

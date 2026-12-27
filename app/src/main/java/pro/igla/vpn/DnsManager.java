@@ -40,7 +40,7 @@ final class DnsManager {
     /** Apply the inherited VPN resolver only to an already validated, isolated
      * loopback HTTP check. Resolve the CONNECT destination in the core while
      * leaving the original HTTPS hostname/SNI and proxy endpoint unchanged.
-     * The resolver itself is reached through the selected proxy, not Direct. */
+     * Explicit network DNS uses Direct; other VPN resolvers use the proxy. */
     static String compileScanProxy(String standalone,boolean xray,DnsSettings settings,
                                    DnsSettings.Endpoint operator)throws JSONException,java.io.IOException{
         if(!settings.enabled)return standalone;
@@ -69,7 +69,7 @@ final class DnsManager {
             primary.put("targetStrategy",strategy);
             root.put("outbounds",out);
             root.put("routing",new JSONObject().put("rules",new JSONArray()
-                .put(xroute("dns-remote","proxy"))
+                .put(xroute("dns-remote",primaryXTarget(root,settings)))
                 .put(xroute("scan-http","proxy"))));
         }else{
             // Keep the existing bootstrap resolver for the VPN endpoint and
@@ -170,6 +170,7 @@ final class DnsManager {
     static String compile(String base,boolean xray,RoutingSettings routing,DnsSettings settings,GeoStore.Snapshot geo) throws JSONException,java.io.IOException {
         settings.validate(routing);
         if(!settings.enabled)return base;
+        settings.requireResolvedNetwork();
         if(settings.split)return compileSelected(base,xray,routing,settings,geo,null,true);
         if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает DoT или FakeDNS");
         JSONObject root=new JSONObject(base);
@@ -215,7 +216,7 @@ final class DnsManager {
             JSONObject route=root.optJSONObject("routing");
             if(route==null){route=new JSONObject();root.put("routing",route);}
             JSONArray previous=route.optJSONArray("rules");
-            JSONArray rules=new JSONArray().put(xroute("dns-remote","proxy"));
+            JSONArray rules=new JSONArray().put(xroute("dns-remote",primaryXTarget(root,settings)));
             if(settings.split)rules.put(xroute("dns-domestic","direct"));
             rules.put(xroute("tun","vpn-dns").put("port","53"));
             if(previous!=null)for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
@@ -238,14 +239,16 @@ final class DnsManager {
         if(action==RoutingSettings.Action.BLOCK)action=RoutingSettings.Action.PROXY;
         if(action==RoutingSettings.Action.PROXY){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
-            return new Choice(settings.vpnEndpoint(),"proxy");
+            settings.requireResolvedNetwork();
+            return primaryChoice(settings);
         }
         boolean bye=action==RoutingSettings.Action.BYEDPI;
         DnsSettings.Source source=bye?settings.byeDpiSource:settings.directSource;
         if(source==DnsSettings.Source.AUTO)source=DnsSettings.Source.NETWORK;
         if(source==DnsSettings.Source.VPN){
             if(!vpn)throw new java.io.IOException("DNS VPN недоступен без VPN");
-            return new Choice(settings.vpnEndpoint(),"proxy");
+            // DNS VPN is an explicit tunneled choice, even if the primary profile selects network DNS.
+            return settings.vpnNetworkDirect()?new Choice(new DnsSettings.Endpoint(DnsSettings.DEFAULT_VPN_DNS),"proxy"):primaryChoice(settings);
         }
         if(!allowLocal)throw new java.io.IOException("Локальный DNS недоступен в Lockdown");
         DnsSettings.Endpoint endpoint;
@@ -262,6 +265,16 @@ final class DnsManager {
         if(xray&&"tls".equals(endpoint.type))
             throw new java.io.IOException("DoT выбранного DNS требует sing-box");
         return new Choice(endpoint,target);
+    }
+    private static Choice primaryChoice(DnsSettings settings){
+        return new Choice(settings.vpnEndpoint(),settings.vpnNetworkDirect()?"direct":"proxy");
+    }
+    private static boolean samePrimary(Choice choice,DnsSettings settings){
+        Choice primary=primaryChoice(settings);
+        return choice.target.equals(primary.target)&&choice.endpoint.address().equals(primary.endpoint.address());
+    }
+    private static String primaryXTarget(JSONObject root,DnsSettings settings)throws JSONException{
+        return addXTarget(root,primaryChoice(settings));
     }
     private static boolean hasOutbound(JSONObject root,String tag)throws JSONException{
         JSONArray out=root.getJSONArray("outbounds");
@@ -302,12 +315,12 @@ final class DnsManager {
         for(RoutingSettings.Rule rule:domains)actions.add(rule.action);
         actions.add(routing.fallback());
         for(RoutingSettings.Action action:actions)
-            choices.put(action,choice(settings,action==RoutingSettings.Action.BYEDPI&&byeTag==null?RoutingSettings.Action.PROXY:action,true,operator,allowLocal,byeTag,xray));
+            choices.put(action,choice(settings,action==RoutingSettings.Action.BYEDPI&&byeTag==null&&settings.byeDpiSource!=DnsSettings.Source.NETWORK?RoutingSettings.Action.PROXY:action,true,operator,allowLocal,byeTag,xray));
         // Share the VPN resolver when a local data route explicitly selects it.
         Map<RoutingSettings.Action,String> tags=new EnumMap<>(RoutingSettings.Action.class);
         for(Map.Entry<RoutingSettings.Action,Choice> entry:choices.entrySet()){
             Choice c=entry.getValue();
-            tags.put(entry.getKey(),"proxy".equals(c.target)&&c.endpoint.address().equals(settings.vpnEndpoint().address())
+            tags.put(entry.getKey(),samePrimary(c,settings)
                 ?tag(RoutingSettings.Action.PROXY,xray):tag(entry.getKey(),xray));
         }
         if(xray){
@@ -383,9 +396,11 @@ final class DnsManager {
             try{
                 selected=choice(settings,action,true,operator,true,hasOutbound(root,"byedpi")?"byedpi":null,true);
             }catch(java.io.IOException unavailable){
-                android.util.Log.w("igLA-DNS","Xray DNS приложения: "+action+" — "+unavailable.getMessage()+"; используется DNS VPN");
+                DnsSettings.Source source=action==RoutingSettings.Action.BYEDPI?settings.byeDpiSource:settings.directSource;
+                if(source==DnsSettings.Source.NETWORK)throw unavailable;
+                android.util.Log.w("igLA-DNS","Xray DNS приложения: "+action+" — "+unavailable.getMessage()+"; используется основной DNS");
             }
-            if(selected!=null&&!"proxy".equals(selected.target)){
+            if(selected!=null&&!samePrimary(selected,settings)){
                 DnsSettings.Endpoint endpoint=selected.endpoint;
                 if("udp".equals(endpoint.type)||"tcp".equals(endpoint.type)){
                     target=action==RoutingSettings.Action.DIRECT?"dns-owner-direct":"dns-owner-byedpi";
@@ -492,7 +507,7 @@ final class DnsManager {
             settings.byeDpiSource!=DnsSettings.Source.NETWORK&&settings.byeDpiSource!=DnsSettings.Source.AUTO&&
             settings.byeDpiSource!=DnsSettings.Source.VPN)return "vpn-dns";
         Choice selected=choice(settings,action,true,operator,true,byeTag,false);
-        String selectedTag="proxy".equals(selected.target)&&selected.endpoint.address().equals(settings.vpnEndpoint().address())
+        String selectedTag=samePrimary(selected,settings)
             ?"vpn-dns":tag(action,false);
         if(!"vpn-dns".equals(selectedTag))
             servers.put(sserver(selected.endpoint,selectedTag,"direct".equals(selected.target)?null:selected.target));
@@ -578,6 +593,7 @@ final class DnsManager {
                                String byeTag)throws JSONException,java.io.IOException{
         if(!settings.enabled)return standaloneOperatorDns(base,xray,operator);
         if(settings.fake)throw new java.io.IOException("FakeDNS недоступен в локальном режиме без VPN");
+        settings=settings.resolveVpnNetwork(operator);
         JSONObject root=new JSONObject(compile(base,xray,routing,unsplit(settings),geo));
         Choice c=choice(settings,action,false,operator,true,
             byeTag!=null&&hasOutbound(root,byeTag)?byeTag:null,xray);
@@ -616,7 +632,7 @@ final class DnsManager {
             JSONObject server=previous.getJSONObject(i);
             if(java.util.Arrays.asList("bootstrap","ech-bootstrap").contains(server.optString("tag")))servers.put(server);
         }
-        servers.put(sserver(settings.vpnEndpoint(),"vpn-dns","proxy"));
+        servers.put(sserver(settings.vpnEndpoint(),"vpn-dns",settings.vpnNetworkDirect()?null:"proxy"));
         JSONArray rules=new JSONArray();
         List<RoutingSettings.Rule> effective=routing.effectiveRules();
         for(RoutingSettings.Rule rule:effective)if(domainRule(rule)&&rule.action==RoutingSettings.Action.BLOCK)
@@ -711,12 +727,18 @@ final class DnsManager {
     static String singPolicySummary(String config)throws JSONException{
         JSONObject dns=new JSONObject(config).getJSONObject("dns");
         JSONArray rules=dns.optJSONArray("rules");
+        String primaryRoute="VPN";
+        JSONArray configured=dns.optJSONArray("servers");
+        if(configured!=null)for(int i=0;i<configured.length();i++){
+            JSONObject server=configured.getJSONObject(i);
+            if("vpn-dns".equals(server.optString("tag"))&&!server.has("detour"))primaryRoute="Direct";
+        }
         int direct=0,bye=0,remote=0,blocked=0;
         if(rules!=null)for(int i=0;i<rules.length();i++){
             JSONObject rule=rules.getJSONObject(i);
             if("domestic-dns".equals(rule.optString("server"))||"dns-route-direct".equals(rule.optString("server")))direct++;
             else if("dns-route-byedpi".equals(rule.optString("server")))bye++;
-            else if("vpn-dns".equals(rule.optString("server")))remote++;
+            else if("vpn-dns".equals(rule.optString("server"))){if("Direct".equals(primaryRoute))direct++;else remote++;}
             else if("reject".equals(rule.optString("action")))blocked++;
         }
         StringBuilder endpoints=new StringBuilder();
@@ -725,13 +747,13 @@ final class DnsManager {
             JSONObject server=servers.getJSONObject(i);
             String tag=server.optString("tag");
             if(!Arrays.asList("domestic-dns","vpn-dns","dns-route-direct","dns-route-byedpi").contains(tag))continue;
-            endpoints.append(" · ").append("vpn-dns".equals(tag)?"VPN":"dns-route-byedpi".equals(tag)?"ByeDPI":"Direct").append(": ")
+            endpoints.append(" · ").append("vpn-dns".equals(tag)?primaryRoute:"dns-route-byedpi".equals(tag)?"ByeDPI":"Direct").append(": ")
                 .append(server.optString("type")).append(" ").append(server.optString("server"))
                 .append(":").append(server.optInt("server_port")).append(" / ").append(server.optString("detour","Direct"));
         }
         String fallback=dns.optString("final");
         return "sing-box · DNS (конфигурация): Direct "+direct+" · ByeDPI "+bye+" · VPN "+remote+
             " · запрет "+blocked+" · остальные "+("dns-route-byedpi".equals(fallback)?"ByeDPI":
-                Arrays.asList("domestic-dns","dns-route-direct").contains(fallback)?"Direct":"VPN")+endpoints;
+                Arrays.asList("domestic-dns","dns-route-direct").contains(fallback)?"Direct":primaryRoute)+endpoints;
     }
 }

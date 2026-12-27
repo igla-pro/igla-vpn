@@ -1490,6 +1490,25 @@ public final class MainActivity extends Activity {
         if(canResetVpnSettings())return true;
         importNotice("Отключите VPN и завершите текущие операции");return false;
     }
+    private boolean canEditDnsSettings(){
+        return canChangeMode()&&!app.speedChecking;
+    }
+    private boolean dnsEditAllowed(){
+        if(canEditDnsSettings())return true;
+        importNotice("Завершите текущие операции");return false;
+    }
+    private boolean activeDnsTransport(String id){
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        return id.equals(new SettingsRepository(this).transportId())
+            ||id.equals(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT))
+            ||id.equals(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.BYEDPI));
+    }
+    private boolean activeDnsProfile(String id){
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        return id.equals(catalog.dnsId(new SettingsRepository(this).transportId()))
+            ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT)))
+            ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.BYEDPI)));
+    }
     private void showProfileCatalog(ProfileCatalog.Kind kind){
         try{
             ProfileCatalog catalog=new ProfileCatalog(this);List<String> ids=catalog.ids(kind);
@@ -1504,7 +1523,7 @@ public final class MainActivity extends Activity {
         ProfileCatalog catalog=new ProfileCatalog(this);
         new AlertDialog.Builder(this).setTitle(catalog.label(kind,id))
             .setItems(new String[]{"Редактировать","Дублировать","Переименовать","Удалить"},(d,i)->{
-                if(!profileEditAllowed())return;
+                if(i!=0&&!profileEditAllowed())return;
                 if(i==0){if(kind==ProfileCatalog.Kind.DNS)showNamedDnsProfile(id);else showNamedTransportProfile(id);}
                 else if(i==1||i==2)showProfileName(kind,id,i==2);
                 else new AlertDialog.Builder(this).setTitle("Удалить профиль?").setMessage(catalog.label(kind,id))
@@ -1528,7 +1547,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void showNamedDnsProfile(String id){
-        if(!profileEditAllowed())return;
+        if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);DnsSettings initial=catalog.dns(id);
         LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));
         Spinner source=dnsSourcePicker(wrap,"Источник DNS",initial.vpnSource);
@@ -1541,16 +1560,16 @@ public final class MainActivity extends Activity {
         CheckBox scanDns=new CheckBox(this);scanDns.setText("Применять DNS при проверке серверов");scanDns.setChecked(initial.enabled);wrap.addView(scanDns);
         wrap.addView(routeNote("Hosts · домен и IP, по одному на строку"));
         EditText hosts=field("example.org 192.0.2.1");hosts.setSingleLine(false);hosts.setMinLines(3);hosts.setText(initial.hostText());wrap.addView(hosts);
-        SettingsPage<DnsSettings> page=new SettingsPage<>("DNS","Авто: защищённый DNS для VPN, DNS сети для Direct и ByeDPI. В смешанной маршрутизации IP-стратегия и Hosts основного профиля общие. ECH требует DoH.",
+        SettingsPage<DnsSettings> page=new SettingsPage<>("DNS","Авто: защищённый DNS для VPN, DNS сети для Direct и ByeDPI. DNS сети всегда обращается к DNS Wi-Fi или оператора напрямую, мимо VPN. В Lockdown недоступен. В смешанной маршрутизации IP-стратегия и Hosts основного профиля общие. ECH требует DoH.",
             wrap,()->{
                 DnsSettings chosen=ProfileCatalog.single(selectedDnsSource(source),address.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],fake.isChecked(),hosts.getText().toString());
                 return scanDns.isChecked()?chosen:new DnsSettings(false,false,chosen.fake,chosen.remote.address(),chosen.domestic.address(),
                     chosen.strategy,chosen.hostText(),chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
             });
-        settingsDialog(Collections.singletonList(page),0,()->{if(!profileEditAllowed())throw new IllegalStateException("Отключите VPN");catalog.saveDns(id,page.read.get());},catalog.label(ProfileCatalog.Kind.DNS,id),()->false);
+        settingsDialog(Collections.singletonList(page),0,()->{if(!canEditDnsSettings())throw new IllegalStateException("Завершите текущие операции");catalog.saveDns(id,page.read.get());},catalog.label(ProfileCatalog.Kind.DNS,id),()->activeDnsProfile(id));
     }
     private void showNamedTransportProfile(String id){
-        if(!profileEditAllowed())return;
+        if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);
         SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id);
         LinearLayout root=box(true);
@@ -1562,16 +1581,25 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams dnsGearParams=new LinearLayout.LayoutParams(dp(48),dp(48));dnsGearParams.setMarginStart(dp(6));
         dnsRow.addView(dnsGear,dnsGearParams);root.addView(dnsRow,-1,-2);
         dnsChoice.setOnClickListener(v->{
-            if(!profileEditAllowed())return;
+            if(!dnsEditAllowed())return;
             List<String> ids=catalog.ids(ProfileCatalog.Kind.DNS);
             String[] labels=ids.stream().map(dns->catalog.label(ProfileCatalog.Kind.DNS,dns)).toArray(String[]::new);
             new AlertDialog.Builder(this).setTitle("Пресет DNS").setSingleChoiceItems(labels,ids.indexOf(catalog.dnsId(id)),(d,i)->{
-                try{if(!profileEditAllowed())return;catalog.setDnsId(id,ids.get(i));
-                    dnsChoice.setText("DNS: "+labels[i]+"  ▾");d.dismiss();app.refresh();}
+                try{if(!dnsEditAllowed())return;
+                    boolean changed=!catalog.dnsId(id).equals(ids.get(i));
+                    catalog.setDnsId(id,ids.get(i));
+                    dnsChoice.setText("DNS: "+labels[i]+"  ▾");d.dismiss();refreshModeSettings();
+                    if(changed&&activeDnsTransport(id)&&modeReconnectPending())reconnectMode();else app.refresh();}
                 catch(RuntimeException invalid){importNotice(invalid.getMessage());}
             }).setNegativeButton("Отмена",null).show();
         });
-        dnsGear.setOnClickListener(v->{if(profileEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
+        dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
+        // During a live session only the DNS selection is editable here.
+        if(!canResetVpnSettings()){
+            new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id))
+                .setView(root).setNegativeButton("Закрыть",null).show();
+            return;
+        }
         settingsEntry(root,"Сеть, TLS и ECH","TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
             SettingsPage<ConnectionSettings> page=connectionPage(repo);
             settingsDialog(Collections.singletonList(page),0,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->false);
@@ -1620,7 +1648,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMarginStart(dp(6));
         row.addView(gear,lp);
         gear.setOnClickListener(v->{
-            if(!profileEditAllowed())return;
+            if(!dnsEditAllowed())return;
             try{showNamedTransportProfile(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,use.get()));}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
@@ -1631,7 +1659,7 @@ public final class MainActivity extends Activity {
         Button value=(Button)parent.findViewWithTag("profile-choice-TRANSPORT");
         Button gear=(Button)parent.findViewWithTag("profile-gear-TRANSPORT");
         value.setText("Транспорт: "+catalog.label(ProfileCatalog.Kind.TRANSPORT,catalog.assignment(ProfileCatalog.Kind.TRANSPORT,use))+"  ▾");
-        value.setEnabled(canAssignTransport(use));gear.setEnabled(canResetVpnSettings());
+        value.setEnabled(canAssignTransport(use));gear.setEnabled(canEditDnsSettings());
     }
     private void chooseAssignedTransport(ProfileCatalog.Use use,LinearLayout parent){
         if(!canAssignTransport(use)){importNotice("Завершите текущие операции");return;}
@@ -4002,7 +4030,7 @@ public final class MainActivity extends Activity {
         android.widget.Spinner byeSource=dnsSourcePicker(byeCard,"Источник DNS",initial.byeDpiSource);
         EditText byeDns=field("Адрес");byeDns.setText(initial.byeDpi.address());routeSpace(byeCard,byeDns);
         bindCustomDnsField(byeSource,byeDns);
-        wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто для VPN использует защищённый DNS через туннель, для Direct и ByeDPI — DNS сети. DNS сети в разделе VPN направляется через VPN."));
+        wrap.addView(routeNote("DNS VPN — через сервер VPN. DNS сети — через обычную сеть. Авто для VPN использует защищённый DNS через туннель, для Direct и ByeDPI — DNS сети. DNS сети в разделе VPN тоже направляется напрямую, мимо VPN (недоступно в Lockdown)."));
         Button preset=button("Пресет Google / Яндекс (обычный DNS)",BLUE,PANEL);
         preset.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Пресет DNS")
             .setMessage("8.8.8.8 через VPN и 77.88.8.8 напрямую для однозначных прямых маршрутов. Обычный UDP DNS, без шифрования DNS-протоколом. Заменить адреса в черновике?")
@@ -4024,7 +4052,7 @@ public final class MainActivity extends Activity {
         remote.setTag("settings-remote-dns");
         vpnSource.setTag("settings-vpn-dns-source");
         return new SettingsPage<>("DNS",
-            "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение остаётся защищённый DNS VPN. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
+            "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение используется DNS основного профиля. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
             wrap,()->new DnsSettings(true,false,fake.isChecked(),
                     selectedDnsSource(vpnSource)==DnsSettings.Source.CUSTOM?remote.getText().toString():savedRemote,domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
                     selectedDnsSource(directSource),selectedDnsSource(byeSource),byeDns.getText().toString(),selectedDnsSource(vpnSource)!=DnsSettings.Source.AUTO,selectedDnsSource(vpnSource)));

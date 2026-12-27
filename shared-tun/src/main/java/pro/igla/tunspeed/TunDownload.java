@@ -23,6 +23,9 @@ public final class TunDownload {
         "https://hel1-speed.hetzner.com/100MB.bin"
     };
     private TunDownload() {}
+    public static final class DiagnosticFailure extends IOException {
+        public DiagnosticFailure(String detail,Throwable cause){super(detail,cause);}
+    }
     public static double download(Context context,int size,BooleanSupplier cancelled) throws Exception {
         return download(context,size,cancelled,TARGETS,null);
     }
@@ -64,6 +67,7 @@ public final class TunDownload {
             Thread.sleep(100);
         }
         IOException last=new IOException("speed endpoint unavailable");
+        StringBuilder history=new StringBuilder();
         for(int attempt=0;attempt<SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
             // After a failed TCP/TLS stream allow the previous socket to close
             // before opening the next request on the same VPN network. The
@@ -78,11 +82,14 @@ public final class TunDownload {
             String target=targets[(batch?Math.max(0,attempt-1):attempt)%targets.length];
             check(cm,n,cancelled);
             long remaining=deadline-SystemClock.elapsedRealtime();
-            if(remaining<=0) throw new SocketTimeoutException("speed timeout");
+            if(remaining<=0) break;
             long timeout=SpeedProbePolicy.timeout(remaining,batch?SpeedProbePolicy.BATCH_TARGET_MS:(targets.length==1?10000:5000));
             long attemptEnd=SystemClock.elapsedRealtime()+timeout;
             android.util.Log.i("TunSpeed","speed attempt="+(attempt+1)+" budget_ms="+timeout+" batch="+batch);
             HttpURLConnection c=null;
+            int code=-1,total=0;
+            String phase="ожидание HTTP";
+            long began=SystemClock.elapsedRealtime();
             try {
                 boolean cloudflare=target.contains("speed.cloudflare.com/__down");
                 URL url=new URL(cloudflare?target+"?bytes="+size:target);
@@ -97,7 +104,7 @@ public final class TunDownload {
                 c.setRequestProperty("Connection","close");
                 if(!cloudflare) c.setRequestProperty("Range","bytes=0-"+(size-1));
                 String expected="bytes 0-"+(size-1)+"/";
-                int code=c.getResponseCode();
+                code=c.getResponseCode();phase="проверка ответа";
                 long length=c.getContentLengthLong();
                 if((cloudflare ? code!=200 || (length!=-1 && length!=size)
                     : code!=206 || !((expected+"100000000").equals(c.getHeaderField("Content-Range")) ||
@@ -105,7 +112,7 @@ public final class TunDownload {
                     (c.getContentEncoding()!=null && !"identity".equalsIgnoreCase(c.getContentEncoding())))
                     throw new IOException("speed endpoint range unsupported");
                 long start=SystemClock.elapsedRealtime();
-                int total=0;
+                phase="чтение тела";
                 try(InputStream in=c.getInputStream()) {
                     byte[] b=new byte[8192];
                     while(total<size) {
@@ -126,11 +133,13 @@ public final class TunDownload {
             } catch(IOException e) {
                 check(cm,n,cancelled);
                 last=e;
+                if(history.length()>0)history.append("\n");
+                history.append("Попытка ").append(attempt+1).append(" · ").append(target).append(" · HTTP ").append(code<0?"—":String.valueOf(code)).append(" · ").append(total).append("/").append(size).append(" байт · ").append(phase).append(" · ").append(SystemClock.elapsedRealtime()-began).append("/").append(timeout).append(" мс · ").append(e.getClass().getSimpleName());
                 android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+e.getClass().getSimpleName()
                         +(testTls!=null?" · "+String.valueOf(e.getMessage()):""));
             } finally { if(c!=null) c.disconnect(); }
         }
-        throw last;
+        throw new DiagnosticFailure(history.toString(),last);
     }
     private static void check(ConnectivityManager cm,Network expected,BooleanSupplier cancelled) throws IOException {
         if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("cancelled");

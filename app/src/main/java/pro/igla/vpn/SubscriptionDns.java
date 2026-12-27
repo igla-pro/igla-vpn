@@ -16,9 +16,14 @@ final class SubscriptionDns implements okhttp3.Dns {
     private final Network network;
     private final TunnelService service;
     private final int socksPort;
+    private final boolean pooled;
+    private OkHttpClient dohClient;
+    private String dohAddress;
+    private boolean closed;
     SubscriptionDns(DnsSettings settings,Network network){this(settings,network,null);}
     SubscriptionDns(DnsSettings settings,Network network,TunnelService service){this(settings,network,service,0);}
-    SubscriptionDns(DnsSettings settings,Network network,TunnelService service,int socksPort){this.settings=settings;this.network=network;this.service=service;this.socksPort=socksPort;}
+    SubscriptionDns(DnsSettings settings,Network network,TunnelService service,int socksPort){this(settings,network,service,socksPort,false);}
+    SubscriptionDns(DnsSettings settings,Network network,TunnelService service,int socksPort,boolean pooled){this.settings=settings;this.network=network;this.service=service;this.socksPort=socksPort;this.pooled=pooled;}
     private Proxy dnsProxy(){return socksPort>0?new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",socksPort)):Proxy.NO_PROXY;}
     private Socket physicalSocket()throws IOException{
         if(service==null)return network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket();
@@ -63,21 +68,50 @@ final class SubscriptionDns implements okhttp3.Dns {
         byte[] req=request(host,type);
         return parse(req,exchangeWire(endpoint,req),type);
     }
+    private synchronized OkHttpClient doh(DnsSettings.Endpoint endpoint,InetAddress server)throws IOException{
+        if(closed)throw new IOException("DNS stopped");
+        if(pooled&&dohClient!=null){
+            if(!endpoint.address().equals(dohAddress))throw new IOException("DNS endpoint changed");
+            return dohClient;
+        }
+        OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(dnsProxy()).followRedirects(false)
+            .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
+            .dns(h->{if(!h.equalsIgnoreCase(endpoint.host))throw new UnknownHostException(h);return Collections.singletonList(server);});
+        if(socksPort==0){if(service!=null)b.socketFactory(physicalFactory());else if(network!=null)b.socketFactory(network.getSocketFactory());}
+        OkHttpClient client=b.build();
+        if(pooled){dohClient=client;dohAddress=endpoint.address();}
+        return client;
+    }
+    synchronized void close(){
+        closed=true;
+        if(dohClient!=null){
+            dohClient.dispatcher().cancelAll();dohClient.connectionPool().evictAll();
+            dohClient.dispatcher().executorService().shutdownNow();dohClient=null;
+        }
+    }
+    /** A local SERVFAIL retains the transaction and question, never switches resolver. */
+    static byte[] failureReply(byte[] req)throws IOException{
+        if(req.length<12||u16(req,4)!=1||(req[2]&128)!=0)throw new IOException("DNS malformed question");
+        int end=skipName(req,12)+4;
+        if(end>req.length)throw new IOException("DNS malformed question");
+        byte[] response=Arrays.copyOf(req,end);
+        response[2]=(byte)((req[2]&0x79)|0x80);
+        response[3]=(byte)((req[3]&0x10)|0x82);
+        Arrays.fill(response,6,12,(byte)0);
+        return response;
+    }
     byte[] exchangeWire(DnsSettings.Endpoint endpoint,byte[] req)throws IOException{
         if(req.length<12||req.length>65535)throw new IOException("DNS query length");
         byte[] reply;
         InetAddress server=InetAddress.getByName(endpoint.host);
         if("https".equals(endpoint.type)){
-            OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(dnsProxy()).followRedirects(false)
-                .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
-                .dns(h->{if(!h.equalsIgnoreCase(endpoint.host))throw new UnknownHostException(h);return Collections.singletonList(server);});
-            if(socksPort==0){if(service!=null)b.socketFactory(physicalFactory());else if(network!=null)b.socketFactory(network.getSocketFactory());}
-            OkHttpClient client=b.build();
+            OkHttpClient client=doh(endpoint,server);
             try(Response response=client.newCall(new Request.Builder().url(endpoint.address())
                 .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build()).execute()){
-                if(!response.isSuccessful()||response.body()==null||response.body().contentLength()>65535)throw new IOException("DoH response");
+                if(!response.isSuccessful())throw new IOException("DoH HTTP "+response.code());
+                if(response.body()==null||response.body().contentLength()>65535)throw new IOException("DoH response");
                 try(InputStream in=response.body().byteStream()){reply=readBounded(in,65535);}
-            }finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
+            }finally{if(!pooled){client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}}
         }else if("udp".equals(endpoint.type)){
             try(DatagramSocket socket=new DatagramSocket(null)){
                 if(service!=null&&!service.protect(socket))throw new IOException("DNS: protect UDP failed");

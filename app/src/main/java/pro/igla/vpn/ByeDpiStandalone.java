@@ -129,6 +129,50 @@ final class ByeDpiStandalone {
         }
         return sum/hosts.size();
     }
+    /** Local TUN readiness: retry each configured host independently. Partial success
+     * is explicitly reported; no success is never treated as a verified connection. */
+    static final class LocalVerification {
+        final long ms;
+        final int passed,total;
+        final List<String> failures;
+        LocalVerification(long ms,int passed,int total,List<String> failures){
+            this.ms=ms;this.passed=passed;this.total=total;this.failures=failures;
+        }
+    }
+    static LocalVerification verifyLocalRouted(TunnelService service,List<String> hosts,BooleanSupplier cancelled)throws Exception{
+        ConnectivityManager cm=service.getSystemService(ConnectivityManager.class);
+        Network n=new TunTraffic(service,cancelled).awaitVpn();
+        long sum=0;int passed=0;
+        List<String> failures=new ArrayList<>();
+        for(String host:hosts){
+            for(int attempt=1;attempt<=2;attempt++){
+                check(cm,n,cancelled);
+                long start=SystemClock.elapsedRealtime();
+                HttpURLConnection c=null;
+                String phase="HTTPS";
+                try{
+                    // Resolve using the actual TUN and selected DNS, not the physical network.
+                    phase="DNS";n.getAllByName(host);check(cm,n,cancelled);
+                    phase="TCP/TLS/HTTPS";
+                    c=(HttpURLConnection)n.openConnection(new URL("https://"+host+"/"),Proxy.NO_PROXY);
+                    c.setConnectTimeout(7000);c.setReadTimeout(7000);c.setInstanceFollowRedirects(false);c.setUseCaches(false);
+                    c.setRequestProperty("User-Agent","igLA-VPN-Diagnostic");
+                    int status=c.getResponseCode();
+                    if(status<200||status>=400)throw new IOException("HTTP "+status);
+                    check(cm,n,cancelled);
+                    passed++;sum+=Math.max(1,SystemClock.elapsedRealtime()-start);break;
+                }catch(IOException failure){
+                    check(cm,n,cancelled);
+                    String kind=failure instanceof UnknownHostException?"DNS":failure instanceof javax.net.ssl.SSLException?"TLS":
+                        failure instanceof SocketTimeoutException?"тайм-аут":failure.getClass().getSimpleName();
+                    String message=failure.getMessage();
+                    if(message!=null&&message.toLowerCase(Locale.ROOT).contains("reset"))kind+=" · Connection reset";
+                    failures.add(host+" · попытка "+attempt+" · "+phase+" · "+kind);
+                }finally{if(c!=null)c.disconnect();}
+            }
+        }
+        return new LocalVerification(passed==0?-1:sum/passed,passed,hosts.size(),failures);
+    }
     /** Real STUN round trip through the Android VPN Network, not DNS or TCP.
      * A failure is evidence only for this STUN endpoint, not every UDP protocol. */
     static long verifyRoutedUdp(TunnelService service,BooleanSupplier cancelled)throws Exception{

@@ -261,7 +261,8 @@ final class XrayScanProxy implements AutoCloseable {
     }
 
     private volatile String speedDiagnostic="";
-    String speedDiagnostic(){return speedDiagnostic;}
+    private volatile String speedHistory="";
+    String speedDiagnostic(){return speedHistory.isEmpty()?speedDiagnostic:speedHistory;}
     double download(int size,BooleanSupplier cancelled) throws Exception { return download(size,cancelled,SPEED_BUDGET_MS); }
     double download(int size,BooleanSupplier cancelled,long budgetMs) throws Exception {
         return download(size,cancelled,budgetMs,false);
@@ -279,7 +280,7 @@ final class XrayScanProxy implements AutoCloseable {
         return download(size,cancelled,budgetMs,batch,n->{});
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
-        speedDiagnostic="";
+        speedDiagnostic="";speedHistory="";
         return ProbeDeadline.run(()->downloadWithin(size,()->cancelled.getAsBoolean()||Thread.currentThread().isInterrupted(),budgetMs,batch,payload),
                 budgetMs,cancelled,this::cancel);
     }
@@ -291,7 +292,7 @@ final class XrayScanProxy implements AutoCloseable {
         String[] targets=qaFixture?new String[]{"198.51.100.42"}:
                 new String[]{"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
         for(int attempt=0;attempt<pro.igla.tunspeed.SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
-            String host=targets[attempt%targets.length];
+            String host=targets[(batch?Math.max(0,attempt-1):attempt)%targets.length];
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(left<=0) break;
@@ -305,6 +306,7 @@ final class XrayScanProxy implements AutoCloseable {
             } catch(IOException failure) {
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled",failure);
                 last=failure;
+                speedHistory+=(speedHistory.isEmpty()?"":"\n")+"Попытка "+(attempt+1)+" · "+speedDiagnostic+" · "+Checks.reason(failure);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" failed="+failure.getClass().getSimpleName());
             }
         }

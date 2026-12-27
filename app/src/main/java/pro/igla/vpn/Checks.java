@@ -39,6 +39,9 @@ final class Checks {
         if (e instanceof LinkageError) return "библиотека VPN недоступна";
         for (Throwable current = e, previous = null; current != null && current != previous;
                 previous = current, current = current.getCause()) {
+            if (current instanceof pro.igla.tunspeed.SpeedEndpoints.HttpStatusFailure)
+                return "HTTP "+((pro.igla.tunspeed.SpeedEndpoints.HttpStatusFailure)current).status;
+            if (current instanceof pro.igla.tunspeed.TunDownload.DiagnosticFailure) continue;
             if (current instanceof java.net.UnknownHostException) return "ошибка DNS";
             if (current instanceof java.net.SocketTimeoutException) return "тайм-аут";
             if (current instanceof java.io.EOFException) return "соединение закрыто до получения ответа";

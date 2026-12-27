@@ -16,12 +16,6 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
 
 public final class TunDownload {
-    private static final String[] TARGETS = {
-        "https://speed.cloudflare.com/__down",
-        "https://fsn1-speed.hetzner.com/100MB.bin",
-        "https://nbg1-speed.hetzner.com/100MB.bin",
-        "https://hel1-speed.hetzner.com/100MB.bin"
-    };
     private TunDownload() {}
     private static final java.util.concurrent.ScheduledThreadPoolExecutor DEADLINES = new java.util.concurrent.ScheduledThreadPoolExecutor(2,r->{
         Thread t=new Thread(r,"igla-tun-speed-deadline");t.setDaemon(true);return t;
@@ -31,28 +25,28 @@ public final class TunDownload {
         public DiagnosticFailure(String detail,Throwable cause){super(detail,cause);}
     }
     public static double download(Context context,int size,BooleanSupplier cancelled) throws Exception {
-        return download(context,size,cancelled,TARGETS,null);
+        return download(context,size,cancelled,SpeedEndpoints.manualUrls(),null);
     }
     public static double download(Context context,int size,BooleanSupplier cancelled,
                                   String[] targets, SSLSocketFactory testTls) throws Exception {
         return download(context,size,cancelled,targets,testTls,false);
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled) throws Exception {
-        return downloadBatch(context,size,cancelled,TARGETS,null);
+        return downloadBatch(context,size,cancelled,SpeedEndpoints.batchUrls(),null);
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
                                         String[] targets, SSLSocketFactory testTls) throws Exception {
         return downloadBatch(context,size,cancelled,targets,testTls,n->{});
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws Exception {
-        return downloadBatch(context,size,cancelled,TARGETS,null,payload);
+        return downloadBatch(context,size,cancelled,SpeedEndpoints.batchUrls(),null,payload);
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
                                        String[] targets,SSLSocketFactory testTls,java.util.function.LongConsumer payload) throws Exception {
         return downloadBatch(context,size,cancelled,targets,testTls,payload,SpeedProbePolicy.BATCH_TARGET_MS);
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
-        return downloadBatch(context,size,cancelled,TARGETS,null,payload,attemptMs);
+        return downloadBatch(context,size,cancelled,SpeedEndpoints.batchUrls(),null,payload,attemptMs);
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,String[] targets,SSLSocketFactory testTls,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
         SpeedProbePolicy.batchBudget(attemptMs);
@@ -93,8 +87,8 @@ public final class TunDownload {
             String phase="ожидание HTTP";
             long began=SystemClock.elapsedRealtime();
             try {
-                boolean cloudflare=target.contains("speed.cloudflare.com/__down");
-                URL url=new URL(cloudflare?target+"?bytes="+size:target);
+                boolean cloudflare=SpeedEndpoints.sized(target);
+                URL url=new URL(SpeedEndpoints.requestUrl(target,size));
                 if(!"https".equals(url.getProtocol())) throw new IOException("HTTPS required");
                 c=(HttpURLConnection)n.openConnection(url,Proxy.NO_PROXY);
                 if(batch){
@@ -109,16 +103,10 @@ public final class TunDownload {
                 c.setRequestProperty("Accept-Encoding","identity");
                 c.setRequestProperty("Connection","close");
                 if(!cloudflare) c.setRequestProperty("Range","bytes=0-"+(size-1));
-                String expected="bytes 0-"+(size-1)+"/";
                 code=c.getResponseCode();phase="проверка ответа";
+                SpeedEndpoints.validateResponse(cloudflare,code,size,c.getHeaderField("Content-Range"),
+                    c.getContentLengthLong(),c.getContentEncoding());
                 if(batch&&SystemClock.elapsedRealtime()>=attemptEnd)throw new SocketTimeoutException("speed timeout");
-                if(code!=(cloudflare?200:206))throw new IOException("HTTP "+code);
-                long length=c.getContentLengthLong();
-                if((cloudflare ? code!=200 || (length!=-1 && length!=size)
-                    : code!=206 || !((expected+"100000000").equals(c.getHeaderField("Content-Range")) ||
-                       (expected+"104857600").equals(c.getHeaderField("Content-Range"))) || length!=size) ||
-                    (c.getContentEncoding()!=null && !"identity".equalsIgnoreCase(c.getContentEncoding())))
-                    throw new IOException("speed endpoint range unsupported");
                 long start=SystemClock.elapsedRealtime();
                 phase="чтение тела";
                 try(InputStream in=c.getInputStream()) {
@@ -140,10 +128,14 @@ public final class TunDownload {
                 return mbps;
             } catch(IOException e) {
                 check(cm,n,cancelled);
+                if(batch && SystemClock.elapsedRealtime()>=attemptEnd && !(e instanceof SpeedEndpoints.HttpStatusFailure)) {
+                    SocketTimeoutException timeoutFailure=new SocketTimeoutException("speed timeout");
+                    timeoutFailure.initCause(e);e=timeoutFailure;
+                }
                 last=e;
                 if(history.length()>0)history.append("\n");
-                history.append("Попытка ").append(attempt+1).append(" · ").append(target).append(" · HTTP ").append(code<0?"—":String.valueOf(code)).append(" · ").append(total).append("/").append(size).append(" байт · ").append(phase).append(" · ").append(SystemClock.elapsedRealtime()-began).append("/").append(timeout).append(" мс · ").append(e.getClass().getSimpleName());
-                android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+e.getClass().getSimpleName()
+                history.append("Попытка ").append(attempt+1).append(" · ").append(SpeedEndpoints.host(target)).append(" · HTTP ").append(code<0?"—":String.valueOf(code)).append(" · ").append(total).append("/").append(size).append(" байт · ").append(phase).append(" · ").append(SystemClock.elapsedRealtime()-began).append("/").append(timeout).append(" мс · ").append(failureLabel(e));
+                android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+SpeedEndpoints.host(target)+" HTTP "+code+" · "+failureLabel(e)
                         +(testTls!=null?" · "+String.valueOf(e.getMessage()):""));
             } finally {
                 if(deadlineTask!=null)deadlineTask.cancel(false);
@@ -151,6 +143,17 @@ public final class TunDownload {
             }
         }
         throw new DiagnosticFailure(history.toString(),last);
+    }
+    private static String failureLabel(IOException e) {
+        if(e instanceof SpeedEndpoints.HttpStatusFailure)return "HTTP "+((SpeedEndpoints.HttpStatusFailure)e).status;
+        if(e instanceof SocketTimeoutException)return "тайм-аут";
+        if(e instanceof java.io.EOFException)return "соединение закрыто";
+        String m=String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+        if(m.contains("range unsupported"))return "сервер измерения не поддерживает диапазон";
+        if(m.contains("sample truncated"))return "неполный ответ";
+        if(m.contains("reset"))return "сервер сбросил соединение";
+        if(m.contains("closed") || m.contains("unexpected end") || m.contains("broken pipe"))return "соединение закрыто";
+        return e.getClass().getSimpleName();
     }
     private static void check(ConnectivityManager cm,Network expected,BooleanSupplier cancelled) throws IOException {
         if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("cancelled");

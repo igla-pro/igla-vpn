@@ -17,13 +17,13 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.json.*;
+import pro.igla.tunspeed.SpeedEndpoints;
 
 /** Authenticated per-session loopback HTTP CONNECT inlet. All measured bytes
  * travel through the active Xray outbound. Never use a direct connection or
  * a process-wide Authenticator. Let OkHttp handle TLS, SNI and HTTP framing. */
 final class XrayScanProxy implements AutoCloseable {
-    private static final String HOST = "fsn1-speed.hetzner.com";
-    private static final String[] SPEED_HOSTS = {HOST,"nbg1-speed.hetzner.com","hel1-speed.hetzner.com"};
+    private static final String[] SPEED_HOSTS = SpeedEndpoints.rangeHosts();
     private static final long SPEED_BUDGET_MS = 15000;
     private static final String SPEED_OUTBOUND = "scan-resolved";
     private final int port;
@@ -255,9 +255,7 @@ final class XrayScanProxy implements AutoCloseable {
     }
 
     static boolean validRange(int size,String range,long length,String encoding) {
-        return length==size && (encoding==null || "identity".equalsIgnoreCase(encoding))
-                && (("bytes 0-"+(size-1)+"/100000000").equals(range)
-                || ("bytes 0-"+(size-1)+"/104857600").equals(range));
+        return SpeedEndpoints.validRange(size,range,length,encoding);
     }
 
     private volatile String speedDiagnostic="";
@@ -290,33 +288,34 @@ final class XrayScanProxy implements AutoCloseable {
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(budgetMs);
         IOException last=new IOException("speed endpoint unavailable");
         // An independent service avoids treating a Hetzner-specific EOF as a slow VPN.
-        String[] targets=qaFixture?new String[]{"198.51.100.42"}:
-                new String[]{"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
+        String[] targets=qaFixture?new String[]{"https://198.51.100.42/100MB.bin"}:
+                (batch?SpeedEndpoints.batchUrls():SpeedEndpoints.manualUrls());
         for(int attempt=0;attempt<pro.igla.tunspeed.SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
-            String host=targets[attempt%targets.length];
+            String target=targets[attempt%targets.length];
+            String host=SpeedEndpoints.host(target);
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
             if(!batch&&left<=0) break;
             try {
                 long timeout=batch?budgetMs:pro.igla.tunspeed.SpeedProbePolicy.timeout(left,budgetMs<=4500?2000:5000);
                 android.util.Log.i("IglaSpeed","speed attempt="+(attempt+1)+" target="+host+" budget_ms="+timeout+" batch="+batch);
-                double result=downloadFrom(host,size,timeout,cancelled,payload,batch);
+                double result=downloadFrom(target,size,timeout,cancelled,payload,batch);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
                 return result;
             } catch(IOException failure) {
                 if(cancelled.getAsBoolean()) throw new IOException("cancelled",failure);
                 last=failure;
                 speedHistory+=(speedHistory.isEmpty()?"":"\n")+"Попытка "+(attempt+1)+" · "+speedDiagnostic+" · "+Checks.reason(failure);
-                android.util.Log.i("IglaSpeed","Xray speed target="+host+" failed="+failure.getClass().getSimpleName());
+                android.util.Log.i("IglaSpeed","Xray speed failed: "+speedDiagnostic+" · "+Checks.reason(failure));
             }
         }
         throw last;
     }
 
-    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled,java.util.function.LongConsumer payload,boolean batch) throws IOException {
-        boolean cloudflare="speed.cloudflare.com".equals(host);
-        Request.Builder builder=new Request.Builder().url(cloudflare
-                ?"https://speed.cloudflare.com/__down?bytes="+size:"https://"+host+"/100MB.bin")
+    private double downloadFrom(String target,int size,long timeoutMs,BooleanSupplier cancelled,java.util.function.LongConsumer payload,boolean batch) throws IOException {
+        String host=SpeedEndpoints.host(target);
+        boolean cloudflare=SpeedEndpoints.sized(target);
+        Request.Builder builder=new Request.Builder().url(SpeedEndpoints.requestUrl(target,size))
                 .header("Accept-Encoding","identity").header("Cache-Control","no-cache").header("Connection","close");
         if(!cloudflare) builder.header("Range","bytes=0-"+(size-1));
         Request request=builder.build();
@@ -331,13 +330,10 @@ final class XrayScanProxy implements AutoCloseable {
         speedDiagnostic=host+" · HTTP — · 0/"+size+" байт · лимит "+timeoutMs+" мс · "+phase;
         try(Response response=call.execute()) {
             status=response.code();phase="проверка ответа";
-            if(status!=(cloudflare?200:206))throw new IOException("HTTP "+status);
             ResponseBody body=response.body();
-            if(body==null || (cloudflare
-                    ? response.code()!=200 || (body.contentLength()!=-1 && body.contentLength()!=size)
-                        || (response.header("Content-Encoding")!=null && !"identity".equalsIgnoreCase(response.header("Content-Encoding")))
-                    : response.code()!=206 || !validRange(size,response.header("Content-Range"),body.contentLength(),response.header("Content-Encoding"))))
-                throw new IOException("speed endpoint range unsupported");
+            SpeedEndpoints.validateResponse(cloudflare,status,size,response.header("Content-Range"),
+                body==null?-1:body.contentLength(),response.header("Content-Encoding"));
+            if(body==null)throw new IOException("speed sample truncated");
             long start=System.nanoTime();
             phase="чтение тела";
             byte[] buffer=new byte[8192];
@@ -354,7 +350,13 @@ final class XrayScanProxy implements AutoCloseable {
             return TunTraffic.mbps(total,Math.max(1,(System.nanoTime()-start)/1_000_000L));
         } catch(java.io.InterruptedIOException timeout) {
             if(cancelled.getAsBoolean()) throw new IOException("cancelled",timeout);
-            throw new SocketTimeoutException("speed timeout");
+            if(timeout instanceof SocketTimeoutException)throw timeout;
+            String message=String.valueOf(timeout.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            if(message.contains("timeout") || message.contains("timed out") || message.contains("deadline")) {
+                SocketTimeoutException failure=new SocketTimeoutException("speed timeout");
+                failure.initCause(timeout);throw failure;
+            }
+            throw timeout;
         } finally {
             speedDiagnostic=host+" · HTTP "+(status<0?"—":status)+" · "+total+"/"+size+" байт · "+phase+" · "+((System.nanoTime()-began)/1_000_000L)+"/"+timeoutMs+" мс";
             detach(call);

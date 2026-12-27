@@ -39,7 +39,9 @@ public final class ProbeActivity extends Activity {
     private void policyProbe(String token,String mode){
         String result;
         try{
-            if("policy_on".equals(mode)||"policy_off".equals(mode)){
+            if("tls_speed".equals(mode)||"tls_timeout".equals(mode)){
+                result=independentTlsSpeed("tls_timeout".equals(mode));
+            }else if("policy_on".equals(mode)||"policy_off".equals(mode)){
                 android.app.admin.DevicePolicyManager dpm=getSystemService(android.app.admin.DevicePolicyManager.class);
                 android.content.ComponentName admin=new android.content.ComponentName(this,QaAdmin.class);
                 if(!dpm.isDeviceOwnerApp(getPackageName()))throw new IOException("not device owner");
@@ -74,6 +76,33 @@ public final class ProbeActivity extends Activity {
         }catch(IOException e){Log.e("TunSpeedProbe","policy report failed",e);}
         Log.i("TunSpeedProbe","LOCKDOWN_QA "+token+" "+result);
         runOnUiThread(this::finish);
+    }
+    // Only the debug QA invocation supplies the fixture CA. No trust bypass or direct fallback.
+    private String independentTlsSpeed(boolean expectTimeout)throws Exception{
+        java.security.KeyStore ks=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+        ks.load(null,null);
+        try(InputStream in=getAssets().open("qa-tun.crt")){
+            ks.setCertificateEntry("fixture",java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+        }
+        javax.net.ssl.TrustManagerFactory tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        tm.init(ks);
+        javax.net.ssl.SSLContext tls=javax.net.ssl.SSLContext.getInstance("TLS");
+        tls.init(null,tm.getTrustManagers(),null);
+        try{
+            double speed=pro.igla.tunspeed.TunDownload.download(this,262144,()->false,
+                new String[]{"https://198.51.100.42/100MB.bin"},tls.getSocketFactory());
+            if(expectTimeout)throw new IOException("expected speed timeout");
+            if(!(speed>0))throw new IOException("invalid speed");
+            return "TLS_TUN_SPEED PASS";
+        }catch(IOException failure){
+            if(expectTimeout){
+                for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
+                    if(cause instanceof SocketTimeoutException)return "TLS_TUN_TIMEOUT PASS";
+                    if(cause.getCause()==cause)break;
+                }
+            }
+            throw failure;
+        }
     }
     private boolean reachable(Network network,String token){
         try{return "DIRECT_OK".equals(http(network,"10.0.2.2",18080,"/geo-lockdown-direct-"+token));}

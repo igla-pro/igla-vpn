@@ -619,7 +619,7 @@ public final class TunnelService extends VpnService {
         final boolean combined=connectionByeDpi!=null&&!app.byeDpiMode;
         final int bytes=manual?TunTraffic.MANUAL_BYTES:TunTraffic.AUTO_BYTES;
         if(combined)app.connectedSpeeds.remove(measuredIndex);
-        app.report=(!combined&&(routing.custom() || dns.enabled)?"Измерение через прокси (":"Измерение через TUN (")+(bytes/1024)+" КиБ)"
+        app.report=(usesSpeedProxy(host,combined)?"Измерение через прокси (":"Измерение через TUN (")+(bytes/1024)+" КиБ)"
                 +" · #"+(measuredIndex+1)+"…";
         app.refresh();
         speedTask=speedWorker.submit(()->measureActiveSpeed(token,host,combined,measuredIndex,bytes));
@@ -637,21 +637,25 @@ public final class TunnelService extends VpnService {
         app.report="";
     }
 
+    // Old Xray excludes our UID from TUN; only its authenticated live proxy can measure this app safely.
+    private boolean usesSpeedProxy(boolean host,boolean combined) {
+        return !combined&&(routing.custom()||dns.enabled||(host&&!BuildConfig.SINGLE_APK_TUN));
+    }
+
     private void measureActiveSpeed(long token,boolean host,boolean combined,int measuredIndex,int bytes) {
         String detail;
         double measuredSpeed=-1;
+        final boolean proxySpeed=usesSpeedProxy(host,combined);
         String path=(app.awgMode?"AmneziaWG":host?"Xray":"sing-box")+(combined?" + ByeDPI · TUN":
-            (routing.custom() || dns.enabled)?" · прокси":" · TUN");
+            proxySpeed?" · прокси":" · TUN");
         java.util.function.BooleanSupplier cancelled=()->stopping || speedGeneration!=token;
         try {
             if(cancelled.getAsBoolean()) return;
             double speed;
-            if(!combined&&(routing.custom() || dns.enabled)) {
+            if(proxySpeed) {
                 XrayScanProxy probe=activeSpeedProxy;
                 if(probe==null) throw new IOException("Диагностический прокси недоступен");
                 speed=probe.download(bytes,cancelled);
-            } else if(host && !BuildConfig.SINGLE_APK_TUN) {
-                speed=TunSpeedClient.download(this,bytes,cancelled);
             } else {
                 // A failed download is not proof of a failed VPN. No redundant
                 // latency probe before an explicit download.
@@ -661,7 +665,7 @@ public final class TunnelService extends VpnService {
             detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
         } catch (Exception | LinkageError failure) {
             detail="Скорость не измерена · "+path+" · "+safeReason(failure)
-                +(!combined&&(routing.custom()||dns.enabled)&&activeSpeedProxy!=null?" · "+activeSpeedProxy.speedDiagnostic():"");
+                +(proxySpeed&&activeSpeedProxy!=null?" · "+activeSpeedProxy.speedDiagnostic():"");
         }
         final String result=detail;
         final double mbps=measuredSpeed;
@@ -1426,6 +1430,9 @@ public final class TunnelService extends VpnService {
         String config=candidate.config;
         boolean xray = candidate.engine.usesHostTun();
         final boolean combined=connectionByeDpi!=null;
+        if(xray&&!BuildConfig.SINGLE_APK_TUN)
+            return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
+                " · Xray: проверка через TUN требует одноапковой сборки со встроенным TUN; выберите проверку через прокси",false);
         long ms = -1;
         PreflightDiagnostics diagnostics=scanCaptureHy2?new PreflightDiagnostics():null;
         try {
@@ -1441,7 +1448,7 @@ public final class TunnelService extends VpnService {
             core.start(sessionConfig, fd);
             long coreMs=android.os.SystemClock.elapsedRealtime()-coreStarted;
             if (!core.isRunning()) throw new IllegalStateException("core not running");
-            TunTraffic traffic = xray && !BuildConfig.SINGLE_APK_TUN ? null : new TunTraffic(this, () -> stopping||Thread.currentThread().isInterrupted());
+            TunTraffic traffic = new TunTraffic(this, () -> stopping||Thread.currentThread().isInterrupted());
             // Measure the actual routed connection whenever our UID is in the VPN.
             // The native proxy probe is not a prerequisite for a working TUN.
             long httpsLimit=limits.https*1000L;
@@ -1449,11 +1456,11 @@ public final class TunnelService extends VpnService {
             long probeStarted=android.os.SystemClock.elapsedRealtime();
             Checks.Result checked;
             try{
-                checked=traffic!=null ? routedRequest(traffic::verify,httpsLimit) : core.verify(() -> stopping||ScanTimeouts.expired(httpsDeadline));
+                checked=routedRequest(traffic::verify,httpsLimit);
             }finally{
                 if(connectionByeDpi!=null)scanProbeTiming+="Ядро: "+coreMs+" мс · HTTPS целиком: "
                     +(android.os.SystemClock.elapsedRealtime()-probeStarted)+" мс\n"
-                    +(traffic==null?"":traffic.probeTrace());
+                    +traffic.probeTrace();
             }
             if((combined||dns.enabled)&&ScanPolicy.tunDnsFailure(checked.errors))return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.TUN_DNS_ERROR+" · "+checked.errors);
             ScanPolicy.Result localFailure=localProbeFailure(checked,core.connectionDiagnostic());
@@ -1471,9 +1478,7 @@ public final class TunnelService extends VpnService {
             scanStage("Задержка "+ms+" мс · измерение скорости через TUN");
             try {
                 long speedLimit=limits.speed*1000L;
-                long speedDeadline=ScanTimeouts.deadline(speedLimit);
-                double speed = xray && !BuildConfig.SINGLE_APK_TUN ? TunSpeedClient.download(this,TunTraffic.AUTO_BYTES, () -> stopping||ScanTimeouts.expired(speedDeadline))
-                        : routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),speedLimit);
+                double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),speedLimit);
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.

@@ -4481,7 +4481,8 @@ public final class MainActivity extends Activity {
             refreshProfileSelectors(profiles,ProfileCatalog.Use.SCAN);
             form.addView(profiles,-1,-2);
         }
-        TextView searchNote=routeNote("DNS и ByeDPI определяются выбранным транспортным пресетом. Системный VPN используется только при проверке через TUN или когда выбранные параметры требуют интерфейса. Тестовый трафик идёт через проверяемый сервер.");
+        TextView searchNote=routeNote("DNS и ByeDPI определяются выбранным транспортным пресетом. Системный VPN используется только при проверке через TUN или когда выбранные параметры требуют интерфейса. Тестовый трафик идёт через проверяемый сервер."+
+            (!BuildConfig.SINGLE_APK_TUN?"\nВ этой сборке Xray поддерживает проверку скорости только через прокси. Для проверки Xray через TUN нужна одноапковая сборка со встроенным TUN.":""));
         form.addView(searchNote,-1,-2);
         CheckBox hy2Offer=new CheckBox(this);
         hy2Offer.setText("Разрешить HY2 без проверки сертификата");

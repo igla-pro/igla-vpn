@@ -19,7 +19,6 @@ grep -q 'fixture ready' qa-results/fixture.log
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb install -r qa-probe/build/outputs/apk/debug/qa-probe-debug.apk
-adb install -r tun-speed/build/outputs/apk/debug/tun-speed-debug.apk
 adb shell appops set pro.igla.vpn ACTIVATE_VPN allow
 adb shell appops set pro.igla.vpn ACTIVATE_PLATFORM_VPN allow || true
 adb shell pm grant pro.igla.vpn android.permission.POST_NOTIFICATIONS || true
@@ -53,4 +52,6 @@ grep -F 'mode=proxy system_vpn=false' qa-results/measurements.txt
 grep -F 'mode=proxy speed=' qa-results/measurements.txt
 
 grep -F 'bad rows retained PASS' qa-results/measurements.txt
-grep -F 'TUN_SPEED_AUTO Xray · TUN · загрузка' qa-results/measurements.txt
+grep -F 'PROXY_SPEED_AUTO Xray · прокси · загрузка' qa-results/measurements.txt
+grep -F 'TLS_TUN_SPEED PASS' qa-results/measurements.txt
+grep -F 'TLS_TUN_TIMEOUT PASS' qa-results/measurements.txt

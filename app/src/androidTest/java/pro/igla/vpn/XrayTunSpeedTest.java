@@ -95,6 +95,20 @@ public class XrayTunSpeedTest {
         }
         return "FAIL external probe deadline";
     }
+    private String externalTlsProbe(boolean timeout)throws Exception {
+        String token="tls"+SystemClock.elapsedRealtime();
+        shell("am start -n pro.igla.qaprobe/.ProbeActivity --es token "+token+" --es mode "+(timeout?"tls_timeout":"tls_speed"));
+        long start=SystemClock.elapsedRealtime();
+        while(SystemClock.elapsedRealtime()-start<25000){
+            String result=shell("run-as pro.igla.qaprobe cat files/"+token+".txt").trim();
+            if(result.startsWith("TLS_TUN_")||result.startsWith("FAIL ")){
+                Log.i("XrayRuntime",result);
+                return result;
+            }
+            SystemClock.sleep(500);
+        }
+        return "FAIL external TLS probe deadline";
+    }
     private String report() {
         AtomicReference<String> value=new AtomicReference<>();
         main(()->value.set(app.report));
@@ -110,10 +124,10 @@ public class XrayTunSpeedTest {
         try {
             assertNull("VPN consent",VpnService.prepare(app));
             try {
-                TunSpeedClient.download(app,TunTraffic.AUTO_BYTES,()->false);
+                new TunTraffic(app,()->false).download(TunTraffic.AUTO_BYTES);
                 fail("must reject speed test without VPN");
             } catch(java.io.IOException expected) {
-                assertTrue("no VPN error: "+expected,expected.getMessage().contains("TUN network"));
+                assertTrue("no VPN error: "+expected,expected.getMessage().contains("TUN default network"));
             }
             main(()->app.importServers("socks://10.0.2.2:1081#QA-A\nsocks://10.0.2.2:1082#QA-B"));
             await("import",10000,()->app.state==IglaApp.State.IDLE && app.profiles.size()==2);
@@ -123,25 +137,27 @@ public class XrayTunSpeedTest {
             String evidence=externalProbe();
             for(String key:new String[]{"IPv4 PASS","IPv6 PASS","TUN_TIMEOUT PASS"})
                 if(!evidence.contains(key)) errors.add(key+" missing: "+evidence);
+            assertEquals("TLS_TUN_SPEED PASS",externalTlsProbe(false));
             main(()->{ if(!activity.isFinishing()) activity.getWindow().getDecorView().requestFocus(); });
             try {
-                await("automatic speed settled",22000,()->!app.speedChecking && app.report.startsWith("Xray · TUN · загрузка"));
-                Log.i("XrayRuntime","TUN_SPEED_AUTO "+report());
+                await("automatic speed settled",22000,()->!app.speedChecking && app.report.startsWith("Xray · прокси · загрузка"));
+                Log.i("XrayRuntime","PROXY_SPEED_AUTO "+report());
                 main(()->{app.select(1); action(TunnelService.SPEED);});
                 await("wrong selected server rejected",2000,()->!app.speedChecking && app.active==0
                         && app.report.contains("Сначала переключитесь"));
                 main(()->{app.select(0); app.report=""; action(TunnelService.SPEED);});
                 await("manual speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
-                Log.i("XrayRuntime","TUN_SPEED_MANUAL "+value);
-                if(!value.startsWith("Xray · TUN · загрузка") || !value.contains("Мбит/с") || !value.endsWith("#1")) errors.add("TUN_SPEED_MANUAL "+value);
+                Log.i("XrayRuntime","PROXY_SPEED_MANUAL "+value);
+                if(!value.startsWith("Xray · прокси · загрузка") || !value.contains("Мбит/с") || !value.endsWith("#1")) errors.add("PROXY_SPEED_MANUAL "+value);
             } catch(AssertionError e) { errors.add(e.toString()); }
             try {
                 switchTo(1);
                 await("connect B",45000,()->app.state==IglaApp.State.ACTIVE && app.active==1);
                 await("TUN speed timeout settled",25000,()->!app.speedChecking && !app.report.isEmpty());
                 String value=report();
-                Log.i("XrayRuntime","TUN_SPEED_TIMEOUT "+value);
+                Log.i("XrayRuntime","PROXY_SPEED_TIMEOUT "+value);
+                assertEquals("TLS_TUN_TIMEOUT PASS",externalTlsProbe(true));
                 if(!value.contains("тайм-аут") || !value.endsWith("#2")) errors.add("TUN_SPEED_TIMEOUT "+value);
                 main(()->{app.report="";action(TunnelService.SPEED);});
                 await("manual speed running",3000,()->app.speedChecking);
@@ -150,8 +166,8 @@ public class XrayTunSpeedTest {
                 switchTo(0);
                 await("recovery",45000,()->app.state==IglaApp.State.ACTIVE && app.active==0);
                 await("recovery speed settled",20000,()->!app.speedChecking && !app.report.isEmpty());
-                Log.i("XrayRuntime","TUN_SPEED_RECOVERY "+report());
-                if(!report().startsWith("Xray · TUN · загрузка")) errors.add("TUN_SPEED_RECOVERY "+report());
+                Log.i("XrayRuntime","PROXY_SPEED_RECOVERY "+report());
+                if(!report().startsWith("Xray · прокси · загрузка")) errors.add("PROXY_SPEED_RECOVERY "+report());
             } catch(AssertionError e) { errors.add(e.toString()); }
             assertTrue(errors.toString(),errors.isEmpty());
         } finally {

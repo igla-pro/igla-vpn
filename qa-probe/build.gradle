@@ -2,5 +2,6 @@ plugins { id 'com.android.application' }
 android {
     namespace 'pro.igla.qaprobe'
     compileSdk 35
+    sourceSets { main { java.srcDir rootProject.file('shared-tun/src/main/java') } }
     defaultConfig { applicationId 'pro.igla.qaprobe'; minSdk 26; targetSdk 35; versionCode 1; versionName '1' }
 }

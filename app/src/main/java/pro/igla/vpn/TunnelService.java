@@ -656,7 +656,8 @@ public final class TunnelService extends VpnService {
             measuredSpeed=speed;
             detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
         } catch (Exception | LinkageError failure) {
-            detail="Скорость не измерена · "+path+" · "+safeReason(failure);
+            detail="Скорость не измерена · "+path+" · "+safeReason(failure)
+                +(!combined&&(routing.custom()||dns.enabled)&&activeSpeedProxy!=null?" · "+activeSpeedProxy.speedDiagnostic():"");
         }
         final String result=detail;
         final double mbps=measuredSpeed;
@@ -1538,8 +1539,9 @@ public final class TunnelService extends VpnService {
                 android.util.Log.i("IglaScan","mode=proxy speed="+speed);
                 return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
             } catch(Exception e) {
-                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость");
-                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,Checks.reason(e));
+                String diagnostic=candidate.engine.name()+" · прокси · "+Checks.reason(e)+" · "+proxy.speedDiagnostic();
+                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость · "+diagnostic);
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,diagnostic);
             }
         } catch(LinkageError | SecurityException fatal) {
             throw new IOException("scan infrastructure failed",fatal);
@@ -1755,7 +1757,7 @@ public final class TunnelService extends VpnService {
                     result=protectedUnknown;
                 } else if(timedOut&&(result==null||result.verdict!=ScanPolicy.Verdict.GOOD)) {
                     long measuredPing=speedUnknown!=null?speedUnknown.ms:result!=null?result.ms:-1;
-                    result=ScanPolicy.timeout(measuredPing,httpsTimedOut&&speedTimedOut?"HTTPS и скорость":speedTimedOut?"скорость":"HTTPS");
+                    result=ScanPolicy.timeout(measuredPing,(httpsTimedOut&&speedTimedOut?"HTTPS и скорость":speedTimedOut?"скорость":"HTTPS")+(speedUnknown!=null?" · "+speedUnknown.note:result!=null&&result.ms>=0?" · "+result.note:""));
                 } else if(result==null) result=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,"Нет совместимого ядра"+(selection.diagnostic.isEmpty()?"":" · "+selection.diagnostic));
                 else if(result.verdict!=ScanPolicy.Verdict.GOOD && speedUnknown!=null)
                     result=speedUnknown; // confirmed connectivity, speed not measured; preserve it
@@ -1780,7 +1782,7 @@ public final class TunnelService extends VpnService {
                     if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED || measured.verdict==ScanPolicy.Verdict.TIMEOUT) {
                         android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
-                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет соединения":measured.speedUnmeasured()?" · Скорость не измерена":" · проверка не подтверждена · "+measured.note)
+                            (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет соединения":measured.speedUnmeasured()?" · Скорость не измерена · "+measured.note:" · проверка не подтверждена · "+measured.note)
                             +(hy2Notice.isEmpty()?"":"\n"+hy2Notice));
                     }
                     long bytes=payload.seal();

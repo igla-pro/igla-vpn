@@ -1474,27 +1474,56 @@ public final class MainActivity extends Activity {
         return ProfileCatalog.presetKey(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,use));
     }
     private boolean profileEditAllowed(){
-        if(canResetVpnSettings())return true;
-        importNotice("Отключите VPN и завершите текущие операции");return false;
+        if(subscriptionChangeBlocked())return false;
+        return dnsEditAllowed();
     }
     private boolean canEditDnsSettings(){
-        return canChangeMode()&&!app.speedChecking;
+        return canChangeMode();
     }
     private boolean dnsEditAllowed(){
         if(canEditDnsSettings())return true;
         importNotice("Завершите текущие операции");return false;
     }
+    private ProfileCatalog.Use liveTransportUse(){
+        return ConnectionMode.whitelistEnabled(this)?ProfileCatalog.Use.WHITE:
+            ConnectionMode.noVpnEnabled(this)?ProfileCatalog.Use.DIRECT:ProfileCatalog.Use.VPN;
+    }
+    private boolean activeTransportProfile(String id){
+        return id.equals(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse()));
+    }
+    private boolean activeByeDpiPreset(String id){
+        return activeTransportProfile(id)||ConnectionMode.read(this).byeDpiEnabled()&&
+            id.equals(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT));
+    }
     private boolean activeDnsTransport(String id){
         ProfileCatalog catalog=new ProfileCatalog(this);
-        return id.equals(new SettingsRepository(this).transportId())
-            ||id.equals(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT))
-            ||id.equals(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.BYEDPI));
+        return activeTransportProfile(id)||id.equals(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT));
     }
     private boolean activeDnsProfile(String id){
         ProfileCatalog catalog=new ProfileCatalog(this);
-        return id.equals(catalog.dnsId(new SettingsRepository(this).transportId()))
-            ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT)))
-            ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.BYEDPI)));
+        return id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse())))
+            ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT)));
+    }
+    private void reconnectPreset(){
+        // A preset edit restarts the running server, not a different highlighted row.
+        if(app.state==State.ACTIVE&&app.active>=0&&app.active<app.profiles.size()&&!ConnectionMode.noVpnEnabled(this))
+            app.select(app.active);
+        reconnectMode();
+    }
+    private void presetSaved(boolean reconnect){
+        refreshModeSettings();
+        if(reconnect&&modeReconnectPending())reconnectPreset();else app.refresh();
+    }
+    private void namedPresetDialog(SettingsPage<?> page,Runnable save,String title,java.util.function.BooleanSupplier active,ProfileCatalog.Kind kind,String id,String key){
+        android.content.SharedPreferences prefs=getSharedPreferences("igla_settings",MODE_PRIVATE);
+        String storageKey=ProfileCatalog.key(kind,id,key);
+        boolean[] changed={false};
+        settingsDialog(Collections.singletonList(page),0,()->{
+            if(!canEditDnsSettings())throw new IllegalStateException("Завершите текущие операции");
+            String before=prefs.getString(storageKey,null);
+            save.run();
+            changed[0]=!java.util.Objects.equals(before,prefs.getString(storageKey,null));
+        },title,()->changed[0]&&active.getAsBoolean(),this::reconnectPreset);
     }
     private void showProfileCatalog(ProfileCatalog.Kind kind){
         try{
@@ -1510,24 +1539,24 @@ public final class MainActivity extends Activity {
         ProfileCatalog catalog=new ProfileCatalog(this);
         new AlertDialog.Builder(this).setTitle(catalog.label(kind,id))
             .setItems(new String[]{"Редактировать","Дублировать","Переименовать","Удалить"},(d,i)->{
-                if(i!=0&&!profileEditAllowed())return;
+                if(i!=0&&!dnsEditAllowed())return;
                 if(i==0){if(kind==ProfileCatalog.Kind.DNS)showNamedDnsProfile(id);else showNamedTransportProfile(id);}
                 else if(i==1||i==2)showProfileName(kind,id,i==2);
                 else new AlertDialog.Builder(this).setTitle("Удалить профиль?").setMessage(catalog.label(kind,id))
                     .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(x,y)->{
-                        try{if(!profileEditAllowed())return;catalog.delete(kind,id);showProfileCatalog(kind);refreshModeSettings();}
+                        try{if(!dnsEditAllowed())return;catalog.delete(kind,id);showProfileCatalog(kind);refreshModeSettings();}
                         catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                     }).show();
             }).setNegativeButton("Назад",(d,w)->showProfileCatalog(kind)).show();
     }
     private void showProfileName(ProfileCatalog.Kind kind,String id,boolean rename){
-        if(!profileEditAllowed())return;
+        if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);EditText name=field("Название");
         if(id!=null)name.setText(catalog.label(kind,id)+(rename?"":" (копия)"));
         AlertDialog d=new AlertDialog.Builder(this).setTitle(rename?"Переименовать":"Новый профиль")
             .setView(name).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            try{if(!profileEditAllowed())return;
+            try{if(!dnsEditAllowed())return;
                 if(rename)catalog.rename(kind,id,name.getText().toString());else catalog.create(kind,name.getText().toString(),id);
                 d.dismiss();refreshModeSettings();showProfileCatalog(kind);
             }catch(RuntimeException invalid){name.setError(invalid.getMessage());}
@@ -1553,7 +1582,7 @@ public final class MainActivity extends Activity {
                 return scanDns.isChecked()?chosen:new DnsSettings(false,false,chosen.fake,chosen.remote.address(),chosen.domestic.address(),
                     chosen.strategy,chosen.hostText(),chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
             });
-        settingsDialog(Collections.singletonList(page),0,()->{if(!canEditDnsSettings())throw new IllegalStateException("Завершите текущие операции");catalog.saveDns(id,page.read.get());},catalog.label(ProfileCatalog.Kind.DNS,id),()->activeDnsProfile(id));
+        namedPresetDialog(page,()->catalog.saveDns(id,page.read.get()),catalog.label(ProfileCatalog.Kind.DNS,id),()->activeDnsProfile(id),ProfileCatalog.Kind.DNS,id,"value");
     }
     private void showNamedTransportProfile(String id){
         if(!dnsEditAllowed())return;
@@ -1575,33 +1604,48 @@ public final class MainActivity extends Activity {
                 try{if(!dnsEditAllowed())return;
                     boolean changed=!catalog.dnsId(id).equals(ids.get(i));
                     catalog.setDnsId(id,ids.get(i));
-                    dnsChoice.setText("DNS: "+labels[i]+"  ▾");d.dismiss();refreshModeSettings();
-                    if(changed&&activeDnsTransport(id)&&modeReconnectPending())reconnectMode();else app.refresh();}
+                    dnsChoice.setText("DNS: "+labels[i]+"  ▾");d.dismiss();
+                    presetSaved(changed&&activeDnsTransport(id));}
                 catch(RuntimeException invalid){importNotice(invalid.getMessage());}
             }).setNegativeButton("Отмена",null).show();
         });
         dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
-        // During a live session only the DNS selection is editable here.
-        if(!canResetVpnSettings()){
-            new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id))
-                .setView(root).setNegativeButton("Закрыть",null).show();
-            return;
-        }
         settingsEntry(root,"Сеть, TLS и ECH","TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
             SettingsPage<ConnectionSettings> page=connectionPage(repo);
-            settingsDialog(Collections.singletonList(page),0,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->false);
+            namedPresetDialog(page,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
         });
         settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
             SettingsPage<ChainSettings> page=chainPage(repo);
-            settingsDialog(Collections.singletonList(page),0,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->false);
+            namedPresetDialog(page,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"chain_v1");
         });
         CheckBox bye=new CheckBox(this);bye.setText("Использовать ByeDPI");bye.setChecked(catalog.byeDpi(id));root.addView(bye,-1,-2);
-        Button preset=routingButton("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(id),""))+"  ▾",
-            ()->chooseByeDpiPreset(ProfileCatalog.presetKey(id),()->{}));
-        preset.setEnabled(ByeDpiScanner.available(this));preset.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);root.addView(preset);
-        Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);downloadBye.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);root.addView(downloadBye);
-        preset.setOnClickListener(v->chooseByeDpiPreset(ProfileCatalog.presetKey(id),()->preset.setText("Пресет: "+ByeDpiPresets.title(ByeDpiCatalog.prefs(this).getString(ProfileCatalog.presetKey(id),""))+"  ▾")));
-        bye.setOnCheckedChangeListener((v,on)->{try{if(!profileEditAllowed())return;catalog.saveByeDpi(id,on);preset.setVisibility(on?View.VISIBLE:View.GONE);downloadBye.setVisibility(on?View.VISIBLE:View.GONE);}catch(RuntimeException invalid){importNotice(invalid.getMessage());}});
+        String presetKey=ProfileCatalog.presetKey(id);
+        android.content.SharedPreferences byePrefs=ByeDpiCatalog.prefs(this);
+        Button preset=routingButton("Пресет: "+ByeDpiPresets.title(byePrefs.getString(presetKey,""))+"  ▾",()->{});
+        preset.setEnabled(ByeDpiScanner.available(this));root.addView(preset);
+        Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);root.addView(downloadBye);
+        preset.setOnClickListener(v->{
+            if(!dnsEditAllowed())return;
+            String before=byePrefs.getString(presetKey,"");
+            chooseByeDpiPreset(presetKey,()->{
+                String selected=byePrefs.getString(presetKey,"");
+                preset.setText("Пресет: "+ByeDpiPresets.title(selected)+"  ▾");
+                presetSaved(!before.equals(selected)&&activeByeDpiPreset(id));
+            });
+        });
+        bye.setOnClickListener(v->{
+            boolean requested=bye.isChecked();
+            bye.setChecked(catalog.byeDpi(id));
+            if(!dnsEditAllowed()||requested==bye.isChecked())return;
+            new AlertDialog.Builder(this).setTitle("Использовать ByeDPI")
+                .setMessage(requested?"Включить ByeDPI в этом пресете?":"Выключить ByeDPI в этом пресете?")
+                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+                    try{if(!dnsEditAllowed())return;
+                        catalog.saveByeDpi(id,requested);bye.setChecked(requested);
+                        presetSaved(activeTransportProfile(id));
+                    }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                }).show();
+        });
         LinearLayout relayCard=infoCard(sharedRelayLabel(id));
         detailLine(relayCard,"Relay  ›",16);
         relayCard.setContentDescription("Relay");relayCard.setClickable(true);relayCard.setFocusable(true);
@@ -1621,8 +1665,7 @@ public final class MainActivity extends Activity {
         if(visible)refreshProfileSelectors(homeProfileSelectors,homeProfileUse());
     }
     private boolean canAssignTransport(ProfileCatalog.Use use){
-        return canResetVpnSettings()||use==ProfileCatalog.Use.SCAN&&app.state==State.ACTIVE&&canChoose()
-            &&!app.checking&&!app.speedChecking&&!app.systemAlwaysOn&&!app.systemLockdown;
+        return canEditDnsSettings();
     }
     private void addProfileSelectors(LinearLayout parent,java.util.function.Supplier<ProfileCatalog.Use> use){
         LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1659,12 +1702,14 @@ public final class MainActivity extends Activity {
                 choices.indexOf(catalog.assignment(kind,use)),(d,i)->{
                     try{
                         if(!canAssignTransport(use))return;
+                        boolean changed=!catalog.assignment(kind,use).equals(choices.get(i));
                         catalog.assign(kind,use,choices.get(i));
                         refreshProfileSelectors(parent,use);
                         Button method=(Button)parent.findViewWithTag("subscription-method");
                         if(method!=null)method.setText(subscriptionTransportLabel(new SettingsRepository(this)));
                         d.dismiss();render();
                         if(screen==3)renderRoutingScreen();
+                        presetSaved(changed&&(use==liveTransportUse()||use==ProfileCatalog.Use.DIRECT||use==ProfileCatalog.Use.BYEDPI));
                     }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                 }).setNegativeButton("Отмена",null).show();
         }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
@@ -1714,7 +1759,7 @@ public final class MainActivity extends Activity {
         });
         CheckBox verified=new CheckBox(this);verified.setText("Только проверенные резервные серверы");verified.setChecked(options.verifiedOnly());root.addView(verified);
         CheckBox retry=new CheckBox(this);retry.setText("Перебирать резервные серверы при ошибке");retry.setChecked(options.retry());root.addView(retry);
-        verified.setEnabled(canResetVpnSettings());retry.setEnabled(canResetVpnSettings());
+        verified.setEnabled(canEditDnsSettings());retry.setEnabled(canEditDnsSettings());
         verified.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveVerified(on);});
         retry.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveRetry(on);});
         root.addView(routeNote("Авто: при активном VPN — через его закрытый прокси; без VPN — выбранный транспорт, затем резервные серверы. Прокси VPN поддерживает HTTPS; несовместимые способы не заменяются автоматически. DNS разрешается по выбранному пресету в обычной сети."));
@@ -1793,9 +1838,9 @@ public final class MainActivity extends Activity {
         return "Старые настройки: VPN "+RelaySettings.label(vpn)+
             (!"off".equals(white)?" / "+RelaySettings.label(white):"")+" · noVPN "+RelaySettings.label(local);
     }
-    private void relayProfileSaved(Runnable changed){
-        changed.run();refreshModeSettings();render();
-        if(modeReconnectPending())reconnectMode();else app.refresh();
+    private void relayProfileSaved(String id,Runnable changed){
+        changed.run();render();
+        presetSaved(activeTransportProfile(id));
     }
     private void chooseSharedRelay(String id,Runnable changed){
         if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
@@ -1811,7 +1856,7 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Выключить relay?").setMessage("Relay будет выключен для VPN и noVPN в этом пресете. Сохранённые параметры останутся.")
                     .setNegativeButton("Отмена",null).setPositiveButton("Выключить",(dialog,n)->{
                         if(!canChangeMode())return;
-                        try{RelaySettings.disableShared(this,id);relayProfileSaved(changed);}
+                        try{RelaySettings.disableShared(this,id);relayProfileSaved(id,changed);}
                         catch(RuntimeException invalid){importNotice(invalid.getMessage());}
                     }).show();
             }else if(RelaySettings.AUTO.equals(modes[i]))showSharedRelayAuto(id,changed);
@@ -1837,7 +1882,7 @@ public final class MainActivity extends Activity {
             if(!canChangeMode())return;
             java.util.Set<String> chosen=new java.util.HashSet<>();
             for(int i=0;i<enabled.length;i++)if(enabled[i])chosen.add(modes.get(i));
-            try{RelaySettings.saveSharedAuto(this,id,chosen);d.dismiss();relayProfileSaved(changed);}
+            try{RelaySettings.saveSharedAuto(this,id,chosen);d.dismiss();relayProfileSaved(id,changed);}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
@@ -1912,7 +1957,7 @@ public final class MainActivity extends Activity {
                     input=new RelaySettings(mode,address,oldVpn.origin,secret,oldVpn.port,false);
                 RelaySettings output=RelaySettings.local(mode,address,secret,udpLocal.isChecked());
                 RelaySettings.saveShared(this,id,new RelaySettings.SharedRelay(input,output));
-                d.dismiss();relayProfileSaved(changed);
+                d.dismiss();relayProfileSaved(id,changed);
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
@@ -2675,7 +2720,9 @@ public final class MainActivity extends Activity {
         list.setOnItemClickListener((parent,v,i,id)->{
             if(!canChangeMode()||!rows.isEnabled(i))return;
             String value=i==0?"":entries.get(i-1).key();
-            prefs.edit().putString(pref,value).apply();
+            if(!prefs.edit().putString(pref,value).commit()){
+                importNotice("Не удалось сохранить пресет ByeDPI");return;
+            }
             dialog.dismiss();changed.run();
         });
         dialog.show();
@@ -3760,6 +3807,9 @@ public final class MainActivity extends Activity {
         return settingsDialog(pages,initial,save,"Настройки",()->true);
     }
     private android.app.Dialog settingsDialog(java.util.List<SettingsPage<?>> pages,int initial,Runnable save,String title,java.util.function.BooleanSupplier reconnect) {
+        return settingsDialog(pages,initial,save,title,reconnect,this::reconnectMode);
+    }
+    private android.app.Dialog settingsDialog(java.util.List<SettingsPage<?>> pages,int initial,Runnable save,String title,java.util.function.BooleanSupplier reconnect,Runnable restart) {
         android.app.Dialog d=new android.app.Dialog(this,palette.theme());
         d.setOwnerActivity(this);
         LinearLayout root=box(true);
@@ -3845,7 +3895,7 @@ public final class MainActivity extends Activity {
             try {
                 save.run();
                 d.dismiss();
-                refreshModeSettings();if(reconnect.getAsBoolean()&&modeReconnectPending())reconnectMode();else app.refresh();
+                refreshModeSettings();if(reconnect.getAsBoolean()&&modeReconnectPending())restart.run();else app.refresh();
                 importNotice("Настройки сохранены");
             } catch(Exception e) {
                 importNotice("Настройки не сохранены: "+e.getMessage());

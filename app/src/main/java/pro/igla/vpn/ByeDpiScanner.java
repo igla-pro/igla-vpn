@@ -706,14 +706,12 @@ final class ByeDpiScanner {
         try(ProtectBridge bridge=new ProtectBridge(n)){
             int port=choosePort();
             try{
-                progress.accept(strategy.name+" · IPC listener OK · port="+port);
                 start(strategy,port,bridge,n);
-                progress.accept(strategy.name+" · native + SOCKS greeting OK");
                 for(String host:hosts){
                     long ms=diagnoseHost(strategy.name,host,resolved.get(host),port,n,bridge,progress);
                     if(ms>=0){hits++;totalMs+=ms;}
                 }
-            }finally{stopProcess();String output=nativeDetails();if(!output.isEmpty())progress.accept(strategy.name+" · native output: "+output);}
+            }finally{stopProcess();String output=nativeDetails();if(hits==hosts.size())output=output.replace("recv: Connection reset by peer (addr=127.0.0.1)","").trim();if(!output.isEmpty())progress.accept(strategy.name+" · native output: "+output);}
         }catch(IOException|RuntimeException failure){
             check(n);
             progress.accept(strategy.name+" · запуск/IPC: "+describe(failure));

@@ -1802,7 +1802,9 @@ public final class MainActivity extends Activity {
         String[] modes={"off",RelaySettings.AUTO,RelaySettings.DNS,RelaySettings.API,RelaySettings.ICMP,RelaySettings.MASQUE,RelaySettings.TURN,
             RelaySettings.WEBRTC,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL};
         String[] labels=java.util.Arrays.stream(modes).map(RelaySettings::label).toArray(String[]::new);
-        int selected=RelaySettings.shared(this,id)?java.util.Arrays.asList(modes).indexOf(RelaySettings.sharedMode(this,id)):-1;
+        int selected=RelaySettings.shared(this,id)?java.util.Arrays.asList(modes).indexOf(RelaySettings.sharedMode(this,id)):
+            ("off".equals(RelaySettings.legacyMode(this,id,"vpn"))&&"off".equals(RelaySettings.legacyMode(this,id,"whitelist"))&&"off".equals(RelaySettings.legacyMode(this,id,"whitelist_local"))?0:-1);
+        if(RelaySettings.shared(this,id)&&selected<0)selected=0;
         new AlertDialog.Builder(this).setTitle("Relay").setSingleChoiceItems(labels,selected,(d,i)->{
             d.dismiss();if(!canChangeMode())return;
             if(i==0){

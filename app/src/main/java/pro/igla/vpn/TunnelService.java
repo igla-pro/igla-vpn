@@ -526,6 +526,10 @@ public final class TunnelService extends VpnService {
         ConnectionFailure(String diagnostic,boolean networkOnly,Profile certProfile) { super(diagnostic); this.networkOnly=networkOnly;this.certProfile=certProfile; }
     }
     private static String safeReason(Throwable failure) {
+        for(Throwable t=failure;t!=null;t=t.getCause()){
+            if(t instanceof pro.igla.tunspeed.TunDownload.DiagnosticFailure)return Checks.reason(t)+" · "+t.getMessage();
+            if(t.getCause()==t||t.getCause()==failure)break;
+        }
         return failure instanceof VerificationFailure || failure instanceof ConnectionFailure
                 ? failure.getMessage() : Checks.reason(failure);
     }
@@ -1473,8 +1477,8 @@ public final class TunnelService extends VpnService {
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.
-                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость");
-                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, Checks.reason(e));
+                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость · "+safeReason(e));
+                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, candidate.engine.name()+" · TUN · "+safeReason(e));
             }
         } catch (LinkageError | SecurityException fatal) {
             throw new IOException("scan infrastructure failed", fatal);

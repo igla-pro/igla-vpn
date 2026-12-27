@@ -40,6 +40,7 @@ public class ScanPolicyTest {
     }
     @Test public void verifiedLatencyWithoutSpeedIsNeverPruned() {
         ScanPolicy.Result r=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,2400,-1,"timeout",true);
+        assertFalse(ScanPolicy.timeout(2400,"скорость").unsuitable());
         assertTrue(r.speedUnmeasured());
         assertFalse(r.unsuitable());
         assertFalse(r.noConnection());
@@ -47,9 +48,9 @@ public class ScanPolicyTest {
         assertEquals(3000,ScanPolicy.DEFAULT_MAX_PING_MS);
     }
     @Test public void retryBudgetIsBoundedAndShared() {
-        assertEquals(20000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
-        assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
-        assertEquals(8,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,true));
+        assertEquals(10000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
+        assertEquals(3000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
+        assertEquals(3,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,true));
         assertEquals(4,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,false));
         assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.timeout(20000,8000));
         assertEquals(1500,pro.igla.tunspeed.SpeedProbePolicy.timeout(1500,8000));

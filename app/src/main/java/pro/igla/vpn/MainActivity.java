@@ -1268,19 +1268,6 @@ public final class MainActivity extends Activity {
         String previous=prefs.getString("winner_"+network,"");
         if(!previous.isEmpty())result.setText("Последняя полностью успешная стратегия этой сети: "+previous);
         content.addView(result);
-        content.addView(text("UDP",14,INK,true));
-        Spinner udp=new Spinner(this);
-        udp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Через VPN (по умолчанию)","Напрямую","Блокировать","Через ByeDPI (экспериментально)"}));
-        udp.setSelection(ByeDpiUdpPolicy.read(prefs).ordinal());content.addView(udp,-1,-2);
-        TextView udpHelp=text("Через ByeDPI: только самостоятельный режим, VPN-сервер не нужен. В режиме VPN + ByeDPI UDP остаётся через VPN. Без удалённого VPN реальный IP виден получателю. DNS обрабатывается отдельно.",12,MUTED,false);
-        udpHelp.setSingleLine(false);content.addView(udpHelp,-1,-2);
-        udp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
-                ByeDpiUdpPolicy.values()[position].save(prefs);
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent){}
-        });
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("ByeDPI · подбор стратегий")
             .setView(scroll).setPositiveButton("Проверить",null).setNegativeButton("Закрыть",null)
             .create();
@@ -1324,7 +1311,7 @@ public final class MainActivity extends Activity {
             prefs.edit().putString("strategies",strategy.getText().toString()).putString("hosts",hosts.getText().toString()).apply();
             String scanNetwork=ScanNetwork.current(this);
             ByeDpiScanner runner=new ByeDpiScanner(this);byeDpiScanner=runner;
-            strategy.setEnabled(false);hosts.setEnabled(false);udp.setEnabled(false);autoSelect.setEnabled(false);autoCatalog.setEnabled(false);updateCatalog.setEnabled(false);
+            strategy.setEnabled(false);hosts.setEnabled(false);autoSelect.setEnabled(false);autoCatalog.setEnabled(false);updateCatalog.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Стоп");
             result.setText("Запуск…");
             Thread worker=new Thread(()->{
@@ -1366,7 +1353,7 @@ public final class MainActivity extends Activity {
 
                     result.setText(runner.isCancelled()?"Проверка остановлена\n\n"+details:reportText);
                     scroll.post(()->scroll.smoothScrollTo(0,Math.max(0,result.getTop()-dp(12))));
-                    strategy.setEnabled(true);hosts.setEnabled(true);udp.setEnabled(true);autoSelect.setEnabled(true);autoCatalog.setEnabled(true);updateCatalog.setEnabled(true);
+                    strategy.setEnabled(true);hosts.setEnabled(true);autoSelect.setEnabled(true);autoCatalog.setEnabled(true);updateCatalog.setEnabled(true);
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("Проверить");
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                 });

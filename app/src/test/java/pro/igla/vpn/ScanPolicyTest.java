@@ -36,7 +36,11 @@ public class ScanPolicyTest {
     }
     @Test public void thresholdAndUnknown() {
         assertEquals(ScanPolicy.Verdict.GOOD,ScanPolicy.speed(20,2,2,"TUN").verdict);
-        assertEquals(ScanPolicy.Verdict.UNKNOWN,ScanPolicy.speed(20,Double.NaN,2,"TUN").verdict);
+        ScanPolicy.Result unmeasured=ScanPolicy.speed(20,Double.NaN,2,"TUN");
+        assertEquals(ScanPolicy.Verdict.GOOD,unmeasured.verdict);
+        assertTrue(unmeasured.speedUnmeasured());
+        assertFalse(unmeasured.unsuitable());
+        assertEquals("",ScanPolicy.displayError(unmeasured));
     }
     @Test public void verifiedLatencyWithoutSpeedIsNeverPruned() {
         ScanPolicy.Result r=new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,2400,-1,"timeout",true);
@@ -48,8 +52,11 @@ public class ScanPolicyTest {
         assertEquals(3000,ScanPolicy.DEFAULT_MAX_PING_MS);
     }
     @Test public void retryBudgetIsBoundedAndShared() {
-        assertEquals(10000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
-        assertEquals(3000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
+        assertEquals(15000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
+        assertEquals(21000,pro.igla.tunspeed.SpeedProbePolicy.batchBudget(7000));
+        assertEquals(5,ScanTimeouts.DEFAULT.speed);
+        assertEquals(7,ScanTimeouts.DEFAULT.https);
+        assertEquals(5000,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
         assertEquals(3,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,true));
         assertEquals(4,pro.igla.tunspeed.SpeedProbePolicy.attempts(4,false));
         assertEquals(8000,pro.igla.tunspeed.SpeedProbePolicy.timeout(20000,8000));

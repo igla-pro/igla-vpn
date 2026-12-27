@@ -23,6 +23,10 @@ public final class TunDownload {
         "https://hel1-speed.hetzner.com/100MB.bin"
     };
     private TunDownload() {}
+    private static final java.util.concurrent.ScheduledThreadPoolExecutor DEADLINES = new java.util.concurrent.ScheduledThreadPoolExecutor(2,r->{
+        Thread t=new Thread(r,"igla-tun-speed-deadline");t.setDaemon(true);return t;
+    });
+    static { DEADLINES.setRemoveOnCancelPolicy(true); }
     public static final class DiagnosticFailure extends IOException {
         public DiagnosticFailure(String detail,Throwable cause){super(detail,cause);}
     }
@@ -45,18 +49,25 @@ public final class TunDownload {
     }
     public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,
                                        String[] targets,SSLSocketFactory testTls,java.util.function.LongConsumer payload) throws Exception {
-        return download(context,size,cancelled,targets,testTls,true,payload);
+        return downloadBatch(context,size,cancelled,targets,testTls,payload,SpeedProbePolicy.BATCH_TARGET_MS);
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
+        return downloadBatch(context,size,cancelled,TARGETS,null,payload,attemptMs);
+    }
+    public static double downloadBatch(Context context,int size,BooleanSupplier cancelled,String[] targets,SSLSocketFactory testTls,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
+        SpeedProbePolicy.batchBudget(attemptMs);
+        return download(context,size,cancelled,targets,testTls,true,payload,attemptMs);
     }
     private static double download(Context context,int size,BooleanSupplier cancelled,
                                    String[] targets, SSLSocketFactory testTls,boolean batch) throws Exception {
-        return download(context,size,cancelled,targets,testTls,batch,n->{});
+        return download(context,size,cancelled,targets,testTls,batch,n->{},SpeedProbePolicy.BATCH_TARGET_MS);
     }
     private static double download(Context context,int size,BooleanSupplier cancelled,
-                                   String[] targets, SSLSocketFactory testTls,boolean batch,java.util.function.LongConsumer payload) throws Exception {
+                                   String[] targets, SSLSocketFactory testTls,boolean batch,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
         if(size<=0 || size>1048576) throw new IllegalArgumentException("sample size");
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         long startBudget=SystemClock.elapsedRealtime();
-        long deadline=startBudget+(batch?SpeedProbePolicy.BATCH_BUDGET_MS:15000);
+        long deadline=startBudget+15000; // manual measurement only
         Network n;
         while(true) {
             if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("cancelled");
@@ -69,24 +80,15 @@ public final class TunDownload {
         IOException last=new IOException("speed endpoint unavailable");
         StringBuilder history=new StringBuilder();
         for(int attempt=0;attempt<SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
-            // After a failed TCP/TLS stream allow the previous socket to close
-            // before opening the next request on the same VPN network. The
-            // pause is part of the existing total budget, never an extension.
-            if(batch&&attempt>0){
-                long pauseEnd=Math.min(deadline,SystemClock.elapsedRealtime()+600);
-                while(SystemClock.elapsedRealtime()<pauseEnd){
-                    check(cm,n,cancelled);
-                    Thread.sleep(Math.min(100,Math.max(1,pauseEnd-SystemClock.elapsedRealtime())));
-                }
-            }
-            String target=targets[(batch?Math.max(0,attempt-1):attempt)%targets.length];
+            String target=targets[attempt%targets.length];
             check(cm,n,cancelled);
             long remaining=deadline-SystemClock.elapsedRealtime();
-            if(remaining<=0) break;
-            long timeout=SpeedProbePolicy.timeout(remaining,batch?SpeedProbePolicy.BATCH_TARGET_MS:(targets.length==1?10000:5000));
+            if(!batch&&remaining<=0) break;
+            long timeout=batch?attemptMs:SpeedProbePolicy.timeout(remaining,targets.length==1?10000:5000);
             long attemptEnd=SystemClock.elapsedRealtime()+timeout;
             android.util.Log.i("TunSpeed","speed attempt="+(attempt+1)+" budget_ms="+timeout+" batch="+batch);
             HttpURLConnection c=null;
+            java.util.concurrent.ScheduledFuture<?> deadlineTask=null;
             int code=-1,total=0;
             String phase="ожидание HTTP";
             long began=SystemClock.elapsedRealtime();
@@ -95,6 +97,10 @@ public final class TunDownload {
                 URL url=new URL(cloudflare?target+"?bytes="+size:target);
                 if(!"https".equals(url.getProtocol())) throw new IOException("HTTPS required");
                 c=(HttpURLConnection)n.openConnection(url,Proxy.NO_PROXY);
+                if(batch){
+                    final HttpURLConnection attemptConnection=c;
+                    deadlineTask=DEADLINES.schedule(attemptConnection::disconnect,Math.max(1,attemptEnd-SystemClock.elapsedRealtime()),java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
                 if(testTls!=null) ((HttpsURLConnection)c).setSSLSocketFactory(testTls);
                 c.setConnectTimeout((int)Math.max(1,attemptEnd-SystemClock.elapsedRealtime()));
                 c.setReadTimeout((int)Math.max(1,attemptEnd-SystemClock.elapsedRealtime()));
@@ -105,6 +111,8 @@ public final class TunDownload {
                 if(!cloudflare) c.setRequestProperty("Range","bytes=0-"+(size-1));
                 String expected="bytes 0-"+(size-1)+"/";
                 code=c.getResponseCode();phase="проверка ответа";
+                if(batch&&SystemClock.elapsedRealtime()>=attemptEnd)throw new SocketTimeoutException("speed timeout");
+                if(code!=(cloudflare?200:206))throw new IOException("HTTP "+code);
                 long length=c.getContentLengthLong();
                 if((cloudflare ? code!=200 || (length!=-1 && length!=size)
                     : code!=206 || !((expected+"100000000").equals(c.getHeaderField("Content-Range")) ||
@@ -137,7 +145,10 @@ public final class TunDownload {
                 history.append("Попытка ").append(attempt+1).append(" · ").append(target).append(" · HTTP ").append(code<0?"—":String.valueOf(code)).append(" · ").append(total).append("/").append(size).append(" байт · ").append(phase).append(" · ").append(SystemClock.elapsedRealtime()-began).append("/").append(timeout).append(" мс · ").append(e.getClass().getSimpleName());
                 android.util.Log.i("TunSpeed","HTTPS TUN attempt failed: "+e.getClass().getSimpleName()
                         +(testTls!=null?" · "+String.valueOf(e.getMessage()):""));
-            } finally { if(c!=null) c.disconnect(); }
+            } finally {
+                if(deadlineTask!=null)deadlineTask.cancel(false);
+                if(c!=null)c.disconnect();
+            }
         }
         throw new DiagnosticFailure(history.toString(),last);
     }

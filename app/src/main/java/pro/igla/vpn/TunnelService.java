@@ -71,7 +71,10 @@ public final class TunnelService extends VpnService {
     private volatile java.util.concurrent.FutureTask<?> activeRoutedRequest;
     private java.util.concurrent.Future<?> speedTask;
     private static final long SCAN_PING_BUDGET_MS=18000;
-    private static final long SCAN_SPEED_BUDGET_MS=pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS;
+    private static long scanTunSpeedBudget(ScanTimeouts limits){
+        // Allow VPN readiness (up to 3.5 s) and cleanup overhead, not a shorter request limit.
+        return pro.igla.tunspeed.SpeedProbePolicy.batchBudget(limits.speedAttemptMs())+4500;
+    }
     private final ExecutorService speedWorker=Executors.newSingleThreadExecutor();
     private boolean scanning;
     private boolean scanByeDpi;
@@ -395,7 +398,7 @@ public final class TunnelService extends VpnService {
                     boolean throughTun=intent.getBooleanExtra("scan_tun",false);
                     // The selected transport, resolved in loadSearchSettings, owns ByeDPI.
                     boolean deleteBad=intent.getBooleanExtra("scan_delete_bad",true);
-                    ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",10),intent.getIntExtra("scan_speed_seconds",10));
+                    ScanTimeouts limits=new ScanTimeouts(intent.getIntExtra("scan_https_seconds",ScanTimeouts.DEFAULT.https),intent.getIntExtra("scan_speed_seconds",ScanTimeouts.DEFAULT.speed));
                     java.util.Set<String> retryTargets=new java.util.LinkedHashSet<>(app.hy2RetryTargets);
                     app.hy2RetryTargets.clear();hy2RetryScan=!retryTargets.isEmpty();
                     offerHy2Scan=intent.getBooleanExtra("scan_hy2_auto_insecure",false)&&!hy2RetryScan;
@@ -1264,10 +1267,11 @@ public final class TunnelService extends VpnService {
             if(rejected!=null)return rejected;
             phase="скорость";
             scanStage("AmneziaWG · "+ms+" мс · скорость через TUN");
-            double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),limits.speed*1000L);
+            double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload,limits.speedAttemptMs()),scanTunSpeedBudget(limits));
             return ScanPolicy.speed(ms,speed,minimum,"AmneziaWG · TUN");
         }catch(Exception|LinkageError failure){
             // Infrastructure/handshake errors are inconclusive; never prune them.
+            if(ms>=0&&"скорость".equals(phase))return ScanPolicy.speed(ms,-1,minimum,"AmneziaWG · TUN");
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,"AmneziaWG · "+phase+" · "+safeReason(failure));
         }finally{closeScanSession();}
     }
@@ -1477,13 +1481,12 @@ public final class TunnelService extends VpnService {
             android.util.Log.i("IglaScan","engine="+candidate.engine.name()+" ping_ms="+ms+" max_ms="+maxPing+" skip_speed=false");
             scanStage("Задержка "+ms+" мс · измерение скорости через TUN");
             try {
-                long speedLimit=limits.speed*1000L;
-                double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload),speedLimit);
+                double speed=routedRequest(()->traffic.downloadBatch(TunTraffic.AUTO_BYTES,payload,limits.speedAttemptMs()),scanTunSpeedBudget(limits));
                 return ScanPolicy.speed(ms, speed, minimum, candidate.engine.name() + " · TUN");
             } catch (Exception e) {
                 // A blocked/failed measurement server is not proof of a dead or slow VPN.
-                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость · "+safeReason(e));
-                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN, ms, -1, candidate.engine.name()+" · TUN · "+safeReason(e));
+                android.util.Log.i("IglaScan","TUN speed unavailable · "+safeReason(e));
+                return ScanPolicy.speed(ms,-1,minimum,candidate.engine.name()+" · TUN");
             }
         } catch (LinkageError | SecurityException fatal) {
             throw new IOException("scan infrastructure failed", fatal);
@@ -1543,14 +1546,13 @@ public final class TunnelService extends VpnService {
             if(pingOnly)return new ScanPolicy.Result(ScanPolicy.Verdict.GOOD,ms,-1,"HTTPS");
             scanStage("Задержка "+ms+" мс · скорость через локальный прокси");
             try {
-                double speed=proxy.downloadBatch(TunTraffic.AUTO_BYTES,()->stopping,payload,limits.speed*1000L);
+                double speed=proxy.downloadBatch(TunTraffic.AUTO_BYTES,()->stopping,payload,limits.speedAttemptMs());
                 ensureOrdinaryNetwork();
                 android.util.Log.i("IglaScan","mode=proxy speed="+speed);
                 return ScanPolicy.speed(ms,speed,minimum,candidate.engine.name()+" · прокси");
             } catch(Exception e) {
-                String diagnostic=candidate.engine.name()+" · прокси · "+Checks.reason(e)+" · "+proxy.speedDiagnostic();
-                if(ScanPolicy.timedOut(e))return ScanPolicy.timeout(ms,"скорость · "+diagnostic);
-                return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,ms,-1,diagnostic);
+                android.util.Log.i("IglaScan","proxy speed unavailable · "+Checks.reason(e)+" · "+proxy.speedDiagnostic());
+                return ScanPolicy.speed(ms,-1,minimum,candidate.engine.name()+" · прокси");
             }
         } catch(LinkageError | SecurityException fatal) {
             throw new IOException("scan infrastructure failed",fatal);
@@ -1788,7 +1790,8 @@ public final class TunnelService extends VpnService {
                 java.util.concurrent.Callable<Boolean> publish=() -> {
                     if (stopping || app.state != State.SCANNING) return false;
                     android.util.Log.i("IglaScan","result index="+index+" verdict="+measured.verdict+" ping_ms="+measured.ms+" speed="+measured.mbps);
-                    if(measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED || measured.verdict==ScanPolicy.Verdict.TIMEOUT) {
+                    if(!measured.speedUnmeasured() && !(measured.verdict==ScanPolicy.Verdict.TIMEOUT&&measured.ms>=0) &&
+                            (measured.verdict==ScanPolicy.Verdict.UNKNOWN || measured.verdict==ScanPolicy.Verdict.FAILED || measured.verdict==ScanPolicy.Verdict.TIMEOUT)) {
                         android.util.Log.i("IglaScan","detail index="+index+" "+measured.note);
                         app.error("#"+(index+1)+" "+original.get(index).protocol+
                             (measured.verdict==ScanPolicy.Verdict.TIMEOUT?" · "+measured.note:measured.noConnection()?" · Нет соединения":measured.speedUnmeasured()?" · Скорость не измерена · "+measured.note:" · проверка не подтверждена · "+measured.note)

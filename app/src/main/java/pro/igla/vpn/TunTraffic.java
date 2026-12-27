@@ -200,10 +200,13 @@ final class TunTraffic {
 
     double downloadBatch(int bytes) throws Exception {return downloadBatch(bytes,n->{});}
     double downloadBatch(int bytes,java.util.function.LongConsumer payload) throws Exception {
+        return downloadBatch(bytes,payload,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
+    }
+    double downloadBatch(int bytes,java.util.function.LongConsumer payload,long attemptMs) throws Exception {
         if(BuildConfig.SINGLE_APK_TUN && BuildConfig.QA_PROXY_FIXTURE)
             return pro.igla.tunspeed.TunDownload.downloadBatch(context,bytes,cancelled,
-                    new String[]{"https://198.51.100.42/100MB.bin"},qaTls(),payload);
-        return pro.igla.tunspeed.TunDownload.downloadBatch(context,bytes,cancelled,payload);
+                    new String[]{"https://198.51.100.42/100MB.bin"},qaTls(),payload,attemptMs);
+        return pro.igla.tunspeed.TunDownload.downloadBatch(context,bytes,cancelled,payload,attemptMs);
     }
 
     private javax.net.ssl.SSLSocketFactory qaTls() throws Exception {

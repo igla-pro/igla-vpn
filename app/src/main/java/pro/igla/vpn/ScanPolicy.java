@@ -45,7 +45,7 @@ final class ScanPolicy {
         boolean bad() { return verdict == Verdict.SLOW || verdict == Verdict.HIGH_PING || verdict == Verdict.FAILED || verdict == Verdict.TIMEOUT; }
         // A completed unsuccessful network measurement fails the user's filter,
         // even though it does not prove that the remote server itself is dead.
-        boolean speedUnmeasured() { return verdict==Verdict.UNKNOWN && ms>=0 && !(mbps>0); }
+        boolean speedUnmeasured() { return (verdict==Verdict.UNKNOWN||verdict==Verdict.GOOD) && ms>=0 && !(mbps>0); }
         boolean unsuitable() { return (bad() && !(verdict==Verdict.TIMEOUT && ms>=0)) || (verdict==Verdict.UNKNOWN && measurementCompleted && ms<0); }
         boolean noConnection() { return ms<0 && (verdict==Verdict.FAILED || (verdict==Verdict.UNKNOWN && measurementCompleted)); }
     }
@@ -62,6 +62,7 @@ final class ScanPolicy {
         if(r.ms<0&&r.note.contains(LOCAL_NETWORK_ERROR))return LOCAL_NETWORK_ERROR;
         if(r.ms<0&&r.note.contains(STRATEGY_FAILED))return STRATEGY_FAILED;
         if(r.ms<0&&r.note.contains(ORDINARY_UNVERIFIED))return ORDINARY_UNVERIFIED;
+        if(r.speedUnmeasured()||(r.verdict==Verdict.TIMEOUT&&r.ms>=0))return "";
         switch(r.verdict){
             case GOOD:return "";
             case SLOW:return "Низкая скорость";
@@ -99,7 +100,7 @@ final class ScanPolicy {
     }
     static Result speed(long ms, double mbps, double threshold, String route) {
         if (!Double.isFinite(mbps) || mbps <= 0)
-            return new Result(Verdict.UNKNOWN, ms, -1, "Скорость не измерена");
+            return new Result(ms>=0?Verdict.GOOD:Verdict.UNKNOWN, ms, -1, route);
         return new Result(mbps >= threshold ? Verdict.GOOD : Verdict.SLOW, ms, mbps, route);
     }
     static Result combine(Result a, Result b) {

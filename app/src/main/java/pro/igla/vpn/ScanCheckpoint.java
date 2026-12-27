@@ -101,7 +101,7 @@ final class ScanCheckpoint {
   if(raw.length()>MAX_JSON)throw new IllegalArgumentException("Checkpoint too large");
   JSONObject root=new JSONObject(raw);
   if(root.getInt("schema")!=1)throw new IllegalArgumentException("Checkpoint version");
-  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",3),root.optInt("scanSpeed",3)),root.optBoolean("byeDpi",false));
+  ScanCheckpoint c=new ScanCheckpoint(root.getString("revision"),root.getString("engine"),root.getDouble("minimum"),root.getLong("maxPing"),root.getBoolean("throughTun"),root.optBoolean("deleteBad",false),new ScanTimeouts(root.optInt("scanHttps",ScanTimeouts.DEFAULT.https),root.optInt("scanSpeed",ScanTimeouts.DEFAULT.speed)),root.optBoolean("byeDpi",false));
   if(root.has("scope")){JSONArray ids=root.getJSONArray("scope");if(ids.length()>MAX_RESULTS)throw new IllegalArgumentException("Invalid scope");Set<String> scope=new LinkedHashSet<>();for(int i=0;i<ids.length();i++){String id=ids.getString(i);if(!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid scope");scope.add(id);}c.setScope(scope);}
   c.byeDpiPreset=root.optString("byeDpiPreset","");
   c.settingsSignature=root.optString("settingsSignature","");

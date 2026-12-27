@@ -271,7 +271,7 @@ final class XrayScanProxy implements AutoCloseable {
         return downloadBatch(size,cancelled,n->{});
     }
     double downloadBatch(int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws Exception {
-        return downloadBatch(size,cancelled,payload,pro.igla.tunspeed.SpeedProbePolicy.BATCH_BUDGET_MS);
+        return downloadBatch(size,cancelled,payload,pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS);
     }
     double downloadBatch(int size,BooleanSupplier cancelled,java.util.function.LongConsumer payload,long budgetMs) throws Exception {
         return download(size,cancelled,budgetMs,true,payload);
@@ -281,8 +281,9 @@ final class XrayScanProxy implements AutoCloseable {
     }
     private double download(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
         speedDiagnostic="";speedHistory="";
+        long outer= batch?pro.igla.tunspeed.SpeedProbePolicy.batchBudget(budgetMs)+1000:budgetMs;
         return ProbeDeadline.run(()->downloadWithin(size,()->cancelled.getAsBoolean()||Thread.currentThread().isInterrupted(),budgetMs,batch,payload),
-                budgetMs,cancelled,this::cancel);
+                outer,cancelled,this::cancel);
     }
     private double downloadWithin(int size,BooleanSupplier cancelled,long budgetMs,boolean batch,java.util.function.LongConsumer payload) throws Exception {
         if(size<=0 || size>TunTraffic.MANUAL_BYTES) throw new IllegalArgumentException("sample size");
@@ -292,15 +293,14 @@ final class XrayScanProxy implements AutoCloseable {
         String[] targets=qaFixture?new String[]{"198.51.100.42"}:
                 new String[]{"speed.cloudflare.com",SPEED_HOSTS[0],SPEED_HOSTS[1],SPEED_HOSTS[2]};
         for(int attempt=0;attempt<pro.igla.tunspeed.SpeedProbePolicy.attempts(targets.length,batch);attempt++) {
-            String host=targets[(batch?Math.max(0,attempt-1):attempt)%targets.length];
+            String host=targets[attempt%targets.length];
             if(cancelled.getAsBoolean()) throw new IOException("cancelled");
             long left=TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
-            if(left<=0) break;
+            if(!batch&&left<=0) break;
             try {
-                long timeout=pro.igla.tunspeed.SpeedProbePolicy.timeout(left,batch
-                        ?pro.igla.tunspeed.SpeedProbePolicy.BATCH_TARGET_MS:budgetMs<=4500?2000:5000);
+                long timeout=batch?budgetMs:pro.igla.tunspeed.SpeedProbePolicy.timeout(left,budgetMs<=4500?2000:5000);
                 android.util.Log.i("IglaSpeed","speed attempt="+(attempt+1)+" target="+host+" budget_ms="+timeout+" batch="+batch);
-                double result=downloadFrom(host,size,timeout,cancelled,payload);
+                double result=downloadFrom(host,size,timeout,cancelled,payload,batch);
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" mbps="+result);
                 return result;
             } catch(IOException failure) {
@@ -310,18 +310,19 @@ final class XrayScanProxy implements AutoCloseable {
                 android.util.Log.i("IglaSpeed","Xray speed target="+host+" failed="+failure.getClass().getSimpleName());
             }
         }
-        if(batch&&System.nanoTime()>=deadline)throw new SocketTimeoutException("speed timeout");
         throw last;
     }
 
-    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled,java.util.function.LongConsumer payload) throws IOException {
+    private double downloadFrom(String host,int size,long timeoutMs,BooleanSupplier cancelled,java.util.function.LongConsumer payload,boolean batch) throws IOException {
         boolean cloudflare="speed.cloudflare.com".equals(host);
         Request.Builder builder=new Request.Builder().url(cloudflare
                 ?"https://speed.cloudflare.com/__down?bytes="+size:"https://"+host+"/100MB.bin")
                 .header("Accept-Encoding","identity").header("Cache-Control","no-cache").header("Connection","close");
         if(!cloudflare) builder.header("Range","bytes=0-"+(size-1));
         Request request=builder.build();
-        Call call=speedClient.newCall(request);
+        OkHttpClient probeClient=batch?speedClient.newBuilder().connectTimeout(timeoutMs,TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs,TimeUnit.MILLISECONDS).writeTimeout(timeoutMs,TimeUnit.MILLISECONDS).build():speedClient;
+        Call call=probeClient.newCall(request);
         call.timeout().timeout(timeoutMs,TimeUnit.MILLISECONDS);
         attach(call,cancelled);
         int status=-1,total=0;
@@ -330,6 +331,7 @@ final class XrayScanProxy implements AutoCloseable {
         speedDiagnostic=host+" · HTTP — · 0/"+size+" байт · лимит "+timeoutMs+" мс · "+phase;
         try(Response response=call.execute()) {
             status=response.code();phase="проверка ответа";
+            if(status!=(cloudflare?200:206))throw new IOException("HTTP "+status);
             ResponseBody body=response.body();
             if(body==null || (cloudflare
                     ? response.code()!=200 || (body.contentLength()!=-1 && body.contentLength()!=size)

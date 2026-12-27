@@ -14,7 +14,24 @@ import okhttp3.*;
 final class SubscriptionDns implements okhttp3.Dns {
     private final DnsSettings settings;
     private final Network network;
-    SubscriptionDns(DnsSettings settings,Network network){this.settings=settings;this.network=network;}
+    private final TunnelService service;
+    SubscriptionDns(DnsSettings settings,Network network){this(settings,network,null);}
+    SubscriptionDns(DnsSettings settings,Network network,TunnelService service){this.settings=settings;this.network=network;this.service=service;}
+    private Socket physicalSocket()throws IOException{
+        if(service==null)return network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket();
+        Socket socket=new Socket(Proxy.NO_PROXY);
+        try{if(!service.protect(socket))throw new IOException("DNS: protect failed");network.bindSocket(socket);return socket;}
+        catch(IOException|RuntimeException failure){try{socket.close();}catch(IOException ignored){}throw failure;}
+    }
+    private javax.net.SocketFactory physicalFactory(){
+        return new javax.net.SocketFactory(){
+            @Override public Socket createSocket()throws IOException{return physicalSocket();}
+            @Override public Socket createSocket(String host,int port)throws IOException{throw new IOException("DNS: route required");}
+            @Override public Socket createSocket(String host,int port,InetAddress local,int localPort)throws IOException{throw new IOException("DNS: route required");}
+            @Override public Socket createSocket(InetAddress host,int port)throws IOException{throw new IOException("DNS: route required");}
+            @Override public Socket createSocket(InetAddress host,int port,InetAddress local,int localPort)throws IOException{throw new IOException("DNS: route required");}
+        };
+    }
     @Override public List<InetAddress> lookup(String hostname)throws UnknownHostException{
         try{
             if(settings==null)return network==null?okhttp3.Dns.SYSTEM.lookup(hostname):Arrays.asList(network.getAllByName(hostname));
@@ -40,13 +57,18 @@ final class SubscriptionDns implements okhttp3.Dns {
         }
     }
     private List<InetAddress> query(DnsSettings.Endpoint endpoint,String host,int type)throws IOException{
-        byte[] req=request(host,type),reply;
+        byte[] req=request(host,type);
+        return parse(req,exchangeWire(endpoint,req),type);
+    }
+    byte[] exchangeWire(DnsSettings.Endpoint endpoint,byte[] req)throws IOException{
+        if(req.length<12||req.length>65535)throw new IOException("DNS query length");
+        byte[] reply;
         InetAddress server=InetAddress.getByName(endpoint.host);
         if("https".equals(endpoint.type)){
             OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
                 .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
                 .dns(h->{if(!h.equalsIgnoreCase(endpoint.host))throw new UnknownHostException(h);return Collections.singletonList(server);});
-            if(network!=null)b.socketFactory(network.getSocketFactory());
+            if(service!=null)b.socketFactory(physicalFactory());else if(network!=null)b.socketFactory(network.getSocketFactory());
             OkHttpClient client=b.build();
             try(Response response=client.newCall(new Request.Builder().url(endpoint.address())
                 .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build()).execute()){
@@ -55,6 +77,7 @@ final class SubscriptionDns implements okhttp3.Dns {
             }finally{client.connectionPool().evictAll();client.dispatcher().executorService().shutdown();}
         }else if("udp".equals(endpoint.type)){
             try(DatagramSocket socket=new DatagramSocket(null)){
+                if(service!=null&&!service.protect(socket))throw new IOException("DNS: protect UDP failed");
                 if(network!=null)network.bindSocket(socket);
                 socket.connect(server,endpoint.port);socket.setSoTimeout(4000);
                 socket.send(new DatagramPacket(req,req.length));
@@ -63,10 +86,11 @@ final class SubscriptionDns implements okhttp3.Dns {
             }
             if(reply.length>=12&&(reply[2]&2)!=0)reply=tcp(endpoint,server,req,false);
         }else reply=tcp(endpoint,server,req,"tls".equals(endpoint.type));
-        return parse(req,reply,type);
+        if(reply.length<12||u16(req,0)!=u16(reply,0)||(reply[2]&128)==0)throw new IOException("DNS response mismatch");
+        return reply;
     }
     private byte[] tcp(DnsSettings.Endpoint ep,InetAddress server,byte[] req,boolean tls)throws IOException{
-        try(Socket raw=network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket()){
+        try(Socket raw=physicalSocket()){
             raw.connect(new InetSocketAddress(server,ep.port),4000);raw.setSoTimeout(4000);
             if(tls){
                 SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();

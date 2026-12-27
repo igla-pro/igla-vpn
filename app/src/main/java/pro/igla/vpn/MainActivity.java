@@ -1376,7 +1376,7 @@ public final class MainActivity extends Activity {
 
     private boolean canStartStandaloneByeDpi(android.content.SharedPreferences prefs){
         String network=ScanNetwork.current(this);
-        return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY))&&canResetVpnSettings()
+        return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?HevTunSession.packaged()&&(ConnectionMode.read(this)==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)))&&canResetVpnSettings()
             &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
             &&(ConnectionMode.read(this).localRouted()||!ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI).isEmpty()||ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
     }
@@ -2567,7 +2567,7 @@ public final class MainActivity extends Activity {
     }
     private boolean canPowerConnect(){
         ConnectionMode mode=ConnectionMode.read(this);
-        if(mode.localRouted())return BuildConfig.SINGLE_APK_TUN&&(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY));
+        if(mode.localRouted())return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?HevTunSession.packaged()&&(mode==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)));
         return !app.profiles.isEmpty()||(mode==ConnectionMode.ONLY
             &&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))!=ByeDpiUdpPolicy.VPN);
     }

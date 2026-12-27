@@ -764,6 +764,7 @@ public final class TunnelService extends VpnService {
     }
     /** A local-only TUN never compiles or starts a remote VPN profile. */
     private void startLocalRoutes(ByeDpiStandalone.Request request){
+        if(ConnectionMode.noVpnEnabled(this)){startIndependentNoVpn(request);return;}
         try{
             SettingsRepository repo=new SettingsRepository(this);
             routing=ConnectionMode.localRouting(this,repo.routing());requestedRouting=routing;
@@ -875,6 +876,106 @@ public final class TunnelService extends VpnService {
             });
         }catch(Exception|LinkageError failure){
             if(!stopping)app.main.post(()->stopTunnel(request.mode.label+" · "+byeDpiError(failure)));
+        }
+    }
+    /** noVPN is a local data plane, never an EngineManager candidate. */
+    private void startIndependentNoVpn(ByeDpiStandalone.Request request){
+        try{
+            if(!HevTunSession.packaged())throw new IOException("noVPN: HEV tun2socks отсутствует в APK");
+            SettingsRepository repo=new SettingsRepository(this);
+            routing=ConnectionMode.localRouting(this,repo.routing());requestedRouting=routing;
+            connection=repo.connection();dns=repo.dns().livePolicy();
+            final boolean dpi=request.mode==ConnectionMode.LOCAL_DPI;
+            if(routing.blockAds||!routing.effectiveRules().isEmpty()||!routing.activeUdpRules().isEmpty()||routing.hasAppRules())
+                throw new IOException("noVPN: локальный HEV пока не поддерживает пользовательские правила маршрутизации / блокировки");
+            if(dns.fake||!dns.hosts.isEmpty())throw new IOException("noVPN: FakeDNS и Hosts пока не поддерживаются независимым HEV");
+            if(connection.fragment||connection.noise||connection.mux||connection.tfo||connection.keepAlive)
+                throw new IOException("noVPN: отключите параметры транспорта VPN (Fragment / Noise / Mux / TFO / KeepAlive)");
+            DnsSettings.Source source=dpi?dns.byeDpiSource:dns.directSource;
+            if(source==DnsSettings.Source.VPN)throw new IOException("noVPN: DNS VPN недоступен, выберите DNS сети");
+            awaitOrdinary();
+            final android.net.Network network=coreUnderlyingNetwork();
+            if(stopping||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
+            java.util.List<java.net.InetAddress> resolvers=new java.util.ArrayList<>();
+            DnsSettings.Endpoint dnsEndpoint=null;
+            if(source==DnsSettings.Source.AUTO||source==DnsSettings.Source.NETWORK){
+                resolvers.addAll(DnsManager.ordinaryDns(this,network));
+            }else{
+                DnsSettings.Endpoint endpoint=source.endpoint(dpi?dns.byeDpi:dns.domestic);
+                if(dpi)throw new IOException("noVPN + ByeDPI: независимый HEV пока поддерживает DNS сети / Авто");
+                dnsEndpoint=endpoint;
+                resolvers.add(java.net.InetAddress.getByName("198.18.0.2"));
+            }
+            if(resolvers.isEmpty())throw new IOException("noVPN: DNS текущей сети недоступен");
+            int tcp=LocalSocksSplit.DIRECT,udp=LocalSocksSplit.BLOCK;
+            String user=null,pass=null;
+            ByeDpiUdpPolicy policy=connection.allowUdp?request.udp:ByeDpiUdpPolicy.BLOCK;
+            if(policy==ByeDpiUdpPolicy.DIRECT)udp=LocalSocksSplit.DIRECT;
+            if(dpi){
+                final int count=ByeDpiUdpStrategy.read(ByeDpiCatalog.prefs(this));
+                boolean shared=policy==ByeDpiUdpPolicy.BYEDPI&&count==ByeDpiUdpStrategy.SHARED;
+                ByeDpiScanner.Strategy manual=ByeDpiPresets.resolve(
+                    ByeDpiPresets.selected(ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI)),
+                    request.hosts.isEmpty()?"":request.hosts.get(0));
+                tcp=manual==null?openVerifiedByeDpiHop(request.strategy,request.hosts,request.network,network,State.STARTING,shared):
+                    openManualByeDpiHop(manual,request.hosts,network,State.STARTING,true,shared);
+                if(policy==ByeDpiUdpPolicy.BYEDPI)udp=shared?tcp:openIndependentUdp(count,network,State.STARTING);
+            }else if(!"off".equals(RelaySettings.localMode(this))){
+                RelaySettings cfg=attachLocalRelay(network);
+                java.net.URI ingress=java.net.URI.create(connectionRelay.vpnEntry().raw);
+                tcp=ingress.getPort();String[] auth=ingress.getUserInfo().split(":",2);
+                user=auth[0];pass=auth[1];
+                if(cfg.udp&&connection.allowUdp&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN){
+                    policy=ByeDpiUdpPolicy.VPN;udp=tcp;
+                }
+            }
+            if(stopping||cleanupFailed||prepare(this)!=null||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
+                throw new IOException("Подключение отменено или сеть изменилась");
+            if(dnsEndpoint!=null&&udp>0)throw new IOException("noVPN: для пользовательского DNS выберите прямой UDP или блокировку UDP");
+            independentTun=new HevTunSession();
+            independentSocks=new LocalSocksSplit(tcp,udp,this,network,resolvers,connection.ipMode,user,pass,dnsEndpoint);
+            final HevTunSession hev=independentTun;
+            final LocalSocksSplit socks=independentSocks;
+            final ByeDpiScanner hop=connectionByeDpi;
+            final SubscriptionRelay relay=connectionRelay;
+            stage(State.STARTING,request.mode.label+" · независимый TUN");
+            Builder builder=new Builder().setSession("igLA · noVPN").setMtu(connection.mtu)
+                .setBlocking(false).setUnderlyingNetworks(new android.net.Network[]{network})
+                .addAddress("198.18.0.1",30).addRoute("0.0.0.0",0)
+                .addAddress("fd83:2::1",126).addRoute("::",0);
+            for(java.net.InetAddress ip:resolvers)builder.addDnsServer(ip);
+            int fd=engineTun(builder,true);
+            final long token=++sessionGeneration;
+            hev.open(this,fd,connection.mtu,socks.port(),socks.user,socks.pass);
+            if(!hev.isRunning())throw new IOException("noVPN: HEV не запущен");
+            routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn(),10000L);
+            long ms=-1;
+            if(dpi&&!request.hosts.isEmpty())
+                ms=routedRequest(()->ByeDpiStandalone.verifyRouted(this,request.hosts,()->stopping||!hev.isRunning()),
+                    Math.min(90000L,14000L*request.hosts.size()+6000L));
+            if(stopping||!hev.isRunning()||!socks.isRunning())throw new IOException("noVPN: TUN остановлен");
+            if(hop!=null){
+                hop.requireUnderlyingNetwork(network);
+                hop.watchHopExit(()->app.main.post(()->{
+                    if(!stopping&&sessionGeneration==token&&connectionByeDpi==hop)stopTunnel("noVPN: ByeDPI остановлен");
+                }));
+            }
+            if(connectionByeDpiUdp!=null){connectionByeDpiUdp.requireUnderlyingNetwork(network);watchIndependentUdp(token);}
+            hev.watch(()->stopping,()->socks.isRunning()&&(hop==null||hop.isHopRunning())&&(relay==null||!relay.closed),()->app.main.post(()->{
+                if(!stopping&&sessionGeneration==token&&independentTun==hev)stopTunnel("noVPN: локальный TUN остановлен");
+            }));
+            final long measured=ms;
+            final String detail="noVPN · "+request.mode.label+" · HEV · "+(relay==null?"":"Relay "+RelaySettings.label(relay.settings.mode)+" · ")+"UDP: "+policy.label;
+            app.main.post(()->{
+                if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
+                app.active=-1;app.activeEngine="tun2socks";app.activeHostTun=true;app.awgLatency=measured;
+                app.actualConnectionMode=request.mode.label;app.report=detail;
+                app.update(State.ACTIVE,detail);
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(detail));
+                watchAwgNetwork(network);
+            });
+        }catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel("noVPN · "+byeDpiError(failure)));
         }
     }
     private HevTunSession independentTun;

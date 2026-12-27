@@ -75,7 +75,7 @@ public final class TunDownload {
                     Thread.sleep(Math.min(100,Math.max(1,pauseEnd-SystemClock.elapsedRealtime())));
                 }
             }
-            String target=targets[attempt%targets.length];
+            String target=targets[(batch?Math.max(0,attempt-1):attempt)%targets.length];
             check(cm,n,cancelled);
             long remaining=deadline-SystemClock.elapsedRealtime();
             if(remaining<=0) throw new SocketTimeoutException("speed timeout");

@@ -1,6 +1,6 @@
 # Experimental carrier compatibility (source only)
 
-| Carrier | Subscriptions | Fixed VPN TCP ingress | Fixed QUIC VPN ingress | Local whitelist TCP | Local whitelist UDP |
+| Carrier | Subscriptions | VPN TCP ingress (v2) | QUIC VPN ingress (v2) | Local whitelist TCP | Local whitelist UDP |
 |---|---|---|---|---|---|
 | DNS relay | yes | yes | no | yes | experimental, explicit server flag |
 | HTTPS API relay | yes | yes | HY2 Xray/sing-box, TUIC sing-box | yes | experimental |
@@ -10,8 +10,7 @@
 | WebRTC DataChannel (IPv4) | yes | yes | no | yes | experimental, max 1024 |
 | Yandex/VK/Selectel S3 mailbox | yes | yes | no | yes | experimental, high latency |
 
-All relay carriers require an operator-controlled, configured server. A fixed
-VPN ingress is not a replacement for a VPN server. Local whitelist mode uses
+All relay carriers require an operator-controlled, configured server. A VPN ingress is not a replacement for a VPN server. The Android client derives its destination from the selected VPN profile; configure the relay's v2 local-proxy server with permitted public destination ports. Old fixed v1 TCP configurations remain compatible only for their previously stored exact target. Subscriptions still use fixed v1 targets. Local whitelist mode uses
 the existing local TUN route policy; Direct, ByeDPI and Block rules are separate.
 Relay ingress and extra entry chain are mutually exclusive; VPN ingress requires
 the existing compatible global routing mode without VPN+ByeDPI. No silent direct

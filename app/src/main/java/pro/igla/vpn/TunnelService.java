@@ -2000,7 +2000,7 @@ public final class TunnelService extends VpnService {
         if(!RelaySettings.AUTO.equals(mode)){
             RelaySettings cfg=RelaySettings.readVpn(this,mode,whitelist,relayProfile);
             if(cfg==null)throw new XrayConfig.InvalidProfile("Relay: параметры не заданы");
-            return new RelaySelection(attachConfiguredRelay(candidate,p,compiled,state,cfg,false),null);
+            return new RelaySelection(attachConfiguredRelay(candidate,p,compiled,state,cfg),null);
         }
         IOException failure=new IOException("Авто relay: нет совместимого доступного входа");
         java.util.List<String> modes=RelaySettings.autoModes(this,false,whitelist,relayProfile);
@@ -2014,7 +2014,7 @@ public final class TunnelService extends VpnService {
                 RelaySettings cfg=RelaySettings.readVpn(this,selected,whitelist,relayProfile);
                 if(cfg==null)continue;
                 stage(state,"Авто relay · "+RelaySettings.label(selected));
-                String config=attachConfiguredRelay(candidate,p,compiled,state,cfg,true);
+                String config=attachConfiguredRelay(candidate,p,compiled,state,cfg);
                 effectiveTransportSummary=originalSummary+" · "+RelaySettings.label(selected);
                 Checks.Result verified=forSearch?probeSearchCandidate(new EngineManager.Candidate(candidate.engine,config),state):probeBeforeTun(new EngineManager.Candidate(candidate.engine,config),state);
                 effectiveTransportSummary=originalSummary;
@@ -2051,10 +2051,10 @@ public final class TunnelService extends VpnService {
         }
         throw failure;
     }
-    private String attachConfiguredRelay(EngineManager.Candidate candidate,Profile p,String compiled,State state,RelaySettings cfg,boolean auto)throws Exception{
+    private String attachConfiguredRelay(EngineManager.Candidate candidate,Profile p,String compiled,State state,RelaySettings cfg)throws Exception{
         boolean xray=candidate.engine.usesHostTun();
         String mode=cfg.mode;
-        if(cfg.udp)return attachUdpRelayHop(p,compiled,xray,cfg,state);
+        if(cfg.udp&&ChainSettings.udpExit(p))return attachUdpRelayHop(p,compiled,xray,cfg,state);
         if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
             throw new XrayConfig.InvalidProfile("Relay: требуется TCP либо отдельный UDP-вход HTTPS API");
         org.json.JSONObject exit=new org.json.JSONObject(compiled).getJSONArray("outbounds").getJSONObject(0);
@@ -2067,14 +2067,21 @@ public final class TunnelService extends VpnService {
         }else secure=tls!=null&&tls.optBoolean("enabled",false)&&!tls.optBoolean("insecure",false);
         if(!secure)throw new XrayConfig.InvalidProfile("Relay: нужен проверяемый TLS или REALITY внутри туннеля");
         ChainSettings.Endpoint target=ChainSettings.byeDpiEndpoint(compiled,xray);
-        if(cfg==null||!cfg.origin.equals(RelaySettings.normalizeHost(target.host))||cfg.port!=target.port)
-            throw new XrayConfig.InvalidProfile("Relay: адрес или порт выбранного VPN-сервера не совпадает");
+        RelaySettings bound=cfg.forVpnTarget(target.host,target.port,false);
         awaitOrdinary();
         if(stopping)throw new IOException("cancelled");
-        SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());
+        SubscriptionRelay relay=SubscriptionRelay.vpn(this,bound,coreUnderlyingNetwork());
         connectionRelay=relay;
         try{
-            if(auto&&(RelaySettings.DNS.equals(cfg.mode)||RelaySettings.API.equals(cfg.mode)))relay.verifyFixedCarrier();
+            try{relay.verifyLocalCarrier();}
+            catch(IOException v2Unavailable){
+                closeRelayHop();
+                // v1 can only be used for the exact previously configured destination.
+                // Never infer a v1 server's upstream or fall back to an ordinary connection.
+                if(stopping||!cfg.legacyFixedTcpMatches(target.host,target.port))throw v2Unavailable;
+                relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());connectionRelay=relay;
+                if(RelaySettings.DNS.equals(cfg.mode)||RelaySettings.API.equals(cfg.mode))relay.verifyFixedCarrier();
+            }
             if(stopping)throw new IOException("cancelled");
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
             stage(state,RelaySettings.label(mode)+" · подключение");
@@ -2109,12 +2116,11 @@ public final class TunnelService extends VpnService {
             if(tls==null||!tls.optBoolean("enabled",false)||tls.optBoolean("insecure",false))throw new XrayConfig.InvalidProfile("UDP relay: нужна проверка TLS");
         }
         String host=destination.getString(addressField);int port=destination.getInt(portField);
-        if(!cfg.origin.equals(RelaySettings.normalizeHost(host))||cfg.port!=port)
-            throw new XrayConfig.InvalidProfile("UDP relay: адрес или порт выбранного VPN-сервера не совпадает");
+        RelaySettings bound=cfg.forVpnTarget(host,port,true);
         if(tls.optString(sniField,"").isEmpty())tls.put(sniField,host);
         awaitOrdinary();
         if(stopping)throw new IOException("cancelled");
-        SubscriptionRelay relay=SubscriptionRelay.vpn(this,cfg,coreUnderlyingNetwork());connectionRelay=relay;
+        SubscriptionRelay relay=SubscriptionRelay.vpn(this,bound,coreUnderlyingNetwork());connectionRelay=relay;
         try{
             stage(state,RelaySettings.label(cfg.mode)+" · UDP вход");
             int localPort=relay.rawUdpIngress();

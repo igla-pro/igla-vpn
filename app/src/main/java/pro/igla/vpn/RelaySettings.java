@@ -14,16 +14,20 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
-/** Operator-owned fixed upstream relay; token encrypted at rest, no default service. */
+/** Operator-owned authenticated relay; token encrypted at rest, no default service. */
 final class RelaySettings {
     static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", YANDEX="yandex_s3", VK="vk_s3", SELECTEL="selectel_s3", AUTO="auto";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
     final boolean udp;
+    // Runtime-only: v2 destination is bound to the selected VPN profile, not a free SOCKS proxy.
+    final boolean dynamicVpn;
     RelaySettings(String mode,String endpoint,String origin,String keyHex){this(mode,endpoint,origin,keyHex,443);}
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port){this(mode,endpoint,origin,keyHex,port,false);}
-    RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){
+    RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){this(mode,endpoint,origin,keyHex,port,udp,false);}
+    private RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp,boolean dynamicVpn){
+        this.dynamicVpn=dynamicVpn;
         if(!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode)&&!MASQUE.equals(mode)&&!TURN.equals(mode)&&!WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
@@ -71,6 +75,14 @@ final class RelaySettings {
     }
     static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
+    RelaySettings forVpnTarget(String host,int port,boolean udpIngress){
+        if(port<1||port>65535||!validHost(normalizeHost(host)))throw new IllegalArgumentException("Relay: недопустимый адрес выбранного VPN-сервера");
+        if(udpIngress&&(!udp||(!API.equals(mode)&&!ICMP.equals(mode))))throw new IllegalArgumentException("UDP-вход relay не включён или не поддерживается");
+        return new RelaySettings(mode,endpoint,host,keyHex,port,udpIngress,true);
+    }
+    boolean legacyFixedTcpMatches(String host,int targetPort){
+        return !local()&&!udp&&!dynamicVpn&&origin.equals(normalizeHost(host))&&port==targetPort;
+    }
     static RelaySettings local(String mode,String endpoint,String key){return local(mode,endpoint,key,false);}
     static RelaySettings local(String mode,String endpoint,String key,boolean udp){return new RelaySettings(mode,endpoint,"",key,0,udp);}
     static String localMode(Context c){return localMode(c,null);}
@@ -126,7 +138,7 @@ final class RelaySettings {
         final RelaySettings vpn,local;
         SharedRelay(RelaySettings vpn,RelaySettings local){
             if(vpn==null&&local==null)throw new IllegalArgumentException("Выберите применение relay");
-            if(vpn!=null&&vpn.local()||local!=null&&!local.local())throw new IllegalArgumentException("Неверная роль relay");
+            if(vpn!=null&&vpn.dynamicVpn||local!=null&&(!local.local()||local.dynamicVpn))throw new IllegalArgumentException("Неверная роль relay");
             if(vpn!=null&&local!=null&&(!vpn.mode.equals(local.mode)||!vpn.endpoint.equals(local.endpoint)||!vpn.keyHex.equals(local.keyHex)))
                 throw new IllegalArgumentException("Адрес и ключ relay должны совпадать");
             this.vpn=vpn;this.local=local;
@@ -154,8 +166,10 @@ final class RelaySettings {
             cipher.updateAAD(pref(mode,"shared").getBytes(StandardCharsets.UTF_8));
             JSONObject j=new JSONObject(new String(cipher.doFinal(Base64.getDecoder().decode(parts[1])),StandardCharsets.UTF_8));
             String endpoint=j.getString("endpoint"),key=j.getString("key");
-            RelaySettings vpn=j.getBoolean("vpn")?new RelaySettings(mode,endpoint,j.getString("origin"),key,j.getInt("port"),j.getBoolean("vpn_udp")):null;
-            RelaySettings local=j.getBoolean("local")?local(mode,endpoint,key,j.getBoolean("local_udp")):null;
+            // Older shared profiles may lack one role. The same authenticated endpoint
+            // can attempt v2 for either role, but the server still enforces its policy.
+            RelaySettings vpn=j.getBoolean("vpn")?new RelaySettings(mode,endpoint,j.getString("origin"),key,j.getInt("port"),j.getBoolean("vpn_udp")):local(mode,endpoint,key,false);
+            RelaySettings local=local(mode,endpoint,key,j.getBoolean("local")&&j.getBoolean("local_udp"));
             return new SharedRelay(vpn,local);
         }catch(Exception invalid){throw new IllegalStateException("Не удалось прочитать общий relay");}
     }

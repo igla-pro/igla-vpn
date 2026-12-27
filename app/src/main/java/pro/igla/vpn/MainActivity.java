@@ -1823,7 +1823,7 @@ public final class MainActivity extends Activity {
         try{
             for(String m:RelaySettings.AUTO_ORDER){
                 RelaySettings.SharedRelay cfg=RelaySettings.readShared(this,id,m);
-                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m)+(cfg.vpn==null?" · без VPN-адреса":cfg.local==null?" · старый VPN":""));}
+                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m));}
             }
         }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
         if(modes.isEmpty()){importNotice("Сначала сохраните хотя бы один общий relay");return;}
@@ -1890,16 +1890,12 @@ public final class MainActivity extends Activity {
         if(turn||cloud)endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText key=relayPasteField(panel,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout vpnFields=box(true);panel.addView(vpnFields);
-        EditText origin=relayPasteField(vpnFields,"Адрес VPN-сервера (для VPN)","Не требуется для noVPN",oldVpn==null?"":oldVpn.origin);
-        EditText port=relayPasteField(vpnFields,"Порт VPN-сервера","443",oldVpn==null?"443":String.valueOf(oldVpn.port));
-        port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         boolean vpnUdpAllowed=!dns&&!masque&&!turn&&!rtc&&!cloud;
         CheckBox udpIngress=new CheckBox(this);udpIngress.setText("UDP-вход (Hysteria2 / TUIC)");
         udpIngress.setChecked(vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
-        if(vpnUdpAllowed)vpnFields.addView(udpIngress);
+        if(vpnUdpAllowed)panel.addView(udpIngress);
         CheckBox udpLocal=new CheckBox(this);udpLocal.setText("UDP через локальный relay");udpLocal.setChecked(oldLocal!=null&&oldLocal.udp);panel.addView(udpLocal);
-        panel.addView(routeNote("Роль определяется режимом подключения. Для VPN укажите адрес и порт VPN-сервера; для noVPN релей должен поддерживать локальный выход. Если адрес VPN не задан, подключение через этот relay в режиме VPN невозможно."));
+        panel.addView(routeNote("VPN: адрес и порт берутся из выбранного сервера. noVPN: локальный выход. Relay должен поддерживать v2 и разрешать нужные порты."));
         if(!RelaySettings.shared(this,id))panel.addView(routeNote("Сохранение заменит активные старые настройки relay этого пресета. Старые параметры сохранятся на диске."));
         ScrollView sc=new ScrollView(this);sc.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Relay · "+RelaySettings.label(mode)).setView(sc)
@@ -1908,14 +1904,16 @@ public final class MainActivity extends Activity {
             if(!canChangeMode())return;
             try{
                 String address=endpoint.getText().toString(),secret=key.getText().toString();
-                String vpnHost=origin.getText().toString().trim();
-                RelaySettings input=vpnHost.isEmpty()?null:new RelaySettings(mode,address,vpnHost,secret,Integer.parseInt(port.getText().toString().trim()),vpnUdpAllowed&&udpIngress.isChecked());
-                if(input!=null&&input.local())throw new IllegalArgumentException("Укажите адрес и порт VPN-сервера");
+                boolean vpnUdp=vpnUdpAllowed&&udpIngress.isChecked();
+                RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdp);
+                // Retain the old fixed v1 target only as a compatibility fallback
+                // for the exact same server and credentials; no manual target selection.
+                if(!vpnUdp&&oldVpn!=null&&!oldVpn.local()&&!oldVpn.udp&&oldVpn.endpoint.equals(input.endpoint)&&oldVpn.keyHex.equals(input.keyHex))
+                    input=new RelaySettings(mode,address,oldVpn.origin,secret,oldVpn.port,false);
                 RelaySettings output=RelaySettings.local(mode,address,secret,udpLocal.isChecked());
                 RelaySettings.saveShared(this,id,new RelaySettings.SharedRelay(input,output));
                 d.dismiss();relayProfileSaved(changed);
-            }catch(NumberFormatException invalid){port.setError("Порт 1–65535");}
-            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
     private void showVpnByeDpiUdpPolicy(){

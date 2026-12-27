@@ -124,7 +124,7 @@ final class SubscriptionRelay implements AutoCloseable {
         if(exchange(3,id,++seq,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
     }
     boolean udpEnabled(){return settings.udp;}
-    private boolean v2(){return settings.local()||settings.udp;}
+    private boolean v2(){return settings.local()||settings.udp||settings.dynamicVpn;}
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
         for(byte value:localToken)b.append(String.format(Locale.ROOT,"%02x",value&255));
@@ -681,7 +681,7 @@ final class SubscriptionRelay implements AutoCloseable {
             byte[] reply=exchange(1,id,0,buffer,0);
             if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
             opened=true;
-            if(settings.local()){
+            if(settings.local()||settings.dynamicVpn){
                 byte[] destination=target.getBytes(StandardCharsets.US_ASCII);
                 for(int off=0;off<destination.length;){
                     int n=Math.min(buffer.length,destination.length-off);System.arraycopy(destination,off,buffer,0,n);off+=n;

@@ -914,7 +914,6 @@ public final class TunnelService extends VpnService {
                 resolvers.addAll(DnsManager.ordinaryDns(this,network));
             }else{
                 DnsSettings.Endpoint endpoint=source.endpoint(dpi?dns.byeDpi:dns.domestic);
-                if(dpi)throw new IOException("noVPN + ByeDPI: независимый HEV пока поддерживает DNS сети / Авто");
                 dnsEndpoint=endpoint;
                 resolvers.add(java.net.InetAddress.getByName("198.18.0.2"));
             }
@@ -943,9 +942,8 @@ public final class TunnelService extends VpnService {
             }
             if(stopping||cleanupFailed||prepare(this)!=null||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
                 throw new IOException("Подключение отменено или сеть изменилась");
-            if(dnsEndpoint!=null&&udp>0)throw new IOException("noVPN: для пользовательского DNS выберите прямой UDP или блокировку UDP");
             independentTun=new HevTunSession();
-            independentSocks=new LocalSocksSplit(tcp,udp,this,network,resolvers,connection.ipMode,user,pass,dnsEndpoint);
+            independentSocks=new LocalSocksSplit(tcp,udp,this,network,resolvers,connection.ipMode,user,pass,dnsEndpoint,dpi);
             final HevTunSession hev=independentTun;
             final LocalSocksSplit socks=independentSocks;
             final ByeDpiScanner hop=connectionByeDpi;

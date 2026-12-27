@@ -15,8 +15,11 @@ final class SubscriptionDns implements okhttp3.Dns {
     private final DnsSettings settings;
     private final Network network;
     private final TunnelService service;
+    private final int socksPort;
     SubscriptionDns(DnsSettings settings,Network network){this(settings,network,null);}
-    SubscriptionDns(DnsSettings settings,Network network,TunnelService service){this.settings=settings;this.network=network;this.service=service;}
+    SubscriptionDns(DnsSettings settings,Network network,TunnelService service){this(settings,network,service,0);}
+    SubscriptionDns(DnsSettings settings,Network network,TunnelService service,int socksPort){this.settings=settings;this.network=network;this.service=service;this.socksPort=socksPort;}
+    private Proxy dnsProxy(){return socksPort>0?new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",socksPort)):Proxy.NO_PROXY;}
     private Socket physicalSocket()throws IOException{
         if(service==null)return network==null?new Socket(Proxy.NO_PROXY):network.getSocketFactory().createSocket();
         Socket socket=new Socket(Proxy.NO_PROXY);
@@ -65,10 +68,10 @@ final class SubscriptionDns implements okhttp3.Dns {
         byte[] reply;
         InetAddress server=InetAddress.getByName(endpoint.host);
         if("https".equals(endpoint.type)){
-            OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
+            OkHttpClient.Builder b=new OkHttpClient.Builder().proxy(dnsProxy()).followRedirects(false)
                 .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
                 .dns(h->{if(!h.equalsIgnoreCase(endpoint.host))throw new UnknownHostException(h);return Collections.singletonList(server);});
-            if(service!=null)b.socketFactory(physicalFactory());else if(network!=null)b.socketFactory(network.getSocketFactory());
+            if(socksPort==0){if(service!=null)b.socketFactory(physicalFactory());else if(network!=null)b.socketFactory(network.getSocketFactory());}
             OkHttpClient client=b.build();
             try(Response response=client.newCall(new Request.Builder().url(endpoint.address())
                 .header("Accept","application/dns-message").post(RequestBody.create(MediaType.parse("application/dns-message"),req)).build()).execute()){
@@ -90,7 +93,9 @@ final class SubscriptionDns implements okhttp3.Dns {
         return reply;
     }
     private byte[] tcp(DnsSettings.Endpoint ep,InetAddress server,byte[] req,boolean tls)throws IOException{
-        try(Socket raw=physicalSocket()){
+        // UDP DNS uses its own protected physical socket, including TCP on truncation.
+        // Explicit TCP/DoT and HTTPS use the selected ByeDPI TCP hop when present.
+        try(Socket raw=socksPort>0&&!"udp".equals(ep.type)?new Socket(dnsProxy()):physicalSocket()){
             raw.connect(new InetSocketAddress(server,ep.port),4000);raw.setSoTimeout(4000);
             if(tls){
                 SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();

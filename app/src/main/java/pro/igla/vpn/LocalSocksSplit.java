@@ -18,6 +18,7 @@ final class LocalSocksSplit implements AutoCloseable {
     private final Set<InetAddress> resolvers;
     private final String upstreamUser,upstreamPass;
     private final DnsSettings.Endpoint dnsEndpoint;
+    private final boolean dnsViaByeDpi;
     private final ConnectionSettings.IpMode ipMode;
     private final Set<DatagramSocket> datagrams=new HashSet<>();
     static final int DIRECT=0, BLOCK=-1;
@@ -32,8 +33,11 @@ final class LocalSocksSplit implements AutoCloseable {
         this(tcp,udp,service,network,resolvers,ipMode,null,null,null);
     }
     LocalSocksSplit(int tcp,int udp,TunnelService service,android.net.Network network,Collection<InetAddress> resolvers,ConnectionSettings.IpMode ipMode,String upstreamUser,String upstreamPass,DnsSettings.Endpoint dnsEndpoint)throws IOException{
+        this(tcp,udp,service,network,resolvers,ipMode,upstreamUser,upstreamPass,dnsEndpoint,false);
+    }
+    LocalSocksSplit(int tcp,int udp,TunnelService service,android.net.Network network,Collection<InetAddress> resolvers,ConnectionSettings.IpMode ipMode,String upstreamUser,String upstreamPass,DnsSettings.Endpoint dnsEndpoint,boolean dnsViaByeDpi)throws IOException{
         if(tcp<0||tcp>65535||udp<BLOCK||udp>65535||(service==null&&(tcp<1||udp<1))||(service!=null&&network==null))throw new IOException("SOCKS: invalid local routes");
-        this.tcp=tcp;this.udp=udp;this.service=service;this.network=network;this.resolvers=new HashSet<>(resolvers);this.ipMode=ipMode;this.upstreamUser=upstreamUser;this.upstreamPass=upstreamPass;this.dnsEndpoint=dnsEndpoint;
+        this.tcp=tcp;this.udp=udp;this.service=service;this.network=network;this.resolvers=new HashSet<>(resolvers);this.ipMode=ipMode;this.upstreamUser=upstreamUser;this.upstreamPass=upstreamPass;this.dnsEndpoint=dnsEndpoint;this.dnsViaByeDpi=dnsViaByeDpi;
         listener=new ServerSocket();
         try{listener.bind(new InetSocketAddress("127.0.0.1",0),16);}
         catch(IOException e){listener.close();throw e;}
@@ -105,8 +109,11 @@ final class LocalSocksSplit implements AutoCloseable {
             if(cmd!=1&&cmd!=3){reply(out,7);return;}
             InetSocketAddress destination=address(request,3);
             boolean dns=cmd==1&&isDns(destination);
-            if(service!=null&&cmd==3&&udp<=0){directUdp(client,out);return;}
+            if(service!=null&&cmd==3){splitUdp(client,out);return;}
             if(dns&&dnsEndpoint!=null){dnsTcp(client,in,out);return;}
+            // HEV supplies IP destinations. Do not resolve unexpected domain requests
+            // using the system resolver when a custom DNS is selected.
+            if(dnsEndpoint!=null&&destination.isUnresolved()){reply(out,4);return;}
             if(service!=null&&cmd==1&&(tcp==DIRECT||dns)){
                 upstream=new Socket(Proxy.NO_PROXY);if(!register(upstream))return;
                 if(!service.protect(upstream))throw new IOException("SOCKS: protect TCP failed");
@@ -161,14 +168,16 @@ final class LocalSocksSplit implements AutoCloseable {
     private void dnsTcp(Socket client,InputStream in,OutputStream out)throws IOException{
         reply(out,0);client.setSoTimeout(10000);
         DataInputStream request=new DataInputStream(in);DataOutputStream response=new DataOutputStream(out);
-        SubscriptionDns resolver=new SubscriptionDns(null,network,service);
+        SubscriptionDns resolver=dnsResolver();
         while(!closed){
             int size;try{size=request.readUnsignedShort();}catch(EOFException done){return;}
             byte[] query=read(request,size),answer=resolver.exchangeWire(dnsEndpoint,query);
             response.writeShort(answer.length);response.write(answer);response.flush();
         }
     }
+    private SubscriptionDns dnsResolver(){return new SubscriptionDns(null,network,service,dnsViaByeDpi?tcp:0);}
     private static int payloadOffset(byte[] frame)throws IOException{
+        if(frame.length<7)throw new IOException("SOCKS UDP header");
         int type=frame[3]&255;
         int n=type==1?10:type==4?22:type==3?7+(frame[4]&255):-1;
         if(n<0||n>frame.length)throw new IOException("SOCKS UDP header");
@@ -192,12 +201,73 @@ final class LocalSocksSplit implements AutoCloseable {
         if(closed){socket.close();return false;}datagrams.add(socket);return true;
     }
     private synchronized void release(DatagramSocket socket){datagrams.remove(socket);socket.close();}
-    /** Standard local SOCKS UDP association, with protected physical-network
-     * sockets. A blocked UDP policy allows only configured network DNS. */
-    private void directUdp(Socket control,OutputStream out)throws IOException{
+    /** A separate local UDP association to the chosen data hop. DNS does not
+     * use this association, regardless of the configured application UDP policy. */
+    private final class UdpHop implements AutoCloseable {
+        final Socket control;
+        final DatagramSocket data;
+        UdpHop(Socket control,DatagramSocket data){this.control=control;this.data=data;}
+        @Override public void close(){release(data);release(control);}
+    }
+    private UdpHop openUdpHop(DatagramSocket local,java.util.concurrent.atomic.AtomicReference<InetSocketAddress> peer)throws IOException{
+        Socket control=new Socket(Proxy.NO_PROXY);
+        if(!register(control))throw new IOException("SOCKS stopped");
+        DatagramSocket data=null;
+        boolean ready=false;
+        try{
+            control.connect(new InetSocketAddress("127.0.0.1",udp),3000);
+            control.setSoTimeout(5000);
+            InputStream in=control.getInputStream();OutputStream out=control.getOutputStream();
+            int method=upstreamUser==null?0:2;
+            out.write(new byte[]{5,1,(byte)method});out.flush();
+            if(one(in)!=5||one(in)!=method)throw new IOException("SOCKS UDP authentication");
+            if(method==2){
+                byte[] u=upstreamUser.getBytes(StandardCharsets.US_ASCII),p=upstreamPass.getBytes(StandardCharsets.US_ASCII);
+                if(u.length<1||u.length>255||p.length<1||p.length>255)throw new IOException("SOCKS upstream credentials");
+                out.write(1);out.write(u.length);out.write(u);out.write(p.length);out.write(p);out.flush();
+                if(one(in)!=1||one(in)!=0)throw new IOException("SOCKS UDP credentials");
+            }
+            data=new DatagramSocket(null);
+            if(!register(data))throw new IOException("SOCKS stopped");
+            data.bind(new InetSocketAddress("127.0.0.1",0));
+            int port=data.getLocalPort();
+            out.write(new byte[]{5,3,0,1,127,0,0,1,(byte)(port>>8),(byte)port});out.flush();
+            byte[] response=frame(in);
+            if(response[1]!=0||response[3]!=1||response.length!=10||response[4]!=127)
+                throw new IOException("SOCKS UDP relay is not local");
+            InetSocketAddress relay=address(response,3);
+            if(relay.getPort()==0)throw new IOException("SOCKS UDP relay port");
+            data.connect(relay);data.setSoTimeout(1000);control.setSoTimeout(0);
+            final UdpHop hop=new UdpHop(control,data);
+            Thread receive=new Thread(()->{
+                byte[] buf=new byte[65507];
+                try{
+                    while(!closed&&!hop.data.isClosed()&&!local.isClosed()){
+                        try{
+                            DatagramPacket packet=new DatagramPacket(buf,buf.length);hop.data.receive(packet);
+                            InetSocketAddress target=peer.get();
+                            byte[] result=Arrays.copyOf(buf,packet.getLength());
+                            if(target==null||result.length<7||result[0]!=0||result[1]!=0||result[2]!=0)continue;
+                            try{payloadOffset(result);address(result,3);}catch(IOException invalid){continue;}
+                            local.send(new DatagramPacket(result,result.length,target));
+                        }catch(SocketTimeoutException idle){}
+                    }
+                }catch(IOException stop){}finally{hop.close();}
+            },"igla-hop-udp-receive");receive.setDaemon(true);receive.start();
+            Thread monitor=new Thread(()->{
+                try{while(in.read()!=-1){}}catch(IOException ignored){}finally{hop.close();}
+            },"igla-hop-udp-control");monitor.setDaemon(true);monitor.start();
+            ready=true;return hop;
+        }finally{if(!ready){if(data!=null)release(data);release(control);}}
+    }
+    /** DNS always has its own protected route, even when data UDP is blocked
+     * or delegated to a SOCKS hop. Never fall back from a failed hop to direct data. */
+    private void splitUdp(Socket control,OutputStream out)throws IOException{
         DatagramSocket local=new DatagramSocket(null), remote=new DatagramSocket(null);
         if(!register(local)){remote.close();return;}
         if(!register(remote)){release(local);return;}
+        UdpHop hop=null;
+        long nextHopAttempt=0;
         try{
             local.bind(new InetSocketAddress("127.0.0.1",0));
             if(!service.protect(remote))throw new IOException("SOCKS: protect UDP failed");
@@ -237,9 +307,21 @@ final class LocalSocksSplit implements AutoCloseable {
                     int offset=payloadOffset(data);
                     if(dns&&dnsEndpoint!=null){
                         peer.compareAndSet(null,sender);
-                        byte[] answer=new SubscriptionDns(null,network,service).exchangeWire(dnsEndpoint,Arrays.copyOfRange(data,offset,data.length));
+                        byte[] answer=dnsResolver().exchangeWire(dnsEndpoint,Arrays.copyOfRange(data,offset,data.length));
                         byte[] result=Arrays.copyOf(data,offset+answer.length);System.arraycopy(answer,0,result,offset,answer.length);
                         if(result.length<=65507)local.send(new DatagramPacket(result,result.length,sender));continue;
+                    }
+                    if(dnsEndpoint!=null&&dest.isUnresolved())continue;
+                    if(!dns&&udp>0){
+                        if(!familyAllowed(dest.getAddress()))continue;
+                        peer.compareAndSet(null,sender);
+                        if(hop==null||hop.data.isClosed()){
+                            if(System.nanoTime()<nextHopAttempt)continue;
+                            if(hop!=null)hop.close();
+                            nextHopAttempt=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
+                            hop=openUdpHop(local,peer);
+                        }
+                        hop.data.send(new DatagramPacket(data,data.length));continue;
                     }
                     dest=resolved(dest,dns);
                     if(allowed.size()>=256&&!allowed.contains(dest))continue;
@@ -247,7 +329,7 @@ final class LocalSocksSplit implements AutoCloseable {
                     remote.send(new DatagramPacket(data,offset,data.length-offset,dest));
                 }catch(SocketTimeoutException idle){}catch(IOException invalid){if(local.isClosed()||remote.isClosed())break;}
             }
-        }finally{release(local);release(remote);}
+        }finally{if(hop!=null)hop.close();release(local);release(remote);}
     }
     private static void pump(Socket src,Socket dst){
         byte[] bytes=new byte[16384];

@@ -1623,9 +1623,12 @@ public final class MainActivity extends Activity {
         CheckBox bye=new CheckBox(this);bye.setText("Использовать ByeDPI");bye.setChecked(catalog.byeDpi(id));root.addView(bye,-1,-2);
         String presetKey=ProfileCatalog.presetKey(id);
         android.content.SharedPreferences byePrefs=ByeDpiCatalog.prefs(this);
+        LinearLayout byeFields=box(true);
         Button preset=routingButton("Пресет: "+ByeDpiPresets.title(byePrefs.getString(presetKey,""))+"  ▾",()->{});
-        preset.setEnabled(ByeDpiScanner.available(this));root.addView(preset);
-        Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);root.addView(downloadBye);
+        preset.setEnabled(ByeDpiScanner.available(this));byeFields.addView(preset);
+        Button downloadBye=routingButton("Загрузка пресетов ByeDPI",this::showByeDpiLab);byeFields.addView(downloadBye);
+        byeFields.setVisibility(bye.isChecked()?View.VISIBLE:View.GONE);
+        root.addView(byeFields,-1,-2);
         preset.setOnClickListener(v->{
             if(!dnsEditAllowed())return;
             String before=byePrefs.getString(presetKey,"");
@@ -1636,17 +1639,18 @@ public final class MainActivity extends Activity {
             });
         });
         bye.setOnClickListener(v->{
-            boolean requested=bye.isChecked();
-            bye.setChecked(catalog.byeDpi(id));
-            if(!dnsEditAllowed()||requested==bye.isChecked())return;
-            new AlertDialog.Builder(this).setTitle("Использовать ByeDPI")
-                .setMessage(requested?"Включить ByeDPI в этом пресете?":"Выключить ByeDPI в этом пресете?")
-                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
-                    try{if(!dnsEditAllowed())return;
-                        catalog.saveByeDpi(id,requested);bye.setChecked(requested);
-                        presetSaved(activeTransportProfile(id));
-                    }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                }).show();
+            boolean requested=bye.isChecked(),previous=catalog.byeDpi(id);
+            if(!dnsEditAllowed()||requested==previous){
+                bye.setChecked(previous);byeFields.setVisibility(previous?View.VISIBLE:View.GONE);return;
+            }
+            try{
+                catalog.saveByeDpi(id,requested);
+            }catch(RuntimeException invalid){
+                bye.setChecked(previous);byeFields.setVisibility(previous?View.VISIBLE:View.GONE);
+                importNotice(invalid.getMessage());return;
+            }
+            byeFields.setVisibility(requested?View.VISIBLE:View.GONE);
+            presetSaved(activeTransportProfile(id));
         });
         LinearLayout relayCard=infoCard(sharedRelayLabel(id));
         detailLine(relayCard,"Relay  ›",16);

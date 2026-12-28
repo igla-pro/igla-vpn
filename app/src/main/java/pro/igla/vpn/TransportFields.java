@@ -53,6 +53,17 @@ final class TransportFields {
     static Map<String,String> imported(Profile p){
         Map<String,String> source=DpiOptions.serverValues(p),result=new TreeMap<>();
         for(String key:DpiOptions.SERVER_FIELDS)if(source.containsKey(key)&&!source.get(key).trim().isEmpty())result.put(key,source.get(key));
+        JSONObject fm=object(source.get("fm")),fragment=mask(fm,"tcp","fragment"),noise=mask(fm,"udp","noise");
+        if(fragment!=null)for(String key:FRAGMENT){
+            String fk=fragmentKey(key);
+            if(fragment.has(fk))result.putIfAbsent(key,"fragmentPackets".equals(key)&&fragment.optString(fk).isEmpty()?"all":fragment.optString(fk));
+            else if("fragmentInterval".equals(key)&&fragment.has("interval"))result.putIfAbsent(key,fragment.optString("interval"));
+        }
+        JSONArray entries=noise==null?null:noise.optJSONArray("noise");
+        if(entries!=null&&entries.length()==1){
+            JSONObject entry=entries.optJSONObject(0);
+            if(entry!=null){if(entry.has("rand"))result.putIfAbsent("noiseLength",entry.optString("rand"));if(entry.has("delay"))result.putIfAbsent("noiseDelay",entry.optString("delay"));}
+        }
         // Ordinary Host and SNI belong to the server, not an imported add-on.
         if(source.containsKey("cdnHttp")||source.containsKey("cdnMode"))
             for(String key:CDN)if(source.containsKey(key)&&!source.get(key).trim().isEmpty())result.put(key,source.get(key));
@@ -62,7 +73,7 @@ final class TransportFields {
         // Keep a user's selection if a subscription changes just the add-on fields.
         Map<String,String> remove=new HashMap<>();
         for(String k:DpiOptions.SERVER_FIELDS)remove.put(k,"");
-        remove.put("cdnHttp","");remove.put("cdnMode","");
+        remove.put("cdnHttp","");remove.put("cdnMode","");remove.put("fm","");
         try{return ProfileList.identity(DpiOptions.edit(p,remove));}
         catch(RuntimeException e){return ProfileList.identity(p);}
     }
@@ -79,7 +90,27 @@ final class TransportFields {
     private static String fragmentKey(String key){
         switch(key){case "fragmentPackets":return "packets";case "fragmentLength":return "length";case "fragmentInterval":return "delay";case "fragmentMaxSplit":return "maxSplit";default:return null;}
     }
+    void seedLegacy(ConnectionSettings legacy,String[] group){
+        if(group==TCP){
+            if(legacy.tfo)values.putIfAbsent("socketTcpFastOpen","true");
+            if(legacy.keepAlive){values.putIfAbsent("socketKeepAliveIdle",String.valueOf(legacy.keepIdle));values.putIfAbsent("socketKeepAliveInterval",String.valueOf(legacy.keepInterval));}
+        }else if(group==FRAGMENT&&legacy.fragment){
+            values.putIfAbsent("fragmentPackets",legacy.fragmentPackets);values.putIfAbsent("fragmentLength",legacy.fragmentLength);values.putIfAbsent("fragmentInterval",legacy.fragmentInterval);
+        }else if(group==NOISE&&legacy.noise){
+            values.putIfAbsent("noiseLength",legacy.noiseLength);values.putIfAbsent("noiseDelay",legacy.noiseDelay);
+        }else if(group==TLS&&legacy.echMode==EchOptions.Mode.AUTO)values.putIfAbsent("ech","auto");
+    }
+    ConnectionSettings afterGroup(ConnectionSettings legacy,String[] group,boolean compatFragment,String doh){
+        return new ConnectionSettings(legacy.mtu,legacy.probeSeconds,legacy.sniff,group!=TCP&&legacy.keepAlive,
+            legacy.keepIdle,legacy.keepInterval,group!=TCP&&legacy.tfo,legacy.mux,
+            group==FRAGMENT?compatFragment:legacy.fragment,group!=NOISE&&legacy.noise,legacy.ipMode,legacy.allowUdp,legacy.visionUdp443,
+            group==FRAGMENT?values.getOrDefault("fragmentPackets",DpiOptions.PACKETS):legacy.fragmentPackets,
+            group==FRAGMENT?values.getOrDefault("fragmentLength",DpiOptions.LENGTH):legacy.fragmentLength,
+            group==FRAGMENT?values.getOrDefault("fragmentInterval",DpiOptions.INTERVAL):legacy.fragmentInterval,legacy.noiseLength,legacy.noiseDelay,
+            group==TLS&&legacy.echMode!=EchOptions.Mode.STATIC?EchOptions.Mode.PROFILE:legacy.echMode,doh);
+    }
     ConnectionSettings connectionFor(Profile p,ConnectionSettings base){
+        if(p.isAwg())return base;
         Map<String,String> source=DpiOptions.serverValues(p);
         String ech=values.get("ech");
         boolean applies=ech!=null&&!ech.isEmpty()&&(override.contains("ech")||!source.containsKey("ech"));
@@ -101,6 +132,7 @@ final class TransportFields {
                 String value=values.get(key);
                 if(value==null||value.trim().isEmpty())continue;
                 boolean force=override.contains(key);
+
                 String fk=fragmentKey(key);
                 if(fk!=null&&fragment!=null){
                     boolean present=fragment.has(fk)||"delay".equals(fk)&&fragment.has("interval");

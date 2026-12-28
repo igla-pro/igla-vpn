@@ -92,7 +92,25 @@ final class SettingsRepository {
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
     String subscriptionMode(){
-        String mode=prefs.getString(subscriptionKey("subscription_transport_v2"),prefs.getBoolean(subscriptionKey("subscription_ech_v1"),false)?"ech":"https");
+        String mode=prefs.getString(subscriptionKey("subscription_transport_v2"),null);
+        if(mode==null){
+            // Existing explicit app plans remain authoritative. A new transport
+            // preset derives the supported HTTPS variant without a second setup.
+            TransportFields fields=catalog.transportFields(subscriptionId);
+            ConnectionSettings options=catalog.transport(subscriptionId);
+            String ech=fields.values.get("ech");
+            boolean autoEch=ech==null?options.echMode==EchOptions.Mode.AUTO:EchOptions.automatic(ech);
+            autoEch|=prefs.getBoolean(subscriptionKey("subscription_ech_v1"),false);
+            boolean dpi=catalog.byeDpi(subscriptionId),h3="h3".equals(fields.values.get("cdnHttp"));
+            boolean fronting="fronting".equals(fields.values.get("cdnMode"))&&subscriptionFronting()!=null;
+            // The HTTPS transport has no HTTP/3 + ByeDPI/fronting combination.
+            // Keep the explicit bypass carrier rather than disabling it.
+            if(h3&&(dpi||fronting))h3=false;
+            if(fronting)mode=dpi?"fronting_byedpi":"fronting";
+            else if(h3)mode=autoEch?"http3_ech":"http3";
+            else if(autoEch)mode=dpi?"ech_byedpi":options.fragment?"ech_fragment":"ech";
+            else mode=dpi?"byedpi":"https";
+        }
         if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"auto_transport".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode)&&!RelaySettings.TURN.equals(mode)&&!RelaySettings.WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }

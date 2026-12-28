@@ -284,12 +284,19 @@ final class ProfileCatalog {
         }
     }
     private String serverAssignment(Profile p){return "server_transport_v1_"+TransportFields.serverKey(p);}
+    private String exactServerAssignment(Profile p){return "server_transport_exact_v1_"+ProfileList.identity(p);}
     TransportFields transportFields(String id){return TransportFields.read(prefs.getString(key(Kind.TRANSPORT,id,"server_fields_v1"),"{}"));}
-    void saveTransportFields(String id,TransportFields fields){
+    void saveTransportFields(String id,TransportFields fields){saveTransportFields(id,fields,null);}
+    void saveTransportFields(String id,TransportFields fields,ConnectionSettings connection){
         if(!names(Kind.TRANSPORT).has(id))throw new IllegalArgumentException("Пресет не найден");
         fields.validate();
-        if(!prefs.edit().putString(key(Kind.TRANSPORT,id,"server_fields_v1"),fields.serialize()).commit())
-            throw new IllegalStateException("Не удалось сохранить транспорт");
+        SharedPreferences.Editor edit=prefs.edit().putString(key(Kind.TRANSPORT,id,"server_fields_v1"),fields.serialize());
+        try{if(connection!=null){
+            if(!transport(id).echDoh.equals(connection.echDoh))edit.putString(key(Kind.TRANSPORT,id,"subscription_ech_doh_v1"),connection.echDoh);
+            edit.putString(key(Kind.TRANSPORT,id,"connection_v1"),connection.serialize());
+        }}
+        catch(JSONException invalid){throw new IllegalArgumentException("Некорректные настройки транспорта",invalid);}
+        if(!edit.commit())throw new IllegalStateException("Не удалось сохранить транспорт");
     }
     String currentVpnTransport(){
         if(context instanceof IglaApp){
@@ -301,7 +308,7 @@ final class ProfileCatalog {
     }
     String serverTransport(Profile p){
         if(p==null)return id(Kind.TRANSPORT,Use.VPN);
-        String selected=prefs.getString(serverAssignment(p),"");
+        String selected=serverAssignmentValue(p);
         if(names(Kind.TRANSPORT).has(selected))return selected;
         if("default".equals(selected))return id(Kind.TRANSPORT,Use.VPN);
         Map<String,String> fields=TransportFields.imported(p);
@@ -314,15 +321,15 @@ final class ProfileCatalog {
     }
     void assignServerTransport(Profile p,String id){
         if(!"default".equals(id)&&!names(Kind.TRANSPORT).has(id))throw new IllegalArgumentException("Пресет не найден");
-        if(!prefs.edit().putString(serverAssignment(p),id).commit())throw new IllegalStateException("Не удалось назначить пресет серверу");
+        if(!prefs.edit().putString(serverAssignment(p),id).putString(exactServerAssignment(p),id).commit())throw new IllegalStateException("Не удалось назначить пресет серверу");
     }
     private boolean hasTransportName(String title){
         for(String id:ids(Kind.TRANSPORT))if(label(Kind.TRANSPORT,id).equalsIgnoreCase(title))return true;
         return false;
     }
-    String serverAssignmentValue(Profile p){return prefs.getString(serverAssignment(p),"");}
-    boolean hasServerAssignment(Profile p){return prefs.contains(serverAssignment(p));}
-    void importServerTransports(List<Profile> profiles){
+    String serverAssignmentValue(Profile p){return prefs.getString(exactServerAssignment(p),prefs.getString(serverAssignment(p),""));}
+    boolean hasServerAssignment(Profile p){return prefs.contains(exactServerAssignment(p))||prefs.contains(serverAssignment(p));}
+    void importServerTransports(List<Profile> profiles,String sourceTitle){
         synchronized(ProfileCatalog.class){
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;
@@ -331,7 +338,9 @@ final class ProfileCatalog {
                 String signature=SubscriptionMetadata.hash(new JSONObject(values).toString());
                 String key="imported_transport_v1_"+signature;
                 if(names(Kind.TRANSPORT).has(prefs.getString(key,"")))continue;
-                String base="Из подписки · "+signature.substring(0,8),title=base;int suffix=2;
+                String source=sourceTitle==null?"":sourceTitle.trim();
+                if(source.length()>55)source=source.substring(0,55);
+                String base=(source.isEmpty()?"Из подписки":source)+" · "+signature.substring(0,8),title=base;int suffix=2;
                 while(hasTransportName(title))title=base+" "+suffix++;
                 String id=create(Kind.TRANSPORT,title,id(Kind.TRANSPORT,Use.VPN));
                 TransportFields fields=new TransportFields();fields.values.putAll(values);
@@ -354,7 +363,7 @@ final class ProfileCatalog {
                     throw new IllegalArgumentException("DNS используется транспортным пресетом: "+label(Kind.TRANSPORT,transport));
             }else {
                 for(Use u:Use.values())if(id.equals(id(kind,u)))throw new IllegalArgumentException("Сначала назначьте другой профиль: "+u.label);
-                for(Map.Entry<String,?> entry:prefs.getAll().entrySet())if(entry.getKey().startsWith("server_transport_v1_")&&id.equals(entry.getValue()))
+                for(Map.Entry<String,?> entry:prefs.getAll().entrySet())if((entry.getKey().startsWith("server_transport_v1_")||entry.getKey().startsWith("server_transport_exact_v1_"))&&id.equals(entry.getValue()))
                     throw new IllegalArgumentException("Пресет назначен серверу");
             }
             JSONObject n=names(kind);n.remove(id);SharedPreferences.Editor e=prefs.edit().putString(namesKey(kind),n.toString());
@@ -384,7 +393,7 @@ final class ProfileCatalog {
     }
     static void clear(Context c){
         SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY).remove(TRANSPORT_DNS_READY);
-        for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_transport_")||k.startsWith("server_transport_v1_")||k.startsWith("imported_transport_v1_"))e.remove(k);
+        for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_transport_")||k.startsWith("server_transport_v1_")||k.startsWith("server_transport_exact_v1_")||k.startsWith("imported_transport_v1_"))e.remove(k);
         if(!e.commit())throw new IllegalStateException("Не удалось сбросить профили");
     }
 }

@@ -892,7 +892,7 @@ public final class IglaApp extends Application {
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else{report="Ошибка сохранения импорта";refresh();}
                         finishAuto(ticket);return;
                     }
-                    try{new ProfileCatalog(this).importServerTransports(result);}
+                    try{new ProfileCatalog(this).importServerTransports(result,plan==null?"":plan.entry.title);}
                     catch(RuntimeException invalid){error("Не удалось создать транспортные пресеты подписки");}
                     if(replace){
                         checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();

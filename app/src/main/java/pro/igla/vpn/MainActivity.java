@@ -1714,7 +1714,6 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
         settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
         settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
-        settingsEntry(root,"DoH для ECH / CDN","Резервный резолвер",()->showSubscriptionResolver(repo));
         formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
         settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
         settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
@@ -1726,14 +1725,24 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
     }
     private void showNamedConnectionSection(SettingsRepository repo,String id,String section){
-        SettingsPage<ConnectionSettings> page=connectionPage(repo,section);
-        String title="network".equals(section)?"Сеть и Mux":"tcp".equals(section)?"TCP":"tls".equals(section)?"TLS и ECH":"fragment".equals(section)?"Fragmentation":"Noise";
-        namedPresetDialog(page,()->repo.saveConnection(page.read.get()),title,()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
+        if("network".equals(section)){
+            SettingsPage<ConnectionSettings> page=connectionPage(repo,section);
+            namedPresetDialog(page,()->repo.saveConnection(page.read.get()),"Сеть и Mux",()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
+        }else{
+            String[] keys="tcp".equals(section)?TransportFields.TCP:"tls".equals(section)?TransportFields.TLS:"fragment".equals(section)?TransportFields.FRAGMENT:TransportFields.NOISE;
+            showTransportFields(id,keys,"tcp".equals(section)?"TCP":"tls".equals(section)?"TLS и ECH":"fragment".equals(section)?"Fragmentation":"Noise");
+        }
     }
     private void showTransportFields(String id,String[] keys,String title){
         if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);TransportFields fields=catalog.transportFields(id);
+        ConnectionSettings legacy=catalog.transport(id);
+        final String originalFields=fields.serialize();
+        fields.seedLegacy(legacy,keys);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        CheckBox genericFragment=new CheckBox(this);genericFragment.setText("Совместимая фрагментация (TLS ClientHello)");genericFragment.setChecked(legacy.fragment);
+        if(keys==TransportFields.FRAGMENT)formAdd(panel,genericFragment,0,8);
+        EditText echResolver=keys==TransportFields.TLS?relayPasteField(panel,"DoH для ECH","https://1.1.1.1/dns-query",legacy.echDoh):null;
         formAdd(panel,routeNote("Пустое поле — не задано. Без галочки справа значение используется только при отсутствии в ссылке сервера."),0,8);
         LinearLayout header=box(false);flex(header,text("Параметр",14,MUTED,false));header.addView(text("Переопр.",12,MUTED,false));formAdd(panel,header,0,4);
         java.util.Map<String,java.util.function.Supplier<String>> reads=new java.util.LinkedHashMap<>();
@@ -1759,7 +1768,7 @@ public final class MainActivity extends Activity {
                     extra.addView(customRow);formAdd(panel,extra,0,8);
                     customRow.setVisibility(value.getSelectedItemPosition()==3?View.VISIBLE:View.GONE);
                     value.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int n,long l){customRow.setVisibility(n==3?View.VISIBLE:View.GONE);}public void onNothingSelected(AdapterView<?> p){}});
-                    reads.put(key,()->value.getSelectedItemPosition()==3?custom.getText().toString().trim():values[value.getSelectedItemPosition()]);
+                    reads.put(key,()->{if(value.getSelectedItemPosition()!=3)return values[value.getSelectedItemPosition()];String entered=custom.getText().toString().trim();if(entered.isEmpty())throw new IllegalArgumentException("Заполните "+label);return entered;});
                 }else reads.put(key,()->values[value.getSelectedItemPosition()]);
             }else{
                 EditText value=field("");value.setText(old);value.setCompoundDrawablesRelative(null,null,null,null);flex(row,value);
@@ -1776,9 +1785,10 @@ public final class MainActivity extends Activity {
         dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 if(!dnsEditAllowed())return;
-                String before=fields.serialize();
                 for(String key:keys){String value=reads.get(key).get();if(value.isEmpty())fields.values.remove(key);else fields.values.put(key,value);if(overrides.get(key).isChecked())fields.override.add(key);else fields.override.remove(key);}
-                catalog.saveTransportFields(id,fields);dialog.dismiss();presetSaved(!before.equals(fields.serialize())&&activeTransportProfile(id));
+                ConnectionSettings next=fields.afterGroup(legacy,keys,genericFragment.isChecked(),echResolver==null?legacy.echDoh:echResolver.getText().toString());
+                boolean changed=!originalFields.equals(fields.serialize())||!legacy.transportSignature().equals(next.transportSignature())||!legacy.echDoh.equals(next.echDoh);
+                catalog.saveTransportFields(id,fields,next);dialog.dismiss();presetSaved(changed&&activeTransportProfile(id));
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
@@ -4180,9 +4190,7 @@ public final class MainActivity extends Activity {
                     i>=tlsStart&&i<ipStart;
                 if(!show)wrap.removeViewAt(i);
             }
-            String[] keys="tcp".equals(section)?TransportFields.TCP:"tls".equals(section)?TransportFields.TLS:
-                "fragment".equals(section)?TransportFields.FRAGMENT:"noise".equals(section)?TransportFields.NOISE:null;
-            if(keys!=null)formAdd(wrap,routingButton("Параметры и переопределения  ▾",()->showTransportFields(repo.transportId(),keys,"Параметры транспорта")),12,8);
+
         }
         return new SettingsPage<>("Транспорт",
             "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимости дополнительных опций приложение предлагает индивидуальное исключение. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). В Xray доступны настраиваемые диапазоны; для REALITY задайте параметры у конкретного сервера; в sing-box только обычный TLS с базовыми параметрами. UDP Noise — дополнительные UDP-датаграммы для Hysteria2 и mKCP в Xray. Настройки из ссылки сервера имеют приоритет над глобальными. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. При несовместимости предлагается подтвердить исключение; проверка TLS и настройки исходного профиля остаются прежними. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",

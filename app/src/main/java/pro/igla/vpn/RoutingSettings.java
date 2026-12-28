@@ -157,8 +157,13 @@ final class RoutingSettings {
     }
     static boolean wildcard(Rule rule){return rule.kind==Kind.DOMAIN&&rule.value.startsWith("*.");}
     static String wildcardRegex(String domain){
-        // Normalized ASCII domain; literal dots, at least one subdomain.
-        return "^([^.]+\\.)+"+domain.substring(2).replace(".","\\.")+"$";
+        // Preserve the legacy single leading wildcard (one or more labels).
+        if(domain.startsWith("*.")&&domain.indexOf('*',1)<0)
+            return "^([^.]+\\.)+"+domain.substring(2).replace(".","\\.")+"$";
+        // Multiple wildcard labels match exactly one label each.
+        StringJoiner pattern=new StringJoiner("\\.","^","$");
+        for(String label:domain.split("\\."))pattern.add(label.equals("*")?"[^.]+":label);
+        return pattern.toString();
     }
     static String xDomain(Rule rule){
         return wildcard(rule)?"regexp:"+wildcardRegex(rule.value):
@@ -192,16 +197,27 @@ final class RoutingSettings {
                 throw new IllegalArgumentException("Некорректный пакет приложения");return pkg;}
         String v=raw.trim().toLowerCase(Locale.ROOT);
         if(kind==Kind.DOMAIN||kind==Kind.EXACT) {
-            boolean wildcard=v.startsWith("*.");
+            if(v.endsWith("."))v=v.substring(0,v.length()-1);
+            boolean wildcard=v.contains("*");
             if(wildcard){
-                if(kind==Kind.EXACT)throw new IllegalArgumentException("Маска *. требует типа Домен");
-                v=v.substring(2);
+                if(kind==Kind.EXACT||!v.startsWith("*."))
+                    throw new IllegalArgumentException("Маска требует типа Домен и начала *.");
+                StringJoiner normalized=new StringJoiner(".");
+                boolean literal=false;
+                for(String label:v.split("\\.",-1)){
+                    if(label.equals("*")){normalized.add(label);continue;}
+                    String ascii=IDN.toASCII(label,IDN.USE_STD3_ASCII_RULES);
+                    if(!ascii.matches("[a-z0-9-]{1,63}"))throw new IllegalArgumentException("Некорректная маска домена");
+                    normalized.add(ascii);literal=true;
+                }
+                v=normalized.toString();
+                if(!literal||v.endsWith(".*")||v.length()>253)throw new IllegalArgumentException("Некорректная маска домена");
+                return v;
             }
-            if(v.endsWith(".")) v=v.substring(0,v.length()-1);
             v=IDN.toASCII(v,IDN.USE_STD3_ASCII_RULES);
-            if(v.length()>253 || (!wildcard && !v.contains(".")) || !v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)*") || v.matches("[0-9.]+"))
+            if(v.length()>253||!v.contains(".")||!v.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)*")||v.matches("[0-9.]+"))
                 throw new IllegalArgumentException("Некорректный домен");
-            return wildcard?"*."+v:v;
+            return v;
         }
         if(kind==Kind.GEOIP||kind==Kind.GEOSITE) {
             if(!v.matches("[a-z0-9][a-z0-9-]{0,63}")||!GeoStore.supported(kind,v))

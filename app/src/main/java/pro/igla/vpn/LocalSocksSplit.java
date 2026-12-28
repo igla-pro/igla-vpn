@@ -273,6 +273,12 @@ final class LocalSocksSplit implements AutoCloseable {
             return answer;
         }
         catch(IOException failure){report("DNS",dnsRoute(),null,failure);return SubscriptionDns.failureReply(query);}
+        catch(RuntimeException failure){
+            // Cancellation can race with disposal of the old OkHttp dispatcher.
+            // A background DNS thread must not terminate the application.
+            if(closed)throw new IOException("DNS stopped",failure);
+            report("DNS",dnsRoute(),null,failure);return SubscriptionDns.failureReply(query);
+        }
     }
     private void replyDnsUdp(DatagramSocket local,InetSocketAddress sender,byte[] data,int offset,byte[] answer)throws IOException{
         byte[] result=Arrays.copyOf(data,offset+answer.length);System.arraycopy(answer,0,result,offset,answer.length);
@@ -502,12 +508,34 @@ final class LocalSocksSplit implements AutoCloseable {
             }
         }catch(IOException e){if(!src.isClosed()&&!dst.isClosed())report(phase,route,target,e);quiet(src);quiet(dst);}
     }
-    @Override public synchronized void close(){
-        if(closed)return;closed=true;
-        if(dnsWorkers!=null)dnsWorkers.shutdownNow();
-        if(resolver!=null)resolver.close();
+    @Override public void close(){
+        final List<Socket> oldSockets;
+        final List<DatagramSocket> oldDatagrams;
+        synchronized(this){
+            if(closed)return;closed=true;
+            oldSockets=new ArrayList<>(sockets);sockets.clear();
+            oldDatagrams=new ArrayList<>(datagrams);datagrams.clear();
+        }
+        // No resource cancellation while holding the registration monitor.
         try{listener.close();}catch(IOException ignored){}
-        for(Socket socket:sockets)quiet(socket);sockets.clear();
-        for(DatagramSocket socket:datagrams)socket.close();datagrams.clear();
+        for(Socket socket:oldSockets)quiet(socket);
+        for(DatagramSocket socket:oldDatagrams)socket.close();
+        try{if(dnsWorkers!=null)dnsWorkers.shutdownNow();}
+        finally{if(resolver!=null)resolver.close();}
+    }
+    /** Called only on the service's serial worker, never on the UI thread. */
+    void awaitStopped()throws IOException{
+        if(!closed)throw new IOException("SOCKS: shutdown not requested");
+        try{
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+            if(dnsWorkers!=null&&!dnsWorkers.awaitTermination(8,java.util.concurrent.TimeUnit.SECONDS))
+                throw new IOException("SOCKS: DNS workers did not stop");
+            long left=Math.max(0,deadline-System.nanoTime());
+            if(!slots.tryAcquire(48,left,java.util.concurrent.TimeUnit.NANOSECONDS))
+                throw new IOException("SOCKS: sessions did not stop");
+            slots.release(48);
+        }catch(InterruptedException cancelled){
+            Thread.currentThread().interrupt();throw new IOException("SOCKS shutdown interrupted",cancelled);
+        }
     }
 }

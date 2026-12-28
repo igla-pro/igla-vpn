@@ -53,8 +53,12 @@ final class HevTunSession implements AutoCloseable {
         }
     }
     boolean isRunning(){
-        if(!started||closing)return false;
-        try{return call(running);}catch(IOException failure){return false;}
+        // The native runtime is process-wide. Never poll while JNI stop/start
+        // is mutating its state, or from a stale Java session.
+        synchronized(LOCK){
+            if(owner!=this||!started||closing)return false;
+            try{return call(running);}catch(IOException failure){return false;}
+        }
     }
     void watch(BooleanSupplier stopping,BooleanSupplier pathAlive,Runnable exited){
         Thread thread=new Thread(()->{

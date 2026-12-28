@@ -1331,10 +1331,20 @@ public final class TunnelService extends VpnService {
 
     private void disposeCore() throws Exception {
         app.liveDnsSnapshot=null;
-        if(independentSocks!=null){independentSocks.close();independentSocks=null;}
+        // Stop the native packet loop while its SOCKS endpoint and TUN FD
+        // are still valid. Then cancel and drain all old local sessions.
         try{
-            if(independentTun!=null){independentTun.close();independentTun=null;}
-        }catch(Exception|LinkageError failure){cleanupFailed=true;throw new IOException("tun2socks cleanup failed",failure);}
+            try{
+                if(independentTun!=null){independentTun.close();independentTun=null;}
+            }finally{
+                LocalSocksSplit split=independentSocks;
+                if(split!=null){split.close();split.awaitStopped();independentSocks=null;}
+            }
+        }catch(Exception|LinkageError failure){
+            cleanupFailed=true;
+            android.util.Log.e("IglaConnect","HEV shutdown failed",failure);
+            throw new IOException("tun2socks cleanup failed",failure);
+        }
         if(awgSession!=null){
             AwgSession old=awgSession;awgSession=null;
             try{old.close();}catch(RuntimeException|LinkageError failure){cleanupFailed=true;throw new IOException("AWG cleanup failed",failure);}
@@ -3429,13 +3439,17 @@ public final class TunnelService extends VpnService {
 
     private void stopTunnel(String reason, String successDetail) {
         if (stopping) return;
+        final boolean localActive=app.state==State.ACTIVE&&app.byeDpiMode&&independentTun!=null;
         stopping = true;
-        LocalSocksSplit localSplit=independentSocks;if(localSplit!=null)localSplit.close();
+        // An in-flight startup/probe is cancelled below. Native HEV and its
+        // local SOCKS endpoint are disposed in order on the serial worker.
         cancelAwgWatch();
-        SubscriptionRelay relay=connectionRelay;if(relay!=null)relay.close();
-        ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
-        ByeDpiScanner udp=connectionByeDpiUdp;if(udp!=null)udp.cancel();
-        ByeDpiRuleHops ruleHops=connectionRuleHops;if(ruleHops!=null)ruleHops.cancel();
+        if(!localActive){
+            SubscriptionRelay relay=connectionRelay;if(relay!=null)relay.close();
+            ByeDpiScanner hop=connectionByeDpi;if(hop!=null)hop.cancel();
+            ByeDpiScanner udp=connectionByeDpiUdp;if(udp!=null)udp.cancel();
+            ByeDpiRuleHops ruleHops=connectionRuleHops;if(ruleHops!=null)ruleHops.cancel();
+        }
         invalidateAttached();
         setStickySystemSession(false);
         releaseApi35UnbindGuard();
@@ -3457,10 +3471,18 @@ public final class TunnelService extends VpnService {
             try {
                 disposeCore();
             } catch (Exception | LinkageError e) {
-                app.main.post(() -> app.error("Ошибка остановки " + app.engines.name()));
+                final boolean local=app.byeDpiMode&&ConnectionMode.noVpnEnabled(this);
+                app.main.post(() -> app.error(local?"noVPN · ошибка остановки HEV / SOCKS: "+e.getClass().getSimpleName():"Ошибка остановки " + app.engines.name()));
             } finally {
                 core = null;
-                closeRelayHop();closeByeDpiHop();
+                if(localActive){
+                    try{closeRelayHop();}catch(RuntimeException|LinkageError failure){
+                        cleanupFailed=true;android.util.Log.e("IglaConnect","Local relay shutdown failed",failure);
+                    }
+                    try{closeByeDpiHop();}catch(RuntimeException|LinkageError failure){
+                        cleanupFailed=true;android.util.Log.e("IglaConnect","Local ByeDPI shutdown failed",failure);
+                    }
+                }else{closeRelayHop();closeByeDpiHop();}
                 try {
                     if (tun != null) tun.close();
                 } catch (IOException e) {

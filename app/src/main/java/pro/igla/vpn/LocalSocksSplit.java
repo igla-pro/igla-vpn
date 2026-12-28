@@ -59,16 +59,51 @@ final class LocalSocksSplit implements AutoCloseable {
         String message=error.getMessage();
         if(message!=null&&message.toLowerCase(Locale.ROOT).contains("reset"))kind+=" · Connection reset";
         else if(message!=null&&(message.matches("DoH HTTP [0-9]{3}")||message.matches("SOCKS REP=[0-9]+")||message.matches("(TCP|UDP): (protect failed|bind failed|socket initialization failed)")||message.equals("physical network changed")||message.equals("DNS response mismatch")))kind+=" · "+message;
-        String key=phase+" / "+route+" / "+kind;
+        String reason=connectionReason(error);
+        if(!reason.isEmpty()&&!kind.contains(reason))kind+=" · "+reason;
+        String target=destination==null?"":(" · "+(destination.getAddress()==null?"домен":destination.getAddress().getHostAddress())+":"+destination.getPort());
+        emit(phase+" / "+route+" / "+kind,"noVPN · "+phase+" · "+route+target+" · "+kind,10000);
+    }
+    private static String connectionReason(Throwable error){
+        for(Throwable cause=error;cause!=null;cause=cause.getCause()){
+            if(cause instanceof android.system.ErrnoException){
+                int errno=((android.system.ErrnoException)cause).errno;
+                return android.system.OsConstants.errnoName(errno)==null?"errno="+errno:android.system.OsConstants.errnoName(errno);
+            }
+            String message=cause.getMessage();
+            if(message==null)continue;
+            String lower=message.toLowerCase(Locale.ROOT);
+            for(String code:new String[]{"ENETUNREACH","EHOSTUNREACH","ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","EACCES","EPERM","EADDRNOTAVAIL","ENETDOWN"})
+                if(message.contains(code))return code;
+            if(lower.contains("network is unreachable"))return "network unreachable";
+            if(lower.contains("no route to host"))return "no route to host";
+            if(lower.contains("connection refused"))return "connection refused";
+            if(lower.contains("broken pipe"))return "broken pipe";
+            if(lower.contains("port unreachable"))return "port unreachable";
+        }
+        return "";
+    }
+    private void emit(String key,String message,long interval){
+        java.util.function.Consumer<String> sink=diagnostic;
+        if(closed||sink==null)return;
         long now=android.os.SystemClock.elapsedRealtime();
         synchronized(lastDiagnostic){
             Long previous=lastDiagnostic.get(key);
-            if(previous!=null&&now-previous<10000)return;
+            if(previous!=null&&now-previous<interval)return;
             if(lastDiagnostic.size()>=64)lastDiagnostic.clear();
             lastDiagnostic.put(key,now);
         }
-        String target=destination==null?"":(" · "+(destination.getAddress()==null?"домен":destination.getAddress().getHostAddress())+":"+destination.getPort());
-        sink.accept("noVPN · "+phase+" · "+route+target+" · "+kind);
+        sink.accept(message);
+    }
+    // Only the two explicitly diagnosed Google hostnames are recorded.
+    private void dnsEvidence(byte[] answer,String upstream){
+        if(diagnostic==null||closed)return;
+        String evidence=LocalDnsEvidence.describe(answer);
+        if(evidence!=null)emit("DNS answer / "+upstream+" / "+evidence,"noVPN · DNS ответ · "+upstream+" · "+evidence,30000);
+    }
+    private void quicEvidence(String direction,InetSocketAddress address){
+        if(address==null||address.getPort()!=443)return;
+        emit("UDP 443 / "+direction+" / "+udpRoute(),"noVPN · UDP 443 / QUIC · "+udpRoute()+" · "+direction+" · "+address.getAddress().getHostAddress()+":443",30000);
     }
     private String dnsRoute(){return dnsEndpoint==null?"DNS сети":dnsEndpoint.type.toUpperCase(Locale.ROOT)+" / "+(dnsViaByeDpi&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct");}
     private String tcpRoute(){return tcp==DIRECT?"Direct":upstreamUser==null?"ByeDPI":"Relay";}
@@ -151,11 +186,11 @@ final class LocalSocksSplit implements AutoCloseable {
             if(service!=null&&cmd==1&&(tcp==DIRECT||dns)){
                 phase="TCP protect/bind";upstream=new Socket(Proxy.NO_PROXY);if(!register(upstream))return;
                 LocalPhysicalSockets.prepare(service,network,upstream);
-                phase="TCP CONNECT";upstream.connect(resolved(destination,dns),6000);
+                phase="TCP CONNECT";target=resolved(destination,dns);upstream.connect(target,6000);
                 reply(out,0);replied=true;
                 client.setSoTimeout(300000);upstream.setSoTimeout(300000);
                 final Socket remote=upstream;
-                final String selectedRoute=route;final InetSocketAddress selectedTarget=destination;
+                final String selectedRoute=route;final InetSocketAddress selectedTarget=target;
                 reverse=new Thread(()->pump(remote,client,"TCP download",selectedRoute,selectedTarget),"igla-socks-reverse");reverse.setDaemon(true);reverse.start();
                 pump(client,remote,"TCP upload",selectedRoute,selectedTarget);reverse.join();return;
             }
@@ -212,7 +247,11 @@ final class LocalSocksSplit implements AutoCloseable {
         }
     }
     private byte[] resolveDns(byte[] query)throws IOException{
-        try{return resolver.exchangeWire(dnsEndpoint,query);}
+        try{
+            byte[] answer=resolver.exchangeWire(dnsEndpoint,query);
+            dnsEvidence(answer,dnsEndpoint.type.toUpperCase(Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port);
+            return answer;
+        }
         catch(IOException failure){report("DNS",dnsRoute(),null,failure);return SubscriptionDns.failureReply(query);}
     }
     private void replyDnsUdp(DatagramSocket local,InetSocketAddress sender,byte[] data,int offset,byte[] answer)throws IOException{
@@ -328,7 +367,10 @@ final class LocalSocksSplit implements AutoCloseable {
                     byte[] data=Arrays.copyOf(buf,packet.getLength());
                     if(data.length<7||data[0]!=0||data[1]!=0||data[2]!=0)continue;
                     InetSocketAddress dest=address(data,3);target=dest;boolean dns=isDns(dest);
-                    if(udp==BLOCK&&!dns)continue;
+                    if(udp==BLOCK&&!dns){
+                        if(dest.getAddress()!=null)quicEvidence("запрещён настройкой",dest);
+                        continue;
+                    }
                     int offset=payloadOffset(data);
                     if(dns&&dnsEndpoint!=null){
                         peer.compareAndSet(null,sender);
@@ -351,7 +393,9 @@ final class LocalSocksSplit implements AutoCloseable {
                             nextHopAttempt=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
                             hop=openUdpHop(local,peer);
                         }
-                        hop.data.send(new DatagramPacket(data,data.length));continue;
+                        hop.data.send(new DatagramPacket(data,data.length));
+                        if(dest.getAddress()!=null)quicEvidence("отправлен",dest);
+                        continue;
                     }
                     dest=resolved(dest,dns);
                     if(remote==null||remote.isClosed()){
@@ -361,6 +405,7 @@ final class LocalSocksSplit implements AutoCloseable {
                     if(allowed.size()>=256&&!allowed.contains(dest))continue;
                     peer.compareAndSet(null,sender);allowed.add(dest);
                     remote.send(new DatagramPacket(data,offset,data.length-offset,dest));
+                    if(!dns)quicEvidence("отправлен",dest);
                 }catch(SocketTimeoutException idle){}catch(IOException invalid){if(local.isClosed())break;report(target!=null&&target.getPort()==443?"UDP 443 / QUIC":"UDP send/associate",target!=null&&isDns(target)?dnsRoute():udpRoute(),target,invalid);}
             }
         }finally{if(hop!=null)hop.close();release(local);release(remote);}
@@ -386,8 +431,15 @@ final class LocalSocksSplit implements AutoCloseable {
                         bytes.write(new byte[]{0,0,0,(byte)(ip.length==4?1:4)});bytes.write(ip);
                         bytes.write(source.getPort()>>8);bytes.write(source.getPort());bytes.write(buf,0,packet.getLength());
                         byte[] result=bytes.toByteArray();
-                        if(result.length<=65507)local.send(new DatagramPacket(result,result.length,target));
-                    }catch(SocketTimeoutException idle){}catch(IOException stop){remote.close();break;}
+                        if(result.length<=65507){
+                            local.send(new DatagramPacket(result,result.length,target));
+                            if(isDns(source))dnsEvidence(Arrays.copyOf(buf,packet.getLength()),"UDP "+source.getAddress().getHostAddress()+":"+source.getPort());
+                            else quicEvidence("получен ответ",source);
+                        }
+                    }catch(SocketTimeoutException idle){}catch(IOException stop){
+                        if(!closed&&!remote.isClosed()&&!local.isClosed())report("UDP receive","Direct",null,stop);
+                        remote.close();break;
+                    }
                 }
             },"igla-local-udp-receive");receive.setDaemon(true);receive.start();
             ready=true;return remote;
@@ -397,7 +449,12 @@ final class LocalSocksSplit implements AutoCloseable {
         byte[] bytes=new byte[16384];
         try{
             InputStream in=src.getInputStream();OutputStream out=dst.getOutputStream();int n;
-            while((n=in.read(bytes))>=0)if(n>0){out.write(bytes,0,n);out.flush();}
+            LocalDnsEvidence.Tcp trace="TCP download".equals(phase)&&"DNS сети".equals(route)&&target!=null&&target.getAddress()!=null
+                ?new LocalDnsEvidence.Tcp():null;
+            while((n=in.read(bytes))>=0)if(n>0){
+                out.write(bytes,0,n);out.flush();
+                if(trace!=null)trace.accept(bytes,n,answer->dnsEvidence(answer,"TCP "+target.getAddress().getHostAddress()+":"+target.getPort()));
+            }
             dst.shutdownOutput();
         }catch(IOException e){if(!src.isClosed()&&!dst.isClosed())report(phase,route,target,e);quiet(src);quiet(dst);}
     }

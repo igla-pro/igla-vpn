@@ -909,6 +909,7 @@ public final class TunnelService extends VpnService {
             phase="физическая сеть";awaitOrdinary();
             final android.net.Network network=coreUnderlyingNetwork();
             if(stopping||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))throw new IOException("Сеть изменилась");
+            phase="DNS · "+source.label;
             java.util.List<java.net.InetAddress> resolvers=new java.util.ArrayList<>();
             DnsSettings.Endpoint dnsEndpoint=null;
             if(source==DnsSettings.Source.AUTO||source==DnsSettings.Source.NETWORK){
@@ -950,6 +951,11 @@ public final class TunnelService extends VpnService {
             final HevTunSession hev=independentTun;
             final LocalSocksSplit socks=independentSocks;
             socks.diagnostics(message->app.main.post(()->{if(!stopping&&independentSocks==socks)app.error(message);}));
+            String dnsServers=dnsEndpoint==null?resolvers.stream().map(java.net.InetAddress::getHostAddress).collect(java.util.stream.Collectors.joining(", ")):
+                dnsEndpoint.type.toUpperCase(java.util.Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port;
+            final String dnsEvidence="noVPN · DNS (конфигурация): "+source.label+" · "+dnsServers+
+                " · DNS "+(dpi&&dnsEndpoint!=null&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct")+" · UDP: "+policy.label;
+            app.main.post(()->{if(!stopping&&independentSocks==socks)app.error(dnsEvidence);});
             final ByeDpiScanner hop=connectionByeDpi;
             final SubscriptionRelay relay=connectionRelay;
             stage(State.STARTING,request.mode.label+" · независимый TUN");

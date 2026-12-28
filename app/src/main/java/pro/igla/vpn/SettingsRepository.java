@@ -93,16 +93,46 @@ final class SettingsRepository {
     static final String[] AUTO_SUBSCRIPTION_LABELS={"HTTP/3 + ECH","CDN + ECH","ECH + TLS Fragment","ECH + ByeDPI","Domain Fronting","Domain Fronting + ByeDPI","MASQUE","WebRTC","TURN","HTTPS API relay","DNS-туннель","ICMP relay","Yandex Cloud S3","VK Cloud S3","Selectel S3","HTTPS + ByeDPI","HTTP/3 без ECH","Обычный HTTPS"};
     java.util.List<String> subscriptionAutoModes(){
         java.util.Set<String> allowed=prefs.getStringSet(subscriptionKey("subscription_auto_modes_v1"),new java.util.HashSet<>(java.util.Arrays.asList("http3_ech","ech")));
+        return orderedModes(allowed,prefs.getString(subscriptionKey("subscription_auto_order_v2"),""),AUTO_SUBSCRIPTION_MODES);
+    }
+    static java.util.List<String> orderedModes(java.util.Set<String> allowed,String saved,String[] defaults){
         java.util.List<String> order=new java.util.ArrayList<>();
-        for(String mode:AUTO_SUBSCRIPTION_MODES)if(allowed.contains(mode))order.add(mode);
+        java.util.List<String> known=java.util.Arrays.asList(defaults);
+        for(String mode:saved.split(","))if(allowed.contains(mode)&&known.contains(mode)&&!order.contains(mode))order.add(mode);
+        for(String mode:defaults)if(allowed.contains(mode)&&!order.contains(mode))order.add(mode);
         return order;
+    }
+    java.util.List<String> subscriptionPlan(){
+        String mode=subscriptionMode();
+        if("auto_transport".equals(mode))return subscriptionAutoModes();
+        return new java.util.ArrayList<>("auto_ech".equals(mode)?java.util.Arrays.asList("ech","ech_byedpi"):java.util.Collections.singletonList(mode));
+    }
+    void saveSubscriptionPlan(java.util.List<String> modes,java.util.Map<String,RelaySettings> relays,SubscriptionFronting fronting){
+        java.util.Set<String> copy=new java.util.HashSet<>(modes);
+        if(copy.isEmpty()||copy.size()!=modes.size()||!java.util.Arrays.asList(AUTO_SUBSCRIPTION_MODES).containsAll(copy))
+            throw new IllegalArgumentException("Добавьте хотя бы один уникальный транспорт");
+        for(String mode:modes){
+            if(mode.contains("byedpi")&&!ByeDpiScanner.available(context))throw new IllegalArgumentException("ByeDPI отсутствует в сборке");
+            if(mode.contains("ech")||mode.startsWith("http3")||mode.startsWith("fronting"))subscriptionEchDoh();
+            if(mode.startsWith("fronting")&&fronting==null&&subscriptionFronting()==null)throw new IllegalArgumentException("Настройте Domain Fronting");
+            if(java.util.Arrays.asList(RelaySettings.AUTO_ORDER).contains(mode)&&!relays.containsKey(mode)&&RelaySettings.readSubscription(context,mode,subscriptionId)==null)
+                throw new IllegalArgumentException("Настройте "+RelaySettings.label(mode));
+        }
+        String mode=modes.size()==1?modes.get(0):"auto_transport";
+        android.content.SharedPreferences.Editor e=prefs.edit().putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy)
+            .putString(subscriptionKey("subscription_auto_order_v2"),String.join(",",modes))
+            .putString(subscriptionKey("subscription_transport_v2"),mode).putBoolean(subscriptionKey("subscription_ech_v1"),mode.contains("ech"));
+        if(fronting!=null&&(copy.contains("fronting")||copy.contains("fronting_byedpi")))e.putString(subscriptionKey("subscription_fronting_v1"),fronting.serialize());
+        for(RelaySettings cfg:relays.values())if(copy.contains(cfg.mode))RelaySettings.writeSubscriptionConfig(context,e,cfg,subscriptionId);
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить транспорт");
     }
     void saveSubscriptionAutoModes(java.util.Set<String> modes){
         java.util.Set<String> copy=new java.util.HashSet<>(modes);
         if(copy.isEmpty()||!java.util.Arrays.asList(AUTO_SUBSCRIPTION_MODES).containsAll(copy))
             throw new IllegalArgumentException("Выберите хотя бы один транспорт");
-        if(!prefs.edit().putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy).putString(subscriptionKey("subscription_transport_v2"),"auto_transport")
-            .putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())throw new IllegalStateException("Не удалось сохранить режим загрузки");
+        if(!prefs.edit().putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy).remove(subscriptionKey("subscription_auto_order_v2"))
+            .putString(subscriptionKey("subscription_transport_v2"),"auto_transport").putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())
+            throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
     void saveSubscriptionByeDpi(){
         if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),"byedpi").putBoolean(subscriptionKey("subscription_ech_v1"),false).commit())
@@ -280,3 +310,4 @@ final class SettingsRepository {
         } catch(org.json.JSONException e) { throw new IllegalArgumentException("Некорректные настройки"); }
     }
 }
+

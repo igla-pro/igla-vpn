@@ -1652,7 +1652,7 @@ public final class MainActivity extends Activity {
             presetSaved(activeTransportProfile(id));
         });
         LinearLayout relayCard=infoCard(sharedRelayLabel(id));
-        detailLine(relayCard,"Relay  ›",16);
+        detailLine(relayCard,"Relay · VPN / noVPN  ›",16);
         relayCard.setContentDescription("Relay");relayCard.setClickable(true);relayCard.setFocusable(true);
         relayCard.setOnClickListener(v->chooseSharedRelay(id,()->((TextView)relayCard.getChildAt(0)).setText(sharedRelayLabel(id))));
         addCard(root,relayCard);
@@ -1840,9 +1840,8 @@ public final class MainActivity extends Activity {
             boolean vpn=!"off".equals(RelaySettings.vpnMode(this,false,id)),local=!"off".equals(RelaySettings.localMode(this,id));
             String label=RelaySettings.label(mode);
             if(RelaySettings.AUTO.equals(mode)){
-                java.util.Set<String> chosen=RelaySettings.sharedAuto(this,id);
                 List<String> names=new ArrayList<>();
-                for(String relay:RelaySettings.AUTO_ORDER)if(chosen.contains(relay))names.add(RelaySettings.label(relay));
+                for(String relay:RelaySettings.sharedOrder(this,id))names.add(RelaySettings.label(relay));
                 if(!names.isEmpty())label+=" · "+String.join(" → ",names);
             }
             return label+(vpn!=local?(vpn?" · старый VPN":" · старый noVPN"):"");
@@ -1857,52 +1856,60 @@ public final class MainActivity extends Activity {
         presetSaved(activeTransportProfile(id));
     }
     private void chooseSharedRelay(String id,Runnable changed){
-        if(!canChangeMode()){importNotice("Завершите текущие операции");return;}
-        String[] modes={"off",RelaySettings.AUTO,RelaySettings.DNS,RelaySettings.API,RelaySettings.ICMP,RelaySettings.MASQUE,RelaySettings.TURN,
-            RelaySettings.WEBRTC,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL};
-        String[] labels=java.util.Arrays.stream(modes).map(RelaySettings::label).toArray(String[]::new);
-        int selected=RelaySettings.shared(this,id)?java.util.Arrays.asList(modes).indexOf(RelaySettings.sharedMode(this,id)):
-            ("off".equals(RelaySettings.legacyMode(this,id,"vpn"))&&"off".equals(RelaySettings.legacyMode(this,id,"whitelist"))&&"off".equals(RelaySettings.legacyMode(this,id,"whitelist_local"))?0:-1);
-        if(RelaySettings.shared(this,id)&&selected<0)selected=0;
-        new AlertDialog.Builder(this).setTitle("Relay").setSingleChoiceItems(labels,selected,(d,i)->{
-            d.dismiss();if(!canChangeMode())return;
-            if(i==0){
-                new AlertDialog.Builder(this).setTitle("Выключить relay?").setMessage("Relay будет выключен для VPN и noVPN в этом пресете. Сохранённые параметры останутся.")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Выключить",(dialog,n)->{
-                        if(!canChangeMode())return;
-                        try{RelaySettings.disableShared(this,id);relayProfileSaved(id,changed);}
-                        catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-                    }).show();
-            }else if(RelaySettings.AUTO.equals(modes[i]))showSharedRelayAuto(id,changed);
-            else editSharedRelay(modes[i],id,changed);
-        }).setNegativeButton("Отмена",null).show();
-    }
-    private void showSharedRelayAuto(String id,Runnable changed){
-        List<String> modes=new ArrayList<>(),labels=new ArrayList<>();
-        try{
-            for(String m:RelaySettings.AUTO_ORDER){
-                RelaySettings.SharedRelay cfg=RelaySettings.readShared(this,id,m);
-                if(cfg!=null){modes.add(m);labels.add(RelaySettings.label(m));}
-            }
-        }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
-        if(modes.isEmpty()){importNotice("Сначала сохраните хотя бы один общий relay");return;}
-        boolean[] enabled=new boolean[modes.size()];
-        java.util.Set<String> saved=RelaySettings.sharedAuto(this,id);
-        for(int i=0;i<enabled.length;i++)enabled[i]=saved.isEmpty()||saved.contains(modes.get(i));
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · выбранные реле по порядку")
-            .setMultiChoiceItems(labels.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
+        if(!profileEditAllowed())return;
+        List<String> order=RelaySettings.sharedOrder(this,id);
+        java.util.Map<String,RelaySettings.SharedRelay> draft=new java.util.HashMap<>();
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Relay · VPN / noVPN").setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(!canChangeMode())return;
-            java.util.Set<String> chosen=new java.util.HashSet<>();
-            for(int i=0;i<enabled.length;i++)if(enabled[i])chosen.add(modes.get(i));
-            try{RelaySettings.saveSharedAuto(this,id,chosen);d.dismiss();relayProfileSaved(id,changed);}
+        Runnable draw=new Runnable(){public void run(){
+            panel.removeAllViews();
+            panel.addView(routeNote("Реле проверяются по порядку. Используется одно рабочее реле; прямой выход не добавляется автоматически. Для VPN входной relay несовместим с другой входной цепочкой и ByeDPI."));
+            if(!RelaySettings.shared(MainActivity.this,id)
+                &&(!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"vpn"))||!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist"))||!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist_local"))))
+                panel.addView(routeNote("Старые реле сохранены. Добавьте нужные типы для переноса в общий список или сохраните пустой список для отключения."));
+            if(order.isEmpty())panel.addView(routeNote("Relay выключен"));
+            for(int i=0;i<order.size();i++){
+                String mode=order.get(i);
+                addTransportOrderRow(panel,order,i,RelaySettings.label(mode),()->editSharedRelay(mode,id,draft.get(mode),cfg->{draft.put(mode,cfg);run();}),this);
+            }
+            panel.addView(routingButton("+ Добавить relay",()->{
+                List<String> choices=new ArrayList<>();
+                for(String mode:RelaySettings.AUTO_ORDER)if(!order.contains(mode))choices.add(mode);
+                if(choices.isEmpty()){importNotice("Все типы relay добавлены");return;}
+                new AlertDialog.Builder(MainActivity.this).setTitle("Тип relay")
+                    .setItems(choices.stream().map(RelaySettings::label).toArray(String[]::new),(d,i)->{
+                        String mode=choices.get(i);
+                        editSharedRelay(mode,id,draft.get(mode),cfg->{draft.put(mode,cfg);order.add(mode);run();});
+                    }).setNegativeButton("Отмена",null).show();
+            }),-1,-2);
+        }};
+        draw.run();dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!profileEditAllowed())return;
+            try{RelaySettings.saveSharedPlan(this,id,order,draft);dialog.dismiss();relayProfileSaved(id,changed);}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private void editSharedRelay(String mode,String id,Runnable changed){
+    private void addTransportOrderRow(LinearLayout panel,List<String> order,int position,String label,Runnable edit,Runnable redraw){
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        Button editButton=routingButton((position+1)+". "+label,edit);
+        row.addView(editButton,new LinearLayout.LayoutParams(0,-2,1));
+        Button up=button("↑",INK,PANEL),down=button("↓",INK,PANEL),remove=button("×",INK,PANEL);
+        Button[] controls={up,down,remove};
+        String[] descriptions={"Выше","Ниже","Удалить из списка"};
+        for(int j=0;j<controls.length;j++){
+            controls[j].setPadding(0,0,0,0);controls[j].setContentDescription(descriptions[j]);row.addView(controls[j],dp(40),dp(48));
+        }
+        up.setEnabled(position>0);down.setEnabled(position+1<order.size());
+        up.setOnClickListener(v->{java.util.Collections.swap(order,position,position-1);redraw.run();});
+        down.setOnClickListener(v->{java.util.Collections.swap(order,position,position+1);redraw.run();});
+        remove.setOnClickListener(v->{order.remove(position);redraw.run();});
+        panel.addView(row,-1,-2);
+    }
+    private void editSharedRelay(String mode,String id,RelaySettings.SharedRelay draft,java.util.function.Consumer<RelaySettings.SharedRelay> changed){
         try{
-            RelaySettings.SharedRelay saved=RelaySettings.readShared(this,id,mode);
+            RelaySettings.SharedRelay saved=draft!=null?draft:RelaySettings.readShared(this,id,mode);
             if(saved!=null){showSharedRelayConfig(mode,id,saved.vpn,saved.local,changed);return;}
             RelaySettings vpn=RelaySettings.readLegacy(this,mode,"vpn",id);
             RelaySettings white=RelaySettings.readLegacy(this,mode,"whitelist",id);
@@ -1941,7 +1948,7 @@ public final class MainActivity extends Activity {
         });
         parent.addView(row,-1,-2);return input;
     }
-    private void showSharedRelayConfig(String mode,String id,RelaySettings oldVpn,RelaySettings oldLocal,Runnable changed){
+    private void showSharedRelayConfig(String mode,String id,RelaySettings oldVpn,RelaySettings oldLocal,java.util.function.Consumer<RelaySettings.SharedRelay> changed){
         RelaySettings base=oldVpn!=null?oldVpn:oldLocal;
         boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode),turn=RelaySettings.TURN.equals(mode),rtc=RelaySettings.WEBRTC.equals(mode),cloud=CloudRelay.mode(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
@@ -1970,8 +1977,8 @@ public final class MainActivity extends Activity {
                 if(!vpnUdp&&oldVpn!=null&&!oldVpn.local()&&!oldVpn.udp&&oldVpn.endpoint.equals(input.endpoint)&&oldVpn.keyHex.equals(input.keyHex))
                     input=new RelaySettings(mode,address,oldVpn.origin,secret,oldVpn.port,false);
                 RelaySettings output=RelaySettings.local(mode,address,secret,udpLocal.isChecked());
-                RelaySettings.saveShared(this,id,new RelaySettings.SharedRelay(input,output));
-                d.dismiss();relayProfileSaved(id,changed);
+                changed.accept(new RelaySettings.SharedRelay(input,output));
+                d.dismiss();
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
@@ -2322,47 +2329,87 @@ public final class MainActivity extends Activity {
             dialog.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть управление подписками");}
     }
-    private void chooseSubscriptionTransport(SettingsRepository settings,Button transport){
-        if(!profileEditAllowed())return;
-        String mode=settings.subscriptionMode();
-        new AlertDialog.Builder(this).setTitle("Способ загрузки подписок")
-            .setSingleChoiceItems(new String[]{"HTTPS (обычный)","CDN + ECH (обязательный ECH)","Domain Fronting","HTTPS + ByeDPI","DNS-туннель","HTTPS API relay","CDN + ECH + ByeDPI","Domain Fronting + ByeDPI","HTTPS / HTTP/3 (QUIC)","Авто: ECH → ECH + ByeDPI","CDN + ECH + TLS Record Fragmentation","ICMP relay","HTTP/3 + ECH","MASQUE","Авто: выбранные транспорты","TURN","WebRTC","Yandex Cloud S3","VK Cloud S3","Selectel S3"},
-                RelaySettings.SELECTEL.equals(mode)?19:RelaySettings.VK.equals(mode)?18:RelaySettings.YANDEX.equals(mode)?17:RelaySettings.WEBRTC.equals(mode)?16:RelaySettings.TURN.equals(mode)?15:"auto_transport".equals(mode)?14:RelaySettings.MASQUE.equals(mode)?13:"http3_ech".equals(mode)?12:RelaySettings.ICMP.equals(mode)?11:"ech_fragment".equals(mode)?10:"auto_ech".equals(mode)?9:"http3".equals(mode)?8:"fronting_byedpi".equals(mode)?7:"ech_byedpi".equals(mode)?6:RelaySettings.API.equals(mode)?5:RelaySettings.DNS.equals(mode)?4:"byedpi".equals(mode)?3:"fronting".equals(mode)?2:"ech".equals(mode)?1:0,(d,i)->{
-                    d.dismiss();if(subscriptionChangeBlocked()||app.importing)return;
-                    if(i==14){showSubscriptionAuto(settings,transport);return;}
-                    if((i==6||i==7)&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
-                    if(i==2||i==7){showSubscriptionFronting(settings,transport,i==7);return;}
-                    if(i==4||i==5||i==11||i==13||i==15||i==16||i==17||i==18||i==19){showSubscriptionRelay(settings,transport,i==4?RelaySettings.DNS:i==11?RelaySettings.ICMP:i==13?RelaySettings.MASQUE:i==15?RelaySettings.TURN:i==16?RelaySettings.WEBRTC:i==17?RelaySettings.YANDEX:i==18?RelaySettings.VK:i==19?RelaySettings.SELECTEL:RelaySettings.API);return;}
-                    try{
-                        if(i==3){if(!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}settings.saveSubscriptionByeDpi();}
-                        else if(i==6)settings.saveSubscriptionEchByeDpi();
-                        else if(i==8)settings.saveSubscriptionHttp3();
-                        else if(i==9)settings.saveSubscriptionAutoEch();
-                        else if(i==10)settings.saveSubscriptionEchFragment();
-                        else if(i==12)settings.saveSubscriptionHttp3Ech();
-                        else settings.saveSubscriptionEch(i==1);
-                        transport.setText(subscriptionTransportLabel(settings));refreshModeSettings();}
-                    catch(RuntimeException failure){importNotice("Не удалось сохранить режим загрузки");}
-                }).setNegativeButton("Отмена",null).show();
+    private String appTransportName(String mode){
+        int i=java.util.Arrays.asList(SettingsRepository.AUTO_SUBSCRIPTION_MODES).indexOf(mode);
+        return i<0?mode:SettingsRepository.AUTO_SUBSCRIPTION_LABELS[i];
     }
-    private void showSubscriptionAuto(SettingsRepository settings,Button transport){
-        String[] modes=SettingsRepository.AUTO_SUBSCRIPTION_MODES;
-        boolean[] selected=new boolean[modes.length];
-        java.util.List<String> saved=settings.subscriptionAutoModes();
-        String[] labels=SettingsRepository.AUTO_SUBSCRIPTION_LABELS.clone();
-        for(int i=0;i<modes.length;i++){
-            selected[i]=saved.contains(modes[i]);
-            labels[i]=(i+1)+". "+labels[i];
-        }
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · порядок попыток")
-            .setMultiChoiceItems(labels,selected,(dialog,i,value)->selected[i]=value)
+    private void chooseSubscriptionTransport(SettingsRepository settings,Button transport){
+        if(!profileEditAllowed()||app.importing||subscriptionChangeBlocked())return;
+        List<String> order=settings.subscriptionPlan();
+        java.util.Map<String,RelaySettings> relays=new java.util.HashMap<>();
+        SubscriptionFronting[] fronting={null};
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Конструктор HTTPS-транспорта").setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        Runnable draw=new Runnable(){public void run(){
+            panel.removeAllViews();
+            panel.addView(routeNote("Один вариант — фиксированный транспорт. Несколько — Авто, в указанном порядке. Обычный HTTPS только если добавлен. Загрузка через активный или резервный VPN требует обычного HTTPS."));
+            for(int i=0;i<order.size();i++){
+                final int position=i;String mode=order.get(i);
+                addTransportOrderRow(panel,order,i,appTransportName(mode),()->editAppTransport(settings,order,position,relays,fronting,this),this);
+            }
+            panel.addView(routingButton("+ Добавить вариант",()->editAppTransport(settings,order,-1,relays,fronting,this)),-1,-2);
+        }};
+        draw.run();dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!profileEditAllowed()||subscriptionChangeBlocked()||app.importing)return;
+            try{
+                settings.saveSubscriptionPlan(order,relays,fronting[0]);
+                transport.setText(subscriptionTransportLabel(settings));dialog.dismiss();refreshModeSettings();
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+    }
+    private void editAppTransport(SettingsRepository settings,List<String> order,int position,java.util.Map<String,RelaySettings> relays,SubscriptionFronting[] fronting,Runnable redraw){
+        String old=position<0?"https":order.get(position);
+        java.util.function.Predicate<String> available=mode->!order.contains(mode)||(position>=0&&mode.equals(order.get(position)));
+        java.util.function.Consumer<String> select=mode->{
+            if(position<0)order.add(mode);else order.set(position,mode);
+            redraw.run();
+        };
+        List<String> types=new ArrayList<>();types.add("https");types.addAll(java.util.Arrays.asList(RelaySettings.AUTO_ORDER));
+        String[] names=types.stream().map(mode->"https".equals(mode)?"HTTPS / HTTP/3 (конструктор)":RelaySettings.label(mode)).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Тип транспорта").setItems(names,(d,i)->{
+            String type=types.get(i);
+            if("https".equals(type)){
+                showAppHttpsOptions(settings,old,fronting,available,select);return;
+            }
+            if(!available.test(type)){importNotice("Этот вариант уже добавлен");return;}
+            showSubscriptionRelay(settings,type,relays.get(type),cfg->{relays.put(type,cfg);select.accept(type);});
+        }).setNegativeButton("Отмена",null).show();
+    }
+    private CheckBox transportOption(LinearLayout panel,String label,boolean checked){
+        CheckBox value=new CheckBox(this);value.setText(label);value.setChecked(checked);panel.addView(value,-1,-2);return value;
+    }
+    private void showAppHttpsOptions(SettingsRepository settings,String initial,SubscriptionFronting[] fronting,java.util.function.Predicate<String> available,java.util.function.Consumer<String> selected){
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        CheckBox http3=transportOption(panel,"HTTP/3 (QUIC)",initial.startsWith("http3"));
+        CheckBox ech=transportOption(panel,"ECH / CDN DNS",initial.contains("ech"));
+        CheckBox front=transportOption(panel,"Domain Fronting",initial.startsWith("fronting"));
+        CheckBox fragment=transportOption(panel,"TLS Record Fragmentation",initial.contains("fragment"));
+        CheckBox bye=transportOption(panel,"ByeDPI",initial.contains("byedpi"));
+        panel.addView(routeNote("Без HTTP/3 используется HTTPS по TCP. ECH и Fronting — разные способы. Fragment доступен с ECH, ByeDPI — только по TCP."));
+        Runnable availability=()->{
+            http3.setEnabled(!front.isChecked()&&!fragment.isChecked()&&!bye.isChecked());
+            ech.setEnabled(!front.isChecked()&&!fragment.isChecked());
+            front.setEnabled(!http3.isChecked()&&!ech.isChecked()&&!fragment.isChecked());
+            fragment.setEnabled(ech.isChecked()&&!http3.isChecked()&&!front.isChecked()&&!bye.isChecked());
+            bye.setEnabled(!http3.isChecked()&&!fragment.isChecked()&&(bye.isChecked()||ByeDpiScanner.available(this)));
+        };
+        for(CheckBox option:new CheckBox[]{http3,ech,front,fragment,bye})option.setOnCheckedChangeListener((v,checked)->availability.run());
+        availability.run();
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Параметры HTTPS").setView(panel)
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(subscriptionChangeBlocked()||app.importing)return;
-            java.util.Set<String> chosen=new java.util.HashSet<>();
-            for(int i=0;i<modes.length;i++)if(selected[i])chosen.add(modes[i]);
-            try{settings.saveSubscriptionAutoModes(chosen);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();}
-            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            if(!profileEditAllowed()||subscriptionChangeBlocked()||app.importing)return;
+            if(bye.isChecked()&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
+            String mode=http3.isChecked()?(ech.isChecked()?"http3_ech":"http3"):
+                front.isChecked()?(bye.isChecked()?"fronting_byedpi":"fronting"):
+                ech.isChecked()?(fragment.isChecked()?"ech_fragment":bye.isChecked()?"ech_byedpi":"ech"):
+                bye.isChecked()?"byedpi":"https";
+            if(!available.test(mode)){importNotice("Этот вариант уже добавлен");return;}
+            if(front.isChecked()){
+                showSubscriptionFronting(settings,fronting[0],bye.isChecked(),cfg->{fronting[0]=cfg;selected.accept(mode);d.dismiss();});
+            }else{selected.accept(mode);d.dismiss();}
         });
     }
     private void showSubscriptionResolver(){showSubscriptionResolver(new SettingsRepository(this));}
@@ -2379,29 +2426,29 @@ public final class MainActivity extends Activity {
     }
     private String subscriptionTransportLabel(SettingsRepository settings){
         switch(settings.subscriptionMode()){
-            case RelaySettings.DNS:return "Загрузка: DNS-туннель ▾";
-            case RelaySettings.API:return "Загрузка: HTTPS API relay ▾";
-            case RelaySettings.ICMP:return "Загрузка: ICMP relay ▾";
-            case RelaySettings.MASQUE:return "Загрузка: MASQUE ▾";
-            case RelaySettings.TURN:return "Загрузка: TURN ▾";
-            case RelaySettings.WEBRTC:return "Загрузка: WebRTC ▾";
-            case RelaySettings.YANDEX:case RelaySettings.VK:case RelaySettings.SELECTEL:return "Загрузка: "+RelaySettings.label(settings.subscriptionMode())+" ▾";
-            case "byedpi":return "Загрузка: HTTPS + ByeDPI ▾";
-            case "ech_byedpi":return "Загрузка: CDN + ECH + ByeDPI ▾";
-            case "http3":return "Загрузка: HTTP/3 ▾";
-            case "http3_ech":return "Загрузка: HTTP/3 + ECH ▾";
-            case "auto_transport":return "Загрузка: Авто (выбранные) ▾";
-            case "auto_ech":return "Загрузка: Авто (строгий ECH) ▾";
-            case "ech_fragment":return "Загрузка: ECH + TLS Fragment ▾";
-            case "fronting_byedpi":return "Загрузка: Domain Fronting + ByeDPI ▾";
-            case "fronting":return "Загрузка: Domain Fronting ▾";
-            case "ech":return "Загрузка: CDN + ECH ▾";
-            default:return "Загрузка: HTTPS ▾";
+            case RelaySettings.DNS:return "HTTPS-транспорт: DNS-туннель ▾";
+            case RelaySettings.API:return "HTTPS-транспорт: HTTPS API relay ▾";
+            case RelaySettings.ICMP:return "HTTPS-транспорт: ICMP relay ▾";
+            case RelaySettings.MASQUE:return "HTTPS-транспорт: MASQUE ▾";
+            case RelaySettings.TURN:return "HTTPS-транспорт: TURN ▾";
+            case RelaySettings.WEBRTC:return "HTTPS-транспорт: WebRTC ▾";
+            case RelaySettings.YANDEX:case RelaySettings.VK:case RelaySettings.SELECTEL:return "HTTPS-транспорт: "+RelaySettings.label(settings.subscriptionMode())+" ▾";
+            case "byedpi":return "HTTPS-транспорт: HTTPS + ByeDPI ▾";
+            case "ech_byedpi":return "HTTPS-транспорт: CDN + ECH + ByeDPI ▾";
+            case "http3":return "HTTPS-транспорт: HTTP/3 ▾";
+            case "http3_ech":return "HTTPS-транспорт: HTTP/3 + ECH ▾";
+            case "auto_transport":return "HTTPS-транспорт: Авто ("+settings.subscriptionAutoModes().size()+") ▾";
+            case "auto_ech":return "HTTPS-транспорт: Авто (строгий ECH) ▾";
+            case "ech_fragment":return "HTTPS-транспорт: ECH + TLS Fragment ▾";
+            case "fronting_byedpi":return "HTTPS-транспорт: Domain Fronting + ByeDPI ▾";
+            case "fronting":return "HTTPS-транспорт: Domain Fronting ▾";
+            case "ech":return "HTTPS-транспорт: CDN + ECH ▾";
+            default:return "HTTPS-транспорт: HTTPS ▾";
         }
     }
-    private void showSubscriptionRelay(SettingsRepository settings,Button transport,String mode){
+    private void showSubscriptionRelay(SettingsRepository settings,String mode,RelaySettings draft,java.util.function.Consumer<RelaySettings> changed){
         RelaySettings saved;
-        try{saved=RelaySettings.readSubscription(this,mode,settings.subscriptionId());}catch(RuntimeException invalid){saved=null;}
+        try{saved=draft!=null?draft:RelaySettings.readSubscription(this,mode,settings.subscriptionId());}catch(RuntimeException invalid){saved=null;}
         boolean dns=RelaySettings.DNS.equals(mode),icmp=RelaySettings.ICMP.equals(mode),masque=RelaySettings.MASQUE.equals(mode),turn=RelaySettings.TURN.equals(mode),rtc=RelaySettings.WEBRTC.equals(mode),cloud=CloudRelay.mode(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText endpoint=dpiField(panel,cloud?"S3 URL с ключами доступа":rtc?"WebRTC HTTPS signaling URL":turn?"TURN URL с учётными данными":masque?"MASQUE CONNECT-UDP URL":icmp?"Публичный IPv4 ICMP relay":dns?"Делегированная DNS-зона":"HTTPS API",""+(cloud?CloudRelay.hint(mode):rtc?"https://relay.example.org/v1/webrtc":turn?"turn://user:password@IPv4:3478/IPv4:8445":masque?"https://relay.example.org/.well-known/masque/udp/127.0.0.1/8444/":icmp?"IPv4 сервера":dns?"tunnel.example.org":"https://relay.example.org/v1/relay"),saved==null?"":saved.endpoint);
@@ -2418,20 +2465,20 @@ public final class MainActivity extends Activity {
             if(subscriptionChangeBlocked()||app.importing)return;
             try{
                 RelaySettings cfg=new RelaySettings(mode,endpoint.getText().toString(),origin.getText().toString(),key.getText().toString());
-                RelaySettings.saveForSubscription(this,cfg,settings.subscriptionId());transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();
+                changed.accept(cfg);d.dismiss();
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private void showSubscriptionFronting(SettingsRepository settings,Button transport,boolean byeDpi){
+    private void showSubscriptionFronting(SettingsRepository settings,SubscriptionFronting draft,boolean byeDpi,java.util.function.Consumer<SubscriptionFronting> changed){
         SubscriptionFronting saved;
-        try{saved=settings.subscriptionFronting();}catch(RuntimeException invalid){saved=null;}
+        try{saved=draft!=null?draft:settings.subscriptionFronting();}catch(RuntimeException invalid){saved=null;}
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText cdn=dpiField(panel,"Адрес CDN","Домен или публичный IP",saved==null?"":saved.cdn);
         EditText sni=dpiField(panel,"TLS SNI","Домен сертификата CDN",saved==null?"":saved.sni);
         EditText host=dpiField(panel,"HTTP Host","Домен исходной HTTPS-ссылки",saved==null?"":saved.host);
         EditText timeout=dpiField(panel,"Таймаут (секунды)","15–90",saved==null?"90":String.valueOf(saved.timeoutSeconds));
         timeout.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        panel.addView(text("Только для указанного домена подписки. Требуется настроенный совместимый CDN. TLS проверяет SNI; CDN должен быть доверенным. При ошибке обычный HTTPS не используется автоматически.",13,MUTED,false));
+        panel.addView(text("Общие параметры Fronting в этом пресете. Только для указанного домена подписки. Требуется настроенный совместимый CDN. TLS проверяет SNI; CDN должен быть доверенным. При ошибке обычный HTTPS не используется автоматически.",13,MUTED,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle(byeDpi?"Domain Fronting + ByeDPI":"Domain Fronting").setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -2440,7 +2487,7 @@ public final class MainActivity extends Activity {
             try{
                 int seconds=Integer.parseInt(timeout.getText().toString().trim());
                 SubscriptionFronting cfg=new SubscriptionFronting(cdn.getText().toString(),sni.getText().toString(),host.getText().toString(),seconds);
-                settings.saveSubscriptionFronting(cfg,byeDpi);transport.setText(subscriptionTransportLabel(settings));d.dismiss();refreshModeSettings();
+                changed.accept(cfg);d.dismiss();
             }catch(NumberFormatException bad){timeout.setError("15–90 секунд");}
             catch(IllegalArgumentException|IllegalStateException bad){importNotice(bad.getMessage());}
         });

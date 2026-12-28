@@ -97,8 +97,7 @@ final class RelaySettings {
         if(shared(c,profile)){
             java.util.List<String> result=new java.util.ArrayList<>();
             if(!AUTO.equals(roleMode(c,scope,id)))return result;
-            java.util.Set<String> chosen=prefs(c).getStringSet(sharedKey(profile,"auto"),java.util.Collections.emptySet());
-            for(String m:AUTO_ORDER)if(chosen.contains(m)){
+            for(String m:sharedOrder(c,profile)){
                 SharedRelay cfg=readShared(c,profile,m);
                 if(cfg!=null&&(local?cfg.local:cfg.vpn)!=null)result.add(m);
             }
@@ -178,7 +177,7 @@ final class RelaySettings {
             .putString(sharedKey(id,"vpn_mode"),vpn?mode:"off")
             .putString(sharedKey(id,"local_mode"),local?mode:"off");
     }
-    static void saveShared(Context c,String id,SharedRelay cfg){
+    private static void writeSharedConfig(android.content.SharedPreferences.Editor e,String id,SharedRelay cfg){
         try{
             RelaySettings base=cfg.base(),v=cfg.vpn,l=cfg.local;
             JSONObject j=new JSONObject().put("endpoint",base.endpoint).put("key",base.keyHex)
@@ -187,28 +186,37 @@ final class RelaySettings {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secret(true));
             cipher.updateAAD(pref(base.mode,"shared").getBytes(StandardCharsets.UTF_8));
             String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(j.toString().getBytes(StandardCharsets.UTF_8)));
-            android.content.SharedPreferences.Editor e=prefs(c).edit().putString(sharedKey(id,base.mode+"_v1"),sealed);
-            // Both usages select the same mode; missing role-specific configuration
-            // must fail rather than silently disable the selected relay.
-            setSharedMode(e,id,base.mode,true,true);
-            if(!e.commit())throw new IllegalStateException();
+            e.putString(sharedKey(id,base.mode+"_v1"),sealed);
         }catch(Exception unavailable){throw new IllegalStateException("Не удалось сохранить общий relay");}
     }
-    static void disableShared(Context c,String id){
-        android.content.SharedPreferences.Editor e=prefs(c).edit();
-        setSharedMode(e,id,"off",false,false);
-        if(!e.commit())throw new IllegalStateException("Не удалось выключить relay");
+    static java.util.List<String> sharedOrder(Context c,String id){
+        String mode=sharedMode(c,id);
+        if(AUTO.equals(mode))return SettingsRepository.orderedModes(sharedAuto(c,id),prefs(c).getString(sharedKey(id,"order"),""),AUTO_ORDER);
+        java.util.List<String> order=new java.util.ArrayList<>();
+        if(java.util.Arrays.asList(AUTO_ORDER).contains(mode))order.add(mode);
+        return order;
     }
+    static void saveSharedPlan(Context c,String id,java.util.List<String> order,java.util.Map<String,SharedRelay> configs){
+        java.util.Set<String> chosen=new java.util.HashSet<>(order);
+        if(chosen.size()!=order.size()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(chosen))throw new IllegalArgumentException("Неверный список relay");
+        for(String mode:order)if(!configs.containsKey(mode)&&readShared(c,id,mode)==null)throw new IllegalArgumentException("Сначала настройте "+label(mode));
+        android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),chosen).putString(sharedKey(id,"order"),String.join(",",order));
+        for(String mode:order)if(configs.containsKey(mode))writeSharedConfig(e,id,configs.get(mode));
+        String mode=order.isEmpty()?"off":order.size()==1?order.get(0):AUTO;
+        setSharedMode(e,id,mode,!order.isEmpty(),!order.isEmpty());
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить relay");
+    }
+    static void saveShared(Context c,String id,SharedRelay cfg){
+        saveSharedPlan(c,id,java.util.Collections.singletonList(cfg.base().mode),java.util.Collections.singletonMap(cfg.base().mode,cfg));
+    }
+    static void disableShared(Context c,String id){saveSharedPlan(c,id,java.util.Collections.emptyList(),java.util.Collections.emptyMap());}
     static java.util.Set<String> sharedAuto(Context c,String id){
         return new java.util.HashSet<>(prefs(c).getStringSet(sharedKey(id,"auto"),java.util.Collections.emptySet()));
     }
     static void saveSharedAuto(Context c,String id,java.util.Set<String> chosen){
         if(chosen.isEmpty()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(chosen))throw new IllegalArgumentException("Выберите настроенные relay");
-        for(String m:chosen){
-            SharedRelay cfg=readShared(c,id,m);
-            if(cfg==null)throw new IllegalArgumentException("Сначала настройте "+label(m));
-        }
-        android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),new java.util.HashSet<>(chosen));
+        for(String m:chosen)if(readShared(c,id,m)==null)throw new IllegalArgumentException("Сначала настройте "+label(m));
+        android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),new java.util.HashSet<>(chosen)).remove(sharedKey(id,"order"));
         setSharedMode(e,id,AUTO,true,true);
         if(!e.commit())throw new IllegalStateException("Не удалось сохранить авто relay");
     }
@@ -252,7 +260,15 @@ final class RelaySettings {
     static void saveForSubscription(Context c,RelaySettings settings,String id){save(c,settings,"subscription",id);}
     static void saveVpn(Context c,RelaySettings settings,boolean whitelist){saveVpn(c,settings,whitelist,null);}
     static void saveVpn(Context c,RelaySettings settings,boolean whitelist,String id){save(c,settings,whitelist?"whitelist":"vpn",id);}
+    static void writeSubscriptionConfig(Context c,android.content.SharedPreferences.Editor e,RelaySettings settings,String id){
+        writeConfig(c,e,settings,"subscription",id,false);
+    }
     private static void save(Context c,RelaySettings settings,String scope,String id){
+        android.content.SharedPreferences.Editor e=prefs(c).edit();
+        writeConfig(c,e,settings,scope,id,true);
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить параметры relay");
+    }
+    private static void writeConfig(Context c,android.content.SharedPreferences.Editor edit,RelaySettings settings,String scope,String id,boolean select){
         if(settings.udp&&"subscription".equals(scope))throw new IllegalArgumentException("UDP не применяется к подпискам");
         if(settings.local()!="whitelist_local".equals(scope))throw new IllegalArgumentException("Неверный профиль relay");
         try{
@@ -261,14 +277,14 @@ final class RelaySettings {
             cipher.updateAAD(name.getBytes(StandardCharsets.UTF_8));
             String data=new JSONObject().put("endpoint",settings.endpoint).put("origin",settings.origin).put("port",settings.port).put("key",settings.keyHex).put("udp",settings.udp).toString();
             String sealed=Base64.getEncoder().encodeToString(cipher.getIV())+"."+Base64.getEncoder().encodeToString(cipher.doFinal(data.getBytes(StandardCharsets.UTF_8)));
-            android.content.SharedPreferences.Editor edit=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE).edit().putString(storage(c,scope,settings.mode+"_v1",id),sealed);
+            edit.putString(storage(c,scope,settings.mode+"_v1",id),sealed);
+            if(!select)return;
             if(!"subscription".equals(scope))edit.putString(storage(c,scope,"transport_v1",id),settings.mode);
             else {
                 String target=id==null?new ProfileCatalog(c).id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SUBSCRIPTIONS):id;
                 edit.putString(ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,target,"subscription_transport_v2"),settings.mode)
                     .putBoolean(ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,target,"subscription_ech_v1"),false);
             }
-            if(!edit.commit())throw new IllegalStateException();
         }catch(Exception unavailable){throw new IllegalStateException("Не удалось сохранить параметры relay");}
     }
     static RelaySettings read(Context c,String mode){return readSubscription(c,mode,null);}
@@ -300,3 +316,4 @@ final class RelaySettings {
         }catch(Exception invalid){throw new IllegalStateException("Не удалось прочитать параметры relay");}
     }
 }
+

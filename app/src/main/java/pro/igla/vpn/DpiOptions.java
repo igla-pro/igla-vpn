@@ -244,6 +244,8 @@ final class DpiOptions {
                 String body=(i<0?raw:raw.substring(0,i)).substring(8);
                 JSONObject vm=new JSONObject(new String(Base64.getDecoder().decode(body.replace('-','+').replace('_','/')),StandardCharsets.UTF_8));
                 for(String field:SERVER_FIELDS)if(vm.has(field))values.put(field,vm.optString(field));
+                for(String field:new String[]{"host","sni","serverName","alpn","type","net","fm","extra","cdnHttp","cdnMode"})
+                    if(vm.has(field))values.put(field,vm.optString(field));
             }catch(Exception ignored){}
         }
         if(i>=0)for(String entry:raw.substring(i+1).split("&")){

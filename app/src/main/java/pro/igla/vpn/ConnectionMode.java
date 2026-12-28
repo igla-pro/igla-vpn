@@ -70,7 +70,7 @@ enum ConnectionMode {
     }
     static boolean vpnByeDpiEnabled(Context context){
         ProfileCatalog profiles=new ProfileCatalog(context);
-        return BuildConfig.SINGLE_APK_TUN&&profiles.byeDpi(profiles.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.VPN));
+        return BuildConfig.SINGLE_APK_TUN&&profiles.byeDpi(profiles.currentVpnTransport());
     }
     static ConnectionMode normalVpnMode(Context context){
         if(!BuildConfig.SINGLE_APK_TUN)return VPN;
@@ -79,7 +79,7 @@ enum ConnectionMode {
     }
     static void saveVpnByeDpi(Context context,boolean enabled){
         ProfileCatalog profiles=new ProfileCatalog(context);
-        profiles.saveByeDpi(profiles.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.VPN),enabled);
+        profiles.saveByeDpi(profiles.currentVpnTransport(),enabled);
     }
     static boolean globalRouting(Context context){return routingMode(context)==RoutingSettings.Mode.GLOBAL;}
     static boolean explicitByeDpiEnabled(Context context){

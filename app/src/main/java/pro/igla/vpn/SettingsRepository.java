@@ -11,20 +11,28 @@ final class SettingsRepository {
     private final boolean editingProfile;
     private final String subscriptionId;
     SettingsRepository(Context context) {
-        this(context,ConnectionMode.whitelistEnabled(context)?Scope.WHITELIST:ConnectionMode.noVpnEnabled(context)?(ConnectionMode.explicitByeDpiEnabled(context)?Scope.BYEDPI:Scope.DIRECT):Scope.VPN);
+        this(context,ConnectionMode.whitelistEnabled(context)?Scope.WHITELIST:ConnectionMode.noVpnEnabled(context)?(ConnectionMode.explicitByeDpiEnabled(context)?Scope.BYEDPI:Scope.DIRECT):Scope.VPN,
+            null,ConnectionMode.whitelistEnabled(context)||ConnectionMode.noVpnEnabled(context)?null:new ProfileCatalog(context).currentVpnTransport(),false);
     }
     SettingsRepository(Context context,boolean whitelist) {this(context,whitelist?Scope.WHITELIST:Scope.VPN);}
     SettingsRepository(Context context,Scope scope) {this(context,scope,null,null);}
     SettingsRepository(Context context,Scope scope,String selectedDns,String selectedTransport) {
+        this(context,scope,selectedDns,selectedTransport,selectedDns!=null||selectedTransport!=null);
+    }
+    static SettingsRepository forServer(Context context,Profile profile){
+        if(ConnectionMode.noVpnEnabled(context)||ConnectionMode.whitelistEnabled(context))return new SettingsRepository(context);
+        return new SettingsRepository(context,Scope.VPN,null,new ProfileCatalog(context).serverTransport(profile),false);
+    }
+    private SettingsRepository(Context context,Scope scope,String selectedDns,String selectedTransport,boolean editing) {
         this.context=context.getApplicationContext();this.scope=scope;
         prefs=context.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);
         catalog=new ProfileCatalog(context);
         use=scope==Scope.WHITELIST?ProfileCatalog.Use.WHITE:scope==Scope.BYEDPI?ProfileCatalog.Use.BYEDPI:
             scope==Scope.DIRECT?ProfileCatalog.Use.DIRECT:scope==Scope.SCAN?ProfileCatalog.Use.SCAN:ProfileCatalog.Use.VPN;
-        editingProfile=selectedDns!=null||selectedTransport!=null;
+        editingProfile=editing;
         transportId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,use):selectedTransport;
         dnsId=selectedDns==null?catalog.dnsId(transportId):selectedDns;
-        subscriptionId=selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SUBSCRIPTIONS):selectedTransport;
+        subscriptionId=!editing||selectedTransport==null?catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.SUBSCRIPTIONS):selectedTransport;
         connectionKey=ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,transportId,"connection_v1");
         dnsKey=ProfileCatalog.key(ProfileCatalog.Kind.DNS,dnsId,"value");
     }
@@ -44,7 +52,7 @@ final class SettingsRepository {
         // The migrated baseline stays unmodified until the user actually
         // configures network options, a chain or a relay in its editor.
         try{return !scan.connection().serialize().equals(ConnectionSettings.defaults().serialize())
-            ||scan.chain().enabled||!"off".equals(RelaySettings.vpnMode(context,false,scan.transportId));}
+            ||!scan.catalog.transportFields(scan.transportId).values.isEmpty()||scan.chain().enabled||!"off".equals(RelaySettings.vpnMode(context,false,scan.transportId));}
         catch(org.json.JSONException invalid){throw new IllegalStateException("Некорректный транспорт проверки",invalid);}
     }
     boolean scanByeDpi(){

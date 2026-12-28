@@ -157,7 +157,7 @@ final class ConnectionSettings {
                     throw new XrayConfig.InvalidProfile("TLS Fragmentation sing-box: нужен SNI (имя сервера)");
                 if(!DpiOptions.PACKETS.equals(o.fragmentPackets)||!DpiOptions.LENGTH.equals(o.fragmentLength)||!DpiOptions.INTERVAL.equals(o.fragmentInterval))
                     throw new XrayConfig.InvalidProfile("Настраиваемые размеры и интервалы фрагментации требуют Xray");
-                tls.put("record_fragment",true);
+                if(!tls.has("record_fragment"))tls.put("record_fragment",true);
             }
         }
         if(o.mux) {
@@ -173,11 +173,11 @@ final class ConnectionSettings {
         if(xray&&(o.keepAlive||o.tfo)) {
             JSONObject socket=stream.optJSONObject("sockopt");
             if(socket==null){socket=new JSONObject();stream.put("sockopt",socket);}
-            if(o.keepAlive)socket.put("tcpKeepAliveIdle",o.keepIdle).put("tcpKeepAliveInterval",o.keepInterval);
-            if(o.tfo)socket.put("tcpFastOpen",true);
+            if(o.keepAlive){if(!socket.has("tcpKeepAliveIdle"))socket.put("tcpKeepAliveIdle",o.keepIdle);if(!socket.has("tcpKeepAliveInterval"))socket.put("tcpKeepAliveInterval",o.keepInterval);}
+            if(o.tfo&&!socket.has("tcpFastOpen"))socket.put("tcpFastOpen",true);
         } else if(!xray) {
-            if(o.keepAlive)proxy.put("tcp_keep_alive",o.keepIdle+"s").put("tcp_keep_alive_interval",o.keepInterval+"s");
-            if(o.tfo)proxy.put("tcp_fast_open",true);
+            if(o.keepAlive){if(!proxy.has("tcp_keep_alive"))proxy.put("tcp_keep_alive",o.keepIdle+"s");if(!proxy.has("tcp_keep_alive_interval"))proxy.put("tcp_keep_alive_interval",o.keepInterval+"s");}
+            if(o.tfo&&!proxy.has("tcp_fast_open"))proxy.put("tcp_fast_open",true);
         }
         return root.toString();
     }

@@ -81,6 +81,9 @@ final class EngineManager {
         return collectCandidates(p,selectedMode,null);
     }
     private List<Candidate> collectCandidates(Profile p,String selectedMode,List<String> rejected) {
+        return collectCandidates(p,selectedMode,rejected,new TransportFields());
+    }
+    private List<Candidate> collectCandidates(Profile p,String selectedMode,List<String> rejected,TransportFields fields) {
         List<Candidate> valid=new ArrayList<>();
         if(!available(selectedMode))return valid;
         for(VpnEngine e:engines) {
@@ -89,7 +92,7 @@ final class EngineManager {
                 if(rejected!=null)rejected.add(e.name()+" · протокол не поддерживается");
                 continue;
             }
-            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true,rejected!=null)))); }
+            try { valid.add(new Candidate(e,ProtocolQaTrust.configure(context,p,e,compileVerified(e,p,true,rejected!=null,fields)))); }
             catch (XrayConfig.InvalidProfile invalid) {
                 if(rejected!=null)rejected.add(e.name()+" · "+invalid.getMessage());
             }
@@ -113,14 +116,20 @@ final class EngineManager {
         List<Candidate> valid=collectCandidates(p,selected,rejected);
         return new ScanSelection(valid,rejected,false);
     }
+    ScanSelection connectSelection(Profile p,String selected,TransportFields fields){
+        List<String> rejected=new ArrayList<>();
+        List<Candidate> valid=collectCandidates(p,selected,rejected,fields);
+        return new ScanSelection(valid,rejected,false);
+    }
     /** Batch scan only: avoid dropping a valid profile solely because the selected engine cannot compile it. */
-    ScanSelection scanCandidates(Profile p){
+    ScanSelection scanCandidates(Profile p){return scanCandidates(p,new TransportFields());}
+    ScanSelection scanCandidates(Profile p,TransportFields fields){
         String selected=mode();
         List<String> rejected=new ArrayList<>();
-        List<Candidate> valid=collectCandidates(p,selected,rejected);
+        List<Candidate> valid=collectCandidates(p,selected,rejected,fields);
         if(!valid.isEmpty()||AUTO.equals(selected)||!dual())return new ScanSelection(valid,rejected,false);
         rejected.clear();
-        valid=collectCandidates(p,AUTO,rejected);
+        valid=collectCandidates(p,AUTO,rejected,fields);
         return new ScanSelection(valid,rejected,!valid.isEmpty());
     }
     /** Display-only compilation: expose the reason instead of silently dropping a failed candidate. */
@@ -164,7 +173,7 @@ final class EngineManager {
     }
     TransportPreview transportPreview(Profile p,String mode,ConnectionSettings options,RoutingSettings routing,DnsSettings dns){
         TransportPreview preview=new TransportPreview();
-        for(Candidate c:candidates(p,mode)){
+        for(Candidate c:connectSelection(p,mode,new ProfileCatalog(context).transportFields(new ProfileCatalog(context).serverTransport(p))).candidates){
             if(!routing.supports(c.engine.usesHostTun())||!dns.supports(c.engine.usesHostTun()))continue;
             try{
                 ConnectionSettings.Adapted result=ConnectionSettings.previewCompatible(c.config,c.engine.usesHostTun(),options);
@@ -191,7 +200,15 @@ final class EngineManager {
         return compileVerified(engine,p,tunnel,true);
     }
     private String compileVerified(VpnEngine engine,Profile p,boolean tunnel,boolean journal) throws XrayConfig.InvalidProfile {
-        Profile verified=TransportCompatibility.verifiedHysteria2(p);
+        return compileVerified(engine,p,tunnel,journal,new TransportFields());
+    }
+    String compileVerified(VpnEngine engine,Profile p,boolean tunnel,TransportFields fields) throws XrayConfig.InvalidProfile {
+        return compileVerified(engine,p,tunnel,true,fields);
+    }
+    private String compileVerified(VpnEngine engine,Profile p,boolean tunnel,boolean journal,TransportFields fields) throws XrayConfig.InvalidProfile {
+        Profile effective;
+        try{effective=fields.merge(p);}catch(RuntimeException invalid){throw new XrayConfig.InvalidProfile("Некорректные параметры пресета транспорта");}
+        Profile verified=TransportCompatibility.verifiedHysteria2(effective);
         String base;
         try{base=engine.compile(verified,tunnel);}
         catch(XrayConfig.InvalidProfile strict){

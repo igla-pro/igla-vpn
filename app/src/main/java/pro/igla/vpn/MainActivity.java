@@ -1544,7 +1544,8 @@ public final class MainActivity extends Activity {
             ConnectionMode.noVpnEnabled(this)?ProfileCatalog.Use.DIRECT:ProfileCatalog.Use.VPN;
     }
     private boolean activeTransportProfile(String id){
-        return id.equals(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse()));
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        return id.equals(liveTransportUse()==ProfileCatalog.Use.VPN?catalog.serverTransport(selectedTransportServer()):catalog.id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse()));
     }
     private boolean activeByeDpiPreset(String id){
         return activeTransportProfile(id)||ConnectionMode.read(this).byeDpiEnabled()&&
@@ -1556,7 +1557,7 @@ public final class MainActivity extends Activity {
     }
     private boolean activeDnsProfile(String id){
         ProfileCatalog catalog=new ProfileCatalog(this);
-        return id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse())))
+        return id.equals(catalog.dnsId(liveTransportUse()==ProfileCatalog.Use.VPN?catalog.serverTransport(selectedTransportServer()):catalog.id(ProfileCatalog.Kind.TRANSPORT,liveTransportUse())))
             ||id.equals(catalog.dnsId(catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.DIRECT)));
     }
     private void reconnectPreset(){
@@ -1645,6 +1646,14 @@ public final class MainActivity extends Activity {
         ProfileCatalog catalog=new ProfileCatalog(this);
         SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id);
         LinearLayout root=box(true);
+        CheckBox overrideAll=new CheckBox(this);overrideAll.setText("Переопределить все заданные параметры");overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
+        formAdd(root,overrideAll,0,8);
+        overrideAll.setOnClickListener(v->{
+            try{TransportFields fields=catalog.transportFields(id);fields.override.clear();if(overrideAll.isChecked())fields.override.addAll(TransportFields.KEYS);
+                catalog.saveTransportFields(id,fields);presetSaved(activeTransportProfile(id));}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+        formAdd(root,text("Сеть и соединение",16,INK,true),0,8);
         LinearLayout dnsRow=box(false);
         Button dnsChoice=routingButton("DNS: "+catalog.label(ProfileCatalog.Kind.DNS,catalog.dnsId(id))+"  ▾",()->{});
         flex(dnsRow,dnsChoice);
@@ -1666,14 +1675,9 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
         });
         dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
-        settingsEntry(root,"Сеть, TLS и ECH","TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
-            SettingsPage<ConnectionSettings> page=connectionPage(repo);
-            namedPresetDialog(page,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
-        });
-        settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
-            SettingsPage<ChainSettings> page=chainPage(repo);
-            namedPresetDialog(page,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"chain_v1");
-        });
+        settingsEntry(root,"Сеть и Mux","MTU, IP, UDP, Vision, Sniffing, Mux",()->showNamedConnectionSection(repo,id,"network"));
+        settingsEntry(root,"TCP","Keep Alive, Fast Open, Multipath",()->showNamedConnectionSection(repo,id,"tcp"));
+        formAdd(root,text("Маскировка и обход",16,INK,true),16,8);
         CheckBox bye=new CheckBox(this);bye.setText("Использовать ByeDPI");bye.setChecked(catalog.byeDpi(id));root.addView(bye,-1,-2);
         String presetKey=ProfileCatalog.presetKey(id);
         android.content.SharedPreferences byePrefs=ByeDpiCatalog.prefs(this);
@@ -1706,14 +1710,88 @@ public final class MainActivity extends Activity {
             byeFields.setVisibility(requested?View.VISIBLE:View.GONE);
             presetSaved(activeTransportProfile(id));
         });
-        Button transport=routingButton("Транспорт / relay  ▾",()->{});
-        formAdd(root,transport,0,8);
-        transport.setOnClickListener(v->chooseUnifiedTransport(repo,id));
-        settingsEntry(root,"DoH для ECH / CDN","Резервный резолвер HTTPS-загрузок",()->showSubscriptionResolver(repo));
-        root.addView(routeNote("HTTPS-варианты применяются к запросам приложения. Для VPN/noVPN выбираются совместимые реле; TLS и протокол VPN-сервера сохраняются."));
+        settingsEntry(root,"TLS и ECH","ECH, sing-box TLS fragment",()->showNamedConnectionSection(repo,id,"tls"));
+        settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
+        settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
+        settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
+        settingsEntry(root,"DoH для ECH / CDN","Резервный резолвер",()->showSubscriptionResolver(repo));
+        formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
+        settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
+        settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
+            SettingsPage<ChainSettings> page=chainPage(repo);
+            namedPresetDialog(page,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"chain_v1");
+        });
         styleForm(root);
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
+    }
+    private void showNamedConnectionSection(SettingsRepository repo,String id,String section){
+        SettingsPage<ConnectionSettings> page=connectionPage(repo,section);
+        String title="network".equals(section)?"Сеть и Mux":"tcp".equals(section)?"TCP":"tls".equals(section)?"TLS и ECH":"fragment".equals(section)?"Fragmentation":"Noise";
+        namedPresetDialog(page,()->repo.saveConnection(page.read.get()),title,()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
+    }
+    private void showTransportFields(String id,String[] keys,String title){
+        if(!dnsEditAllowed())return;
+        ProfileCatalog catalog=new ProfileCatalog(this);TransportFields fields=catalog.transportFields(id);
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        formAdd(panel,routeNote("Пустое поле — не задано. Без галочки справа значение используется только при отсутствии в ссылке сервера."),0,8);
+        LinearLayout header=box(false);flex(header,text("Параметр",14,MUTED,false));header.addView(text("Переопр.",12,MUTED,false));formAdd(panel,header,0,4);
+        java.util.Map<String,java.util.function.Supplier<String>> reads=new java.util.LinkedHashMap<>();
+        java.util.Map<String,CheckBox> overrides=new java.util.LinkedHashMap<>();
+        for(String key:keys){
+            String label=transportFieldLabel(key),old=fields.values.getOrDefault(key,"");
+            formAdd(panel,text(label,14,INK,false),4,4);
+            LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+            if(TransportFields.bool(key)){
+                CheckBox defined=new CheckBox(this);defined.setText("Задано");defined.setChecked(!old.isEmpty());row.addView(defined);
+                CheckBox value=new CheckBox(this);value.setText("Вкл.");value.setChecked("true".equalsIgnoreCase(old)||"1".equals(old));value.setEnabled(defined.isChecked());flex(row,value);
+                defined.setOnCheckedChangeListener((v,on)->value.setEnabled(on));reads.put(key,()->defined.isChecked()?Boolean.toString(value.isChecked()):"");
+            }else if("cdnHttp".equals(key)||"cdnMode".equals(key)||"fragmentPackets".equals(key)||"ech".equals(key)){
+                String[] values="cdnHttp".equals(key)?new String[]{"","h2","h3"}:"cdnMode".equals(key)?new String[]{"","fronting"}:"fragmentPackets".equals(key)?new String[]{"","tlshello","all","custom"}:new String[]{"","off","auto","custom"};
+                String[] labels="cdnHttp".equals(key)?new String[]{"Не задано","HTTP/2","HTTP/3"}:"cdnMode".equals(key)?new String[]{"Не задано","Domain Fronting"}:"fragmentPackets".equals(key)?new String[]{"Не задано","TLS ClientHello","Все","Диапазон"}:new String[]{"Не задано","Выключен","Авто","Статический"};
+                Spinner value=new Spinner(this);value.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+                int found=Arrays.asList(values).indexOf(old);value.setSelection(found<0?values.length-1:found);flex(row,value);
+                if(values.length==4){
+                    EditText custom=field("ech".equals(key)?"ECHConfigList (Base64)":"1-3");custom.setText(found<0?old:"");
+                    LinearLayout extra=box(true);extra.addView(row);
+                    LinearLayout customRow=box(false);custom.setCompoundDrawablesRelative(null,null,null,null);flex(customRow,custom);
+                    Button paste=button("📋",BLUE,PANEL);paste.setContentDescription("Вставить из буфера: "+label);customRow.addView(paste,dp(44),dp(44));paste.setOnClickListener(v->pasteClipboard(custom));
+                    extra.addView(customRow);formAdd(panel,extra,0,8);
+                    customRow.setVisibility(value.getSelectedItemPosition()==3?View.VISIBLE:View.GONE);
+                    value.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int n,long l){customRow.setVisibility(n==3?View.VISIBLE:View.GONE);}public void onNothingSelected(AdapterView<?> p){}});
+                    reads.put(key,()->value.getSelectedItemPosition()==3?custom.getText().toString().trim():values[value.getSelectedItemPosition()]);
+                }else reads.put(key,()->values[value.getSelectedItemPosition()]);
+            }else{
+                EditText value=field("");value.setText(old);value.setCompoundDrawablesRelative(null,null,null,null);flex(row,value);
+                Button paste=button("📋",BLUE,PANEL);paste.setPadding(0,0,0,0);paste.setContentDescription("Вставить из буфера: "+label);row.addView(paste,dp(44),dp(44));paste.setOnClickListener(v->pasteClipboard(value));
+                reads.put(key,()->value.getText().toString().trim());
+            }
+            CheckBox force=new CheckBox(this);force.setContentDescription("Переопределить: "+label);force.setChecked(fields.override.contains(key));row.addView(force);overrides.put(key,force);
+            if(row.getParent()==null)formAdd(panel,row,0,8);
+        }
+        CheckBox all=new CheckBox(this);all.setText("Переопределить все");all.setChecked(fields.override.containsAll(Arrays.asList(keys)));formAdd(panel,all,8,8);
+        all.setOnClickListener(v->{for(CheckBox cb:overrides.values())cb.setChecked(all.isChecked());});
+        styleForm(panel);ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                if(!dnsEditAllowed())return;
+                String before=fields.serialize();
+                for(String key:keys){String value=reads.get(key).get();if(value.isEmpty())fields.values.remove(key);else fields.values.put(key,value);if(overrides.get(key).isChecked())fields.override.add(key);else fields.override.remove(key);}
+                catalog.saveTransportFields(id,fields);dialog.dismiss();presetSaved(!before.equals(fields.serialize())&&activeTransportProfile(id));
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+    }
+    private static String transportFieldLabel(String key){
+        switch(key){
+            case "socketTcpFastOpen":return "TCP Fast Open";case "socketTcpMptcp":return "TCP Multipath";
+            case "socketKeepAliveIdle":return "Keep Alive · idle (с)";case "socketKeepAliveInterval":return "Keep Alive · interval (с)";
+            case "ech":return "ECH";case "tlsFragment":return "TLS Fragment · sing-box";case "tlsRecordFragment":return "TLS Record Fragment · sing-box";
+            case "tlsFragmentFallbackDelay":return "TLS fallback delay · sing-box";
+            case "fragmentPackets":return "Пакеты · Xray";case "fragmentLength":return "Длина · Xray";case "fragmentInterval":return "Интервал · Xray";case "fragmentMaxSplit":return "MaxSplit · Xray";
+            case "noiseLength":return "Размер Noise · Xray";case "noiseDelay":return "Интервал Noise · Xray";
+            case "cdnHttp":return "Версия HTTP";case "cdnMode":return "Режим CDN";case "host":return "HTTP Host";case "sni":return "TLS SNI";default:return key;
+        }
     }
     private ProfileCatalog.Use homeProfileUse(){
         return ConnectionMode.noVpnEnabled(this)?ProfileCatalog.Use.DIRECT:ProfileCatalog.Use.VPN;
@@ -1731,7 +1809,7 @@ public final class MainActivity extends Activity {
         LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
         Button value=routingButton("Транспорт  ▾",()->{});
         value.setTag("profile-choice-TRANSPORT");flex(row,value);
-        value.setOnClickListener(v->chooseAssignedTransport(use.get(),parent));
+        value.setOnClickListener(v->{if(parent==homeProfileSelectors&&use.get()==ProfileCatalog.Use.VPN&&selectedTransportServer()!=null)showDpiProfileEditor(selectedTransportServer());else chooseAssignedTransport(use.get(),parent);});
         Button gear=button("⚙",MINT,PANEL);gear.setTag("profile-gear-TRANSPORT");
         gear.setContentDescription("Редактировать пресет транспорта");
         gear.setPadding(0,0,0,0);
@@ -1739,7 +1817,7 @@ public final class MainActivity extends Activity {
         row.addView(gear,lp);
         gear.setOnClickListener(v->{
             if(!dnsEditAllowed())return;
-            try{showNamedTransportProfile(new ProfileCatalog(this).id(ProfileCatalog.Kind.TRANSPORT,use.get()));}
+            try{ProfileCatalog c=new ProfileCatalog(this);showNamedTransportProfile(parent==homeProfileSelectors&&use.get()==ProfileCatalog.Use.VPN?c.serverTransport(selectedTransportServer()):c.id(ProfileCatalog.Kind.TRANSPORT,use.get()));}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
         parent.addView(row,-1,-2);
@@ -1748,7 +1826,7 @@ public final class MainActivity extends Activity {
         ProfileCatalog catalog=new ProfileCatalog(this);
         Button value=(Button)parent.findViewWithTag("profile-choice-TRANSPORT");
         Button gear=(Button)parent.findViewWithTag("profile-gear-TRANSPORT");
-        value.setText("Транспорт: "+catalog.label(ProfileCatalog.Kind.TRANSPORT,catalog.assignment(ProfileCatalog.Kind.TRANSPORT,use))+"  ▾");
+        value.setText("Транспорт: "+catalog.label(ProfileCatalog.Kind.TRANSPORT,(parent==homeProfileSelectors&&use==ProfileCatalog.Use.VPN?catalog.serverTransport(selectedTransportServer()):catalog.assignment(ProfileCatalog.Kind.TRANSPORT,use)))+"  ▾");
         value.setEnabled(canAssignTransport(use));gear.setEnabled(canEditDnsSettings());
     }
     private void chooseAssignedTransport(ProfileCatalog.Use use,LinearLayout parent){
@@ -3293,16 +3371,16 @@ public final class MainActivity extends Activity {
         if(profile.isAwg())return false;
         if(!BuildConfig.SINGLE_APK_TUN||!resumed||app.importing||!app.profiles.contains(profile))return false;
         try{
-            SettingsRepository repo=new SettingsRepository(this);
-            ConnectionSettings options=repo.connection();
+            SettingsRepository repo=SettingsRepository.forServer(this,profile);
+            ConnectionSettings options=new ProfileCatalog(this).transportFields(repo.transportId()).connectionFor(profile,repo.connection());
             // Do not silently move an explicitly chosen core. For a regular
             // connection offer the compatible "Оба" mode only after consent.
             if(!manage&&mode.equals(app.engines.mode())&&!EngineManager.AUTO.equals(mode)
-                    &&app.engines.available(EngineManager.AUTO)&&app.engines.candidates(profile,mode).isEmpty()
+                    &&app.engines.available(EngineManager.AUTO)&&app.engines.connectSelection(profile,mode,new ProfileCatalog(this).transportFields(repo.transportId())).candidates.isEmpty()
                     &&(app.state==State.IDLE||app.state==State.PERMISSION||app.state==State.ACTIVE)){
                 EngineManager.TransportPreview alternative=app.engines.transportPreview(profile,EngineManager.AUTO,options,repo.routing(),repo.dns());
                 if(alternative.hasUsable||!alternative.omissions.isEmpty()){
-                    String reason=app.engines.connectSelection(profile,mode).diagnostic;
+                    String reason=app.engines.connectSelection(profile,mode,new ProfileCatalog(this).transportFields(repo.transportId())).diagnostic;
                     AlertDialog choose=new AlertDialog.Builder(this).setTitle("Ядро несовместимо с сервером")
                         .setMessage(ProfileList.displayName(profile)+"\n"+reason+"\n\nВыбрать «Оба», чтобы проверить совместимое ядро? Если маскировка несовместима, потребуется отдельное разрешение.")
                         .setNegativeButton("Отмена",(d,w)->cancelTransportOffer(profile))
@@ -3333,8 +3411,8 @@ public final class MainActivity extends Activity {
                 .setPositiveButton(manage?"Разрешить":"Разрешить и подключить",(d,w)->{
                     try{
                         if(!resumed||app.importing||!app.profiles.contains(profile))throw new IllegalStateException();
-                        SettingsRepository current=new SettingsRepository(this);
-                        ConnectionSettings currentOptions=current.connection();
+                        SettingsRepository current=SettingsRepository.forServer(this,profile);
+                        ConnectionSettings currentOptions=new ProfileCatalog(this).transportFields(current.transportId()).connectionFor(profile,current.connection());
                         if(!signature.equals(currentOptions.transportSignature()))throw new IllegalStateException();
                         EngineManager.TransportPreview now=app.engines.transportPreview(profile,mode,currentOptions,current.routing(),current.dns());
                         if(!accepted.equals(now.omissions)||!app.engines.saveTransportConsent(profile,currentOptions,accepted))throw new IllegalStateException();
@@ -3417,127 +3495,25 @@ public final class MainActivity extends Activity {
         EditText input=field(hint);input.setSingleLine(true);input.setText(value);formAdd(parent,input,0,8);return input;
     }
 
+    private Profile selectedTransportServer(){
+        int index=app.state==State.ACTIVE&&app.active>=0?app.active:app.selected;
+        return index>=0&&index<app.profiles.size()?app.profiles.get(index):null;
+    }
     private void showDpiProfileEditor(Profile profile) {
-        if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking){
-            importNotice("Отключите VPN и завершите проверки");return;
-        }
-        if(!java.util.Arrays.asList("vless","vmess","trojan","hysteria2","hy2").contains(profile.protocol)){
-            importNotice("Индивидуальные настройки доступны для совместимых TLS/UDP-профилей");return;
-        }
-        LinearLayout panel=box(true);panel.setPadding(dp(14),dp(8),dp(14),dp(8));
-        TextView hint=text("Пустое поле — использовать исходные настройки транспорта. Параметры конкретного сервера сохраняются в его ссылке. Fragment/Noise требуют Xray; TLS fragment/record fragment требуют sing-box. ECH требует TLS.",14,MUTED,false);
-        hint.setSingleLine(false);panel.addView(hint,-1,-2);
-        java.util.Map<String,String> existing=DpiOptions.serverValues(profile);
-        String[] labels={"Фрагментация · пакеты","Размер фрагмента (байты)","Интервал фрагмента (мс)","UDP Noise · размер (байты)","UDP Noise · интервал (мс)","ECH (auto / Base64)","Xray Fragment · maxSplit","sing-box TLS fragment","sing-box TLS record fragment","sing-box TLS fallback delay","TCP Fast Open","TCP Multipath","TCP Keep Alive · idle (с)","TCP Keep Alive · interval (с)"};
-        String[] placeholders={"tlshello / all / диапазон","","","","","","2-4","true / false","true / false","500ms","true / false","true / false","60","30"};
-        java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
-        java.util.Map<String,CheckBox> booleans=new java.util.LinkedHashMap<>(),overrides=new java.util.LinkedHashMap<>();
-        final Spinner[] packetChoice={null};
-        // VMess stores the transport inside its Base64 document; keep existing
-        // VMess editor behavior until a dedicated native profile editor is available.
-        String cdnType=existing.getOrDefault("type",existing.getOrDefault("network","tcp")).toLowerCase(Locale.ROOT);
-        boolean cdnEligible=java.util.Arrays.asList("vless","trojan").contains(profile.protocol)&&CdnTransport.httpTransport(cdnType);
-        Spinner cdnHttp=new Spinner(this),cdnMode=new Spinner(this);
-        EditText cdnHost=null,cdnSni=null;
-        if(cdnEligible){
-            panel.addView(text("CDN · версия HTTP",14,INK,false));
-            cdnHttp.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По параметрам сервера","HTTP/2","HTTP/3 (Xray XHTTP)"}));
-            String savedHttp=existing.getOrDefault("cdnHttp","");
-            cdnHttp.setSelection("h2".equals(savedHttp)?1:"h3".equals(savedHttp)?2:0);
-            panel.addView(cdnHttp,-1,-2);
-            panel.addView(text("CDN · маршрутизация",14,INK,false));
-            cdnMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По параметрам сервера","Domain Fronting"}));
-            cdnMode.setSelection("fronting".equals(existing.get("cdnMode"))?1:0);
-            panel.addView(cdnMode,-1,-2);
-            cdnHost=dpiField(panel,"HTTP Host","Домен назначения",existing.getOrDefault("host",""));
-            cdnSni=dpiField(panel,"TLS SNI","Имя TLS-сертификата",existing.getOrDefault("sni",existing.getOrDefault("serverName","")));
-            final EditText hostField=cdnHost,sniField=cdnSni;
-            hostField.setEnabled(cdnMode.getSelectedItemPosition()==1);
-            sniField.setEnabled(cdnMode.getSelectedItemPosition()==1);
-            cdnMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-                public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){hostField.setEnabled(position==1);sniField.setEnabled(position==1);}
-                public void onNothingSelected(android.widget.AdapterView<?> parent){hostField.setEnabled(false);sniField.setEnabled(false);}
-            });
-            panel.addView(text("Используйте только совместимый CDN и настроенные у провайдера домены. HTTP/3 требует UDP и XHTTP. Проверка TLS обязательна.",13,MUTED,false));
-        }
-        final EditText selectedCdnHost=cdnHost,selectedCdnSni=cdnSni;
-        final String savedEch=existing.getOrDefault("ech","");
-        final Spinner serverEchMode=new Spinner(this);
-        serverEchMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Выключен / не задан","Автоматический","Статический"}));
-        serverEchMode.setSelection(savedEch.isEmpty()?0:EchOptions.automatic(savedEch)?1:2);
-        serverEchMode.setTag("profile-ech-mode");
-        for(int i=0;i<DpiOptions.SERVER_FIELDS.length;i++){
-            String key=DpiOptions.SERVER_FIELDS[i];
-            if("ech".equals(key)){
-                panel.addView(text("Режим ECH",14,INK,false));panel.addView(serverEchMode);
-                EditText config=dpiField(panel,"ECHConfigList (Base64)","Base64",EchOptions.automatic(savedEch)?"":savedEch);
-                fieldVisible(config,serverEchMode.getSelectedItemPosition()==2);
-                serverEchMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-                    public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){fieldVisible(config,position==2);}
-                    public void onNothingSelected(android.widget.AdapterView<?> parent){fieldVisible(config,false);}
-                });
-                fields.put(key,config);
-            }else if(java.util.Arrays.asList("tlsFragment","tlsRecordFragment","socketTcpFastOpen","socketTcpMptcp").contains(key)){
-                CheckBox override=new CheckBox(this);override.setText(labels[i]+" · переопределить");override.setChecked(existing.containsKey(key)&&!existing.get(key).isEmpty());panel.addView(override);
-                CheckBox value=new CheckBox(this);value.setText("Включить");value.setChecked("true".equalsIgnoreCase(existing.get(key))||"1".equals(existing.get(key)));value.setVisibility(override.isChecked()?View.VISIBLE:View.GONE);panel.addView(value);
-                override.setOnCheckedChangeListener((v,on)->value.setVisibility(on?View.VISIBLE:View.GONE));
-                booleans.put(key,value);overrides.put(key,override);
-            }else if("fragmentPackets".equals(key)){
-                panel.addView(routeNote(labels[i]));Spinner packets=new Spinner(this);
-                packets.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По серверу","TLS ClientHello","Все","Диапазон"}));
-                String old=existing.getOrDefault(key,"");packets.setSelection(old.isEmpty()?0:"tlshello".equals(old)?1:"all".equals(old)?2:3);
-                panel.addView(packets);packetChoice[0]=packets;
-                EditText range=dpiField(panel,"Диапазон пакетов","1-3",packets.getSelectedItemPosition()==3?old:"1-3");
-                fieldVisible(range,packets.getSelectedItemPosition()==3);
-                packets.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-                    public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){fieldVisible(range,i==3);}
-                    public void onNothingSelected(android.widget.AdapterView<?> p){}
-                });fields.put(key,range);
-            }else fields.put(key,dpiField(panel,labels[i],placeholders[i],existing.getOrDefault(key,"")));
-        }
-        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        styleForm(panel);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Транспорт · "+ProfileList.displayName(profile))
-            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            try{
-                if(app.state!=State.IDLE||app.importing||app.checking||app.speedChecking)throw new IllegalStateException("Отключите VPN и завершите проверки");
-                java.util.Map<String,String> values=new java.util.LinkedHashMap<>();
-                for(java.util.Map.Entry<String,EditText> e:fields.entrySet())values.put(e.getKey(),e.getValue().getText().toString().trim());
-                for(String key:booleans.keySet())values.put(key,overrides.get(key).isChecked()?Boolean.toString(booleans.get(key).isChecked()):"");
-                if(packetChoice[0]!=null){int n=packetChoice[0].getSelectedItemPosition();if(n<3)values.put("fragmentPackets",n==0?"":n==1?"tlshello":"all");}
-                int selectedEch=serverEchMode.getSelectedItemPosition();
-                if(selectedEch==0)values.put("ech","");
-                else if(selectedEch==1)values.put("ech","auto");
-                else if(values.get("ech").isEmpty())throw new IllegalArgumentException("Введите ECHConfigList");
-                if(cdnEligible){
-                    int http=cdnHttp.getSelectedItemPosition();
-                    values.put("cdnHttp",http==1?"h2":http==2?"h3":"");
-                    values.put("cdnMode",cdnMode.getSelectedItemPosition()==1?"fronting":"");
-                    if(cdnMode.getSelectedItemPosition()==1){
-                        values.put("host",selectedCdnHost.getText().toString().trim());
-                        values.put("sni",selectedCdnSni.getText().toString().trim());
-                        if(existing.containsKey("serverName"))values.put("serverName","");
-                    }
-                }
-                Profile edited=DpiOptions.edit(profile,values);
-                boolean compatible=false;
-                String reason="Параметры несовместимы с доступными ядрами";
-                for(String engine:new String[]{EngineManager.XRAY,EngineManager.SING})if(app.engines.available(engine)){
-                    try{app.engines.compileForDisplay(edited,engine);compatible=true;}
-                    catch(XrayConfig.InvalidProfile unavailable){reason=unavailable.getMessage();}
-                }
-                if(!compatible)throw new IllegalArgumentException(reason);
-                if(!app.replaceProfile(profile,edited))throw new IllegalStateException("Не удалось сохранить сервер");
-                dialog.dismiss();importNotice("Параметры сервера сохранены");
-            }catch(IllegalArgumentException|IllegalStateException invalid){
-                importNotice(invalid.getMessage());
-            }catch(Exception|LinkageError failure){
-                importNotice("Не удалось проверить параметры сервера");
-            }
-        });
+        if(!dnsEditAllowed())return;
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        List<String> choices=new ArrayList<>(catalog.ids(ProfileCatalog.Kind.TRANSPORT));
+        choices.add(0,"default");
+        String current=catalog.serverTransport(profile);
+        String[] labels=choices.stream().map(id->"default".equals(id)?"По умолчанию · "+catalog.label(ProfileCatalog.Kind.TRANSPORT,catalog.id(ProfileCatalog.Kind.TRANSPORT,ProfileCatalog.Use.VPN)):catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Пресет транспорта · "+ProfileList.displayName(profile))
+            .setSingleChoiceItems(labels,catalog.hasServerAssignment(profile)?choices.indexOf(catalog.serverAssignmentValue(profile)):choices.indexOf(current),(d,i)->{
+                try{
+                    if(!dnsEditAllowed())return;
+                    catalog.assignServerTransport(profile,choices.get(i));d.dismiss();
+                    presetSaved(app.state==State.ACTIVE&&app.active>=0&&app.active<app.profiles.size()&&app.profiles.get(app.active)==profile&&!ConnectionMode.noVpnEnabled(this));
+                }catch(RuntimeException e){importNotice(e.getMessage());}
+            }).setNeutralButton("Редактировать",(d,w)->showNamedTransportProfile(current)).setNegativeButton("Закрыть",null).show();
     }
 
     private TextView parameterCell(String value,boolean heading,int color){
@@ -4109,7 +4085,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private SettingsPage<ConnectionSettings> connectionPage(SettingsRepository repo) {
+    private SettingsPage<ConnectionSettings> connectionPage(SettingsRepository repo) {return connectionPage(repo,"all");}
+    private SettingsPage<ConnectionSettings> connectionPage(SettingsRepository repo,String section) {
         ConnectionSettings initial;
         try {initial=repo.connection();} catch(IllegalArgumentException bad) {initial=ConnectionSettings.defaults();}
         LinearLayout wrap=box(true);
@@ -4121,6 +4098,7 @@ public final class MainActivity extends Activity {
         wrap.addView(text("Бюджет HTTPS-проверки одного ядра, секунды (6–60)",14,INK,false));
         EditText timeout=field("18");timeout.setInputType(InputType.TYPE_CLASS_NUMBER);timeout.setText(String.valueOf(initial.probeSeconds));wrap.addView(timeout,-1,-2);
         CheckBox sniff=new CheckBox(this);sniff.setText("Sniffing · распознавать домен для маршрутизации");sniff.setChecked(initial.sniff);wrap.addView(sniff);
+        int tcpStart=wrap.getChildCount();
         wrap.addView(text("TCP · параметры транспорта",16,INK,true));
         CheckBox keepAlive=new CheckBox(this);keepAlive.setText("Настраиваемый TCP Keep Alive");keepAlive.setChecked(initial.keepAlive);wrap.addView(keepAlive);
         wrap.addView(text("Время простоя, сек. (5–3600)",14,INK,false));
@@ -4130,7 +4108,9 @@ public final class MainActivity extends Activity {
         fieldVisible(idle,initial.keepAlive);fieldVisible(interval,initial.keepAlive);
         keepAlive.setOnCheckedChangeListener((v,on)->{fieldVisible(idle,on);fieldVisible(interval,on);});
         CheckBox tfo=new CheckBox(this);tfo.setText("TCP Fast Open (эксперимент)");tfo.setChecked(initial.tfo);wrap.addView(tfo);
+        int muxIndex=wrap.getChildCount();
         CheckBox mux=new CheckBox(this);mux.setText("Mux (VLESS / VMess без Vision)");mux.setChecked(initial.mux);wrap.addView(mux);
+        int fragmentStart=wrap.getChildCount();
         wrap.addView(text("Маскировка · пресеты",16,INK,true));
         Button presets=button("Выбрать пресет",BLUE,PANEL);presets.setTag("settings-dpi-presets");wrap.addView(presets,-1,-2);
         CheckBox fragment=new CheckBox(this);fragment.setText("TLS Fragmentation · TLS ClientHello");fragment.setChecked(initial.fragment);wrap.addView(fragment);
@@ -4146,6 +4126,7 @@ public final class MainActivity extends Activity {
         });
         EditText fragmentLength=dpiField(wrap,"Размер фрагмента (байты, Xray)","100-200",initial.fragmentLength);
         EditText fragmentInterval=dpiField(wrap,"Интервал фрагмента (мс, Xray)","0",initial.fragmentInterval);
+        int noiseStart=wrap.getChildCount();
         CheckBox noise=new CheckBox(this);noise.setText("UDP Noise · Hysteria2 / mKCP (Xray)");noise.setChecked(initial.noise);wrap.addView(noise);
         EditText noiseLength=dpiField(wrap,"Размер Noise (байты)","32-64",initial.noiseLength);
         EditText noiseDelay=dpiField(wrap,"Интервал Noise (мс)","0",initial.noiseDelay);
@@ -4173,6 +4154,7 @@ public final class MainActivity extends Activity {
                 }
             }).setNegativeButton("Отмена",null).show());
         wrap.addView(text("Пресет заменяет дополнительные параметры TCP, Mux и маскировки; примените через «Сохранить». Keep Alive и Fast Open не являются маскировкой. REALITY, ECH, XHTTP и Salamander из профиля сервера сохраняются.",12,MUTED,false));
+        int tlsStart=wrap.getChildCount();
         wrap.addView(text("ECH · TLS",16,INK,true));
         Spinner echMode=new Spinner(this);echMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"По параметрам сервера","Выключен","Автоматический","Статический из профиля"}));echMode.setSelection(initial.echMode.ordinal());echMode.setTag("settings-ech-mode");wrap.addView(echMode);
         EditText echDoh=dpiField(wrap,"DNS для Auto ECH (DoH)","https://1.1.1.1/dns-query",initial.echDoh);echDoh.setTag("settings-ech-doh");
@@ -4183,11 +4165,25 @@ public final class MainActivity extends Activity {
         });
         wrap.addView(text("Auto ECH запрашивает HTTPS-запись через отдельный DoH до запуска VPN. Статический режим требует ECHConfigList из профиля. Обычные TLS-соединения без ECH не используются как резерв при ошибке ECH. Настройка не подтверждает, что ECH принят сервером.",12,MUTED,false));
         if(localOnly)for(int i=vpnOptionsStart;i<wrap.getChildCount();i++)wrap.getChildAt(i).setVisibility(View.GONE);
+        int ipStart=wrap.getChildCount();
         wrap.addView(text("IP-протокол трафика в TUN",14,INK,false));
         Spinner ip=new Spinner(this);ip.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));ip.setSelection(initial.ipMode.ordinal());wrap.addView(ip);
         CheckBox udp=new CheckBox(this);udp.setText("Разрешить UDP-трафик (кроме служебного DNS)");udp.setChecked(initial.allowUdp);wrap.addView(udp);
         CheckBox visionUdp443=new CheckBox(this);visionUdp443.setText("Xray Vision: разрешить UDP 443");visionUdp443.setChecked(initial.visionUdp443);visionUdp443.setVisibility(initial.allowUdp?View.VISIBLE:View.GONE);visionUdp443.setTag("settings-vision-udp443");wrap.addView(visionUdp443);if(localOnly)visionUdp443.setVisibility(View.GONE);udp.setOnCheckedChangeListener((v,on)->visionUdp443.setVisibility(!localOnly&&on?View.VISIBLE:View.GONE));
+        if(!"all".equals(section)){
+            for(int i=wrap.getChildCount()-1;i>=0;i--){
+                boolean show="network".equals(section)?i<tcpStart||i==muxIndex||i>=ipStart:
+                    "tcp".equals(section)?i>=tcpStart&&i<muxIndex:
+                    "fragment".equals(section)?i>=fragmentStart&&i<noiseStart:
+                    "noise".equals(section)?i>=noiseStart&&i<tlsStart-1:
+                    i>=tlsStart&&i<ipStart;
+                if(!show)wrap.removeViewAt(i);
+            }
+            String[] keys="tcp".equals(section)?TransportFields.TCP:"tls".equals(section)?TransportFields.TLS:
+                "fragment".equals(section)?TransportFields.FRAGMENT:"noise".equals(section)?TransportFields.NOISE:null;
+            if(keys!=null)formAdd(wrap,routingButton("Параметры и переопределения  ▾",()->showTransportFields(repo.transportId(),keys,"Параметры транспорта")),12,8);
+        }
         return new SettingsPage<>("Транспорт",
             "MTU — максимальный размер пакета TUN. По умолчанию 1500 байт, при проблемах можно уменьшить до 1280. Это не MTU WireGuard-сервера.\n\nБюджет HTTPS-проверки — время предварительного теста одного ядра. Не ограничивает всю процедуру подключения, запуск TUN и время жизни соединения. Массовая проверка сохраняет прежние параметры.\n\nSniffing распознаёт HTTP/TLS/QUIC. В Xray используется Route Only; при пользовательской маршрутизации распознавание уже включено автоматически. В sing-box добавляется штатное действие sniff. Скрытый домен может остаться нераспознанным.\n\nTCP Keep Alive — проверка простаивающих TCP-соединений. Если выключено, остаются настройки ядра по умолчанию. TCP Fast Open — ускорение установления TCP при поддержке ОС и сервера; не гарантирует ускорение.\n\nMux объединяет потоки, требует совместимого сервера. Xray Mux и sing-box SMUX — разные протоколы. Xray использует 128 потоков согласно ограничениям текущего ядра, sing-box — до 8 потоков на соединение. Vision и остальные протоколы пока не поддерживаются. При несовместимости дополнительных опций приложение предлагает индивидуальное исключение. Массовая проверка сохраняет базовые параметры.\n\nTLS Fragmentation — разбиение ClientHello на TLS-записи: Xray TCP fragment, sing-box record_fragment (TLS/uTLS с SNI). В Xray доступны настраиваемые диапазоны; для REALITY задайте параметры у конкретного сервера; в sing-box только обычный TLS с базовыми параметрами. UDP Noise — дополнительные UDP-датаграммы для Hysteria2 и mKCP в Xray. Настройки из ссылки сервера имеют приоритет над глобальными. Не совместим с TCP-настройками. Оба выключены по умолчанию; действуют при подключении, не в массовой проверке. При несовместимости предлагается подтвердить исключение; проверка TLS и настройки исходного профиля остаются прежними. Эффективность в конкретной сети не гарантируется.\n\nРежим IP блокирует невыбранное семейство внутри TUN. Оба системных маршрута остаются активными; требуется включить DNS с соответствующей IP-стратегией без FakeDNS. UDP можно запретить для приложений в TUN; DNS остаётся на настроенном маршруте. Это не отключает UDP-транспорт самого VPN. Xray Vision: разрешить UDP 443 — клиентский режим xtls-rprx-vision-udp443 для совместимости с QUIC и звонками. Только для VLESS Vision и только если UDP разрешён. Выключение восстанавливает исходное значение flow профиля.",
             wrap,()->new ConnectionSettings(Integer.parseInt(mtu.getText().toString().trim()),Integer.parseInt(timeout.getText().toString().trim()),sniff.isChecked(),

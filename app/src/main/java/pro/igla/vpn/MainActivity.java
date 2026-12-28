@@ -1566,7 +1566,7 @@ public final class MainActivity extends Activity {
         if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);DnsSettings initial=catalog.dns(id);
         LinearLayout wrap=box(true);wrap.setPadding(dp(16),dp(8),dp(16),dp(12));
-        if(ConnectionMode.noVpnEnabled(this)&&activeDnsProfile(id))wrap.addView(routeNote("noVPN / HEV: источник DNS применяется. IP-стратегия ответов, FakeDNS и Hosts не поддерживаются; заполненные Hosts препятствуют подключению."));
+        if(ConnectionMode.noVpnEnabled(this)&&activeDnsProfile(id))wrap.addView(routeNote("noVPN / HEV: источник DNS применяется. IP-стратегия ограничивает A/AAAA; IP-режим транспорта имеет приоритет. FakeDNS и Hosts не поддерживаются; заполненные Hosts препятствуют подключению."));
         Spinner source=dnsSourcePicker(wrap,"Источник DNS",initial.vpnSource);
         EditText address=field("Адрес DNS (udp://IP, tcp://IP, https://IP/dns-query, tls://IP)");
         address.setText(initial.remote.address());routeSpace(wrap,address);bindCustomDnsField(source,address);

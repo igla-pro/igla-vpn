@@ -948,7 +948,7 @@ public final class TunnelService extends VpnService {
             if(stopping||cleanupFailed||prepare(this)!=null||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
                 throw new IOException("Подключение отменено или сеть изменилась");
             phase="HEV / SOCKS";independentTun=new HevTunSession();
-            independentSocks=new LocalSocksSplit(tcp,udp,this,network,resolvers,connection.ipMode,user,pass,dnsEndpoint,dpi);
+            independentSocks=new LocalSocksSplit(tcp,udp,this,network,resolvers,connection.ipMode,user,pass,dnsEndpoint,dpi,dns.strategy);
             final HevTunSession hev=independentTun;
             final LocalSocksSplit socks=independentSocks;
             socks.diagnostics(message->app.main.post(()->{if(!stopping&&independentSocks==socks)app.error(message);}));
@@ -956,7 +956,7 @@ public final class TunnelService extends VpnService {
                 dnsEndpoint.type.toUpperCase(java.util.Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port;
             final String dnsEvidence="noVPN · DNS (конфигурация): "+source.label+" · "+dnsServers+
                 " · DNS "+(dpi&&dnsEndpoint!=null&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct")+" · UDP: "+(policy==ByeDpiUdpPolicy.VPN?"Релей":policy.label)+
-                " · UDP разрешён: "+(connection.allowUdp?"да":"нет")+" · IP: "+connection.ipMode+" · MTU: "+connection.mtu;
+                " · UDP разрешён: "+(connection.allowUdp?"да":"нет")+" · IP: "+connection.ipMode+" · DNS IP: "+dns.strategy+" · MTU: "+connection.mtu;
             app.main.post(()->{if(!stopping&&independentSocks==socks)app.error(dnsEvidence);});
             final ByeDpiScanner hop=connectionByeDpi;
             final SubscriptionRelay relay=connectionRelay;

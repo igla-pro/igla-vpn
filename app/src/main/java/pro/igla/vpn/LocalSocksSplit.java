@@ -24,6 +24,7 @@ final class LocalSocksSplit implements AutoCloseable {
     private volatile java.util.function.Consumer<String> diagnostic;
     private final Map<String,Long> lastDiagnostic=new HashMap<>();
     private final ConnectionSettings.IpMode ipMode;
+    private final DnsSettings.Strategy dnsStrategy;
     private final Set<DatagramSocket> datagrams=new HashSet<>();
     static final int DIRECT=0, BLOCK=-1;
     private final ServerSocket listener;
@@ -40,13 +41,17 @@ final class LocalSocksSplit implements AutoCloseable {
         this(tcp,udp,service,network,resolvers,ipMode,upstreamUser,upstreamPass,dnsEndpoint,false);
     }
     LocalSocksSplit(int tcp,int udp,TunnelService service,android.net.Network network,Collection<InetAddress> resolvers,ConnectionSettings.IpMode ipMode,String upstreamUser,String upstreamPass,DnsSettings.Endpoint dnsEndpoint,boolean dnsViaByeDpi)throws IOException{
+        this(tcp,udp,service,network,resolvers,ipMode,upstreamUser,upstreamPass,dnsEndpoint,dnsViaByeDpi,DnsSettings.Strategy.AUTO);
+    }
+    LocalSocksSplit(int tcp,int udp,TunnelService service,android.net.Network network,Collection<InetAddress> resolvers,ConnectionSettings.IpMode ipMode,String upstreamUser,String upstreamPass,DnsSettings.Endpoint dnsEndpoint,boolean dnsViaByeDpi,DnsSettings.Strategy dnsStrategy)throws IOException{
+        this.dnsStrategy=ipMode==ConnectionSettings.IpMode.IPV4?DnsSettings.Strategy.IPV4:ipMode==ConnectionSettings.IpMode.IPV6?DnsSettings.Strategy.IPV6:Objects.requireNonNull(dnsStrategy);
         if(tcp<0||tcp>65535||udp<BLOCK||udp>65535||(service==null&&(tcp<1||udp<1))||(service!=null&&network==null))throw new IOException("SOCKS: invalid local routes");
         this.tcp=tcp;this.udp=udp;this.service=service;this.network=network;this.resolvers=new HashSet<>(resolvers);this.ipMode=ipMode;this.upstreamUser=upstreamUser;this.upstreamPass=upstreamPass;this.dnsEndpoint=dnsEndpoint;this.dnsViaByeDpi=dnsViaByeDpi;
         listener=new ServerSocket();
         try{listener.bind(new InetSocketAddress("127.0.0.1",0),16);}
         catch(IOException e){listener.close();throw e;}
-        resolver=dnsEndpoint==null?null:new SubscriptionDns(null,network,service,dnsViaByeDpi?tcp:0,true);
-        dnsWorkers=resolver==null?null:new java.util.concurrent.ThreadPoolExecutor(4,4,0,java.util.concurrent.TimeUnit.MILLISECONDS,
+        resolver=service==null?null:new SubscriptionDns(null,network,service,dnsEndpoint!=null&&dnsViaByeDpi?tcp:0,true);
+        dnsWorkers=dnsEndpoint==null||resolver==null?null:new java.util.concurrent.ThreadPoolExecutor(4,4,0,java.util.concurrent.TimeUnit.MILLISECONDS,
             new java.util.concurrent.ArrayBlockingQueue<>(32),r->{Thread worker=new Thread(r,"igla-local-dns");worker.setDaemon(true);return worker;});
         Thread accept=new Thread(this::accept,"igla-socks-split");accept.setDaemon(true);accept.start();
     }
@@ -73,7 +78,7 @@ final class LocalSocksSplit implements AutoCloseable {
             String message=cause.getMessage();
             if(message==null)continue;
             String lower=message.toLowerCase(Locale.ROOT);
-            for(String code:new String[]{"ENETUNREACH","EHOSTUNREACH","ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","EACCES","EPERM","EADDRNOTAVAIL","ENETDOWN"})
+            for(String code:new String[]{"ENETUNREACH","EHOSTUNREACH","ECONNREFUSED","ECONNRESET","ETIMEDOUT","EPIPE","EACCES","EPERM","EADDRNOTAVAIL","ENETDOWN","ENOTCONN"})
                 if(message.contains(code))return code;
             if(lower.contains("network is unreachable"))return "network unreachable";
             if(lower.contains("no route to host"))return "no route to host";
@@ -102,7 +107,7 @@ final class LocalSocksSplit implements AutoCloseable {
         if(evidence!=null)emit("DNS answer / "+upstream+" / "+evidence,"noVPN · DNS ответ · "+upstream+" · "+evidence,30000);
     }
     private void quicEvidence(String direction,InetSocketAddress address){
-        if(address==null||address.getPort()!=443)return;
+        if(address==null||address.getAddress()==null||address.getPort()!=443)return;
         emit("UDP 443 / "+direction+" / "+udpRoute(),"noVPN · UDP 443 / QUIC · "+udpRoute()+" · "+direction+" · "+address.getAddress().getHostAddress()+":443",30000);
     }
     private String dnsRoute(){return dnsEndpoint==null?"DNS сети":dnsEndpoint.type.toUpperCase(Locale.ROOT)+" / "+(dnsViaByeDpi&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct");}
@@ -179,7 +184,11 @@ final class LocalSocksSplit implements AutoCloseable {
             boolean dns=cmd==1&&isDns(destination);
             route=dns?dnsRoute():cmd==3?udpRoute():tcpRoute();
             if(service!=null&&cmd==3){phase="UDP ASSOCIATE";splitUdp(client,out);return;}
-            if(dns&&dnsEndpoint!=null){phase="DNS TCP";dnsTcp(client,in,out);return;}
+            if(service!=null&&dns&&(dnsEndpoint!=null||dnsStrategy!=DnsSettings.Strategy.AUTO)){phase="DNS TCP";dnsTcp(client,in,out,destination);return;}
+            if(service!=null&&cmd==1&&!dns&&!familyAllowed(destination.getAddress())){
+                emit("TCP family / "+route,"noVPN · TCP · "+route+" · семейство IP запрещено: "+ipMode,10000);
+                reply(out,2);return;
+            }
             // HEV supplies IP destinations. Do not resolve unexpected domain requests
             // using the system resolver when a custom DNS is selected.
             if(dnsEndpoint!=null&&destination.isUnresolved()){reply(out,4);return;}
@@ -194,8 +203,12 @@ final class LocalSocksSplit implements AutoCloseable {
                 reverse=new Thread(()->pump(remote,client,"TCP download",selectedRoute,selectedTarget),"igla-socks-reverse");reverse.setDaemon(true);reverse.start();
                 pump(client,remote,"TCP upload",selectedRoute,selectedTarget);reverse.join();return;
             }
-            if(service!=null&&cmd==1&&!familyAllowed(destination.getAddress())){reply(out,2);return;}
-            phase="SOCKS5 upstream CONNECT";upstream=new Socket(Proxy.NO_PROXY);if(!register(upstream))return;
+            phase="SOCKS5 upstream CONNECT";
+            if(service!=null&&cmd==1&&destination.isUnresolved()){
+                destination=resolved(destination,false);target=destination;
+                request=numericFrame(request,request.length,destination);
+            }
+            upstream=new Socket(Proxy.NO_PROXY);if(!register(upstream))return;
             upstream.connect(new InetSocketAddress("127.0.0.1",cmd==1?tcp:udp),3000);
             upstream.setSoTimeout(10000);
             InputStream from=upstream.getInputStream();OutputStream to=upstream.getOutputStream();
@@ -221,8 +234,10 @@ final class LocalSocksSplit implements AutoCloseable {
             pump(client,remote,"TCP upload",selectedRoute,selectedTarget);
             // Preserve TCP half-close; an error or stop closes both sockets.
             reverse.join();
-        }catch(IOException failure){report(phase,route,target,failure);
-            if(!replied&&(phase.equals("TCP CONNECT")||phase.equals("TCP protect/bind")))try{reply(client.getOutputStream(),phase.equals("TCP CONNECT")?5:1);}catch(IOException ignored){}
+        }catch(IOException failure){
+            // HEV can cancel a speculative connection before sending a full handshake.
+            if(!(failure instanceof EOFException&&phase.equals("SOCKS5 handshake")))report(phase,route,target,failure);
+            if(!replied&&(phase.equals("TCP CONNECT")||phase.equals("TCP protect/bind")||phase.equals("SOCKS5 upstream CONNECT")))try{reply(client.getOutputStream(),phase.equals("TCP CONNECT")?5:1);}catch(IOException ignored){}
             /* No alternate outbound. */}
         catch(InterruptedException stop){Thread.currentThread().interrupt();}
         finally{release(upstream);release(client);}
@@ -237,19 +252,24 @@ final class LocalSocksSplit implements AutoCloseable {
             return new InetSocketAddress(InetAddress.getByAddress(Arrays.copyOfRange(frame,offset,offset+n)),port);
         }catch(IndexOutOfBoundsException e){throw new IOException("SOCKS address",e);}
     }
-    private void dnsTcp(Socket client,InputStream in,OutputStream out)throws IOException{
+    private void dnsTcp(Socket client,InputStream in,OutputStream out,InetSocketAddress destination)throws IOException{
         reply(out,0);client.setSoTimeout(10000);
         DataInputStream request=new DataInputStream(in);DataOutputStream response=new DataOutputStream(out);
         while(!closed){
             int size;try{size=request.readUnsignedShort();}catch(EOFException done){return;}
-            byte[] query=read(request,size),answer=resolveDns(query);
+            byte[] query=read(request,size),answer=resolveDns(query,destination);
             response.writeShort(answer.length);response.write(answer);response.flush();
         }
     }
-    private byte[] resolveDns(byte[] query)throws IOException{
+    private byte[] resolveDns(byte[] query,InetSocketAddress destination)throws IOException{
         try{
-            byte[] answer=resolver.exchangeWire(dnsEndpoint,query);
-            dnsEvidence(answer,dnsEndpoint.type.toUpperCase(Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port);
+            byte[] filtered=SubscriptionDns.familyReply(query,dnsStrategy);
+            if(filtered!=null){
+                emit("DNS family / "+dnsStrategy,"noVPN · DNS · семейство адресов ограничено: "+dnsStrategy,30000);
+                return filtered;
+            }
+            byte[] answer=dnsEndpoint==null?resolver.exchangePhysicalTcp(destination,query):resolver.exchangeWire(dnsEndpoint,query);
+            dnsEvidence(answer,dnsEndpoint==null?"TCP "+destination.getAddress().getHostAddress()+":"+destination.getPort():dnsEndpoint.type.toUpperCase(Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port);
             return answer;
         }
         catch(IOException failure){report("DNS",dnsRoute(),null,failure);return SubscriptionDns.failureReply(query);}
@@ -264,6 +284,13 @@ final class LocalSocksSplit implements AutoCloseable {
         int n=type==1?10:type==4?22:type==3?7+(frame[4]&255):-1;
         if(n<0||n>frame.length)throw new IOException("SOCKS UDP header");
         return n;
+    }
+    private static byte[] numericFrame(byte[] original,int offset,InetSocketAddress destination)throws IOException{
+        byte[] ip=destination.getAddress().getAddress();
+        ByteArrayOutputStream out=new ByteArrayOutputStream(original.length+16);
+        out.write(original,0,3);out.write(ip.length==4?1:4);out.write(ip);
+        out.write(destination.getPort()>>8);out.write(destination.getPort());
+        out.write(original,offset,original.length-offset);return out.toByteArray();
     }
     private boolean familyAllowed(InetAddress ip){
         return ip==null||ipMode==ConnectionSettings.IpMode.DUAL||
@@ -330,7 +357,7 @@ final class LocalSocksSplit implements AutoCloseable {
                             InetSocketAddress target=peer.get();
                             byte[] result=Arrays.copyOf(buf,packet.getLength());
                             if(target==null||result.length<7||result[0]!=0||result[1]!=0||result[2]!=0)continue;
-                            try{payloadOffset(result);address(result,3);}catch(IOException invalid){continue;}
+                            try{payloadOffset(result);InetSocketAddress source=address(result,3);if(source.isUnresolved()||!familyAllowed(source.getAddress()))continue;}catch(IOException invalid){continue;}
                             local.send(new DatagramPacket(result,result.length,target));
                         }catch(SocketTimeoutException idle){}
                     }
@@ -372,11 +399,22 @@ final class LocalSocksSplit implements AutoCloseable {
                         continue;
                     }
                     int offset=payloadOffset(data);
+                    if(!dns&&!familyAllowed(dest.getAddress())){
+                        quicEvidence("семейство IP запрещено: "+ipMode,dest);continue;
+                    }
+                    if(dns){
+                        byte[] filtered=SubscriptionDns.familyReply(Arrays.copyOfRange(data,offset,data.length),dnsStrategy);
+                        if(filtered!=null){
+                            peer.compareAndSet(null,sender);replyDnsUdp(local,sender,data,offset,filtered);
+                            emit("DNS family / "+dnsStrategy,"noVPN · DNS · семейство адресов ограничено: "+dnsStrategy,30000);
+                            continue;
+                        }
+                    }
                     if(dns&&dnsEndpoint!=null){
                         peer.compareAndSet(null,sender);
                         byte[] query=Arrays.copyOfRange(data,offset,data.length);
                         try{dnsWorkers.execute(()->{
-                            try{if(!closed&&!local.isClosed())replyDnsUdp(local,sender,data,offset,resolveDns(query));}
+                            try{if(!closed&&!local.isClosed())replyDnsUdp(local,sender,data,offset,resolveDns(query,null));}
                             catch(IOException failure){if(!local.isClosed())report("DNS UDP reply",dnsRoute(),null,failure);}
                         });}catch(java.util.concurrent.RejectedExecutionException busy){
                             if(!closed){report("DNS queue",dnsRoute(),null,busy);replyDnsUdp(local,sender,data,offset,SubscriptionDns.failureReply(query));}
@@ -385,7 +423,7 @@ final class LocalSocksSplit implements AutoCloseable {
                     }
                     if(dnsEndpoint!=null&&dest.isUnresolved())continue;
                     if(!dns&&udp>0){
-                        if(!familyAllowed(dest.getAddress()))continue;
+                        byte[] hopFrame=dest.isUnresolved()?numericFrame(data,offset,resolved(dest,false)):data;
                         peer.compareAndSet(null,sender);
                         if(hop==null||hop.data.isClosed()){
                             if(System.nanoTime()<nextHopAttempt)continue;
@@ -393,7 +431,7 @@ final class LocalSocksSplit implements AutoCloseable {
                             nextHopAttempt=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
                             hop=openUdpHop(local,peer);
                         }
-                        hop.data.send(new DatagramPacket(data,data.length));
+                        hop.data.send(new DatagramPacket(hopFrame,hopFrame.length));
                         if(dest.getAddress()!=null)quicEvidence("отправлен",dest);
                         continue;
                     }
@@ -455,7 +493,13 @@ final class LocalSocksSplit implements AutoCloseable {
                 out.write(bytes,0,n);out.flush();
                 if(trace!=null)trace.accept(bytes,n,answer->dnsEvidence(answer,"TCP "+target.getAddress().getHostAddress()+":"+target.getPort()));
             }
-            dst.shutdownOutput();
+            // A peer may close between EOF and the FIN. This is not a failed download.
+            if(!dst.isClosed()&&!dst.isOutputShutdown())try{dst.shutdownOutput();}
+            catch(IOException shutdown){
+                String reason=connectionReason(shutdown);
+                if(!dst.isClosed()&&!src.isClosed()&&!"ENOTCONN".equals(reason)&&!"EPIPE".equals(reason)&&!"broken pipe".equals(reason))report(phase+" half-close",route,target,shutdown);
+                quiet(src);quiet(dst);
+            }
         }catch(IOException e){if(!src.isClosed()&&!dst.isClosed())report(phase,route,target,e);quiet(src);quiet(dst);}
     }
     @Override public synchronized void close(){

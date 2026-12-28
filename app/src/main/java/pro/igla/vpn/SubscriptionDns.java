@@ -116,6 +116,27 @@ final class SubscriptionDns implements okhttp3.Dns {
         Arrays.fill(response,6,12,(byte)0);
         return response;
     }
+    /** NODATA for an address family disabled by the local DNS policy. Never
+     * rewrite upstream signed records or claim DNSSEC authentication locally. */
+    static byte[] familyReply(byte[] req,DnsSettings.Strategy strategy)throws IOException{
+        if(strategy==DnsSettings.Strategy.AUTO||req.length<12||u16(req,4)!=1||(req[2]&0xf8)!=0)return null;
+        int end=skipName(req,12);
+        int type=u16(req,end),clazz=u16(req,end+2);
+        if(clazz!=1||!(strategy==DnsSettings.Strategy.IPV4&&type==28||strategy==DnsSettings.Strategy.IPV6&&type==1))return null;
+        // A synthesized question must not contain compression pointers into removed records.
+        for(int p=12;p<end;){int n=req[p++]&255;if(n==0)break;if(n>63||p+n>end)throw new IOException("DNS compressed question");p+=n;}
+        byte[] answer=failureReply(req);answer[3]=(byte)(answer[3]&0xf0);return answer;
+    }
+    /** Network DNS over TCP: use the actual captured resolver address, including its scope. */
+    byte[] exchangePhysicalTcp(InetSocketAddress server,byte[] req)throws IOException{
+        checkOpen();
+        try(Socket socket=physicalSocket()){
+            socket.connect(server,4000);socket.setSoTimeout(4000);
+            byte[] reply=exchange(socket,req);
+            if(reply.length<12||u16(req,0)!=u16(reply,0)||(reply[2]&128)==0)throw new IOException("DNS response mismatch");
+            return reply;
+        }
+    }
     byte[] exchangeWire(DnsSettings.Endpoint endpoint,byte[] req)throws IOException{
         if(req.length<12||req.length>65535)throw new IOException("DNS query length");
         checkOpen();

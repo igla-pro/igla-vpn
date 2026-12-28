@@ -96,6 +96,11 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
             IglaApp app=(IglaApp)context;
             config=ParameterCompatibility.sanitizeSingBox(config,Libbox::checkConfig,
                 message->app.main.post(()->app.error(message)));
+            // Endpoint metadata is used only for the optional TCP diagnostic.
+            // A serverless direct outbound has no server or server_port.
+            stage = "чтение конечной точки";
+            endpointHost=null;
+            endpointPort=0;
             JSONObject root=new JSONObject(config);
             JSONArray outbounds=root.getJSONArray("outbounds");
             JSONObject primary=null;
@@ -104,8 +109,10 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
                 if("proxy".equals(outbound.optString("tag"))) {primary=outbound;break;}
             }
             if(primary!=null) {
-                endpointHost=primary.getString("server");
-                endpointPort=primary.optInt("server_port",0);
+                if(!"direct".equals(primary.optString("type"))) {
+                    endpointHost=primary.getString("server");
+                    endpointPort=primary.optInt("server_port",0);
+                }
             } else {
                 JSONObject peer=root.getJSONArray("endpoints").getJSONObject(0).getJSONArray("peers").getJSONObject(0);
                 endpointHost=peer.getString("address"); endpointPort=peer.getInt("port");
@@ -276,3 +283,4 @@ final class SingBoxAdapter implements VpnEngine.Session, CommandServerHandler {
         return new UnsupportedOperationException("libbox platform feature disabled");
     }
 }
+

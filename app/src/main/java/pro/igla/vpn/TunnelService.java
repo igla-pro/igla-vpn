@@ -667,8 +667,11 @@ public final class TunnelService extends VpnService {
             measuredSpeed=speed;
             detail=path+" · загрузка "+TunTraffic.speedLabel(speed);
         } catch (Exception | LinkageError failure) {
-            detail="Скорость не измерена · "+path+" · "+safeReason(failure)
-                +(proxySpeed&&activeSpeedProxy!=null?" · "+activeSpeedProxy.speedDiagnostic():"");
+            // A failed speed provider does not indicate a broken connection.
+            // Keep the diagnostics out of the user-facing connection journal.
+            android.util.Log.i("IglaScan","active speed unavailable · "+path+" · "+safeReason(failure)
+                +(proxySpeed&&activeSpeedProxy!=null?" · "+activeSpeedProxy.speedDiagnostic():""));
+            detail="Скорость —";
         }
         final String result=detail;
         final double mbps=measuredSpeed;
@@ -678,8 +681,7 @@ public final class TunnelService extends VpnService {
             app.speedChecking=false;
             app.report=result+" · #"+(measuredIndex+1);
             if(mbps>0) app.connectedSpeeds.put(measuredIndex,mbps);
-            else if(combined)app.connectedSpeeds.remove(measuredIndex);
-            if(result.startsWith("Скорость не измерена")) app.error(app.report);
+            else app.connectedSpeeds.remove(measuredIndex);
             app.refresh();
         });
     }

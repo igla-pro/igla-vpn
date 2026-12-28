@@ -32,6 +32,21 @@ public final class Subscription {
   context.getSharedPreferences("subscription_identity",android.content.Context.MODE_PRIVATE).edit().putBoolean("incy_compatibility",enabled).apply();
  }
  static boolean incyCompatibility(){return incyCompatibility(identityContext);}
+ interface IdentityFetch { Result fetch(boolean compatibility)throws IOException; }
+ static Result fetchBoth(String address,Cancellation cancellation,IdentityFetch fetch)throws IOException{
+  Result first=null,second=null; IOException failure=null;
+  for(boolean compatibility:new boolean[]{false,true}){
+   if(cancellation!=null)cancellation.check();
+   try{Result result=fetch.fetch(compatibility);if(result.profiles.isEmpty())throw new IOException("No supported profiles");if(compatibility)second=result;else first=result;}
+   catch(IOException|IllegalArgumentException e){if(cancellation!=null)cancellation.check();IOException err=e instanceof IOException?(IOException)e:new IOException("Invalid subscription response",e);if(failure==null)failure=err;else failure.addSuppressed(err);android.util.Log.i("IglaSubscription",(compatibility?"INCY":"igLA")+" identity fetch failed");}
+  }
+  if(cancellation!=null)cancellation.check();
+  if(first==null&&second==null)throw failure;
+  if(first==null)return second;if(second==null)return first;
+  Map<String,Profile> merged=new LinkedHashMap<>();for(Profile p:first.profiles)merged.putIfAbsent(ProfileList.identity(p),p);for(Profile p:second.profiles)merged.putIfAbsent(ProfileList.identity(p),p);
+  if(merged.size()>20000)throw new IOException("Too many profiles");
+  return new Result(new ArrayList<>(merged.values()),first.metadata.values.containsKey("profile-title")?first.metadata:second.metadata,address);
+ }
  static String userAgent(boolean compatibility){
   return compatibility?"INCY/4.0.3/android":"igLA-VPN/"+BuildConfig.VERSION_NAME;
  }
@@ -49,7 +64,9 @@ public final class Subscription {
   return headers;
  }
  static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host){
-  boolean compatibility=incyCompatibility();
+  return identityHeaders(builder,host,incyCompatibility());
+ }
+ private static okhttp3.Request.Builder identityHeaders(okhttp3.Request.Builder builder,String host,boolean compatibility){
   for(Map.Entry<String,String> h:identityValues(host,compatibility).entrySet())builder.header(h.getKey(),h.getValue());
   return builder.header("User-Agent",userAgent(compatibility));
  }
@@ -208,6 +225,9 @@ public final class Subscription {
  }
  static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client)throws IOException{return fetchWithClient(address,url,client,null);}
  static Result fetchWithClient(String address,URL url,okhttp3.Call.Factory client,Cancellation cancellation)throws IOException{
+  return fetchBoth(address,cancellation,compatibility->fetchWithIdentity(address,url,client,cancellation,compatibility));
+ }
+ private static Result fetchWithIdentity(String address,URL url,okhttp3.Call.Factory client,Cancellation cancellation,boolean compatibility)throws IOException{
   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
   for(int hop=0;hop<6;hop++){
    if(cancellation!=null)cancellation.check();
@@ -215,7 +235,7 @@ public final class Subscription {
    // An IP-literal route may not consult OkHttp Dns; enforce the policy here too.
    String host=url.getHost();
    if(host.matches("[0-9.]+")&&!publicAddress(InetAddress.getByName(host)))throw new IOException("Unsafe subscription address");
-   okhttp3.Request request=identityHeaders(new okhttp3.Request.Builder().url(url),host)
+   okhttp3.Request request=identityHeaders(new okhttp3.Request.Builder().url(url),host,compatibility)
     .header("Accept-Encoding","identity").get().build();
    okhttp3.Call call=client.newCall(request);
    call.timeout().timeout(Math.max(1,deadline-System.nanoTime()),java.util.concurrent.TimeUnit.NANOSECONDS);

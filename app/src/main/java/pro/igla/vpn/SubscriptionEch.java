@@ -34,6 +34,9 @@ final class SubscriptionEch {
         return fetchNative(address,doh,null,network,cancellation,0,null,true,false,true);
     }
     private static Subscription.Result fetchNative(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int socksPort,ByeDpiScanner hop,boolean http3,boolean fragment,boolean h3ech)throws IOException{
+        return Subscription.fetchBoth(address,cancellation,compatibility->fetchNativeIdentity(address,doh,front,network,cancellation,socksPort,hop,http3,fragment,h3ech,compatibility));
+    }
+    private static Subscription.Result fetchNativeIdentity(String address,String doh,SubscriptionFronting front,Network network,Subscription.Cancellation cancellation,int socksPort,ByeDpiScanner hop,boolean http3,boolean fragment,boolean h3ech,boolean compatibility)throws IOException{
         Subscription.validateUrl(address);
         if(cancellation!=null)cancellation.check();
         String mode=http3?"HTTP/3":front==null?"ECH":"Domain Fronting";
@@ -57,7 +60,6 @@ final class SubscriptionEch {
                     default:throw new UnsupportedOperationException(method.getName());
                 }
             });
-            boolean compatibility=Subscription.incyCompatibility();
             String agent=Subscription.userAgent(compatibility);
             String identity=Subscription.identityJson(address,compatibility);
             String json;

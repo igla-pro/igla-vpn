@@ -1818,12 +1818,6 @@ public final class MainActivity extends Activity {
         verified.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveVerified(on);});
         retry.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveRetry(on);});
         root.addView(routeNote("Авто: при активном VPN — через его закрытый прокси; без VPN — выбранный транспорт, затем резервные серверы. Прокси VPN поддерживает HTTPS; несовместимые способы не заменяются автоматически. DNS разрешается по выбранному пресету в обычной сети."));
-        Button headers=routingButton("Заголовки: "+(Subscription.incyCompatibility(this)?"Совместимость INCY":"igLA VPN")+"  ▾",()->{});
-        root.addView(headers,-1,-2);
-        headers.setOnClickListener(v->{
-            if(!profileEditAllowed())return;
-            new AlertDialog.Builder(this).setTitle("Заголовки клиента").setSingleChoiceItems(new String[]{"igLA VPN","Совместимость INCY"},Subscription.incyCompatibility(this)?1:0,(d,i)->{Subscription.setIncyCompatibility(this,i==1);headers.setText("Заголовки: "+(i==1?"Совместимость INCY":"igLA VPN")+"  ▾");d.dismiss();}).setNegativeButton("Отмена",null).show();
-        });
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle("Подписки").setView(scroll).setNegativeButton("Закрыть",null).show();
     }

@@ -108,6 +108,11 @@ final class SettingsRepository {
         return new java.util.ArrayList<>("auto_ech".equals(mode)?java.util.Arrays.asList("ech","ech_byedpi"):java.util.Collections.singletonList(mode));
     }
     void saveSubscriptionPlan(java.util.List<String> modes,java.util.Map<String,RelaySettings> relays,SubscriptionFronting fronting){
+        android.content.SharedPreferences.Editor e=prefs.edit();
+        writeSubscriptionPlan(e,modes,relays,fronting);
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить транспорт");
+    }
+    void writeSubscriptionPlan(android.content.SharedPreferences.Editor e,java.util.List<String> modes,java.util.Map<String,RelaySettings> relays,SubscriptionFronting fronting){
         java.util.Set<String> copy=new java.util.HashSet<>(modes);
         if(copy.isEmpty()||copy.size()!=modes.size()||!java.util.Arrays.asList(AUTO_SUBSCRIPTION_MODES).containsAll(copy))
             throw new IllegalArgumentException("Добавьте хотя бы один уникальный транспорт");
@@ -119,12 +124,11 @@ final class SettingsRepository {
                 throw new IllegalArgumentException("Настройте "+RelaySettings.label(mode));
         }
         String mode=modes.size()==1?modes.get(0):"auto_transport";
-        android.content.SharedPreferences.Editor e=prefs.edit().putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy)
+        e.putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy)
             .putString(subscriptionKey("subscription_auto_order_v2"),String.join(",",modes))
             .putString(subscriptionKey("subscription_transport_v2"),mode).putBoolean(subscriptionKey("subscription_ech_v1"),mode.contains("ech"));
         if(fronting!=null&&(copy.contains("fronting")||copy.contains("fronting_byedpi")))e.putString(subscriptionKey("subscription_fronting_v1"),fronting.serialize());
         for(RelaySettings cfg:relays.values())if(copy.contains(cfg.mode))RelaySettings.writeSubscriptionConfig(context,e,cfg,subscriptionId);
-        if(!e.commit())throw new IllegalStateException("Не удалось сохранить транспорт");
     }
     void saveSubscriptionAutoModes(java.util.Set<String> modes){
         java.util.Set<String> copy=new java.util.HashSet<>(modes);

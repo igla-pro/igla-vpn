@@ -197,14 +197,18 @@ final class RelaySettings {
         return order;
     }
     static void saveSharedPlan(Context c,String id,java.util.List<String> order,java.util.Map<String,SharedRelay> configs){
+        android.content.SharedPreferences.Editor e=prefs(c).edit();
+        writeSharedPlan(c,e,id,order,configs);
+        if(!e.commit())throw new IllegalStateException("Не удалось сохранить relay");
+    }
+    static void writeSharedPlan(Context c,android.content.SharedPreferences.Editor e,String id,java.util.List<String> order,java.util.Map<String,SharedRelay> configs){
         java.util.Set<String> chosen=new java.util.HashSet<>(order);
         if(chosen.size()!=order.size()||!java.util.Arrays.asList(AUTO_ORDER).containsAll(chosen))throw new IllegalArgumentException("Неверный список relay");
         for(String mode:order)if(!configs.containsKey(mode)&&readShared(c,id,mode)==null)throw new IllegalArgumentException("Сначала настройте "+label(mode));
-        android.content.SharedPreferences.Editor e=prefs(c).edit().putStringSet(sharedKey(id,"auto"),chosen).putString(sharedKey(id,"order"),String.join(",",order));
+        e.putStringSet(sharedKey(id,"auto"),chosen).putString(sharedKey(id,"order"),String.join(",",order));
         for(String mode:order)if(configs.containsKey(mode))writeSharedConfig(e,id,configs.get(mode));
         String mode=order.isEmpty()?"off":order.size()==1?order.get(0):AUTO;
         setSharedMode(e,id,mode,!order.isEmpty(),!order.isEmpty());
-        if(!e.commit())throw new IllegalStateException("Не удалось сохранить relay");
     }
     static void saveShared(Context c,String id,SharedRelay cfg){
         saveSharedPlan(c,id,java.util.Collections.singletonList(cfg.base().mode),java.util.Collections.singletonMap(cfg.base().mode,cfg));

@@ -26,7 +26,7 @@ final class ByeDpiStandalone {
             this.mode=Objects.requireNonNull(mode);
             this.strategy=strategy;this.hosts=Collections.unmodifiableList(new ArrayList<>(hosts));this.network=network;
             this.udp=Objects.requireNonNull(udp);this.udpProfile=udpProfile;this.engineMode=engineMode;
-            if(udp==ByeDpiUdpPolicy.VPN&&!ByeDpiUdpPolicy.supports(udpProfile))
+            if(udp==ByeDpiUdpPolicy.VPN&&!mode.localRouted()&&!ByeDpiUdpPolicy.supports(udpProfile))
                 throw new IllegalArgumentException("ByeDPI: выберите совместимый VPN-сервер для UDP");
         }
     }
@@ -44,7 +44,9 @@ final class ByeDpiStandalone {
             RoutingSettings routing=ConnectionMode.localRouting(context,repo.routing());
             if(!RoutingPresetEditor.editable(routing.mode))
                 throw new IllegalArgumentException("Выберите пользовательский или страновой пресет для работы без VPN");
-            if(policy==ByeDpiUdpPolicy.VPN||(mode==ConnectionMode.DIRECT&&policy==ByeDpiUdpPolicy.BYEDPI)||!repo.connection().allowUdp)
+            if(ConnectionMode.noVpnEnabled(context))
+                policy=ByeDpiUdpPolicy.effectiveNoVpn(prefs,repo.connection().allowUdp,mode==ConnectionMode.LOCAL_DPI,!"off".equals(RelaySettings.localMode(context)));
+            else if(policy==ByeDpiUdpPolicy.VPN||(mode==ConnectionMode.DIRECT&&policy==ByeDpiUdpPolicy.BYEDPI)||!repo.connection().allowUdp)
                 policy=ByeDpiUdpPolicy.BLOCK;
             needDpi=mode==ConnectionMode.LOCAL_DPI&&(routing.usesDefaultByeDpi()||(ByeDpiUdpStrategy.read(prefs)==ByeDpiUdpStrategy.SHARED&&(policy==ByeDpiUdpPolicy.BYEDPI||(repo.connection().allowUdp&&routing.usesDefaultByeDpiUdp()))));
         }

@@ -902,8 +902,8 @@ public final class TunnelService extends VpnService {
             if(routing.blockAds||!routing.effectiveRules().isEmpty()||!routing.activeUdpRules().isEmpty()||routing.hasAppRules())
                 throw new IOException("noVPN: локальный HEV пока не поддерживает пользовательские правила маршрутизации / блокировки");
             if(dns.fake||!dns.hosts.isEmpty())throw new IOException("noVPN: FakeDNS и Hosts пока не поддерживаются независимым HEV");
-            if(connection.fragment||connection.noise||connection.mux||connection.tfo||connection.keepAlive)
-                throw new IOException("noVPN: отключите параметры транспорта VPN (Fragment / Noise / Mux / TFO / KeepAlive)");
+            // Shared transport presets retain VPN-only options for VPN sessions.
+            // HEV does not implement these options; they must not prevent noVPN startup.
             DnsSettings.Source source=dpi?dns.byeDpiSource:dns.directSource;
             if(source==DnsSettings.Source.VPN)throw new IOException("noVPN: DNS VPN недоступен, выберите DNS сети");
             phase="физическая сеть";awaitOrdinary();
@@ -940,10 +940,11 @@ public final class TunnelService extends VpnService {
                 java.net.URI ingress=java.net.URI.create(connectionRelay.vpnEntry().raw);
                 tcp=ingress.getPort();String[] auth=ingress.getUserInfo().split(":",2);
                 user=auth[0];pass=auth[1];
-                if(cfg.udp&&connection.allowUdp&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN){
-                    policy=ByeDpiUdpPolicy.VPN;udp=tcp;
+                if(policy==ByeDpiUdpPolicy.VPN){
+                    if(cfg.udp)udp=tcp;else policy=ByeDpiUdpPolicy.BLOCK;
                 }
             }
+            if(policy==ByeDpiUdpPolicy.VPN&&udp==LocalSocksSplit.BLOCK)policy=ByeDpiUdpPolicy.BLOCK;
             if(stopping||cleanupFailed||prepare(this)!=null||!ScanNetwork.matches(request.network,ScanNetwork.current(this)))
                 throw new IOException("Подключение отменено или сеть изменилась");
             phase="HEV / SOCKS";independentTun=new HevTunSession();
@@ -954,7 +955,8 @@ public final class TunnelService extends VpnService {
             String dnsServers=dnsEndpoint==null?resolvers.stream().map(java.net.InetAddress::getHostAddress).collect(java.util.stream.Collectors.joining(", ")):
                 dnsEndpoint.type.toUpperCase(java.util.Locale.ROOT)+" "+dnsEndpoint.host+":"+dnsEndpoint.port;
             final String dnsEvidence="noVPN · DNS (конфигурация): "+source.label+" · "+dnsServers+
-                " · DNS "+(dpi&&dnsEndpoint!=null&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct")+" · UDP: "+policy.label;
+                " · DNS "+(dpi&&dnsEndpoint!=null&&!"udp".equals(dnsEndpoint.type)?"ByeDPI":"Direct")+" · UDP: "+(policy==ByeDpiUdpPolicy.VPN?"Релей":policy.label)+
+                " · UDP разрешён: "+(connection.allowUdp?"да":"нет")+" · IP: "+connection.ipMode+" · MTU: "+connection.mtu;
             app.main.post(()->{if(!stopping&&independentSocks==socks)app.error(dnsEvidence);});
             final ByeDpiScanner hop=connectionByeDpi;
             final SubscriptionRelay relay=connectionRelay;
@@ -1006,7 +1008,7 @@ public final class TunnelService extends VpnService {
                 if(!stopping&&sessionGeneration==token&&independentTun==hev)stopTunnel("noVPN: локальный TUN остановлен");
             }));
             final long measured=ms;
-            final String detail="noVPN · "+request.mode.label+" · HEV · "+(relay==null?"":"Relay "+RelaySettings.label(relay.settings.mode)+" · ")+"UDP: "+policy.label+verification;
+            final String detail="noVPN · "+request.mode.label+" · HEV · "+(relay==null?"":"Relay "+RelaySettings.label(relay.settings.mode)+" · ")+"UDP: "+(policy==ByeDpiUdpPolicy.VPN?"Релей":policy.label)+verification;
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
                 app.active=-1;app.activeEngine="tun2socks";app.activeHostTun=true;app.awgLatency=measured;

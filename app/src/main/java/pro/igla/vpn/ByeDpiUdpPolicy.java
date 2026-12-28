@@ -13,6 +13,22 @@ enum ByeDpiUdpPolicy {
         try{return valueOf(prefs.getString("udp_policy",VPN.name()));}
         catch(IllegalArgumentException|ClassCastException invalid){return VPN;}
     }
+    private static final String NO_VPN_POLICY="no_vpn_udp_policy_v1";
+    // noVPN has no remote VPN exit. Keep this choice independent of VPN/whitelist UDP.
+    static ByeDpiUdpPolicy readNoVpn(SharedPreferences prefs,boolean dpi,boolean relay){
+        ByeDpiUdpPolicy legacy=read(prefs);
+        ByeDpiUdpPolicy fallback=legacy==VPN?(relay?VPN:DIRECT):legacy;
+        ByeDpiUdpPolicy selected;
+        try{selected=valueOf(prefs.getString(NO_VPN_POLICY,fallback.name()));}
+        catch(IllegalArgumentException|ClassCastException invalid){selected=fallback;}
+        if(selected==BYEDPI&&!dpi)return DIRECT;
+        if(selected==VPN&&(!relay||dpi))return prefs.contains(NO_VPN_POLICY)?BLOCK:DIRECT;
+        return selected;
+    }
+    static ByeDpiUdpPolicy effectiveNoVpn(SharedPreferences prefs,boolean allowUdp,boolean dpi,boolean relay){
+        return allowUdp?readNoVpn(prefs,dpi,relay):BLOCK;
+    }
+    void saveNoVpn(SharedPreferences prefs){prefs.edit().putString(NO_VPN_POLICY,name()).apply();}
     static final String VPN_POLICY="vpn_udp_policy_v1";
     static ByeDpiUdpPolicy readVpn(SharedPreferences prefs){
         try{return valueOf(prefs.getString(VPN_POLICY,read(prefs).combined().name())).combined();}

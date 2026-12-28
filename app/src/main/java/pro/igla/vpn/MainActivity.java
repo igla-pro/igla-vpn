@@ -1363,7 +1363,7 @@ public final class MainActivity extends Activity {
 
     private boolean canStartStandaloneByeDpi(android.content.SharedPreferences prefs){
         String network=ScanNetwork.current(this);
-        return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?HevTunSession.packaged()&&(ConnectionMode.read(this)==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)))&&canResetVpnSettings()
+        return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?app.engines.noVpnAvailable(app.engines.noVpnMode())&&(ConnectionMode.read(this)==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)))&&canResetVpnSettings()
             &&!app.systemAlwaysOn&&!app.systemLockdown&&byeDpiScanner==null&&!network.isEmpty()
             &&(ConnectionMode.read(this).localRouted()||!ProfileCatalog.preset(this,ProfileCatalog.Use.BYEDPI).isEmpty()||ByeDpiCatalog.autoSelect(prefs)||(!prefs.getString("verified_"+network,"").isEmpty()&&!prefs.getString("verified_hosts_"+network,"").isEmpty()));
     }
@@ -1611,12 +1611,11 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
         });
         dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
-        boolean localOnly=ConnectionMode.noVpnEnabled(this)&&activeTransportProfile(id);
-        settingsEntry(root,localOnly?"Сеть":"Сеть, TLS и ECH",localOnly?"MTU, IP, UDP":"TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
+        settingsEntry(root,"Сеть, TLS и ECH","TCP, UDP, IP, MTU, Mux, Sniffing, Fragmentation, Noise",()->{
             SettingsPage<ConnectionSettings> page=connectionPage(repo);
             namedPresetDialog(page,()->repo.saveConnection(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
         });
-        if(!localOnly)settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
+        settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
             SettingsPage<ChainSettings> page=chainPage(repo);
             namedPresetDialog(page,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"chain_v1");
         });
@@ -1657,7 +1656,11 @@ public final class MainActivity extends Activity {
         relayCard.setContentDescription("Relay");relayCard.setClickable(true);relayCard.setFocusable(true);
         relayCard.setOnClickListener(v->chooseSharedRelay(id,()->((TextView)relayCard.getChildAt(0)).setText(sharedRelayLabel(id))));
         addCard(root,relayCard);
-        root.addView(routeNote("Настройки сервера (SNI, Host, сертификат, CDN) сохраняются в его конфигурации. Relay использует общие адрес и ключ; VPN и noVPN требуют соответствующей серверной роли."));
+        Button transport=routingButton(subscriptionTransportLabel(repo),()->{});
+        root.addView(transport,-1,-2);
+        transport.setOnClickListener(v->chooseSubscriptionTransport(repo,transport));
+        settingsEntry(root,"DoH для ECH / CDN","Резервный резолвер HTTPS-загрузок",()->showSubscriptionResolver(repo));
+        root.addView(routeNote("Способ HTTPS-загрузки используется для запросов приложения, не для произвольного трафика TUN. HEV не изменяет TLS приложений. Настройки сервера (SNI, Host, сертификат, CDN) сохраняются в его конфигурации. Relay использует общие адрес и ключ; VPN и noVPN требуют соответствующей серверной роли."));
         ScrollView scroll=new ScrollView(this);scroll.addView(root);
         new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
     }
@@ -1745,11 +1748,6 @@ public final class MainActivity extends Activity {
         });
         addProfileSelectors(root,()->ProfileCatalog.Use.SUBSCRIPTIONS);
         refreshProfileSelectors(root,ProfileCatalog.Use.SUBSCRIPTIONS);
-        Button transport=routingButton("Способ загрузки  ▾",()->{});
-        transport.setTag("subscription-method");transport.setText(subscriptionTransportLabel(new SettingsRepository(this)));
-        root.addView(transport,-1,-2);
-        transport.setOnClickListener(v->chooseSubscriptionTransport(new SettingsRepository(this),transport));
-        settingsEntry(root,"DoH для ECH","Резервный резолвер выбранного пресета",()->showSubscriptionResolver(new SettingsRepository(this)));
         Button sources=routingButton("Резервные серверы: "+options.source().label+"  ▾",()->{});
         root.addView(sources,-1,-2);
         Button selected=routingButton("Выбрать подписки…",()->showBackupSubscriptionChoices(options));
@@ -1792,7 +1790,8 @@ public final class MainActivity extends Activity {
     }
     private void showGeneralConnectionSettings(){
         LinearLayout root=box(true);SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);
-        settingsEntry(root,"Ядро VPN",app.engines.mode(),this::showEngineChoice);
+        settingsEntry(root,"Ядро VPN",EngineManager.label(app.engines.mode()),()->showEngineChoice(false));
+        if(BuildConfig.SINGLE_APK_TUN)settingsEntry(root,"Движок noVPN",EngineManager.label(app.engines.noVpnMode()),()->showEngineChoice(true));
         settingsEntry(root,"Стабильность","Восстановление и резервный сервер",()->{
             SettingsPage<RecoverySettings> page=recoveryPage(repo);settingsDialog(Collections.singletonList(page),0,()->repo.saveRecovery(page.read.get()),"Стабильность",()->false);
         });
@@ -1883,7 +1882,7 @@ public final class MainActivity extends Activity {
         boolean[] enabled=new boolean[modes.size()];
         java.util.Set<String> saved=RelaySettings.sharedAuto(this,id);
         for(int i=0;i<enabled.length;i++)enabled[i]=saved.contains(modes.get(i));
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · порядок проверки relay")
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · выбранные реле по порядку")
             .setMultiChoiceItems(labels.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -2613,7 +2612,7 @@ public final class MainActivity extends Activity {
     }
     private boolean canPowerConnect(){
         ConnectionMode mode=ConnectionMode.read(this);
-        if(mode.localRouted())return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?HevTunSession.packaged()&&(mode==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)));
+        if(mode.localRouted())return BuildConfig.SINGLE_APK_TUN&&(ConnectionMode.noVpnEnabled(this)?app.engines.noVpnAvailable(app.engines.noVpnMode())&&(mode==ConnectionMode.DIRECT||ByeDpiScanner.available(this)):(app.engines.available(EngineManager.SING)||app.engines.available(EngineManager.XRAY)));
         return !app.profiles.isEmpty()||(mode==ConnectionMode.ONLY
             &&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))!=ByeDpiUdpPolicy.VPN);
     }
@@ -2776,22 +2775,29 @@ public final class MainActivity extends Activity {
         return !app.awgMode&&canChangeMode();
     }
 
-    private void showEngineChoice(){
+    private void showEngineChoice(){showEngineChoice(ConnectionMode.noVpnEnabled(this));}
+    private void showEngineChoice(boolean local){
         if(!canChooseEngine())return;
         java.util.List<String> modes=new java.util.ArrayList<>();
-        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})if(app.engines.available(mode))modes.add(mode);
-        new AlertDialog.Builder(this).setTitle("Ядро VPN").setSingleChoiceItems(modes.toArray(new String[0]),Math.max(0,modes.indexOf(app.engines.mode())),(d,i)->{
+        for(String mode:local?new String[]{EngineManager.AUTO,EngineManager.HEV,EngineManager.XRAY,EngineManager.SING}:new String[]{EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING})
+            if(local?app.engines.noVpnAvailable(mode):app.engines.available(mode))modes.add(mode);
+        String[] labels=modes.stream().map(EngineManager::label).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle(local?"Движок noVPN":"Ядро VPN").setSingleChoiceItems(labels,Math.max(0,modes.indexOf(local?app.engines.noVpnMode():app.engines.mode())),(d,i)->{
             if(!canChooseEngine()){d.dismiss();return;}
             String mode=modes.get(i);
-            if(mode.equals(app.engines.mode())){d.dismiss();return;}
+            if(mode.equals(local?app.engines.noVpnMode():app.engines.mode())){d.dismiss();return;}
+            if(local){
+                app.engines.noVpnMode(mode);d.dismiss();
+                presetSaved(ConnectionMode.noVpnEnabled(this));return;
+            }
             try{
-                if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
+                if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
                     if(EngineManager.SING.equals(mode)&&!route.supports(false))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
                     if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
                 }
                 d.dismiss();
                 app.engines.mode(mode);
-                if(modeReconnectPending())reconnectMode();else app.refresh();
+                presetSaved(!ConnectionMode.noVpnEnabled(this));
             }catch(RuntimeException invalid){importNotice("Ядро несовместимо с текущими настройками");}
         }).setNegativeButton("Отмена",null).show();
     }
@@ -3974,8 +3980,8 @@ public final class MainActivity extends Activity {
         ConnectionSettings initial;
         try {initial=repo.connection();} catch(IllegalArgumentException bad) {initial=ConnectionSettings.defaults();}
         LinearLayout wrap=box(true);
-        boolean localOnly=ConnectionMode.noVpnEnabled(this)&&activeTransportProfile(repo.transportId());
-        if(localOnly)wrap.addView(routeNote("noVPN / HEV: параметры VPN-ядер скрыты; сохранённые значения остаются для VPN."));
+        boolean localOnly=false;
+        wrap.addView(routeNote("Параметры соединения с VPN-сервером применяются только к совместимому исходящему транспорту. HEV использует MTU, IP и UDP."));
         wrap.addView(text("MTU системного TUN (1280–1500 байт)",14,INK,false));
         EditText mtu=field("1500");mtu.setInputType(InputType.TYPE_CLASS_NUMBER);mtu.setText(String.valueOf(initial.mtu));mtu.setTag("settings-mtu");wrap.addView(mtu,-1,-2);
         int vpnOptionsStart=wrap.getChildCount();
@@ -5021,7 +5027,7 @@ public final class MainActivity extends Activity {
         protocolChoice.setText("Тип: "+protocolName+(extraFilters>0?" +"+extraFilters:"")+" ▾");
         protocolChoice.setContentDescription("Тип протокола: "+protocolName);
         protocolChoice.setEnabled(true);
-        engineChoice.setText("Ядро: "+app.engines.mode()+"  ▾");
+        engineChoice.setText("Ядро: "+EngineManager.label(noVpn?app.engines.noVpnMode():app.engines.mode())+"  ▾");
         engineChoice.setEnabled(canChooseEngine());
         engineChoice.setAlpha(engineChoice.isEnabled()?1f:.55f);
         boolean scanning=app.state==State.SCANNING;
@@ -5971,4 +5977,5 @@ public final class MainActivity extends Activity {
         }
     }
 }
+
 

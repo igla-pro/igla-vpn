@@ -593,10 +593,20 @@ final class DnsManager {
                                String byeTag)throws JSONException,java.io.IOException{
         if(!settings.enabled)return standaloneOperatorDns(base,xray,operator);
         if(settings.fake)throw new java.io.IOException("FakeDNS недоступен в локальном режиме без VPN");
-        settings=settings.resolveVpnNetwork(operator);
-        JSONObject root=new JSONObject(compile(base,xray,routing,unsplit(settings),geo));
-        Choice c=choice(settings,action,false,operator,true,
-            byeTag!=null&&hasOutbound(root,byeTag)?byeTag:null,xray);
+        // Select the local resolver before compiling. The unused VPN resolver
+        // may be DoT, network DNS or another incompatible source.
+        DnsSettings.Source source=action==RoutingSettings.Action.BYEDPI?settings.byeDpiSource:settings.directSource;
+        if(source==DnsSettings.Source.VPN)throw new java.io.IOException("DNS VPN недоступен без VPN");
+        DnsSettings.Endpoint local=source.needsNetwork(false)?operator:
+            source.endpoint(action==RoutingSettings.Action.BYEDPI?settings.byeDpi:settings.domestic);
+        if(local==null)throw new java.io.IOException("DNS текущей сети недоступен");
+        String target=action==RoutingSettings.Action.BYEDPI&&!source.needsNetwork(false)&&!"udp".equals(local.type)?byeTag:"direct";
+        if(target==null)throw new java.io.IOException("DNS через ByeDPI требует активный TCP-переход");
+        Choice c=new Choice(local,target);
+        DnsSettings effective=new DnsSettings(true,false,false,local.address(),local.address(),
+            settings.strategy,settings.hostText(),DnsSettings.Source.CUSTOM,DnsSettings.Source.CUSTOM,
+            local.address(),true,DnsSettings.Source.CUSTOM);
+        JSONObject root=new JSONObject(compile(base,xray,routing,effective,geo));
         JSONObject dns=root.getJSONObject("dns");
         if(xray){
             dns.put("servers",new JSONArray().put(xserver(c.endpoint,"dns-remote")));
@@ -757,3 +767,4 @@ final class DnsManager {
                 Arrays.asList("domestic-dns","dns-route-direct").contains(fallback)?"Direct":primaryRoute)+endpoints;
     }
 }
+

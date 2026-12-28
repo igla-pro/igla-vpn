@@ -776,8 +776,38 @@ public final class TunnelService extends VpnService {
     }
     /** A local-only TUN never compiles or starts a remote VPN profile. */
     private void startLocalRoutes(ByeDpiStandalone.Request request){
-        if(ConnectionMode.noVpnEnabled(this)){startIndependentNoVpn(request);return;}
-        try{
+        if(ConnectionMode.noVpnEnabled(this)){
+            List<String> failures=new ArrayList<>();
+            for(String engine:app.engines.noVpnCandidates()){
+                if(stopping||cleanupFailed)break;
+                try{
+                    if(EngineManager.HEV.equals(engine))startIndependentNoVpn(request);
+                    else startCoreLocalRoutes(request,engine);
+                    return;
+                }catch(Exception|LinkageError failure){
+                    String detail="noVPN · "+engine+" · "+byeDpiError(failure);
+                    failures.add(detail);
+                    app.main.post(()->app.error(detail));
+                    try{
+                        closeScanSession();
+                        closeRelayHop();closeByeDpiHop();
+                    }catch(Exception|LinkageError cleanup){
+                        cleanupFailed=true;break;
+                    }
+                }
+            }
+            if(!stopping)app.main.post(()->stopTunnel(failures.isEmpty()?"noVPN: движок недоступен":String.join(" · ",failures)));
+            return;
+        }
+        String engine=EngineManager.AUTO.equals(request.engineMode)?
+            (app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY):request.engineMode;
+        try{startCoreLocalRoutes(request,engine);}
+        catch(Exception|LinkageError failure){
+            if(!stopping)app.main.post(()->stopTunnel(request.mode.label+" · "+byeDpiError(failure)));
+        }
+    }
+    private void startCoreLocalRoutes(ByeDpiStandalone.Request request,String engine)throws Exception{
+            final boolean noVpn=ConnectionMode.noVpnEnabled(this);
             SettingsRepository repo=new SettingsRepository(this);
             routing=ConnectionMode.localRouting(this,repo.routing());requestedRouting=routing;
             if(!RoutingPresetEditor.editable(routing.mode))throw new IOException("Выберите пользовательский или страновой пресет");
@@ -811,15 +841,13 @@ public final class TunnelService extends VpnService {
                 if(relayUdp&&ByeDpiUdpPolicy.read(ByeDpiCatalog.prefs(this))==ByeDpiUdpPolicy.VPN)policy=ByeDpiUdpPolicy.VPN;
             }
             Profile template=useRelay?connectionRelay.vpnEntry():Profile.parse("socks://127.0.0.1:"+(port>0?port:1)+"#LocalRoutes");
-            String engine=EngineManager.AUTO.equals(request.engineMode)?
-                (app.engines.available(EngineManager.SING)?EngineManager.SING:EngineManager.XRAY):request.engineMode;
             EngineManager.ScanSelection choices=app.engines.connectSelection(template,engine);
             if(choices.candidates.size()!=1)throw new IOException("Локальная маршрутизация: ядро недоступно");
             EngineManager.Candidate candidate=choices.candidates.get(0);
             boolean xray=candidate.engine.usesHostTun();
             if(routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
             if(routing.hasAppRules()&&xray&&!XrayAppRouting.available())throw new IOException(XrayAppRouting.UNSUPPORTED);
-            if(!routing.supports(xray)||!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
+            if(!routing.supports(xray)||!noVpn&&!dns.supports(xray))throw new IOException("Настройки DNS / маршрутизации несовместимы с ядром");
             org.json.JSONObject base=new org.json.JSONObject(candidate.config);
             if(!useRelay&&port==0){
                 base.put("outbounds",new org.json.JSONArray().put(new org.json.JSONObject()
@@ -843,12 +871,29 @@ public final class TunnelService extends VpnService {
                 config=DnsManager.standaloneOperatorDns(config,xray,operatorDns);
             }
             config=ConnectionSettings.compile(config,xray,connection);
+            if(noVpn&&!xray){
+                // Native sing-box rejects a DNS detour to a bare direct outbound.
+                org.json.JSONObject root=new org.json.JSONObject(config);
+                org.json.JSONArray outs=root.getJSONArray("outbounds");
+                java.util.Set<String> directTags=new java.util.HashSet<>();
+                for(int i=0;i<outs.length();i++){
+                    org.json.JSONObject out=outs.getJSONObject(i);
+                    if("direct".equals(out.optString("type")))directTags.add(out.optString("tag"));
+                }
+                org.json.JSONArray servers=root.getJSONObject("dns").getJSONArray("servers");
+                for(int i=0;i<servers.length();i++){
+                    org.json.JSONObject server=servers.getJSONObject(i);
+                    if(directTags.contains(server.optString("detour")))server.remove("detour");
+                }
+                config=root.toString();
+            }
             if(stopping||cleanupFailed||prepare(this)!=null)throw new IOException("Подключение отменено");
             if(hop!=null)hop.requireUnderlyingNetwork(network);
             activeAdapter=candidate.engine;
             long token=++sessionGeneration;
+            final java.util.concurrent.atomic.AtomicBoolean ready=new java.util.concurrent.atomic.AtomicBoolean(false);
             core=candidate.engine.open(this,()->app.main.post(()->{
-                if(sessionGeneration==token&&!stopping&&app.byeDpiMode)stopTunnel("Локальный TUN остановлен");
+                if(ready.get()&&sessionGeneration==token&&!stopping&&app.byeDpiMode)stopTunnel("Локальный TUN остановлен");
             }),code->{});
             stage(State.STARTING,request.mode.label+" · создание TUN");
             if(stopping)throw new IOException("Подключение отменено");
@@ -858,6 +903,12 @@ public final class TunnelService extends VpnService {
             if(stopping||!core.isRunning()||tun==null)throw new IOException("TUN не установлен");
             app.liveDnsSnapshot=dnsSnapshot;
             routedRequest(()->new TunTraffic(this,()->stopping).awaitVpn());
+            if(noVpn&&request.mode==ConnectionMode.LOCAL_DPI&&!request.hosts.isEmpty()){
+                ByeDpiStandalone.LocalVerification verified=routedRequest(
+                    ()->ByeDpiStandalone.verifyLocalRouted(this,request.hosts,()->stopping||core==null||!core.isRunning()),
+                    120000L);
+                if(verified.passed==0)throw new IOException("HTTPS не подтверждён");
+            }
             if(hop!=null){
                 hop.requireUnderlyingNetwork(network);
                 hop.watchHopExit(()->app.main.post(()->{
@@ -876,7 +927,9 @@ public final class TunnelService extends VpnService {
                     udpLabel+=" · STUN не подтверждён";
                 }
             }
-            final String detail=request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+RelaySettings.label(connectionRelay==null?RelaySettings.localMode(this):connectionRelay.settings.mode)+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
+            if(stopping||!core.isRunning())throw new IOException("Локальный TUN остановлен");
+            ready.set(true);
+            final String detail=(noVpn?"noVPN · "+candidate.engine.name()+" · ":"")+request.mode.label+" · TUN установлен · "+(useRelay?"TCP VPN-правил через "+RelaySettings.label(connectionRelay==null?RelaySettings.localMode(this):connectionRelay.settings.mode)+(relayUdp?" · UDP relay разрешён (трафик не проверен)":" · UDP relay блокируется"):"VPN-правила блокируются")+" · UDP: "+udpLabel+
                 (ruleHops!=null&&ruleHops.size()>0?" · индивидуальных стратегий "+ruleHops.size():"")+" · маршруты отдельно не проверены";
             app.main.post(()->{
                 if(stopping||!app.byeDpiMode||sessionGeneration!=token)return;
@@ -886,12 +939,9 @@ public final class TunnelService extends VpnService {
                 getSystemService(NotificationManager.class).notify(NOTIFICATION,notification(detail));
                 watchAwgNetwork(network);
             });
-        }catch(Exception|LinkageError failure){
-            if(!stopping)app.main.post(()->stopTunnel(request.mode.label+" · "+byeDpiError(failure)));
-        }
     }
-    /** noVPN is a local data plane, never an EngineManager candidate. */
-    private void startIndependentNoVpn(ByeDpiStandalone.Request request){
+    /** Independent HEV data plane; no remote VPN candidate. */
+    private void startIndependentNoVpn(ByeDpiStandalone.Request request)throws Exception{
         String phase="настройки";
         try{
             if(!HevTunSession.packaged())throw new IOException("noVPN: HEV tun2socks отсутствует в APK");
@@ -1018,8 +1068,7 @@ public final class TunnelService extends VpnService {
                 watchAwgNetwork(network);
             });
         }catch(Exception|LinkageError failure){
-            final String detail="noVPN · "+phase+" · "+byeDpiError(failure);
-            if(!stopping)app.main.post(()->stopTunnel(detail));
+            throw new IOException(phase+" · "+byeDpiError(failure),failure);
         }
     }
     private HevTunSession independentTun;
@@ -3537,5 +3586,6 @@ public final class TunnelService extends VpnService {
         super.onDestroy();
     }
 }
+
 
 

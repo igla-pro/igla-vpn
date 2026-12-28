@@ -10,7 +10,8 @@ import java.security.MessageDigest;
 /** Selection never changes an in-flight session: candidates carry the compiled
  * config and exact adapter. The service exclusively owns the active session. */
 final class EngineManager {
-    static final String AUTO="Оба", XRAY="Xray", SING="sing-box";
+    static final String AUTO="Оба", XRAY="Xray", SING="sing-box", HEV="HEV";
+    static String label(String mode){return AUTO.equals(mode)?"Авто":mode;}
     static final class Candidate {
         final VpnEngine engine;
         final String config;
@@ -36,6 +37,25 @@ final class EngineManager {
         String stored=prefs.getString("mode",AUTO);
         if("Авто".equals(stored)) stored=AUTO;
         return available(stored)?stored:dual()?AUTO:engines.get(0).name();
+    }
+    String noVpnMode(){
+        String saved=prefs.getString("no_vpn_engine_v1",AUTO);
+        if("Авто".equals(saved))saved=AUTO;
+        return AUTO.equals(saved)||HEV.equals(saved)||XRAY.equals(saved)||SING.equals(saved)?saved:AUTO;
+    }
+    boolean noVpnAvailable(String mode){
+        if(AUTO.equals(mode))return noVpnAvailable(HEV)||available(SING)||available(XRAY);
+        return HEV.equals(mode)?HevTunSession.packaged():available(mode);
+    }
+    void noVpnMode(String mode){
+        if(noVpnAvailable(mode))prefs.edit().putString("no_vpn_engine_v1",mode).apply();
+    }
+    List<String> noVpnCandidates(){
+        String mode=noVpnMode();
+        List<String> result=new ArrayList<>();
+        for(String name:new String[]{HEV,SING,XRAY})
+            if((AUTO.equals(mode)||name.equals(mode))&&noVpnAvailable(name))result.add(name);
+        return result;
     }
     void mode(String mode) { if(available(mode)) prefs.edit().putString("mode",mode).apply(); }
     static boolean permits(String mode,String engine) { return AUTO.equals(mode)||engine.equals(mode); }
@@ -221,4 +241,5 @@ final class EngineManager {
         return Checks.run(url->engine.probe(config,url),cancelled);
     }
 }
+
 

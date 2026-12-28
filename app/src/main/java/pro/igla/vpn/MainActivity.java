@@ -1838,7 +1838,14 @@ public final class MainActivity extends Activity {
         if(RelaySettings.shared(this,id)){
             String mode=RelaySettings.sharedMode(this,id);
             boolean vpn=!"off".equals(RelaySettings.vpnMode(this,false,id)),local=!"off".equals(RelaySettings.localMode(this,id));
-            return RelaySettings.label(mode)+(vpn!=local?(vpn?" · старый VPN":" · старый noVPN"):"");
+            String label=RelaySettings.label(mode);
+            if(RelaySettings.AUTO.equals(mode)){
+                java.util.Set<String> chosen=RelaySettings.sharedAuto(this,id);
+                List<String> names=new ArrayList<>();
+                for(String relay:RelaySettings.AUTO_ORDER)if(chosen.contains(relay))names.add(RelaySettings.label(relay));
+                if(!names.isEmpty())label+=" · "+String.join(" → ",names);
+            }
+            return label+(vpn!=local?(vpn?" · старый VPN":" · старый noVPN"):"");
         }
         String vpn=RelaySettings.legacyMode(this,id,"vpn"),white=RelaySettings.legacyMode(this,id,"whitelist"),local=RelaySettings.legacyMode(this,id,"whitelist_local");
         if("off".equals(vpn)&&"off".equals(white)&&"off".equals(local))return "Выключен";
@@ -1881,7 +1888,7 @@ public final class MainActivity extends Activity {
         if(modes.isEmpty()){importNotice("Сначала сохраните хотя бы один общий relay");return;}
         boolean[] enabled=new boolean[modes.size()];
         java.util.Set<String> saved=RelaySettings.sharedAuto(this,id);
-        for(int i=0;i<enabled.length;i++)enabled[i]=saved.contains(modes.get(i));
+        for(int i=0;i<enabled.length;i++)enabled[i]=saved.isEmpty()||saved.contains(modes.get(i));
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Авто · выбранные реле по порядку")
             .setMultiChoiceItems(labels.toArray(new String[0]),enabled,(dialog,i,value)->enabled[i]=value)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -2792,8 +2799,8 @@ public final class MainActivity extends Activity {
             }
             try{
                 if(BuildConfig.SINGLE_APK_TUN){SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN);ConnectionSettings c=repo.connection();DnsSettings n=repo.dns();RoutingSettings route=repo.routing();
-                    if(EngineManager.SING.equals(mode)&&!route.supports(false))throw new IllegalArgumentException("Текущие настройки требуют Xray или Оба");
-                    if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Оба");
+                    if(EngineManager.SING.equals(mode)&&!route.supports(false))throw new IllegalArgumentException("Текущие настройки требуют Xray или Авто");
+                    if(EngineManager.XRAY.equals(mode)&&(!n.supports(true)||!route.supports(true)))throw new IllegalArgumentException("Текущие настройки требуют sing-box или Авто");
                 }
                 d.dismiss();
                 app.engines.mode(mode);
@@ -3123,7 +3130,7 @@ public final class MainActivity extends Activity {
             if(app.engines.available(mode)&&app.engines.candidates(profile,mode).stream().anyMatch(ConnectionMode::compatible))modes.add(mode);
         if(modes.size()==2)modes.add(EngineManager.AUTO);
         if(modes.isEmpty())return;
-        String[] choices=modes.toArray(new String[0]);
+        String[] choices=modes.stream().map(EngineManager::label).toArray(String[]::new);
         int initial=Math.max(0,modes.indexOf(app.engines.mode()));
         final int[] choice={initial};
         new AlertDialog.Builder(this).setTitle("Сравнить стратегии · "+ProfileList.displayName(profile))
@@ -3134,7 +3141,7 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Сравнительная проверка · "+choices[choice[0]])
                     .setMessage("Обычный VPN, ByeDPI без модификации, текущая (или первая из списка) и альтернативная стратегия.\n\nHTTPS через локальный прокси, без создания TUN. Те же параметры транспорта профиля, без сторонних цепочек. Результаты массовых проверок и текущая стратегия не изменятся. Сравнение можно остановить.")
                     .setNegativeButton("Отмена",null)
-                    .setPositiveButton("Начать",(d,w)->requestByeDpiComparison(profile,choices[choice[0]])).show();
+                    .setPositiveButton("Начать",(d,w)->requestByeDpiComparison(profile,modes.get(choice[0]))).show();
             }).show();
     }
     private void requestByeDpiComparison(Profile profile,String mode){
@@ -3667,11 +3674,11 @@ public final class MainActivity extends Activity {
     private SettingsPage<GeneralOptions> enginePage() {
         LinearLayout wrap=box(true);
         java.util.List<String> modes=new java.util.ArrayList<>();
-        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})
+        for(String mode:new String[]{EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING})
             if(app.engines.available(mode))modes.add(mode);
         wrap.addView(text("Ядро для подключений и проверки",16,INK,true));
         Spinner choice=new Spinner(this);
-        choice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes));
+        choice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes.stream().map(EngineManager::label).toArray(String[]::new)));
         choice.setSelection(Math.max(0,modes.indexOf(app.engines.mode())));
         choice.setTag("settings-engine");wrap.addView(choice,-1,-2);
         Button versions=button("Версии ядер",BLUE,PANEL);
@@ -3680,7 +3687,7 @@ public final class MainActivity extends Activity {
         wrap.addView(versions);
         CheckBox autoSpeed=new CheckBox(this);autoSpeed.setText("Автоматический замер скорости при подключении");
         autoSpeed.setChecked(new SettingsRepository(this).autoMeasureSpeed());wrap.addView(autoSpeed);
-        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Оба. В режиме Оба приложение выбирает совместимый движок. При подключении по умолчанию выполняется один короткий замер скорости (256 КиБ). Автозамер можно выключить для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно повторно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
+        return new SettingsPage<>("Общие","Выберите Xray, sing-box или Авто. В режиме Авто приложение выбирает совместимый движок. При подключении по умолчанию выполняется один короткий замер скорости (256 КиБ). Автозамер можно выключить для экономии заряда; обязательная проверка VPN сохраняется. Скорость можно повторно измерить вручную на главной.",wrap,()->new GeneralOptions(modes.get(choice.getSelectedItemPosition()),autoSpeed.isChecked()));
     }
     private SettingsPage<ScanOptions> scanPage(ScanOptions initial) {
         LinearLayout wrap=box(true);
@@ -4491,11 +4498,11 @@ public final class MainActivity extends Activity {
         LinearLayout form=page.form;
         form.setFocusableInTouchMode(true);
         java.util.List<String> modes=new java.util.ArrayList<>();
-        for(String mode:new String[]{EngineManager.XRAY,EngineManager.SING,EngineManager.AUTO})
+        for(String mode:new String[]{EngineManager.AUTO,EngineManager.XRAY,EngineManager.SING})
             if(app.engines.available(mode))modes.add(mode);
         Spinner engine=new Spinner(this);
         engine.setTag("scan-dialog-engine");
-        engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes));
+        engine.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,modes.stream().map(EngineManager::label).toArray(String[]::new)));
         engine.setSelection(Math.max(0,modes.indexOf(saved==null?app.engines.mode():saved.engine)));
         form.addView(text("Ядро (для проверки и подключения)",14,INK,false),0);
         form.addView(engine,1,new LinearLayout.LayoutParams(-1,-2));

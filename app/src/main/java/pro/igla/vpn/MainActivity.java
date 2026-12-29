@@ -1639,7 +1639,20 @@ public final class MainActivity extends Activity {
                 return scanDns.isChecked()?chosen:new DnsSettings(false,false,chosen.fake,chosen.remote.address(),chosen.domestic.address(),
                     chosen.strategy,chosen.hostText(),chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
             });
-        namedPresetDialog(page,()->catalog.saveDns(id,page.read.get()),catalog.label(ProfileCatalog.Kind.DNS,id),()->activeDnsProfile(id),ProfileCatalog.Kind.DNS,id,"value");
+        styleSettingsForm(page.form);
+        final android.app.Dialog[] editor={null};
+        editor[0]=transportForm(catalog.label(ProfileCatalog.Kind.DNS,id),page.form,null,()->{
+            try{if(!dnsEditAllowed())return;
+                DnsSettings before=catalog.dns(id),next=ProfileCatalog.single(DnsSettings.Source.AUTO,DnsSettings.DEFAULT_VPN_DNS,DnsSettings.Strategy.AUTO,false,"");
+                catalog.saveDns(id,next);editor[0].dismiss();
+                presetSaved(!before.serialize().equals(catalog.dns(id).serialize())&&activeDnsProfile(id));showNamedDnsProfile(id);
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },()->{
+            try{if(!dnsEditAllowed())return;
+                DnsSettings before=catalog.dns(id);catalog.saveDns(id,page.read.get());editor[0].dismiss();
+                presetSaved(!before.serialize().equals(catalog.dns(id).serialize())&&activeDnsProfile(id));
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },true);
     }
     private android.app.Dialog transportForm(String title,LinearLayout content,CheckBox all,
             Runnable reset,Runnable close,boolean saveOnBack){

@@ -10,13 +10,34 @@ final class Hy2TlsPolicy {
     final String mode,pin;
     private Hy2TlsPolicy(String mode,String pin){this.mode=mode;this.pin=pin;}
     static boolean applies(Profile p){return "hy2".equals(p.protocol)||"hysteria2".equals(p.protocol);}
-    static boolean permitsTrustOffer(Profile p){
-        if(!applies(p))return false;
-        java.util.Map<String,String> values=DpiOptions.serverValues(p);
-        for(String key:new String[]{"pin","pinSHA256","pcs","vcn","certificate_public_key_sha256","pinnedPeerCertSha256"})
-            if(values.containsKey(key))return false;
-        return true;
+    // The automated HY2 retry stays HY2-only. Manual TLS trust also works
+    // with the ordinary TLS outbounds supported by the two compilers.
+    static boolean supportsTls(Profile p){
+        if(p==null||p.isAwg())return false;
+        if(!java.util.Arrays.asList("vless","vmess","trojan","hy2","hysteria2","tuic").contains(p.protocol))return false;
+        try{
+            java.util.Map<String,String> values=DpiOptions.serverValues(p);
+            String security=values.get("security");
+            if(security==null&&"vmess".equals(p.protocol))security=vmess(p).optString("tls","none");
+            if(security==null)security=("trojan".equals(p.protocol)||applies(p)||"tuic".equals(p.protocol))?"tls":"none";
+            return "tls".equalsIgnoreCase(security);
+        }catch(Exception invalid){return false;}
     }
+    private static JSONObject vmess(Profile p)throws JSONException{
+        String raw=p.raw.split("[?#]",2)[0].substring(8);
+        return new JSONObject(new String(Base64.getDecoder().decode(raw.replace('-','+').replace('_','/')),java.nio.charset.StandardCharsets.UTF_8));
+    }
+    static boolean sourceHasTrust(Profile p){
+        try{
+            java.util.Map<String,String> values=DpiOptions.serverValues(p);
+            JSONObject vm="vmess".equals(p.protocol)?vmess(p):null;
+            for(String key:new String[]{"pin","pinSHA256","pcs","vcn","certificate_public_key_sha256","pinnedPeerCertSha256","verifyPeerCertByName"})
+                if(values.containsKey(key)||vm!=null&&vm.has(key))return true;
+            return false;
+        }catch(Exception invalid){return true;}
+    }
+    static boolean permitsTrustOffer(Profile p){return applies(p)&&!sourceHasTrust(p);}
+
     static String key(Profile p){return "hy2_tls_v1_"+ProfileList.identity(p);}
     static Hy2TlsPolicy defaults(){return new Hy2TlsPolicy(DEFAULT,"");}
     static Hy2TlsPolicy of(String mode,String pin){
@@ -38,7 +59,7 @@ final class Hy2TlsPolicy {
     }
     String encode(){return mode+":"+pin;}
     static Hy2TlsPolicy read(SharedPreferences prefs,Profile p){
-        if(!applies(p))return defaults();
+        if(!supportsTls(p))return defaults();
         try{
             String value=prefs.getString(key(p),DEFAULT+":");
             String[] parts=value.split(":",2);
@@ -46,7 +67,7 @@ final class Hy2TlsPolicy {
         }catch(RuntimeException invalid){return defaults();}
     }
     static Hy2TlsPolicy readStored(ServerDatabase prefs,Profile p){
-        if(!applies(p))return defaults();
+        if(!supportsTls(p))return defaults();
         try{
             String value=prefs.getString(key(p),DEFAULT+":");
             String[] parts=value.split(":",2);
@@ -55,16 +76,16 @@ final class Hy2TlsPolicy {
     }
     String notice(Profile profile){
         switch(mode){
-            case INSECURE:return "HY2: проверка сертификата отключена с разрешения пользователя только для этого сервера (sing-box)";
-            case XRAY_PIN:return "HY2: используется вручную закреплённый SHA-256 сертификата (Xray)";
-            case SING_PIN:return "HY2: используется вручную закреплённый SHA-256 публичного ключа (sing-box)";
+            case INSECURE:return "TLS: проверка сертификата отключена с разрешения пользователя только для этого сервера (sing-box)";
+            case XRAY_PIN:return "TLS: используется вручную закреплённый SHA-256 сертификата (Xray)";
+            case SING_PIN:return "TLS: используется вручную закреплённый SHA-256 публичного ключа (sing-box)";
             default:return TransportCompatibility.requestsInsecureHysteria2(profile)?TransportCompatibility.VERIFIED_HY2_NOTICE:"";
         }
     }
     String apply(String base,boolean xray) throws XrayConfig.InvalidProfile {
         if(DEFAULT.equals(mode))return base;
-        if(xray&&!XRAY_PIN.equals(mode))throw new XrayConfig.InvalidProfile("Выбранная доверительная политика HY2 требует sing-box");
-        if(!xray&&XRAY_PIN.equals(mode))throw new XrayConfig.InvalidProfile("Закреплённый сертификат HY2 требует Xray");
+        if(xray&&!XRAY_PIN.equals(mode))throw new XrayConfig.InvalidProfile("Выбранная TLS-политика требует sing-box");
+        if(!xray&&XRAY_PIN.equals(mode))throw new XrayConfig.InvalidProfile("Закреплённый сертификат требует Xray");
         try{
             JSONObject root=new JSONObject(base);
             JSONArray out=root.getJSONArray("outbounds");
@@ -73,27 +94,34 @@ final class Hy2TlsPolicy {
                 JSONObject item=out.getJSONObject(i);
                 if("proxy".equals(item.optString("tag"))){proxy=item;break;}
             }
-            if(proxy==null)throw new XrayConfig.InvalidProfile("HY2: исходящий сервер отсутствует");
+            if(proxy==null)throw new XrayConfig.InvalidProfile("TLS: исходящий сервер отсутствует");
             if(xray){
-                if(!"hysteria".equals(proxy.optString("protocol")))throw new XrayConfig.InvalidProfile("TLS: разрешено только для HY2");
+                if(!java.util.Arrays.asList("vless","vmess","trojan","hysteria").contains(proxy.optString("protocol")))throw new XrayConfig.InvalidProfile("TLS: исходящий протокол не поддерживает эту политику");
                 JSONObject stream=proxy.getJSONObject("streamSettings");
-                if(!"tls".equals(stream.optString("security")))throw new XrayConfig.InvalidProfile("HY2 требует TLS");
+                if(!"tls".equals(stream.optString("security")))throw new XrayConfig.InvalidProfile("Требуется обычный TLS");
                 JSONObject tls=stream.getJSONObject("tlsSettings");
                 if(tls.has("pinnedPeerCertSha256")&&!pin.equalsIgnoreCase(tls.optString("pinnedPeerCertSha256")))
-                    throw new XrayConfig.InvalidProfile("HY2: конфликт закреплённых сертификатов");
+                    throw new XrayConfig.InvalidProfile("TLS: конфликт закреплённых сертификатов");
                 tls.put("pinnedPeerCertSha256",pin);
             }else{
-                if(!"hysteria2".equals(proxy.optString("type")))throw new XrayConfig.InvalidProfile("TLS: разрешено только для HY2");
+                if(!java.util.Arrays.asList("vless","vmess","trojan","hysteria2","tuic").contains(proxy.optString("type")))throw new XrayConfig.InvalidProfile("TLS: исходящий протокол не поддерживает эту политику");
                 JSONObject tls=proxy.getJSONObject("tls");
-                if(!tls.optBoolean("enabled")||tls.has("reality"))throw new XrayConfig.InvalidProfile("HY2 требует TLS");
+                if(!tls.optBoolean("enabled")||tls.has("reality"))throw new XrayConfig.InvalidProfile("Требуется обычный TLS");
                 if(INSECURE.equals(mode)){
-                    if(tls.has("certificate_public_key_sha256"))throw new XrayConfig.InvalidProfile("HY2: нельзя отключить проверку при закреплённом ключе");
+                    if(tls.has("certificate_public_key_sha256"))throw new XrayConfig.InvalidProfile("TLS: нельзя отключить проверку при закреплённом ключе");
                     tls.put("insecure",true);
                 }
-                else tls.put("insecure",false).put("certificate_public_key_sha256",new JSONArray().put(pin));
+                else {
+                    if(tls.has("certificate_public_key_sha256")){
+                        JSONArray previous=tls.optJSONArray("certificate_public_key_sha256");
+                        if(previous==null||previous.length()!=1||!pin.equals(previous.optString(0)))
+                            throw new XrayConfig.InvalidProfile("TLS: конфликт закреплённых ключей");
+                    }
+                    tls.put("insecure",false).put("certificate_public_key_sha256",new JSONArray().put(pin));
+                }
             }
             return root.toString();
-        }catch(JSONException bad){throw new XrayConfig.InvalidProfile("HY2: не удалось применить выбранную TLS-политику");}
+        }catch(JSONException bad){throw new XrayConfig.InvalidProfile("TLS: не удалось применить выбранную политику");}
     }
 }
 

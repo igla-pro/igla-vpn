@@ -144,6 +144,14 @@ final class RoutingOffer {
    (chunksIgnored?"\nUseChunkFiles проигнорирован.":"")+
    "\n\nDirect отправляет трафик вне VPN. Изменения действуют при следующем подключении.";
  }
+ String summary(){
+  return "DNS VPN: "+(remote.isEmpty()?"не указан":remote)+"\nDNS Direct: "+(domestic.isEmpty()?"не указан":domestic)+
+   "\nDomainStrategy: "+(hasStrategy?strategy.name():"не указана")+"\nFakeDNS: "+(hasFake?"выключен":"не указан")+
+   "\nПриоритет правил: Block → Proxy → Direct\n\n"+(ruleText.isEmpty()?"Нет правил":ruleText)+
+   (hasHosts?"\n\nDNS Hosts:\n"+hosts:"")+
+   (geoSourceIgnored?"\nURL геобаз не применены.":"")+(chunksIgnored?"\nUseChunkFiles не поддерживается.":"")+
+   "\n\nDNS VPN может использоваться в связанном DNS-пресете. Direct, Hosts и маршруты предлагаются для отдельного подтверждения в настройках маршрутизации.";
+ }
  JSONObject serialize()throws JSONException{
   return new JSONObject().put("name",name).put("rules",ruleText).put("strategy",strategy.name()).put("hasStrategy",hasStrategy)
    .put("remote",remote).put("domestic",domestic).put("hosts",hosts).put("hasHosts",hasHosts).put("hasFake",hasFake)

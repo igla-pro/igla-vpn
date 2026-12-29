@@ -19,6 +19,15 @@ final class SubscriptionMetadata {
   values=Collections.unmodifiableMap(new LinkedHashMap<>(v));origins=Collections.unmodifiableMap(new LinkedHashMap<>(o));
   this.ignored=ignored;this.invalid=invalid;routingOffered=routing;obsoleteChunks=chunks;this.offer=offer;
  }
+ /** The second identity can supply metadata absent from the first; explicit
+  * first-response values win on conflicts. Never combine disagreeing routing rules. */
+ static SubscriptionMetadata merge(SubscriptionMetadata first,SubscriptionMetadata second){
+  Map<String,Object> values=new LinkedHashMap<>(second.values);values.putAll(first.values);
+  Map<String,String> origins=new LinkedHashMap<>(second.origins);origins.putAll(first.origins);
+  return new SubscriptionMetadata(values,origins,first.ignored+second.ignored,first.invalid+second.invalid,
+   first.routingOffered||second.routingOffered,first.obsoleteChunks||second.obsoleteChunks,
+   first.offer!=null?first.offer:second.offer);
+ }
  static final class Builder {
   private final Map<String,List<String>> headers=new HashMap<>(),body=new HashMap<>();
   int ignored,invalid,lines;

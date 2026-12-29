@@ -15,17 +15,19 @@ final class TransportFields {
     static {for(String[] keys:new String[][]{TCP,TLS,FRAGMENT,NOISE,CDN}) Collections.addAll(KEYS,keys);}
     final Map<String,String> values=new LinkedHashMap<>();
     final Set<String> override=new LinkedHashSet<>();
+    String echStaticDraft="";
     static TransportFields read(String raw){
         TransportFields fields=new TransportFields();
         try{
             JSONObject root=new JSONObject(raw),v=root.optJSONObject("values");JSONArray o=root.optJSONArray("override");
+            fields.echStaticDraft=root.optString("echStaticDraft","");
             if(v!=null)for(String key:KEYS)if(v.has(key)&&!v.isNull(key))fields.values.put(key,v.getString(key));
             if(o!=null)for(int i=0;i<o.length();i++)if(KEYS.contains(o.getString(i)))fields.override.add(o.getString(i));
             return fields;
         }catch(JSONException e){throw new IllegalArgumentException("Повреждены параметры транспорта",e);}
     }
     String serialize(){
-        try{return new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).toString();}
+        try{return new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).put("echStaticDraft",echStaticDraft).toString();}
         catch(JSONException e){throw new IllegalStateException(e);}
     }
     void validate(){
@@ -98,7 +100,10 @@ final class TransportFields {
             values.putIfAbsent("fragmentPackets",legacy.fragmentPackets);values.putIfAbsent("fragmentLength",legacy.fragmentLength);values.putIfAbsent("fragmentInterval",legacy.fragmentInterval);
         }else if(group==NOISE&&legacy.noise){
             values.putIfAbsent("noiseLength",legacy.noiseLength);values.putIfAbsent("noiseDelay",legacy.noiseDelay);
-        }else if(group==TLS&&legacy.echMode==EchOptions.Mode.AUTO)values.putIfAbsent("ech","auto");
+        }else if(group==TLS){
+            if(legacy.echMode==EchOptions.Mode.AUTO)values.putIfAbsent("ech","auto");
+            if(legacy.echMode==EchOptions.Mode.OFF)values.putIfAbsent("ech","off");
+        }
     }
     ConnectionSettings afterGroup(ConnectionSettings legacy,String[] group,boolean compatFragment,String doh){
         return new ConnectionSettings(legacy.mtu,legacy.probeSeconds,legacy.sniff,group!=TCP&&legacy.keepAlive,
@@ -107,7 +112,7 @@ final class TransportFields {
             group==FRAGMENT?values.getOrDefault("fragmentPackets",DpiOptions.PACKETS):legacy.fragmentPackets,
             group==FRAGMENT?values.getOrDefault("fragmentLength",DpiOptions.LENGTH):legacy.fragmentLength,
             group==FRAGMENT?values.getOrDefault("fragmentInterval",DpiOptions.INTERVAL):legacy.fragmentInterval,legacy.noiseLength,legacy.noiseDelay,
-            group==TLS&&legacy.echMode!=EchOptions.Mode.STATIC?EchOptions.Mode.PROFILE:legacy.echMode,doh);
+            group==TLS?EchOptions.Mode.PROFILE:legacy.echMode,doh);
     }
     ConnectionSettings connectionFor(Profile p,ConnectionSettings base){
         if(p.isAwg())return base;
@@ -116,7 +121,7 @@ final class TransportFields {
         boolean applies=ech!=null&&!ech.isEmpty()&&(override.contains("ech")||!source.containsKey("ech"));
         if(!applies&&!source.containsKey("ech"))return base;
         String effective=applies?ech:source.get("ech");
-        EchOptions.Mode mode=EchOptions.automatic(effective)?EchOptions.Mode.AUTO:EchOptions.Mode.PROFILE;
+        EchOptions.Mode mode=EchOptions.automatic(effective)?EchOptions.Mode.AUTO:"off".equals(effective)?EchOptions.Mode.OFF:EchOptions.Mode.PROFILE;
         return new ConnectionSettings(base.mtu,base.probeSeconds,base.sniff,base.keepAlive,base.keepIdle,base.keepInterval,
             base.tfo,base.mux,base.fragment,base.noise,base.ipMode,base.allowUdp,base.visionUdp443,base.fragmentPackets,base.fragmentLength,
             base.fragmentInterval,base.noiseLength,base.noiseDelay,mode,base.echDoh);

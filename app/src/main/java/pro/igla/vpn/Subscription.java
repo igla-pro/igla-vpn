@@ -53,7 +53,7 @@ public final class Subscription {
   if(first==null)return second;if(second==null)return first;
   Map<String,Profile> merged=new LinkedHashMap<>();for(Profile p:first.profiles)merged.putIfAbsent(ProfileList.identity(p),p);for(Profile p:second.profiles)merged.putIfAbsent(ProfileList.identity(p),p);
   if(merged.size()>20000)throw new IOException("Too many profiles");
-  return new Result(new ArrayList<>(merged.values()),first.metadata.values.containsKey("profile-title")?first.metadata:second.metadata,address);
+  return new Result(new ArrayList<>(merged.values()),SubscriptionMetadata.merge(first.metadata,second.metadata),address);
  }
  private static boolean terminalFetchFailure(IOException failure){
   for(Throwable cause=failure;cause!=null;cause=cause.getCause()){

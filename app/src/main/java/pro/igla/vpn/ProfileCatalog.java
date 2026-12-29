@@ -298,6 +298,80 @@ final class ProfileCatalog {
         catch(JSONException invalid){throw new IllegalArgumentException("Некорректные настройки транспорта",invalid);}
         if(!edit.commit())throw new IllegalStateException("Не удалось сохранить транспорт");
     }
+    /** Reset only this preset. Shared DNS/relay objects and server links remain intact. */
+    void resetTransport(String id){
+        synchronized(ProfileCatalog.class){
+            if(!names(Kind.TRANSPORT).has(id))throw new IllegalArgumentException("Пресет не найден");
+            String prefix=key(Kind.TRANSPORT,id,"");
+            SharedPreferences.Editor e=prefs.edit();
+            boolean baseline=scanBaseline(id);
+            for(String k:prefs.getAll().keySet())if(k.startsWith(prefix))e.remove(k);
+            try{e.putString(key(Kind.TRANSPORT,id,"connection_v1"),ConnectionSettings.defaults().serialize()).putString(dnsLink(id),DEFAULT_DNS)
+                .putBoolean(key(Kind.TRANSPORT,id,"scan_baseline"),baseline);}
+            catch(JSONException invalid){throw new IllegalStateException("Не удалось сбросить транспорт",invalid);}
+            if(!e.commit())throw new IllegalStateException("Не удалось сбросить транспорт");
+            ByeDpiCatalog.prefs(context).edit().remove(presetKey(id)).apply();
+        }
+    }
+    private String importedServerKey(Profile p){return "imported_transport_v1_server_"+ProfileList.identity(p);}
+    private String importedCommonKey(String source){return "imported_transport_v1_common_"+source;}
+    RoutingOffer subscriptionOffer(String id){
+        String raw=prefs.getString(key(Kind.TRANSPORT,id,"provider_offer_v1"),"");
+        if(raw.isEmpty())return null;
+        try{return RoutingOffer.deserialize(new JSONObject(raw));}catch(Exception invalid){return null;}
+    }
+    private String uniqueName(Kind kind,String base){
+        String title=base;int suffix=2;
+        while(true){
+            boolean exists=false;
+            for(String id:ids(kind))if(label(kind,id).equalsIgnoreCase(title)){exists=true;break;}
+            if(!exists)return title;
+            title=base+" "+suffix++;
+        }
+    }
+    /** Source-level defaults remain independent of original links and manually
+     * assigned presets. A shared server identity is not reassigned by another subscription. */
+    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer){
+        String sourceKey=importedCommonKey(sourceId),id=prefs.getString(sourceKey,"");
+        String source=title==null?"":title.trim();
+        if(source.isEmpty())source=offer.name;
+        if(source.length()>52)source=source.substring(0,52);
+        String label=source+" · подписка";
+        boolean created=!names(Kind.TRANSPORT).has(id);
+        if(created)id=UUID.randomUUID().toString();
+        String offerKey=key(Kind.TRANSPORT,id,"provider_offer_v1");
+        String dnsKey=key(Kind.TRANSPORT,id,"provider_dns_id_v1"),snapshotKey=key(Kind.TRANSPORT,id,"provider_dns_snapshot_v1");
+        try{
+            SharedPreferences.Editor edit=prefs.edit().putString(offerKey,offer.serialize().toString());
+            if(created){
+                JSONObject transports=names(Kind.TRANSPORT);
+                putEntry(edit,transports,Kind.TRANSPORT,id,uniqueName(Kind.TRANSPORT,label),ConnectionSettings.defaults().serialize());
+                edit.putString(namesKey(Kind.TRANSPORT),transports.toString()).putString(sourceKey,id).putString(dnsLink(id),DEFAULT_DNS);
+            }
+            // Only the VPN resolver is automatically applied. Provider Direct,
+            // Hosts, and routing rules need the existing explicit preview.
+            String dns=prefs.getString(dnsKey,"");
+            if(!offer.remote.isEmpty()){
+                DnsSettings value=single(DnsSettings.Source.CUSTOM,offer.remote,DnsSettings.Strategy.AUTO,false,"");
+                String serialized=value.serialize();
+                if(created||DEFAULT_DNS.equals(dns)&&DEFAULT_DNS.equals(dnsId(id))){
+                    dns=UUID.randomUUID().toString();
+                    JSONObject dnsNames=names(Kind.DNS);
+                    putEntry(edit,dnsNames,Kind.DNS,dns,uniqueName(Kind.DNS,source+" · DNS"),serialized);
+                    edit.putString(namesKey(Kind.DNS),dnsNames.toString()).putString(dnsLink(id),dns).putString(dnsKey,dns).putString(snapshotKey,serialized);
+                }else if(names(Kind.DNS).has(dns)&&dnsId(id).equals(dns)&&
+                        dns(dns).serialize().equals(prefs.getString(snapshotKey,""))){
+                    edit.putString(key(Kind.DNS,dns,"value"),serialized).putString(snapshotKey,serialized);
+                }
+            }else if(created)edit.putString(dnsKey,DEFAULT_DNS);
+            for(Profile p:profiles){
+                if(p.isAwg()||hasServerAssignment(p))continue;
+                String k=importedServerKey(p),prior=prefs.getString(k,"");
+                if(prior.isEmpty()||prior.startsWith(sourceId+":"))edit.putString(k,sourceId+":"+id);
+            }
+            if(!edit.commit())throw new IllegalStateException("Не удалось сохранить параметры подписки");
+        }catch(JSONException invalid){throw new IllegalArgumentException("Некорректные параметры подписки",invalid);}
+    }
     String currentVpnTransport(){
         if(context instanceof IglaApp){
             IglaApp app=(IglaApp)context;
@@ -311,6 +385,10 @@ final class ProfileCatalog {
         String selected=serverAssignmentValue(p);
         if(names(Kind.TRANSPORT).has(selected))return selected;
         if("default".equals(selected))return id(Kind.TRANSPORT,Use.VPN);
+        String imported=prefs.getString(importedServerKey(p),"");
+        int separator=imported.indexOf(':');
+        if(separator>=0){String generated=imported.substring(separator+1);if(names(Kind.TRANSPORT).has(generated))return generated;}
+
         Map<String,String> fields=TransportFields.imported(p);
         if(!fields.isEmpty()){
             String signature=SubscriptionMetadata.hash(new JSONObject(fields).toString());
@@ -329,8 +407,13 @@ final class ProfileCatalog {
     }
     String serverAssignmentValue(Profile p){return prefs.getString(exactServerAssignment(p),prefs.getString(serverAssignment(p),""));}
     boolean hasServerAssignment(Profile p){return prefs.contains(exactServerAssignment(p))||prefs.contains(serverAssignment(p));}
-    void importServerTransports(List<Profile> profiles,String sourceTitle){
+    void importServerTransports(List<Profile> profiles,String sourceTitle){importServerTransports(profiles,sourceTitle,"",null);}
+    void importServerTransports(List<Profile> profiles,String sourceTitle,String sourceId,SubscriptionMetadata metadata){
         synchronized(ProfileCatalog.class){
+            if(metadata!=null&&metadata.offer!=null&&!profiles.isEmpty()){
+                importCommonTransport(profiles,sourceTitle,sourceId,metadata.offer);
+                return;
+            }
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;
                 Map<String,String> values=TransportFields.imported(p);

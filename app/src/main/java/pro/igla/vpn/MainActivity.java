@@ -1641,16 +1641,52 @@ public final class MainActivity extends Activity {
             });
         namedPresetDialog(page,()->catalog.saveDns(id,page.read.get()),catalog.label(ProfileCatalog.Kind.DNS,id),()->activeDnsProfile(id),ProfileCatalog.Kind.DNS,id,"value");
     }
+    private android.app.Dialog transportForm(String title,LinearLayout content,CheckBox all,
+            Runnable reset,Runnable close,boolean saveOnBack){
+        android.app.Dialog dialog=new android.app.Dialog(this,palette.theme());
+        dialog.setOwnerActivity(this);
+        LinearLayout root=box(true);root.setBackgroundColor(BG);root.setFocusableInTouchMode(true);
+        TextView heading=text(title,22,INK,true);heading.setPadding(dp(16),dp(12),dp(16),dp(8));
+        root.addView(heading,-1,-2);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(content);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout footer=box(true);footer.setBackgroundColor(BG);footer.setPadding(dp(16),dp(4),dp(16),dp(8));
+        if(all!=null)formAdd(footer,all,0,4);
+        LinearLayout buttons=box(false);
+        Button defaults=button("По умолчанию",INK,PANEL),done=button("Закрыть",palette.onAccent,MINT);
+        flex(buttons,defaults);buttons.addView(new Space(this),dp(8),1);flex(buttons,done);
+        footer.addView(buttons,-1,-2);root.addView(footer,-1,-2);styleForm(footer);
+        defaults.setOnClickListener(v->reset.run());done.setOnClickListener(v->close.run());
+        if(saveOnBack){dialog.setCancelable(false);dialog.setOnKeyListener((d,k,e)->{
+            if(k==android.view.KeyEvent.KEYCODE_BACK){if(e.getAction()==android.view.KeyEvent.ACTION_UP)close.run();return true;}return false;
+        });}
+        dialog.setContentView(root);
+        Window window=dialog.getWindow();
+        if(window!=null){
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            if(Build.VERSION.SDK_INT>=30){window.setDecorFitsSystemWindows(false);root.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
+                v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
+            });}
+        }
+        dialog.show();if(window!=null)window.setLayout(-1,-1);
+        root.requestFocus();root.requestApplyInsets();return dialog;
+    }
     private void showNamedTransportProfile(String id){
         if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);
         SettingsRepository repo=new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id);
-        LinearLayout root=box(true);
-        CheckBox overrideAll=new CheckBox(this);overrideAll.setText("Переопределить все заданные параметры");overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
-        formAdd(root,overrideAll,0,8);
+        LinearLayout root=box(true);root.setPadding(dp(16),dp(8),dp(16),dp(8));
+        CheckBox overrideAll=new CheckBox(this);overrideAll.setText("Переопределить все");overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
         overrideAll.setOnClickListener(v->{
             try{TransportFields fields=catalog.transportFields(id);fields.override.clear();if(overrideAll.isChecked())fields.override.addAll(TransportFields.KEYS);
                 catalog.saveTransportFields(id,fields);presetSaved(activeTransportProfile(id));}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+        RoutingOffer importedOffer=catalog.subscriptionOffer(id);
+        if(importedOffer!=null)settingsEntry(root,"Параметры подписки","DNS и предложенные правила маршрутизации",()->{
+            try{new AlertDialog.Builder(this).setTitle(importedOffer.name).setMessage(importedOffer.summary()).setPositiveButton("Закрыть",null).show();}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
         formAdd(root,text("Сеть и соединение",16,INK,true),0,8);
@@ -1717,17 +1753,40 @@ public final class MainActivity extends Activity {
         formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
         settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
         settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
-            SettingsPage<ChainSettings> page=chainPage(repo);
-            namedPresetDialog(page,()->repo.saveChain(page.read.get()),catalog.label(ProfileCatalog.Kind.TRANSPORT,id),()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"chain_v1");
+            showPresetChain(repo,id);
         });
         styleForm(root);
-        ScrollView scroll=new ScrollView(this);scroll.addView(root);
-        new AlertDialog.Builder(this).setTitle(catalog.label(ProfileCatalog.Kind.TRANSPORT,id)).setView(scroll).setNegativeButton("Закрыть",null).show();
+        final android.app.Dialog[] editor={null};
+        editor[0]=transportForm(catalog.label(ProfileCatalog.Kind.TRANSPORT,id),root,overrideAll,()->{
+            try{if(!dnsEditAllowed())return;catalog.resetTransport(id);editor[0].dismiss();presetSaved(activeTransportProfile(id));showNamedTransportProfile(id);}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },()->editor[0].dismiss(),false);
+        editor[0].getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focused->{
+            if(focused)overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
+        });
+    }
+    private void showPresetChain(SettingsRepository repo,String id){
+        SettingsPage<ChainSettings> page=chainPage(repo);styleSettingsForm(page.form);
+        final android.app.Dialog[] editor={null};
+        editor[0]=transportForm("Цепочки прокси",page.form,null,()->{
+            try{if(!dnsEditAllowed())return;repo.saveChain(ChainSettings.defaults());editor[0].dismiss();presetSaved(activeTransportProfile(id));showPresetChain(repo,id);}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },()->{
+            try{if(!dnsEditAllowed())return;ChainSettings next=page.read.get(),before=repo.chain();repo.saveChain(next);editor[0].dismiss();presetSaved((before.enabled!=next.enabled||!before.entryId.equals(next.entryId))&&activeTransportProfile(id));}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },true);
     }
     private void showNamedConnectionSection(SettingsRepository repo,String id,String section){
         if("network".equals(section)){
-            SettingsPage<ConnectionSettings> page=connectionPage(repo,section);
-            namedPresetDialog(page,()->repo.saveConnection(page.read.get()),"Сеть и Mux",()->activeTransportProfile(id),ProfileCatalog.Kind.TRANSPORT,id,"connection_v1");
+            SettingsPage<ConnectionSettings> page=connectionPage(repo,section);styleSettingsForm(page.form);
+            final android.app.Dialog[] editor={null};
+            editor[0]=transportForm("Сеть и Mux",page.form,null,()->{
+                try{if(!dnsEditAllowed())return;repo.saveConnection(repo.connection().networkDefaults());editor[0].dismiss();presetSaved(activeTransportProfile(id));showNamedConnectionSection(repo,id,section);}
+                catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            },()->{
+                try{if(!dnsEditAllowed())return;ConnectionSettings next=page.read.get(),before=repo.connection();boolean changed=!before.serialize().equals(next.serialize());repo.saveConnection(next);editor[0].dismiss();presetSaved(changed&&activeTransportProfile(id));}
+                catch(Exception invalid){importNotice(invalid.getMessage());}
+            },true);
         }else{
             String[] keys="tcp".equals(section)?TransportFields.TCP:"tls".equals(section)?TransportFields.TLS:"fragment".equals(section)?TransportFields.FRAGMENT:TransportFields.NOISE;
             showTransportFields(id,keys,"tcp".equals(section)?"TCP":"tls".equals(section)?"TLS и ECH":"fragment".equals(section)?"Fragmentation":"Noise");
@@ -1742,7 +1801,8 @@ public final class MainActivity extends Activity {
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         CheckBox genericFragment=new CheckBox(this);genericFragment.setText("Совместимая фрагментация (TLS ClientHello)");genericFragment.setChecked(legacy.fragment);
         if(keys==TransportFields.FRAGMENT)formAdd(panel,genericFragment,0,8);
-        EditText echResolver=keys==TransportFields.TLS?relayPasteField(panel,"DoH для ECH","https://1.1.1.1/dns-query",legacy.echDoh):null;
+        final EditText[] echResolver={null},echStatic={null};
+        final Spinner[] echMode={null};
         formAdd(panel,routeNote("Пустое поле — не задано. Без галочки справа значение используется только при отсутствии в ссылке сервера."),0,8);
         LinearLayout header=box(false);flex(header,text("Параметр",14,MUTED,false));header.addView(text("Переопр.",12,MUTED,false));formAdd(panel,header,0,4);
         java.util.Map<String,java.util.function.Supplier<String>> reads=new java.util.LinkedHashMap<>();
@@ -1757,17 +1817,26 @@ public final class MainActivity extends Activity {
                 defined.setOnCheckedChangeListener((v,on)->value.setEnabled(on));reads.put(key,()->defined.isChecked()?Boolean.toString(value.isChecked()):"");
             }else if("cdnHttp".equals(key)||"cdnMode".equals(key)||"fragmentPackets".equals(key)||"ech".equals(key)){
                 String[] values="cdnHttp".equals(key)?new String[]{"","h2","h3"}:"cdnMode".equals(key)?new String[]{"","fronting"}:"fragmentPackets".equals(key)?new String[]{"","tlshello","all","custom"}:new String[]{"","off","auto","custom"};
-                String[] labels="cdnHttp".equals(key)?new String[]{"Не задано","HTTP/2","HTTP/3"}:"cdnMode".equals(key)?new String[]{"Не задано","Domain Fronting"}:"fragmentPackets".equals(key)?new String[]{"Не задано","TLS ClientHello","Все","Диапазон"}:new String[]{"Не задано","Выключен","Авто","Статический"};
+                String[] labels="cdnHttp".equals(key)?new String[]{"Не задано","HTTP/2","HTTP/3"}:"cdnMode".equals(key)?new String[]{"Не задано","Domain Fronting"}:"fragmentPackets".equals(key)?new String[]{"Не задано","TLS ClientHello","Все","Диапазон"}:new String[]{"Из конфигурации","Выключено","Авто","Статический"};
                 Spinner value=new Spinner(this);value.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));
                 int found=Arrays.asList(values).indexOf(old);value.setSelection(found<0?values.length-1:found);flex(row,value);
                 if(values.length==4){
-                    EditText custom=field("ech".equals(key)?"ECHConfigList (Base64)":"1-3");custom.setText(found<0?old:"");
+                    EditText custom=field("ech".equals(key)?"ECHConfigList (Base64)":"1-3");custom.setText(found<0?old:"ech".equals(key)?fields.echStaticDraft:"");
                     LinearLayout extra=box(true);extra.addView(row);
                     LinearLayout customRow=box(false);custom.setCompoundDrawablesRelative(null,null,null,null);flex(customRow,custom);
                     Button paste=button("📋",BLUE,PANEL);paste.setContentDescription("Вставить из буфера: "+label);customRow.addView(paste,dp(44),dp(44));paste.setOnClickListener(v->pasteClipboard(custom));
+                    LinearLayout dohRow=box(true);
+                    if("ech".equals(key)){
+                        echMode[0]=value;echStatic[0]=custom;
+                        echResolver[0]=relayPasteField(dohRow,"DoH для ECH","https://1.1.1.1/dns-query",legacy.echDoh);
+                        extra.addView(dohRow);
+                    }
                     extra.addView(customRow);formAdd(panel,extra,0,8);
                     customRow.setVisibility(value.getSelectedItemPosition()==3?View.VISIBLE:View.GONE);
-                    value.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int n,long l){customRow.setVisibility(n==3?View.VISIBLE:View.GONE);}public void onNothingSelected(AdapterView<?> p){}});
+                    dohRow.setVisibility(value.getSelectedItemPosition()==2?View.VISIBLE:View.GONE);
+                    value.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int n,long l){
+                        customRow.setVisibility(n==3?View.VISIBLE:View.GONE);dohRow.setVisibility(n==2?View.VISIBLE:View.GONE);
+                    }public void onNothingSelected(AdapterView<?> p){}});
                     reads.put(key,()->{if(value.getSelectedItemPosition()!=3)return values[value.getSelectedItemPosition()];String entered=custom.getText().toString().trim();if(entered.isEmpty())throw new IllegalArgumentException("Заполните "+label);return entered;});
                 }else reads.put(key,()->values[value.getSelectedItemPosition()]);
             }else{
@@ -1778,25 +1847,43 @@ public final class MainActivity extends Activity {
             CheckBox force=new CheckBox(this);force.setContentDescription("Переопределить: "+label);force.setChecked(fields.override.contains(key));row.addView(force);overrides.put(key,force);
             if(row.getParent()==null)formAdd(panel,row,0,8);
         }
-        CheckBox all=new CheckBox(this);all.setText("Переопределить все");all.setChecked(fields.override.containsAll(Arrays.asList(keys)));formAdd(panel,all,8,8);
-        all.setOnClickListener(v->{for(CheckBox cb:overrides.values())cb.setChecked(all.isChecked());});
-        styleForm(panel);ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        if(keys==TransportFields.TLS){
+            settingsEntry(panel,"Проверка сертификата","Стандартная, SHA-256, SPKI · для отдельного TLS-сервера",()->choosePresetTlsServer(id));
+        }
+        CheckBox all=new CheckBox(this);all.setText("Переопределить все");all.setChecked(fields.override.containsAll(Arrays.asList(keys)));
+        all.setOnClickListener(v->{boolean enabled=all.isChecked();for(CheckBox cb:overrides.values())cb.setChecked(enabled);});
+        for(CheckBox cb:overrides.values())cb.setOnCheckedChangeListener((v,on)->all.setChecked(overrides.values().stream().allMatch(CheckBox::isChecked)));
+        styleForm(panel);
+        final android.app.Dialog[] dialog={null};
+        dialog[0]=transportForm(title,panel,all,()->{
+            try{
+                if(!dnsEditAllowed())return;
+                TransportFields reset=catalog.transportFields(id);
+                for(String key:keys){reset.values.remove(key);reset.override.remove(key);}
+                if(keys==TransportFields.TLS)reset.echStaticDraft="";
+                ConnectionSettings next=reset.afterGroup(legacy,keys,false,keys==TransportFields.TLS?EchOptions.DEFAULT_DOH:legacy.echDoh);
+                catalog.saveTransportFields(id,reset,next);dialog[0].dismiss();presetSaved(activeTransportProfile(id));showTransportFields(id,keys,title);
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },()->{
             try{
                 if(!dnsEditAllowed())return;
                 for(String key:keys){String value=reads.get(key).get();if(value.isEmpty())fields.values.remove(key);else fields.values.put(key,value);if(overrides.get(key).isChecked())fields.override.add(key);else fields.override.remove(key);}
-                ConnectionSettings next=fields.afterGroup(legacy,keys,genericFragment.isChecked(),echResolver==null?legacy.echDoh:echResolver.getText().toString());
-                boolean changed=!originalFields.equals(fields.serialize())||!legacy.transportSignature().equals(next.transportSignature())||!legacy.echDoh.equals(next.echDoh);
-                catalog.saveTransportFields(id,fields,next);dialog.dismiss();presetSaved(changed&&activeTransportProfile(id));
+                if(echStatic[0]!=null){
+                    String draft=echStatic[0].getText().toString().trim();
+                    if(!draft.isEmpty())try{DpiOptions.ech(draft);fields.echStaticDraft=draft;}catch(Exception bad){if(echMode[0].getSelectedItemPosition()==3)throw new IllegalArgumentException("Некорректный ECHConfigList");}
+                }
+                String doh=echResolver[0]!=null&&echMode[0].getSelectedItemPosition()==2?echResolver[0].getText().toString():legacy.echDoh;
+                ConnectionSettings next=fields.afterGroup(legacy,keys,genericFragment.isChecked(),doh);
+                boolean changed=!originalFields.equals(fields.serialize())||!legacy.transportSignature().equals(next.transportSignature())||!legacy.echDoh.equals(next.echDoh)||legacy.echMode!=next.echMode;
+                catalog.saveTransportFields(id,fields,next);dialog[0].dismiss();presetSaved(changed&&activeTransportProfile(id));
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-        });
+        },true);
     }
     private static String transportFieldLabel(String key){
         switch(key){
             case "socketTcpFastOpen":return "TCP Fast Open";case "socketTcpMptcp":return "TCP Multipath";
             case "socketKeepAliveIdle":return "Keep Alive · idle (с)";case "socketKeepAliveInterval":return "Keep Alive · interval (с)";
-            case "ech":return "ECH";case "tlsFragment":return "TLS Fragment · sing-box";case "tlsRecordFragment":return "TLS Record Fragment · sing-box";
+            case "ech":return "Режим ECH";case "tlsFragment":return "TLS Fragment · sing-box";case "tlsRecordFragment":return "TLS Record Fragment · sing-box";
             case "tlsFragmentFallbackDelay":return "TLS fallback delay · sing-box";
             case "fragmentPackets":return "Пакеты · Xray";case "fragmentLength":return "Длина · Xray";case "fragmentInterval":return "Интервал · Xray";case "fragmentMaxSplit":return "MaxSplit · Xray";
             case "noiseLength":return "Размер Noise · Xray";case "noiseDelay":return "Интервал Noise · Xray";
@@ -3226,7 +3313,6 @@ public final class MainActivity extends Activity {
         // the displayed profile even if a scan later prunes it.
         if(canChoose()){
             actions.add("Пресет транспорта");actions.add("Удалить");
-            if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
         }
         actions.add("Скопировать в…");
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
@@ -3244,7 +3330,6 @@ public final class MainActivity extends Activity {
                         case 3:showProfileConfigs(profile);break;
                         case 4:showDpiProfileEditor(profile);break;
                         case 5:confirmDelete(profile,false);break;
-                        case 6:showHy2Trust(profile);break;
                     }
                 }).setNegativeButton("Отмена",null).show();
     }
@@ -3448,14 +3533,26 @@ public final class MainActivity extends Activity {
                 .setMessage("Нет доступных исключений для текущих настроек и выбранного ядра.")
                 .setPositiveButton("Закрыть",null).show();
     }
+    private void choosePresetTlsServer(String id){
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        List<Profile> servers=new ArrayList<>();
+        for(Profile p:app.profiles)if(Hy2TlsPolicy.supportsTls(p)&&id.equals(catalog.serverTransport(p)))servers.add(p);
+        if(servers.isEmpty()){importNotice("Нет TLS-серверов с этим пресетом");return;}
+        Profile selected=selectedTransportServer();
+        if(servers.size()==1){showHy2Trust(servers.get(0));return;}
+        String[] labels=servers.stream().map(ProfileList::displayName).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Проверка сертификата · сервер")
+            .setSingleChoiceItems(labels,servers.indexOf(selected),(d,index)->{d.dismiss();showHy2Trust(servers.get(index));})
+            .setNegativeButton("Закрыть",null).show();
+    }
     private boolean canEditHy2(Profile profile){
-        return app.state==State.IDLE&&!app.importing&&!app.checking&&!app.speedChecking
-            &&!GatewaySharingService.blocksVpn(this)&&app.profiles.contains(profile);
+        return canChangeMode()&&(app.state==State.IDLE||app.state==State.ACTIVE)&&!app.speedChecking&&app.profiles.contains(profile)&&Hy2TlsPolicy.supportsTls(profile);
     }
     private void saveHy2Trust(Profile profile,String mode,String pin){
         try{
             if(!canEditHy2(profile))throw new IllegalStateException("Отключите VPN и завершите проверку");
             if(!app.saveHy2Trust(profile,Hy2TlsPolicy.of(mode,pin)))throw new IllegalStateException("Не удалось сохранить TLS-политику");
+            if(profile.equals(selectedTransportServer())&&!ConnectionMode.noVpnEnabled(this))presetSaved(true);
             String engine=app.engines.mode();
             String advice=Hy2TlsPolicy.XRAY_PIN.equals(mode)&&EngineManager.SING.equals(engine)?" · выберите Xray или Оба":
                 (Hy2TlsPolicy.SING_PIN.equals(mode)||Hy2TlsPolicy.INSECURE.equals(mode))&&EngineManager.XRAY.equals(engine)?" · выберите sing-box или Оба":"";
@@ -3474,17 +3571,18 @@ public final class MainActivity extends Activity {
             .setItems(labels,(dialog,index)->{
                 if(!canEditHy2(profile))return;
                 String mode=modes[index];
+                if(index!=0&&Hy2TlsPolicy.sourceHasTrust(profile)){importNotice("В ссылке уже задана TLS-политика; изменить её через пресет нельзя");return;}
                 if(index==0){saveHy2Trust(profile,mode,"");return;}
                 if(index==3){
                     new AlertDialog.Builder(this).setTitle("Разрешить недоверенный сертификат?")
-                        .setMessage("Подлинность сервера не проверяется: возможен перехват соединения и данных. Разрешение действует только для выбранного HY2-сервера в sing-box и не экспортируется. Используйте только если доверяете серверу.")
+                        .setMessage("Подлинность сервера не проверяется: возможен перехват соединения и данных. Разрешение действует только для выбранного сервера в sing-box и не экспортируется. Используйте только если доверяете серверу.")
                         .setNegativeButton("Отмена",null).setPositiveButton("Разрешить для сервера",(d,w)->saveHy2Trust(profile,mode,"")).show();
                     return;
                 }
                 LinearLayout body=box(true);body.setPadding(dp(16),dp(8),dp(16),dp(8));
                 TextView note=text(index==1?"SHA-256 DER-сертификата (64 hex-символа).":"SHA-256 публичного ключа SPKI (Base64).",14,INK,false);note.setSingleLine(false);body.addView(note);
                 TextView warning=text("Получите отпечаток у доверенного владельца сервера. Проверяется закреплённая криптографическая идентичность; обычное доверие CA может не требоваться.",13,MUTED,false);warning.setSingleLine(false);body.addView(warning);
-                EditText input=field(index==1?"SHA-256 (hex)":"SHA-256 (Base64)");input.setSingleLine(true);if(mode.equals(current.mode))input.setText(current.pin);body.addView(input,-1,-2);
+                EditText input=relayPasteField(body,"Отпечаток",index==1?"SHA-256 (hex)":"SHA-256 (Base64)",mode.equals(current.mode)?current.pin:"");input.setSingleLine(true);
                 styleForm(body);
         AlertDialog pinDialog=new AlertDialog.Builder(this).setTitle(labels[index]).setView(body).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
                 pinDialog.show();
@@ -3574,7 +3672,7 @@ public final class MainActivity extends Activity {
             TextView notice=text(trustNotice,14,PEACH,false);notice.setSingleLine(false);notice.setPadding(dp(8),dp(6),dp(8),dp(6));form.addView(notice,-1,-2);
         }
         if(app.engines.hasTransportConsent(profile)){
-            TextView adaptation=text("Адаптация маскировки: индивидуальное разрешение сохранено (см. меню сервера).",14,PEACH,false);
+            TextView adaptation=text("Адаптация маскировки: индивидуальное разрешение сохранено.",14,PEACH,false);
             adaptation.setSingleLine(false);form.addView(adaptation,-1,-2);
         }
         if(!profile.isAwg()){appendProfileParameters(form,profile,EngineManager.XRAY);

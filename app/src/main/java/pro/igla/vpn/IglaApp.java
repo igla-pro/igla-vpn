@@ -892,7 +892,7 @@ public final class IglaApp extends Application {
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else{report="Ошибка сохранения импорта";refresh();}
                         finishAuto(ticket);return;
                     }
-                    try{new ProfileCatalog(this).importServerTransports(result,plan==null?"":plan.entry.title);}
+                    try{new ProfileCatalog(this).importServerTransports(result,plan==null?"":plan.entry.title,identified.sourceId,identified.metadata);}
                     catch(RuntimeException invalid){error("Не удалось создать транспортные пресеты подписки");}
                     if(replace){
                         checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();
@@ -971,7 +971,8 @@ public final class IglaApp extends Application {
     /** Persist trust independently of the exported provider link and invalidate
      * only this profile's saved scan result in the same transaction. */
     boolean saveHy2Trust(Profile profile,Hy2TlsPolicy policy){
-        if(state!=State.IDLE||importing||checking||speedChecking||!Hy2TlsPolicy.applies(profile))return false;
+        if((state!=State.IDLE&&state!=State.ACTIVE)||importing||checking||speedChecking||!Hy2TlsPolicy.supportsTls(profile))return false;
+        if(!Hy2TlsPolicy.DEFAULT.equals(policy.mode)&&Hy2TlsPolicy.sourceHasTrust(profile))return false;
         int index=profiles.indexOf(profile);if(index<0)return false;
         String id=ProfileList.identity(profile);
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);verifiedNext.remove(id);
@@ -1030,8 +1031,8 @@ public final class IglaApp extends Application {
             ServerDatabase.Editor edit=prefs.edit().putProfiles("profiles",next)
                 .putInt("index",selected).putProfiles("scan_backup",backup)
                 .putStringSet("verified_ids",verifiedNext);
-            if(Hy2TlsPolicy.applies(before))edit.remove(Hy2TlsPolicy.key(before));
-            if(Hy2TlsPolicy.applies(after))edit.remove(Hy2TlsPolicy.key(after));
+            if(Hy2TlsPolicy.supportsTls(before))edit.remove(Hy2TlsPolicy.key(before));
+            if(Hy2TlsPolicy.supportsTls(after))edit.remove(Hy2TlsPolicy.key(after));
             ScanCheckpoint nextCheckpoint=checkpoint;
             if(checkpoint!=null){
                 nextCheckpoint=ScanCheckpoint.parse(checkpoint.serialize());
@@ -1082,10 +1083,10 @@ public final class IglaApp extends Application {
         java.util.Set<String> verifiedNext=new java.util.HashSet<>(verifiedIds);
         if(clear){
             verifiedNext.retainAll(builtinMembers());
-            for(Profile target:previous)if(!isBuiltinProfile(target)&&Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));
+            for(Profile target:previous)if(!isBuiltinProfile(target)&&Hy2TlsPolicy.supportsTls(target))edit.remove(Hy2TlsPolicy.key(target));
         }else for(Profile target:targets){
             verifiedNext.remove(ProfileList.identity(target));
-            if(Hy2TlsPolicy.applies(target))edit.remove(Hy2TlsPolicy.key(target));
+            if(Hy2TlsPolicy.supportsTls(target))edit.remove(Hy2TlsPolicy.key(target));
         }
         ScanCheckpoint checkpointNext=checkpoint;
         try{

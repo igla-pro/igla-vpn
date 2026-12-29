@@ -46,6 +46,11 @@ final class ConnectionSettings {
         this.noiseDelay=DpiOptions.range(noiseDelay,0,1000,"Noise: интервал");
         if(noise&&(fragment||keepAlive||tfo||mux))throw new IllegalArgumentException("Noise для UDP-транспорта несовместим с выбранными TCP/Mux/TLS-параметрами");
     }
+    ConnectionSettings networkDefaults(){
+        ConnectionSettings d=defaults();
+        return new ConnectionSettings(d.mtu,d.probeSeconds,d.sniff,keepAlive,keepIdle,keepInterval,tfo,d.mux,
+            fragment,noise,d.ipMode,d.allowUdp,d.visionUdp443,fragmentPackets,fragmentLength,fragmentInterval,noiseLength,noiseDelay,echMode,echDoh);
+    }
     static ConnectionSettings defaults(){return new ConnectionSettings(XrayConfig.MTU,18,false);}
     static ConnectionSettings liveDefaults(){return new ConnectionSettings(XrayConfig.MTU,18,false,false,60,15,false,false,false,false,IpMode.IPV4,true);}
     String serialize() throws JSONException {

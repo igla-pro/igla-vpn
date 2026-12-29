@@ -53,6 +53,8 @@ type session struct {
  udp bool
  udpOverDNS bool
  udpUpload,udpDownload []byte
+ window *turnWindow
+ turnCapable bool
 }
 type relay struct {
  key []byte
@@ -112,7 +114,7 @@ func dialNetwork(target,network string)(net.Conn,error){
  for _,ip:=range addresses{c,e:=d.DialContext(ctx,network,net.JoinHostPort(ip.IP.String(),port));if e==nil{return c,nil}}
  return nil,errors.New("target unavailable")
 }
-func(s *session) close(){if s.conn!=nil{s.conn.Close();s.conn=nil};s.closed=true}
+func(s *session) close(){if s.window!=nil{s.window.stop()};if s.conn!=nil{s.conn.Close();s.conn=nil};s.closed=true}
 func (r *relay) expire(){
  r.mu.Lock();defer r.mu.Unlock()
  now:=time.Now()
@@ -130,6 +132,7 @@ func(r *relay) exchangeTimed(req []byte,limit int,fastTurn bool) []byte {
  if len(req)>header+maxData+macSize+nonceSize{return nil}
  data,valid:=r.decode(req);if !valid{return nil}
  v:=req[0];op:=req[1];id:=string(req[0:1])+string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22])
+ if fastTurn&&(op==13||op==14){return r.turnWindowExchange(req,data,id,seq,op)}
  dnsCarrier:=limit==dnsData
  if op>=6&&(v!=2||len(r.udpPorts)==0||(dnsCarrier&&!r.udpDNS)){return nil}
  if (dnsCarrier&&(op==7||op==8))||(!dnsCarrier&&op>=10){return nil}
@@ -146,13 +149,15 @@ func(r *relay) exchangeTimed(req []byte,limit int,fastTurn bool) []byte {
   defer s.mu.Unlock()
   status:=byte(0)
   if v==1{c,err:=dialTarget(r.target);if err!=nil{s.close();status=2}else{s.conn=c}}
-  s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,nil)
+  var capability []byte
+  if fastTurn&&status==0&&v==1{s.turnCapable=true;capability=[]byte("TW16")}
+  s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,capability)
   return s.lastResp
  }
  r.mu.Unlock();s.mu.Lock()
  defer s.mu.Unlock()
  if seq==s.seq&&bytes.Equal(req,s.lastReq){return s.lastResp}
- if s.closed||op==1||seq!=s.seq+1||seq==0{return r.reply(req,2,nil)}
+ if s.closed||op==1||seq!=s.seq+1||seq==0||(s.window!=nil&&op!=3){return r.reply(req,2,nil)}
  var payload []byte
  status:=byte(0)
  if op==3{s.close();status=1}else if v==2&&op==4{
@@ -173,6 +178,7 @@ func(r *relay) exchangeTimed(req []byte,limit int,fastTurn bool) []byte {
     }else{s.conn=c;s.udp=op==6;s.udpOverDNS=dnsCarrier}
    }
    s.destination=nil
+   if fastTurn&&op==5&&status==0{s.turnCapable=true;payload=[]byte("TW16")}
   }
  }else if op>=10&&op<=12&&s.udp&&s.conn!=nil&&s.udpOverDNS&&dnsCarrier{
   switch op{
@@ -230,6 +236,98 @@ func(r *relay) exchangeTimed(req []byte,limit int,fastTurn bool) []byte {
  s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,payload)
  return s.lastResp
 }
+
+ // TURN TCP window: independently numbered upload and download requests.
+ // The legacy control sequence remains available for authenticated close.
+const turnWindowSize uint32=16
+const turnSeqMask uint32=0x3fffffff
+type turnChunk struct{data []byte; status byte}
+type turnWindow struct{
+ conn net.Conn
+ done chan struct{}
+ once sync.Once
+ upMu,downMu sync.Mutex
+ upNext,downNext,downAck uint32
+ up map[uint32][]byte
+ down map[uint32]turnChunk
+ upEOF,upFailed bool
+ downEOF bool
+ wake chan struct{}
+}
+func newTurnWindow(c net.Conn)*turnWindow{
+ w:=&turnWindow{conn:c,done:make(chan struct{}),upNext:1,downNext:1,up:make(map[uint32][]byte),down:make(map[uint32]turnChunk),wake:make(chan struct{},1)}
+ go w.readLoop()
+ return w
+}
+func(w *turnWindow) stop(){w.once.Do(func(){close(w.done)})}
+func(w *turnWindow) readLoop(){
+ for{
+  w.downMu.Lock()
+  full:=len(w.down)>=int(turnWindowSize)
+  w.downMu.Unlock()
+  if full{select{case <-w.done:return;case <-w.wake:continue}}
+  select{case <-w.done:return;default:}
+  b:=make([]byte,1024)
+  n,e:=w.conn.Read(b)
+  status:=byte(0)
+  if e!=nil{if errors.Is(e,io.EOF){status=1}else{status=2}}
+  if n==0&&e==nil{continue}
+  w.downMu.Lock()
+  w.down[w.downNext]=turnChunk{b[:n],status};w.downNext++
+  if e!=nil{w.downEOF=true}
+  w.downMu.Unlock()
+  if e!=nil{return}
+ }
+}
+func(w *turnWindow) upload(index uint32,data []byte)byte{
+ w.upMu.Lock();defer w.upMu.Unlock()
+ if w.upFailed{return 2}
+ if index<w.upNext{return 0}
+ if w.upEOF{return 2}
+ if index-w.upNext>=turnWindowSize{return 4}
+ if old,ok:=w.up[index];ok{if !bytes.Equal(old,data){return 2};return 0}
+ w.up[index]=append([]byte(nil),data...)
+ for {
+  b,ok:=w.up[w.upNext];if !ok{break}
+  delete(w.up,w.upNext)
+  if len(b)==0{
+   if c,ok:=w.conn.(*net.TCPConn);ok{if c.CloseWrite()!=nil{w.upFailed=true;return 2}}else{w.upFailed=true;return 2}
+   w.upEOF=true;w.upNext++;break
+  }
+  w.conn.SetWriteDeadline(time.Now().Add(4*time.Second))
+  n,e:=w.conn.Write(b)
+  if e!=nil||n!=len(b){w.upFailed=true;return 2}
+  w.upNext++
+ }
+ return 0
+}
+func(w *turnWindow) download(index,ack uint32)(byte,[]byte){
+ w.downMu.Lock();defer w.downMu.Unlock()
+ if ack>=index||ack>=w.downNext{return 2,nil}
+ if ack>w.downAck{
+  for i:=w.downAck+1;i<=ack;i++{delete(w.down,i)}
+  w.downAck=ack
+  select{case w.wake<-struct{}{}:default:}
+ }
+ if index<=w.downAck||index-w.downAck>turnWindowSize{return 2,nil}
+ if b,ok:=w.down[index];ok{return b.status,b.data}
+ if w.downEOF{return 1,nil}
+ return 4,nil
+}
+func(r *relay) turnWindowExchange(req,data []byte,id string,seq uint32,op byte)[]byte{
+ index:=seq&turnSeqMask
+ if index==0||(op==13&&(seq>>30!=1||len(data)>1024))||(op==14&&(seq>>30!=2||len(data)!=4)){return nil}
+ r.mu.Lock();s:=r.sessions[id];r.mu.Unlock()
+ if s==nil{return r.reply(req,2,nil)}
+ s.mu.Lock()
+ if s.closed||s.conn==nil||s.udp||!s.turnCapable{s.mu.Unlock();return r.reply(req,2,nil)}
+ if s.window==nil{s.window=newTurnWindow(s.conn)}
+ w:=s.window;s.expires=time.Now().Add(ttl);s.mu.Unlock()
+ if op==13{return r.reply(req,w.upload(index,data),nil)}
+ status,payload:=w.download(index,binary.BigEndian.Uint32(data))
+ return r.reply(req,status,payload)
+}
+
 func(r *relay) http(w http.ResponseWriter,q *http.Request){
  if q.Method!="POST"||q.URL.Path!="/v1/relay"{http.NotFound(w,q);return}
  b,err:=io.ReadAll(http.MaxBytesReader(w,q.Body,header+maxData+macSize+nonceSize))

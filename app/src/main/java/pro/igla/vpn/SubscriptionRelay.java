@@ -292,6 +292,8 @@ final class SubscriptionRelay implements AutoCloseable {
             });
     }
     private volatile Object masqueSession;
+    private volatile TurnAsync turnAsync;
+    private final Object turnAsyncLock=new Object();
     // Four independently allocated TURN lanes keep unrelated TCP streams from
     // blocking on the native session's single exchange mutex. A stream stays
     // on its lane; its authenticated sequence/replay protocol is unchanged.
@@ -344,6 +346,7 @@ final class SubscriptionRelay implements AutoCloseable {
     private void closeMasque(){
         Object session=masqueSession;masqueSession=null;
         closeDatagram(session);
+        TurnAsync async=turnAsync;turnAsync=null;if(async!=null)async.stop();
         // Do not wait on a lane monitor: close must unblock a native receive.
         for(TurnLane lane:turnLanes){
             Object current=lane.session;lane.session=null;closeDatagram(current);
@@ -372,6 +375,187 @@ final class SubscriptionRelay implements AutoCloseable {
             throw failure==null?new IOException("TURN: no reply"):failure;
         }
     }
+
+    private static final int TURN_WINDOW=16, TURN_INDEX_MAX=0x3fffffff;
+    private boolean turnWindowAdvertised(byte[] reply){
+        return reply.length==HEADER+TAG+4&&reply[HEADER]=='T'&&reply[HEADER+1]=='W'&&reply[HEADER+2]=='1'&&reply[HEADER+3]=='6';
+    }
+    private TurnAsync openTurnAsync()throws IOException{
+        synchronized(turnAsyncLock){
+            guard();
+            if(turnAsync!=null&&!turnAsync.stopped)return turnAsync;
+            try{
+                Class<?> type=Class.forName("io.nekohasekai.libv2ray.TurnRelaySession");
+                type.getMethod("send",byte[].class);type.getMethod("receive");
+            }catch(ReflectiveOperationException|LinkageError missing){return null;}
+            Object nativeSession=createDatagramSession();
+            try{
+                guard();
+                TurnAsync next=new TurnAsync(nativeSession);
+                turnAsync=next;
+                guard();
+                next.start();
+                return next;
+            }catch(IOException|ReflectiveOperationException|RuntimeException failure){
+                closeDatagram(nativeSession);turnAsync=null;
+                throw new IOException("TURN: окно недоступно",failure);
+            }
+        }
+    }
+    private byte[] turnEnvelope(byte[] request)throws IOException{
+        byte[] magic={'T','Q','0','1'},nonce=new byte[NONCE];RANDOM.nextBytes(nonce);
+        try{
+            byte[] sealed=carrierCipher("igla-turn-v1",(byte)'Q',javax.crypto.Cipher.ENCRYPT_MODE,nonce,magic).doFinal(request);
+            return ByteBuffer.allocate(4+NONCE+sealed.length).put(magic).put(nonce).put(sealed).array();
+        }catch(java.security.GeneralSecurityException failure){throw new IOException("TURN encryption",failure);}
+    }
+    private byte[] turnUnwrap(byte[] reply)throws IOException{
+        byte[] magic={'T','R','0','1'};
+        if(reply==null||reply.length<70||reply.length>1106||!Arrays.equals(magic,Arrays.copyOf(reply,4)))throw new IOException("TURN reply");
+        try{return carrierCipher("igla-turn-v1",(byte)'R',javax.crypto.Cipher.DECRYPT_MODE,Arrays.copyOfRange(reply,4,16),magic).doFinal(reply,16,reply.length-16);}
+        catch(java.security.GeneralSecurityException failure){throw new IOException("TURN authentication",failure);}
+    }
+    private final class TurnPending {
+        final byte[] id,request;
+        final int seq;
+        final ByteBuffer token;
+        volatile CompletableFuture<byte[]> response=new CompletableFuture<>();
+        long lastSent;
+        TurnPending(int op,byte[] id,int seq,byte[] data,int len)throws IOException{
+            this.id=id;this.seq=seq;request=frame(op,id,seq,data,len);
+            token=ByteBuffer.wrap(Arrays.copyOfRange(request,2,HEADER));
+        }
+    }
+    private final class TurnAsync {
+        final Object session;
+        final java.lang.reflect.Method send,receive;
+        final ConcurrentHashMap<ByteBuffer,TurnPending> pending=new ConcurrentHashMap<>();
+        volatile boolean stopped;
+        TurnAsync(Object session)throws ReflectiveOperationException{
+            this.session=session;send=session.getClass().getMethod("send",byte[].class);receive=session.getClass().getMethod("receive");
+        }
+        void start(){
+            Thread thread=new Thread(this::readLoop,"igla-turn-receive");thread.setDaemon(true);thread.start();
+        }
+        void stop(){
+            synchronized(this){if(stopped)return;stopped=true;}
+            for(TurnPending p:pending.values())p.response.completeExceptionally(new IOException("TURN: receive stopped"));
+            closeDatagram(session);
+        }
+        void readLoop(){
+            try{
+                while(!stopped){
+                    guard();byte[] packet=(byte[])receive.invoke(session);
+                    if(packet==null||packet.length==0)continue;
+                    try{
+                        byte[] raw=turnUnwrap(packet);
+                        if(raw.length<HEADER)continue;
+                        TurnPending p=pending.get(ByteBuffer.wrap(Arrays.copyOfRange(raw,2,HEADER)));
+                        if(p!=null)p.response.complete(checkedReply(raw,p.id,p.seq));
+                    }catch(IOException invalid){/* Ignore unauthenticated or stale replies. */}
+                }
+            }catch(IOException|ReflectiveOperationException|RuntimeException|LinkageError failure){stop();}
+        }
+        void transmit(TurnPending p)throws IOException{
+            guard();if(stopped)throw new IOException("TURN: stopped");
+            try{send.invoke(session,turnEnvelope(p.request));p.lastSent=android.os.SystemClock.elapsedRealtime();}
+            catch(ReflectiveOperationException|RuntimeException|LinkageError failure){stop();throw new IOException("TURN: send failed",failure);}
+        }
+        TurnPending submit(int op,byte[] id,int seq,byte[] data,int len)throws IOException{
+            TurnPending p=new TurnPending(op,id,seq,data,len);
+            if(pending.putIfAbsent(p.token,p)!=null)throw new IOException("TURN: duplicate sequence");
+            try{transmit(p);return p;}catch(IOException failed){forget(p);throw failed;}
+        }
+        void forget(TurnPending p){pending.remove(p.token,p);}
+        void refreshBusy(TurnPending p)throws IOException{
+            CompletableFuture<byte[]> future=p.response;
+            if(future.isDone()&&!future.isCompletedExceptionally()&&!future.isCancelled()&&android.os.SystemClock.elapsedRealtime()-p.lastSent>=20){
+                byte[] reply=future.getNow(null);
+                if(reply!=null&&(reply[1]&255)==4){p.response=new CompletableFuture<>();transmit(p);}
+            }
+        }
+        byte[] await(TurnPending p,Socket socket,boolean download)throws IOException,InterruptedException{
+            int losses=0,busy=0;
+            while(!stopped&&!socket.isClosed()){
+                guard();
+                try{
+                    byte[] reply=p.response.get(700,TimeUnit.MILLISECONDS);
+                    if((reply[1]&255)!=4)return reply;
+                    // No downstream data yet is not a packet loss. Poll only
+                    // the oldest missing index, with bounded idle backoff.
+                    if(!download&&++busy>=20)throw new IOException("TURN: upload window stalled");
+                    if(download)busy=Math.min(busy+1,5);
+                    Thread.sleep(download?Math.min(100,10L*busy):10);
+                    p.response=new CompletableFuture<>();losses=0;transmit(p);
+                }catch(TimeoutException missing){
+                    if(++losses>=20)throw new IOException("TURN: missing packet "+Integer.toUnsignedString(p.seq));
+                    transmit(p);
+                }catch(ExecutionException failed){throw new IOException("TURN: receive failed",failed.getCause());}
+            }
+            throw new IOException("TURN: stream closed");
+        }
+    }
+    private void uploadTurnWindow(TurnAsync async,Socket s,InputStream in,byte[] id)throws IOException,InterruptedException{
+        ArrayDeque<TurnPending> pending=new ArrayDeque<>();
+        byte[] buffer=new byte[MASQUE_CHUNK];int next=1;boolean eof=false;
+        try{
+            // Backpressure: at most sixteen immutable blocks per direction.
+            while(!eof||!pending.isEmpty()){
+                guard();
+                while(!eof&&pending.size()<TURN_WINDOW){
+                    if(!pending.isEmpty()&&in.available()==0)break;
+                    int n=in.read(buffer);eof=n<0;
+                    if(next>TURN_INDEX_MAX)throw new IOException("TURN: sequence exhausted");
+                    pending.addLast(async.submit(13,id,0x40000000|next++,buffer,Math.max(n,0)));
+                }
+                if(!pending.isEmpty()){
+                    TurnPending p=pending.peekFirst();
+                    if(async.await(p,s,false)[1]!=0)throw new IOException("TURN: upstream write failed");
+                    async.forget(p);pending.removeFirst();
+                }
+            }
+        }finally{for(TurnPending p:pending)async.forget(p);}
+    }
+    private void runTurnWindow(TurnAsync async,Socket s,InputStream in,OutputStream out,byte[] id)throws IOException,InterruptedException{
+        s.setSoTimeout(0);
+        java.util.concurrent.atomic.AtomicReference<Exception> uploadFailure=new java.util.concurrent.atomic.AtomicReference<>();
+        Thread upload=new Thread(()->{
+            try{uploadTurnWindow(async,s,in,id);}
+            catch(IOException|InterruptedException|RuntimeException failure){uploadFailure.set(failure);try{s.close();}catch(IOException ignored){}}
+        },"igla-turn-upload");upload.setDaemon(true);upload.start();
+        ArrayDeque<TurnPending> pending=new ArrayDeque<>();
+        int next=1,ack=0;
+        try{
+            while(!s.isClosed()){
+                while(pending.size()<TURN_WINDOW){
+                    if(next>TURN_INDEX_MAX)throw new IOException("TURN: sequence exhausted");
+                    byte[] data=ByteBuffer.allocate(4).putInt(ack).array();
+                    pending.addLast(async.submit(14,id,0x80000000|next++,data,data.length));
+                }
+                TurnPending p=pending.peekFirst();
+                byte[] reply=async.await(p,s,true);
+                int status=reply[1]&255;
+                if(status>1)throw new IOException("TURN: upstream read failed");
+                int count=reply.length-HEADER-TAG;
+                if(count>MASQUE_CHUNK)throw new IOException("TURN: oversized block");
+                if(count>0){out.write(reply,HEADER,count);out.flush();}
+                ack=p.seq&TURN_INDEX_MAX;
+                async.forget(p);pending.removeFirst();
+                if(status==0)for(TurnPending waiting:pending)async.refreshBusy(waiting);
+                if(status==1){
+                    s.shutdownOutput();
+                    while(upload.isAlive()){guard();upload.join(250);}
+                    break;
+                }
+            }
+            if(uploadFailure.get()!=null)throw new IOException("TURN: upload failed",uploadFailure.get());
+        }finally{
+            for(TurnPending p:pending)async.forget(p);
+            try{s.close();}catch(IOException ignored){}
+            upload.interrupt();
+        }
+    }
+
     private byte[] masqueExchange(byte[] data)throws IOException{
         Object session=openMasque();
         try{return exchangeDatagram(session,data);}
@@ -770,7 +954,13 @@ final class SubscriptionRelay implements AutoCloseable {
                 reply=exchange(5,id,++seq,buffer,0);
                 if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
             }
+            TurnAsync async=turn&&turnWindowAdvertised(reply)?openTurnAsync():null;
             if(service==null){out.write(1);out.flush();}else socksReply(out,0);
+            if(async!=null){
+                android.util.Log.i("igLA-Relay","TURN TCP window 16 active");
+                runTurnWindow(async,s,in,out,id);
+                return;
+            }
             s.setSoTimeout(turn?10:40);
             int lastDown=0,idlePolls=0;
             while(!closed){

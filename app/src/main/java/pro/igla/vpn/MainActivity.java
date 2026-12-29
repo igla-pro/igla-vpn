@@ -3990,11 +3990,11 @@ public final class MainActivity extends Activity {
     }
     private SettingsPage<ChainSettings> chainPage(SettingsRepository repo) {
         ChainSettings initial=repo.chain();
-        List<String> ids=new ArrayList<>(initial.entryIds);
+        // A previously disabled legacy chain must not become active just by opening settings.
+        List<String> ids=new ArrayList<>(initial.enabled?initial.entryIds:Collections.emptyList());
         java.util.Map<String,Profile> pool=new java.util.LinkedHashMap<>();
         for(Profile profile:app.profiles)if(ChainSettings.eligibleEntry(profile))pool.put(ProfileList.identity(profile),profile);
         LinearLayout wrap=box(true),rows=box(true);
-        CheckBox enable=transportOption(wrap,"Использовать цепочку прокси",initial.enabled);
         formAdd(wrap,routeNote("Устройство → выбранные серверы по порядку → конечный VPN → Интернет"),0,8);
         wrap.addView(rows,-1,-2);
         Runnable draw=new Runnable(){public void run(){
@@ -4023,18 +4023,72 @@ public final class MainActivity extends Activity {
                 });
                 formAdd(rows,item,0,8);
             }
-            formAdd(rows,routingButton("+ Добавить сервер",()->{
-                List<String> available=new ArrayList<>();List<String> names=new ArrayList<>();
-                for(java.util.Map.Entry<String,Profile> e:pool.entrySet())if(!ids.contains(e.getKey())){
-                    available.add(e.getKey());names.add(ProfileList.displayName(e.getValue())+" · "+e.getValue().protocol);
-                }
-                if(available.isEmpty()){importNotice("Нет других совместимых серверов");return;}
-                new AlertDialog.Builder(MainActivity.this).setTitle("Добавить из общего пула").setItems(names.toArray(new String[0]),(d,i)->{ids.add(available.get(i));run();}).setNegativeButton("Отмена",null).show();
-            }),4,8);
+            formAdd(rows,routingButton("+ Добавить сервер",()->chooseChainSubscription(ids,pool,this)),4,8);
         }};
         draw.run();
         return new SettingsPage<>("Цепочки","TCP-цепочка без Vision, QUIC и UDP-транспортов. При ошибке не выполняется прямой обход цепочки. Релеи и ByeDPI отдельно.",wrap,
-            ()->new ChainSettings(enable.isChecked(),ids));
+            ()->new ChainSettings(!ids.isEmpty(),ids));
+    }
+    private void chooseChainSubscription(List<String> ids,java.util.Map<String,Profile> pool,Runnable redraw){
+        try{
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            List<String> labels=new ArrayList<>();
+            labels.add("Все серверы");
+            for(SubscriptionSources.Entry entry:entries)labels.add(entry.title);
+            new AlertDialog.Builder(this).setTitle("Выберите подписку")
+                .setItems(labels.toArray(new String[0]),(d,i)->{
+                    try{
+                        java.util.Set<String> members=i==0?SubscriptionSources.currentMembers(entries):entries.get(i-1).members;
+                        List<Profile> candidates=SubscriptionSources.presentProfiles(app.profiles,members);
+                        candidates.removeIf(profile->!ChainSettings.eligibleEntry(profile)||ids.contains(ProfileList.identity(profile)));
+                        showChainServerSearch(labels.get(i),candidates,ids,pool,redraw);
+                    }catch(RuntimeException invalid){importNotice("Не удалось открыть серверы подписки");}
+                }).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException invalid){importNotice("Не удалось открыть подписки");}
+    }
+    private void showChainServerSearch(String title,List<Profile> candidates,List<String> ids,java.util.Map<String,Profile> pool,Runnable redraw){
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск серверов");
+        search.setInputType(InputType.TYPE_CLASS_TEXT);search.setTextColor(INK);search.setHintTextColor(MUTED);
+        formAdd(panel,search,0,8);
+        ListView list=new ListView(this);
+        int listHeight=Math.min(dp(360),Math.max(dp(120),getResources().getDisplayMetrics().heightPixels/3));
+        panel.addView(list,-1,listHeight);
+        TextView empty=text("Нет совместимых серверов",14,MUTED,false);empty.setSingleLine(false);
+        formAdd(panel,empty,4,4);list.setEmptyView(empty);
+        List<Profile> visible=new ArrayList<>();
+        List<String> labels=new ArrayList<>(),keys=new ArrayList<>(),titles=new ArrayList<>();
+        for(Profile profile:candidates){
+            String name=ProfileList.displayName(profile),endpoint=ProfileList.endpointGroup(profile);
+            String label=name+" · "+profile.protocol+(endpoint.isEmpty()?"":"\n"+endpoint);
+            titles.add(label);keys.add((name+" "+endpoint+" "+profile.protocol+" "+ProfileList.connectionLabel(profile)).toLowerCase(Locale.ROOT));
+        }
+        ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels);list.setAdapter(choices);
+        Runnable update=()->{
+            String query=search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            visible.clear();labels.clear();
+            for(int i=0;i<candidates.size();i++)if(keys.get(i).contains(query)){
+                visible.add(candidates.get(i));labels.add(titles.get(i));
+            }
+            empty.setText(query.isEmpty()?"Нет совместимых серверов":"Ничего не найдено");
+            choices.notifyDataSetChanged();
+        };
+        search.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){update.run();}
+            public void afterTextChanged(Editable s){}
+        });
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(panel)
+            .setNeutralButton("Подписки",(d,w)->chooseChainSubscription(ids,pool,redraw))
+            .setNegativeButton("Отмена",null).create();
+        list.setOnItemClickListener((parent,v,position,itemId)->{
+            if(position<0||position>=visible.size())return;
+            Profile profile=visible.get(position);String id=ProfileList.identity(profile);
+            if(!ids.contains(id)){ids.add(id);pool.put(id,profile);redraw.run();}
+            dialog.dismiss();
+        });
+        update.run();panel.setFocusableInTouchMode(true);panel.requestFocus();dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
     }
     android.app.Dialog showSettings(int selected) {return showSettings(selected,activeSettingsScope());}
     private android.app.Dialog showSettings(int selected,boolean whitelist) {return showSettings(selected,whitelist?SettingsRepository.Scope.WHITELIST:SettingsRepository.Scope.VPN);}

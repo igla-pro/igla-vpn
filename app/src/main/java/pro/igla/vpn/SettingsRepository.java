@@ -248,6 +248,11 @@ final class SettingsRepository {
         try { return RoutingSettings.deserialize(saved); }
         catch(Exception e) { throw new IllegalArgumentException("Повреждены настройки маршрутизации"); }
     }
+    /** Global UI routing stays independent; live VPN resolves the server's transport link. */
+    RoutingSettings effectiveRouting(){
+        RoutingSettings global=routing();
+        return scope==Scope.VPN?catalog.effectiveRouting(transportId,global):global;
+    }
     ConnectionSettings connection(){return catalog.transport(transportId);}
     ConnectionSettings connectionForPureByeDpi(){return connection();}
     void saveConnection(ConnectionSettings value) {
@@ -301,6 +306,7 @@ final class SettingsRepository {
         if(editingProfile)return primary;
         DnsSettings direct=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.DIRECT));
         DnsSettings bye=catalog.dns(catalog.id(ProfileCatalog.Kind.DNS,ProfileCatalog.Use.BYEDPI));
+        if(scope==Scope.VPN&&primary.split)direct=ProfileCatalog.single(primary.directSource,primary.domestic.address(),primary.strategy,false,primary.hostText());
         boolean local=scope==Scope.DIRECT||scope==Scope.BYEDPI||scope==Scope.WHITELIST&&ConnectionMode.whitelistLocal(context);
         ConnectionSettings transport=connection();
         if(transport.ipMode!=ConnectionSettings.IpMode.DUAL){

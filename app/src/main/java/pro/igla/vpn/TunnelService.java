@@ -101,6 +101,7 @@ public final class TunnelService extends VpnService {
         SettingsRepository repo=SettingsRepository.forServer(this,profile);
         liveTransportId=repo.transportId();
         liveTransportFields=new ProfileCatalog(this).transportFields(liveTransportId);
+        requestedRouting=repo.effectiveRouting();routing=requestedRouting;
         connection=liveTransportFields.connectionFor(profile,repo.connection());dns=repo.dns().livePolicy();chain=repo.chain();chainEntries=chain.entries(app.profiles);
         dns.validate(routing);connection.validateDns(dns);
         if(chain.enabled&&chainEntries.isEmpty())throw new IllegalArgumentException("Сервер цепочки отсутствует");
@@ -441,7 +442,7 @@ public final class TunnelService extends VpnService {
                     }
                     SettingsRepository settings=checkOnly?new SettingsRepository(this):SettingsRepository.forServer(this,profile);
                     if(!checkOnly)liveTransportId=settings.transportId();
-                    routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.routing();
+                    routing=checkOnly || !BuildConfig.SINGLE_APK_TUN ? RoutingSettings.defaults():settings.effectiveRouting();
                     requestedRouting=routing;countryNetwork=null;countryCode="";countryCheckedAt=0;countryNotice="";
                     if(!checkOnly){dns=!BuildConfig.SINGLE_APK_TUN ? DnsSettings.defaults():settings.dns().livePolicy();
                         connection=!BuildConfig.SINGLE_APK_TUN ? ConnectionSettings.defaults():settings.connection();}
@@ -3034,10 +3035,10 @@ public final class TunnelService extends VpnService {
     }
 
     private Verified connectCandidates(Profile p,State state,boolean checkOnly,String mode) throws Exception {
-        if(!checkOnly&&routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
         StringBuilder failures=new StringBuilder();
         boolean networkOnly=true, certRejected=false;
         if(!checkOnly&&BuildConfig.SINGLE_APK_TUN)loadServerTransport(p);
+        if(!checkOnly&&routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode,checkOnly?scanUseVpnTransport?scanTransportFields:new TransportFields():liveTransportFields);
         if(checkOnly?"off".equals(scanRelayMode):!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual

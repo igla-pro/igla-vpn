@@ -236,6 +236,94 @@ final class ProfileCatalog {
             throw new IllegalArgumentException("Профиль не найден");
         if(!prefs.edit().putString(dnsLink(transport),dns).commit())throw new IllegalStateException("Не удалось назначить DNS");
     }
+    static final String ROUTING_INHERIT="",ROUTING_OFF="off";
+    private static final String ROUTING_PROFILES="named_routing_profiles_v1";
+    private static String routingLink(String transport){return key(Kind.TRANSPORT,transport,"routing_id");}
+    private JSONObject routingProfiles(){
+        try{return new JSONObject(prefs.getString(ROUTING_PROFILES,"{}"));}
+        catch(JSONException e){throw new IllegalStateException("Повреждён каталог маршрутизации",e);}
+    }
+    List<String> routingIds(){
+        JSONObject rows=routingProfiles();List<String> ids=new ArrayList<>();
+        for(Iterator<String> i=rows.keys();i.hasNext();)ids.add(i.next());
+        ids.sort(Comparator.comparing(this::routingLabel,String.CASE_INSENSITIVE_ORDER));return ids;
+    }
+    List<String> routingSelectableIds(){
+        List<String> ids=routingIds();
+        for(RoutingSettings.Mode mode:RoutingPresetEditor.MODES)if(mode!=RoutingSettings.Mode.GLOBAL&&mode!=RoutingSettings.Mode.NO_VPN)ids.add("mode:"+mode.name());
+        return ids;
+    }
+    private RoutingSettings.Mode builtinRouting(String id){
+        if(!id.startsWith("mode:"))return null;
+        for(RoutingSettings.Mode mode:RoutingPresetEditor.MODES)if(mode!=RoutingSettings.Mode.GLOBAL&&mode!=RoutingSettings.Mode.NO_VPN&&id.equals("mode:"+mode.name()))return mode;
+        throw new IllegalArgumentException("Неизвестный пресет маршрутизации");
+    }
+    String routingLabel(String id){
+        if(ROUTING_INHERIT.equals(id))return "Не задано";
+        if(ROUTING_OFF.equals(id))return "Выключено";
+        RoutingSettings.Mode mode=builtinRouting(id);if(mode!=null)return RoutingPresetEditor.label(mode);
+        JSONObject row=routingProfiles().optJSONObject(id);return row==null?"Не найдено":row.optString("name");
+    }
+    String routingId(String transport){return prefs.getString(routingLink(transport),ROUTING_INHERIT);}
+    void setRoutingId(String transport,String id){
+        if(!names(Kind.TRANSPORT).has(transport)||!ROUTING_INHERIT.equals(id)&&!ROUTING_OFF.equals(id)&&builtinRouting(id)==null&&!routingProfiles().has(id))
+            throw new IllegalArgumentException("Пресет маршрутизации не найден");
+        if(!prefs.edit().putString(routingLink(transport),id).putBoolean(key(Kind.TRANSPORT,transport,"routing_manual"),true).commit())throw new IllegalStateException("Не удалось назначить маршрутизацию");
+    }
+    RoutingSettings routingProfile(String id){
+        try{
+            RoutingSettings.Mode mode=builtinRouting(id);
+            if(mode!=null){
+                String raw=prefs.getString("routing_v1",null);
+                RoutingSettings old=raw==null?RoutingSettings.defaults():RoutingSettings.deserialize(raw);
+                if(RoutingPresetEditor.key(old.mode)==mode)return old;
+                JSONObject drafts=new JSONObject(prefs.getString("routing_presets_v1","{}"));
+                return drafts.has(mode.name())?RoutingSettings.deserialize(drafts.getString(mode.name())):RoutingPresetEditor.fresh(RoutingSettings.defaults(),mode);
+            }
+            return RoutingSettings.deserialize(routingProfiles().getJSONObject(id).getString("value"));
+        }
+        catch(Exception e){throw new IllegalArgumentException("Пресет маршрутизации повреждён или удалён",e);}
+    }
+    String routingIssues(String id){JSONObject row=routingProfiles().optJSONObject(id);return row==null?"":row.optString("issues");}
+    private String routingName(JSONObject rows,String raw,String except){
+        String name=raw.trim();if(name.isEmpty()||name.length()>80)throw new IllegalArgumentException("Название: 1–80 символов");
+        for(Iterator<String> i=rows.keys();i.hasNext();){String id=i.next();if(!id.equals(except)&&rows.optJSONObject(id).optString("name").equalsIgnoreCase(name))
+            throw new IllegalArgumentException("Пресет с таким названием уже есть");}
+        return name;
+    }
+    private String uniqueRoutingName(JSONObject rows,String raw){
+        String title=raw.substring(0,Math.min(72,raw.length())),candidate=title;int n=2;
+        while(true){try{return routingName(rows,candidate,"");}catch(IllegalArgumentException duplicate){candidate=title+" "+n++;}}
+    }
+    String createRouting(String title,RoutingSettings routing){
+        synchronized(ProfileCatalog.class){
+            try{JSONObject rows=routingProfiles();String id=UUID.randomUUID().toString();
+                rows.put(id,new JSONObject().put("name",routingName(rows,title,"")).put("value",routing.serialize()).put("issues",""));
+                if(!prefs.edit().putString(ROUTING_PROFILES,rows.toString()).commit())throw new IllegalStateException("Не удалось создать маршрутизацию");return id;
+            }catch(JSONException invalid){throw new IllegalArgumentException("Некорректная маршрутизация",invalid);}
+        }
+    }
+    void saveRoutingProfile(String id,String title,RoutingSettings routing){
+        synchronized(ProfileCatalog.class){
+            try{JSONObject rows=routingProfiles();JSONObject row=rows.getJSONObject(id);
+                row.put("name",routingName(rows,title,id)).put("value",routing.serialize()).put("issues","").put("manual",true);
+                if(!prefs.edit().putString(ROUTING_PROFILES,rows.toString()).commit())throw new IllegalStateException("Не удалось сохранить маршрутизацию");
+            }catch(JSONException invalid){throw new IllegalArgumentException("Некорректная маршрутизация",invalid);}
+        }
+    }
+    void deleteRouting(String id){
+        synchronized(ProfileCatalog.class){
+            for(String transport:ids(Kind.TRANSPORT))if(id.equals(routingId(transport)))throw new IllegalArgumentException("Пресет используется транспортом: "+label(Kind.TRANSPORT,transport));
+            JSONObject rows=routingProfiles();rows.remove(id);
+            if(!prefs.edit().putString(ROUTING_PROFILES,rows.toString()).commit())throw new IllegalStateException("Не удалось удалить маршрутизацию");
+        }
+    }
+    RoutingSettings effectiveRouting(String transport,RoutingSettings global){
+        String id=routingId(transport);
+        if(ROUTING_INHERIT.equals(id))return global;
+        if(ROUTING_OFF.equals(id))return RoutingPresetEditor.restore(RoutingSettings.defaults(),global);
+        return RoutingPresetEditor.restore(routingProfile(id),global);
+    }
     boolean scanBaseline(String transport){return prefs.getBoolean(key(Kind.TRANSPORT,transport,"scan_baseline"),false);}
     static String presetKey(String id){return "named_transport_preset_"+id;}
     String assignment(Kind kind,Use use){
@@ -353,7 +441,7 @@ final class ProfileCatalog {
     }
     /** Source-level defaults remain independent of original links and manually
      * assigned presets. A shared server identity is not reassigned by another subscription. */
-    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer,TransportFields fields){
+    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer,TransportFields fields,boolean routingEnabled){
         String sourceKey=importedCommonKey(sourceId),id=prefs.getString(sourceKey,"");
         String source=title==null?"":title.trim();
         if(source.isEmpty())source=offer==null?"Из подписки":offer.name;
@@ -381,13 +469,12 @@ final class ProfileCatalog {
                 String serialized=fields.serialize();
                 edit.putString(fieldsKey,serialized).putString(fieldsSnapshot,serialized);
             }
-            // Only the VPN resolver is automatically applied. Provider Direct,
-            // Hosts, and routing rules need the existing explicit preview.
+            // Store both VPN and Direct resolvers and Hosts in the named DNS preset.
             String dns=prefs.getString(dnsKey,"");
-            if(offer!=null&&!offer.remote.isEmpty()){
-                DnsSettings value=single(DnsSettings.Source.CUSTOM,offer.remote,DnsSettings.Strategy.AUTO,false,"");
+            if(offer!=null&&offer.hasDns()){
+                DnsSettings value=offer.providerDns();
                 String serialized=value.serialize();
-                if(created||DEFAULT_DNS.equals(dns)&&DEFAULT_DNS.equals(dnsId(id))){
+                if(created||(dns.isEmpty()||DEFAULT_DNS.equals(dns))&&DEFAULT_DNS.equals(dnsId(id))){
                     dns=UUID.randomUUID().toString();
                     JSONObject dnsNames=names(Kind.DNS);
                     putEntry(edit,dnsNames,Kind.DNS,dns,uniqueName(Kind.DNS,source+" · DNS"),serialized);
@@ -397,6 +484,30 @@ final class ProfileCatalog {
                     edit.putString(key(Kind.DNS,dns,"value"),serialized).putString(snapshotKey,serialized);
                 }
             }else if(created)edit.putString(dnsKey,DEFAULT_DNS);
+            if(offer!=null){
+                JSONObject rows=routingProfiles();
+                String providerKey=key(Kind.TRANSPORT,id,"provider_routing_id_v1");
+                String snapKey=key(Kind.TRANSPORT,id,"provider_routing_snapshot_v1");
+                String priorRoute=prefs.getString(providerKey,""),route=priorRoute;
+                JSONObject row=rows.optJSONObject(route);
+                boolean newRoute=row==null;
+                String serialized=offer.providerRouting().serialize();
+                String warning=offer.completeRouting?"":offer.issues;
+                boolean untouched=newRoute||!row.optBoolean("manual")&&row.optString("value").equals(prefs.getString(snapKey,""));
+                // Keep the last complete active rules if a refresh is incomplete.
+                if(untouched&&(newRoute||offer.completeRouting||!row.optString("issues").isEmpty())){
+                    if(newRoute){route=UUID.randomUUID().toString();row=new JSONObject().put("name",uniqueRoutingName(rows,source+" · Маршрутизация"));}
+                    row.put("value",serialized).put("issues",warning);
+                    rows.put(route,row);
+                    edit.putString(ROUTING_PROFILES,rows.toString()).putString(providerKey,route).putString(snapKey,serialized);
+                }
+                String existing=routingId(id);
+                boolean linkUntouched=!prefs.getBoolean(key(Kind.TRANSPORT,id,"routing_manual"),false)&&(created||!prefs.contains(routingLink(id))||existing.equals(priorRoute)||existing.equals(prefs.getString(key(Kind.TRANSPORT,id,"provider_routing_link_v1"),"__")));
+                if(linkUntouched&&offer.completeRouting){
+                    String next=routingEnabled?route:ROUTING_OFF;
+                    edit.putString(routingLink(id),next).putString(key(Kind.TRANSPORT,id,"provider_routing_link_v1"),next);
+                }else if(linkUntouched&&!routingEnabled)edit.putString(routingLink(id),ROUTING_OFF);
+            }
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;
                 String k=importedServerKey(p),prior=prefs.getString(k,"");
@@ -457,17 +568,17 @@ final class ProfileCatalog {
                     if(!TransportFields.imported(p).isEmpty())hasFields=true;
                 }
                 Map<String,String> declared=metadata==null?Collections.emptyMap():metadata.transportFields;
-                if(eligible&&(offer!=null||hasFields||!declared.isEmpty()||names(Kind.TRANSPORT).has(prefs.getString(importedCommonKey(sourceId),"")))){
+                if(eligible&&(offer!=null||metadata!=null&&metadata.routingOffered||hasFields||!declared.isEmpty()||names(Kind.TRANSPORT).has(prefs.getString(importedCommonKey(sourceId),"")))){
                     TransportFields fields=commonImportedFields(profiles);
                     // Explicit subscription defaults take priority over inferred
                     // common fields, but never override a server's own values.
                     fields.values.putAll(declared);
-                    importCommonTransport(profiles,sourceTitle,sourceId,offer,fields);
+                    importCommonTransport(profiles,sourceTitle,sourceId,offer,fields,metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")));
                 }
                 return;
             }
             if(offer!=null&&!sourceId.isEmpty()&&!profiles.isEmpty()){
-                importCommonTransport(profiles,sourceTitle,sourceId,offer,commonImportedFields(profiles));
+                importCommonTransport(profiles,sourceTitle,sourceId,offer,commonImportedFields(profiles),metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")));
                 return;
             }
             for(Profile p:profiles){
@@ -532,7 +643,7 @@ final class ProfileCatalog {
     }
     static void clear(Context c){
         SharedPreferences p=c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);SharedPreferences.Editor e=p.edit().remove(READY).remove(TRANSPORT_DNS_READY);
-        for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_transport_")||k.startsWith("server_transport_v1_")||k.startsWith("server_transport_exact_v1_")||k.startsWith("imported_transport_v1_"))e.remove(k);
+        for(String k:p.getAll().keySet())if(k.startsWith("named_dns_")||k.startsWith("named_routing_")||k.startsWith("named_transport_")||k.startsWith("server_transport_v1_")||k.startsWith("server_transport_exact_v1_")||k.startsWith("imported_transport_v1_"))e.remove(k);
         if(!e.commit())throw new IllegalStateException("Не удалось сбросить профили");
     }
 }

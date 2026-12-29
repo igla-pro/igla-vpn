@@ -1626,6 +1626,12 @@ public final class MainActivity extends Activity {
         Spinner source=dnsSourcePicker(wrap,"Источник DNS",initial.vpnSource);
         EditText address=field("Адрес DNS (udp://IP, tcp://IP, https://IP/dns-query, tls://IP)");
         address.setText(initial.remote.address());routeSpace(wrap,address);bindCustomDnsField(source,address);
+        CheckBox distinctDirect=new CheckBox(this);distinctDirect.setText("Отдельный DNS Direct");distinctDirect.setChecked(initial.split);wrap.addView(distinctDirect);
+        LinearLayout directForm=box(true);wrap.addView(directForm);
+        Spinner directSource=dnsSourcePicker(directForm,"DNS Direct",initial.split?initial.directSource:DnsSettings.Source.AUTO);
+        EditText directAddress=field("Адрес DNS Direct");directAddress.setText(initial.domestic.address());routeSpace(directForm,directAddress);bindCustomDnsField(directSource,directAddress);
+        directForm.setVisibility(distinctDirect.isChecked()?View.VISIBLE:View.GONE);
+        distinctDirect.setOnCheckedChangeListener((b,checked)->directForm.setVisibility(checked?View.VISIBLE:View.GONE));
         Spinner strategy=new Spinner(this);strategy.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"IPv4 + IPv6","Только IPv4","Только IPv6"}));strategy.setSelection(initial.strategy.ordinal());
         wrap.addView(routeNote("IP-стратегия"));wrap.addView(strategy);
@@ -1636,8 +1642,9 @@ public final class MainActivity extends Activity {
         SettingsPage<DnsSettings> page=new SettingsPage<>("DNS","Авто: защищённый DNS для VPN, DNS сети для Direct и ByeDPI. DNS сети всегда обращается к DNS Wi-Fi или оператора напрямую, мимо VPN. В Lockdown недоступен. В смешанной маршрутизации IP-стратегия и Hosts основного профиля общие. ECH требует DoH.",
             wrap,()->{
                 DnsSettings chosen=ProfileCatalog.single(selectedDnsSource(source),address.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],fake.isChecked(),hosts.getText().toString());
-                return scanDns.isChecked()?chosen:new DnsSettings(false,false,chosen.fake,chosen.remote.address(),chosen.domestic.address(),
-                    chosen.strategy,chosen.hostText(),chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
+                String direct=distinctDirect.isChecked()?directAddress.getText().toString():chosen.domestic.address();
+                return new DnsSettings(scanDns.isChecked(),distinctDirect.isChecked(),chosen.fake,chosen.remote.address(),direct,
+                    chosen.strategy,chosen.hostText(),distinctDirect.isChecked()?selectedDnsSource(directSource):chosen.directSource,chosen.byeDpiSource,chosen.byeDpi.address(),chosen.vpnCustom,chosen.vpnSource);
             });
         styleSettingsForm(page.form);
         final android.app.Dialog[] editor={null};
@@ -1712,6 +1719,16 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
         });
         dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
+        LinearLayout routingRow=box(false);
+        Button routingChoice=routingButton("Маршрутизация: "+catalog.routingLabel(catalog.routingId(id))+"  ▾",()->{});
+        flex(routingRow,routingChoice);
+        Button routingGear=button("⚙",MINT,PANEL);routingGear.setContentDescription("Редактировать пресет маршрутизации");
+        routingGear.setPadding(0,0,0,0);LinearLayout.LayoutParams routingGearParams=new LinearLayout.LayoutParams(dp(48),dp(48));routingGearParams.setMarginStart(dp(6));
+        routingRow.addView(routingGear,routingGearParams);root.addView(routingRow,-1,-2);
+        Runnable refreshRouting=()->routingChoice.setText("Маршрутизация: "+catalog.routingLabel(catalog.routingId(id))+"  ▾");
+        routingChoice.setOnClickListener(v->chooseTransportRouting(id,refreshRouting,false));
+        routingGear.setOnClickListener(v->chooseTransportRouting(id,refreshRouting,true));
+
         settingsEntry(root,"Сеть и Mux","MTU, IP, UDP, Vision, Sniffing, Mux",()->showNamedConnectionSection(repo,id,"network"));
         settingsEntry(root,"TCP","Keep Alive, Fast Open, Multipath",()->showNamedConnectionSection(repo,id,"tcp"));
         formAdd(root,text("Маскировка и обход",16,INK,true),16,8);
@@ -1735,6 +1752,68 @@ public final class MainActivity extends Activity {
             if(focused)overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
         });
     }
+
+    private void chooseTransportRouting(String transport,Runnable changed,boolean manage){
+        if(!dnsEditAllowed())return;
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        List<String> ids=new ArrayList<>();
+        if(!manage){ids.add(ProfileCatalog.ROUTING_INHERIT);ids.add(ProfileCatalog.ROUTING_OFF);}
+        ids.addAll(manage?catalog.routingIds():catalog.routingSelectableIds());
+        List<String> labels=new ArrayList<>();
+        for(String id:ids)labels.add(catalog.routingLabel(id)+(catalog.routingIssues(id).isEmpty()?"":" ⚠"));
+        labels.add("Создать пресет…");
+        new AlertDialog.Builder(this).setTitle("Пресеты маршрутизации")
+            .setItems(labels.toArray(new String[0]),(dialog,index)->{
+                if(index==ids.size()){showNamedRoutingProfile(transport,null,changed);return;}
+                String id=ids.get(index);
+                if(manage){showNamedRoutingProfile(transport,id,changed);return;}
+                Runnable select=()->{
+                    try{catalog.setRoutingId(transport,id);changed.run();presetSaved(activeTransportProfile(transport));}
+                    catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                };
+                String issue=catalog.routingIssues(id);
+                if(issue.isEmpty())select.run();
+                else new AlertDialog.Builder(this).setTitle("Неполная маршрутизация").setMessage(issue+"\n\nПрименить только поддерживаемые правила?")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,i)->select.run()).show();
+            }).setNegativeButton("Закрыть",null).show();
+    }
+    private void showNamedRoutingProfile(String transport,String id,Runnable changed){
+        ProfileCatalog catalog=new ProfileCatalog(this);boolean create=id==null;
+        RoutingSettings initial=create?RoutingSettings.defaults():catalog.routingProfile(id);
+        LinearLayout form=box(true);form.setPadding(dp(16),dp(8),dp(16),dp(12));
+        EditText name=field("Название");name.setText(create?"":catalog.routingLabel(id));formAdd(form,name,0,8);
+        if(!create&&!catalog.routingIssues(id).isEmpty())form.addView(routeNote(catalog.routingIssues(id)));
+        Spinner fallback=new Spinner(this);fallback.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"VPN","Direct"}));
+        fallback.setSelection(initial.fallback()==RoutingSettings.Action.DIRECT?1:0);
+        form.addView(routeNote("Остальной трафик"));form.addView(fallback);
+        Spinner strategy=new Spinner(this);strategy.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"AsIs","IPIfNonMatch (Xray)","IPOnDemand (Xray)","Resolve (sing-box)"}));
+        strategy.setSelection(initial.domainStrategy.ordinal());form.addView(routeNote("DomainStrategy"));form.addView(strategy);
+        EditText rules=field("proxy domain example.org");rules.setSingleLine(false);rules.setMinLines(6);
+        rules.setText(initial.ruleText());form.addView(routeNote("Правила · действие, тип, значение"));form.addView(rules);
+        final android.app.Dialog[] editor={null};
+        if(!create){
+            Button remove=button("Удалить",PEACH,PANEL);formAdd(form,remove,8,8);
+            remove.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Удалить пресет?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{
+                try{catalog.deleteRouting(id);editor[0].dismiss();changed.run();}catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            }).show());
+        }
+        styleForm(form);
+        editor[0]=transportForm(create?"Новый пресет маршрутизации":catalog.routingLabel(id),form,null,()->{
+            fallback.setSelection(0);strategy.setSelection(0);rules.setText("");
+        },()->{
+            try{
+                List<RoutingSettings.Rule> list=RoutingSettings.parseRules(rules.getText().toString());
+                RoutingSettings.DomainStrategy ds=RoutingSettings.DomainStrategy.values()[strategy.getSelectedItemPosition()];
+                RoutingSettings.Action route=fallback.getSelectedItemPosition()==0?RoutingSettings.Action.PROXY:RoutingSettings.Action.DIRECT;
+                RoutingSettings next=list.isEmpty()&&route==RoutingSettings.Action.PROXY&&ds==RoutingSettings.DomainStrategy.AS_IS&&initial.udpRules.isEmpty()?RoutingSettings.defaults():
+                    new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,Collections.emptyList(),Collections.emptyList(),list,false,Collections.emptyList(),ds,false,route,initial.udpRules);
+                if(create){String created=catalog.createRouting(name.getText().toString(),next);catalog.setRoutingId(transport,created);}
+                else catalog.saveRoutingProfile(id,name.getText().toString(),next);
+                editor[0].dismiss();changed.run();presetSaved(activeTransportProfile(transport)||!create&&id.equals(catalog.routingId(catalog.currentVpnTransport())));
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },true);
+    }
+
     private void showNamedByeDpi(String id){
         if(!dnsEditAllowed())return;
         ProfileCatalog catalog=new ProfileCatalog(this);
@@ -3578,7 +3657,7 @@ public final class MainActivity extends Activity {
             if(!manage&&mode.equals(app.engines.mode())&&!EngineManager.AUTO.equals(mode)
                     &&app.engines.available(EngineManager.AUTO)&&app.engines.connectSelection(profile,mode,new ProfileCatalog(this).transportFields(repo.transportId())).candidates.isEmpty()
                     &&(app.state==State.IDLE||app.state==State.PERMISSION||app.state==State.ACTIVE)){
-                EngineManager.TransportPreview alternative=app.engines.transportPreview(profile,EngineManager.AUTO,options,repo.routing(),repo.dns());
+                EngineManager.TransportPreview alternative=app.engines.transportPreview(profile,EngineManager.AUTO,options,repo.effectiveRouting(),repo.dns());
                 if(alternative.hasUsable||!alternative.omissions.isEmpty()){
                     String reason=app.engines.connectSelection(profile,mode,new ProfileCatalog(this).transportFields(repo.transportId())).diagnostic;
                     AlertDialog choose=new AlertDialog.Builder(this).setTitle("Ядро несовместимо с сервером")
@@ -3598,7 +3677,7 @@ public final class MainActivity extends Activity {
                 }
             }
             if(options.optionalMask()==0)return false;
-            EngineManager.TransportPreview preview=app.engines.transportPreview(profile,mode,options,repo.routing(),repo.dns());
+            EngineManager.TransportPreview preview=app.engines.transportPreview(profile,mode,options,repo.effectiveRouting(),repo.dns());
             if(preview.omissions.isEmpty()||(!manage&&preview.hasUsable))return false;
             StringBuilder body=new StringBuilder(ProfileList.displayName(profile)).append("\n\nДля этого сервера несовместимы следующие глобальные параметры:");
             for(java.util.Map.Entry<String,Integer> item:preview.omissions.entrySet())
@@ -3614,7 +3693,7 @@ public final class MainActivity extends Activity {
                         SettingsRepository current=SettingsRepository.forServer(this,profile);
                         ConnectionSettings currentOptions=new ProfileCatalog(this).transportFields(current.transportId()).connectionFor(profile,current.connection());
                         if(!signature.equals(currentOptions.transportSignature()))throw new IllegalStateException();
-                        EngineManager.TransportPreview now=app.engines.transportPreview(profile,mode,currentOptions,current.routing(),current.dns());
+                        EngineManager.TransportPreview now=app.engines.transportPreview(profile,mode,currentOptions,current.effectiveRouting(),current.dns());
                         if(!accepted.equals(now.omissions)||!app.engines.saveTransportConsent(profile,currentOptions,accepted))throw new IllegalStateException();
                         importNotice("Индивидуальное разрешение сохранено");
                         if(continuation!=null)continuation.run();else app.refresh();

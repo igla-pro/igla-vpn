@@ -6,7 +6,7 @@ import org.json.*;
 /** Passive provider hints; never execute or persist provider commands. */
 final class SubscriptionMetadata {
  private static final Set<String> FIELDS=new HashSet<>(Arrays.asList("profile-title","subscription-name","profile-description",
-     "subscription-userinfo","profile-update-interval","routing-geo-update-interval","announce","announce-url",
+     "subscription-userinfo","profile-update-interval","routing-geo-update-interval","routing-enable","announce","announce-url",
      "support-url","profile-web-page-url","homepage"));
  private static final Set<String> COMMANDS=new HashSet<>(Arrays.asList("new-url","new-domain","routing","autorouting",
      "usechunkfiles","hide-url","banner","support-email"));
@@ -27,16 +27,25 @@ final class SubscriptionMetadata {
   Map<String,Object> values=new LinkedHashMap<>(second.values);values.putAll(first.values);
   Map<String,String> origins=new LinkedHashMap<>(second.origins);origins.putAll(first.origins);
   Map<String,String> transport=new LinkedHashMap<>(second.transportFields);transport.putAll(first.transportFields);
+  if(first.offer==null||!first.offer.completeRouting&&second.offer!=null&&second.offer.completeRouting){
+   if(second.values.containsKey("routing-enable")){values.put("routing-enable",second.values.get("routing-enable"));origins.put("routing-enable",second.origins.get("routing-enable"));}
+  }
   return new SubscriptionMetadata(values,origins,transport,first.ignored+second.ignored,first.invalid+second.invalid,
    first.routingOffered||second.routingOffered,first.obsoleteChunks||second.obsoleteChunks,
-   first.offer!=null?first.offer:second.offer);
+   first.offer!=null&&(first.offer.completeRouting||second.offer==null||!second.offer.completeRouting)?first.offer:second.offer);
  }
  static final class Builder {
   private final Map<String,List<String>> headers=new HashMap<>(),body=new HashMap<>();
   int ignored,invalid,lines;
   private boolean routing,chunks;
   private final List<String> headerOffers=new ArrayList<>(),bodyOffers=new ArrayList<>();
-  private void offer(List<String> list,String raw){if(list.size()<2)list.add(raw!=null&&raw.length()<=RoutingOffer.LIMIT?raw:null);}
+  private void offer(List<String> list,String raw){
+   String value=raw!=null&&raw.length()<=RoutingOffer.LIMIT?raw.trim():null;
+   if(!list.contains(value)&&list.size()<2)list.add(value);
+  }
+  void routingJson(Object raw){
+   if(raw instanceof JSONObject||raw instanceof String){routing=true;offer(bodyOffers,raw.toString());}
+  }
   Builder(Map<String,List<String>> source){
    if(source==null)return;
    for(Map.Entry<String,List<String>> e:source.entrySet()){
@@ -90,7 +99,7 @@ final class SubscriptionMetadata {
   }
   SubscriptionMetadata build(){
    Map<String,Object> values=new LinkedHashMap<>();Map<String,String> origins=new LinkedHashMap<>();
-   for(String key:Arrays.asList("profile-title","profile-description","subscription-userinfo","profile-update-interval","routing-geo-update-interval",
+   for(String key:Arrays.asList("profile-title","profile-description","subscription-userinfo","profile-update-interval","routing-geo-update-interval","routing-enable",
      "announce","announce-url","support-url","profile-web-page-url","homepage")){
     Object v=read(headers,key);String origin="header";
     if(v==null&&key.equals("profile-title"))v=read(headers,"subscription-name");
@@ -98,10 +107,13 @@ final class SubscriptionMetadata {
     if(v!=null){values.put(key,v);origins.put(key,origin);}
    }
    RoutingOffer proposal=null;
-   List<String> proposals=headerOffers.isEmpty()?bodyOffers:headerOffers;
-   if(!proposals.isEmpty()){
-    if(proposals.size()!=1||proposals.get(0)==null)invalid++;
-    else try{proposal=RoutingOffer.parse(proposals.get(0));}catch(Exception e){invalid++;}
+   for(List<String> proposals:Arrays.asList(headerOffers,bodyOffers)){
+    if(proposals.isEmpty())continue;
+    if(proposals.size()!=1||proposals.get(0)==null){invalid++;continue;}
+    try{RoutingOffer candidate=RoutingOffer.parse(proposals.get(0));
+     if(proposal==null||!proposal.completeRouting&&candidate.completeRouting)proposal=candidate;
+     if(proposal.completeRouting)break;
+    }catch(Exception e){invalid++;}
    }
    Map<String,String> transport=new LinkedHashMap<>();
    for(String name:DpiOptions.SERVER_FIELDS){
@@ -113,6 +125,11 @@ final class SubscriptionMetadata {
   }
  }
  private static Object parse(String key,String raw){
+  if(key.equals("routing-enable")){
+   if("true".equalsIgnoreCase(raw)||"1".equals(raw))return true;
+   if("false".equalsIgnoreCase(raw)||"0".equals(raw))return false;
+   throw new IllegalArgumentException();
+  }
   if(Arrays.asList("announce-url","support-url","profile-web-page-url","homepage").contains(key)){
    try{
     java.net.URI url=new java.net.URI(raw);
@@ -207,7 +224,11 @@ final class SubscriptionMetadata {
      b.append("\nИсточник полей: ").append(String.join(", ",from));
     }
     b.append("\nПропущенные метаданные: ").append(e.optInt("ignored")).append(" · некорректны: ").append(e.optInt("invalid"));
-    if(e.optBoolean("routingOffered"))b.append("\nПредложенные правила маршрутизации НЕ применены.").append(e.optJSONObject("routingOffer")!=null?" Доступен предпросмотр.":" Профиль не поддерживается или неоднозначен.");
+    if(e.optBoolean("routingOffered")){
+     JSONObject offer=e.optJSONObject("routingOffer");
+     b.append(offer==null?"\nМаршрутизация: профиль не распознан.":"\nМаршрутизация: настройки сохранены в импорте; назначение в транспортном пресете.");
+     if(offer!=null&&!offer.optString("issues").isEmpty())b.append("\nОграничения:\n").append(offer.optString("issues"));
+    }
     if(e.optBoolean("obsoleteChunks"))b.append("\nUseChunkFiles проигнорирован.");
     entries.add(b.toString());
    }

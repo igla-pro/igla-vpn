@@ -910,6 +910,9 @@ public final class IglaApp extends Application {
                     String message=(replace?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(interactive&&plan!=null)message="Добавлено в подписку: "+listAdded+" · всего в списке: "+listTotal;
                     if(presetFailed)message+=" · Не удалось сохранить транспортный пресет";
+                    else if(identified.metadata.routingOffered&&identified.metadata.offer==null)message+=" · Маршрутизация подписки не распознана";
+                    else if(identified.metadata.offer!=null&&!identified.metadata.offer.completeRouting)message+=" · Пресет маршрутизации сохранён неполным, не назначен автоматически";
+                    else if(identified.metadata.offer!=null)message+=" · Настройки подписки импортированы";
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();

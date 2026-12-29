@@ -26,6 +26,9 @@ final class JsonSubscription {
             if(root instanceof JSONObject){
                 JSONObject o=(JSONObject)root;
                 if(o.has("profiles")||o.has("configs")||o.has("servers")||o.has("proxies")||o.has("links")||o.has("data")){
+                    Object routing=o.opt("routing");
+                    if(routing instanceof String||routing instanceof JSONObject&&(((JSONObject)routing).has("GlobalProxy")||((JSONObject)routing).has("RemoteDNSType")||((JSONObject)routing).has("ProxySites")))meta.routingJson(routing);
+                    if(o.has("routing-enable"))meta.comment("# routing-enable: "+o.optString("routing-enable"));
                     String title=first(o,"title","name");
                     if(!title.isEmpty()&&title.length()<=200&&!title.contains("\n")&&!title.contains("\r"))
                         meta.comment("# profile-title: "+title);

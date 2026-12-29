@@ -2290,7 +2290,6 @@ public final class MainActivity extends Activity {
     }
     private void showUnifiedRelayForm(TransportDraft draft,String mode,RelaySettings sub,RelaySettings oldVpn,RelaySettings oldLocal,Runnable redraw){
         RelaySettings shared=oldVpn!=null?oldVpn:oldLocal,base=shared!=null?shared:sub;
-        boolean secretEndpoint=RelaySettings.TURN.equals(mode)||CloudRelay.mode(mode);
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         LinearLayout commonFields=box(true);
@@ -2304,7 +2303,13 @@ public final class MainActivity extends Activity {
             formAdd(commonFields,provider,0,8);
         }
         final CloudRelay template=cloud?CloudRelay.parse(mode,CloudRelay.hint(mode).replace("ACCESS:SECRET","access:secret").replace("REGION","region").replace("ACCOUNT","account")):null;
-        EditText endpoint=relayPasteField(commonFields,cloud?"Сервер":relayEndpointLabel(mode),cloud?"s3.example.org":relayEndpointHint(mode),cloud?(saved==null?template.host:saved.host):base==null?"":base.endpoint);
+        final boolean turn=RelaySettings.TURN.equals(mode);
+        final TurnRelayEndpoint savedTurn=turn&&base!=null?TurnRelayEndpoint.parse(base.endpoint):null;
+        EditText endpoint=relayPasteField(commonFields,"Сервер",cloud?"s3.example.org":turn?"IPv4:порт":relayEndpointHint(mode),cloud?(saved==null?template.host:saved.host):turn?(savedTurn==null?"":savedTurn.server):base==null?"":base.endpoint);
+        EditText peer=turn?relayPasteField(commonFields,"Адрес relay","IPv4:порт",savedTurn==null?"":savedTurn.peer):null;
+        EditText login=turn?relayPasteField(commonFields,"Логин","Логин TURN",savedTurn==null?"":savedTurn.username):null;
+        EditText password=turn?relayPasteField(commonFields,"Пароль","Пароль TURN",savedTurn==null?"":savedTurn.password):null;
+        if(turn)password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText region=cloud?relayPasteField(commonFields,"Region","us-east-1",saved==null?template.region:saved.region):null;
         EditText bucket=cloud?relayPasteField(commonFields,"Bucket","bucket",saved==null?"":saved.bucket):null;
         EditText prefix=cloud?relayPasteField(commonFields,"Prefix","prefix",saved==null?"":saved.prefix):null;
@@ -2322,9 +2327,9 @@ public final class MainActivity extends Activity {
                 public void onNothingSelected(android.widget.AdapterView<?> p){}
             });
         }
-        EditText key=relayPasteField(commonFields,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
+        EditText key=relayPasteField(commonFields,"Ключ шифрования relay","64 hex-символа",base==null?"":base.keyHex);
         formAdd(panel,commonFields,8,8);
-        if(secretEndpoint&&!cloud)endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         CheckBox udpIngress=transportOption(panel,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         udpIngress.setVisibility(vpnUdpAllowed?View.VISIBLE:View.GONE);
@@ -2340,6 +2345,13 @@ public final class MainActivity extends Activity {
                 if(cloud){
                     try{address=new java.net.URI("s3",access.getText().toString().trim()+":"+secretKey.getText().toString(),address.trim(),-1,"/"+bucket.getText().toString().trim()+"/"+prefix.getText().toString().trim(),"region="+region.getText().toString().trim(),null).toASCIIString();}
                     catch(java.net.URISyntaxException invalid){throw new IllegalArgumentException("Проверьте параметры S3");}
+                }
+                if(turn){
+                    try{
+                        String[] server=address.trim().split(":",-1);
+                        if(server.length!=2)throw new IllegalArgumentException();
+                        address=new java.net.URI("turn",login.getText().toString()+":"+password.getText().toString(),server[0],Integer.parseInt(server[1]),"/"+peer.getText().toString().trim(),null,null).toASCIIString();
+                    }catch(Exception invalid){throw new IllegalArgumentException("Проверьте сервер, порт и учётные данные TURN");}
                 }
                 RelaySettings nextSub=RelaySettings.subscription(mode,address,secret);
                 RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdpAllowed&&udpIngress.isChecked());

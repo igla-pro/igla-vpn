@@ -438,6 +438,7 @@ public final class TunnelService extends VpnService {
                     if(checkOnly){routing=RoutingSettings.defaults();requestedRouting=routing;loadSearchSettings();}
                     if(profile.isAwg()&&!AUTO_CONNECT.equals(intent.getAction())){
                         if(checkOnly&&searchAwgUnsupported()){stopTunnel("AmneziaWG: выбранный транспортный пресет проверки несовместим; выберите пресет без дополнительных настроек");return;}
+                        if(!checkOnly&&SettingsRepository.forServer(this,profile).chain().enabled){stopTunnel("Цепочка: AmneziaWG использует UDP и несовместим");return;}
                         if(!checkOnly&&wantsRelayHop()){stopTunnel("Relay: AmneziaWG использует UDP и несовместим");return;}
                         if(!checkOnly&&ConnectionMode.read(this)==ConnectionMode.HYBRID){stopTunnel("AmneziaWG: гибридный режим пока не поддерживается");return;}
                         worker.execute(()->startAmnezia(profile.awg(),index,checkOnly));return;
@@ -1488,15 +1489,33 @@ public final class TunnelService extends VpnService {
         return DnsManager.compileScanProxy(standalone,xray,dns,
             dns.vpnSource==DnsSettings.Source.NETWORK?DnsManager.ordinaryEndpoint(this,coreUnderlyingNetwork()):null);
     }
-    private String compileSelectedChain(EngineManager.Candidate candidate,Profile exit,String config)throws Exception{
+    private String compileSelectedChain(EngineManager.Candidate candidate,Profile exit,String config,State state,boolean forSearch)throws Exception{
         if(chainEntries.isEmpty())throw new XrayConfig.InvalidProfile("Сервер цепочки отсутствует");
+        ChainSettings.validateOrder(chainEntries);
+        boolean relayFirst=ChainSettings.relayFirst(chainEntries);
+        if(relayFirst&&!forSearch&&((!ConnectionMode.whitelistEnabled(this)&&!ConnectionMode.globalRouting(this))||wantsByeDpiHop()))
+            throw new XrayConfig.InvalidProfile("Relay в цепочке требует глобальной маршрутизации или режима белых списков, без ByeDPI");
         List<String> configs=new ArrayList<>();
         String exitId=ProfileList.identity(exit);
-        for(Profile node:chainEntries){
+        int first=relayFirst?1:0;
+        for(int i=first;i<chainEntries.size();i++){
+            Profile node=chainEntries.get(i);
             if(exitId.equals(ProfileList.identity(node)))throw new XrayConfig.InvalidProfile("Выходной сервер уже входит в цепочку");
             configs.add(app.engines.compileVerified(candidate.engine,node,true));
         }
-        return ChainSettings.compileChain(config,configs,candidate.engine.usesHostTun());
+        boolean xray=candidate.engine.usesHostTun();
+        if(!relayFirst)return ChainSettings.compileChain(config,configs,xray);
+        Profile relayNode=chainEntries.get(0);
+        RelaySettings cfg=RelayNode.chainSettings(relayNode);
+        Profile target=first<chainEntries.size()?chainEntries.get(first):exit;
+        String targetConfig=configs.isEmpty()?config:configs.get(0);
+        try{
+            String entry=openTcpRelayEntry(candidate,target,targetConfig,state,cfg,configs.isEmpty());
+            configs.add(0,entry);
+            String result=configs.size()==1?ChainSettings.compileByeDpi(config,entry,xray):ChainSettings.compileChain(config,configs,xray);
+            effectiveTransportSummary+=" · "+RelaySettings.label(cfg.mode)+" (цепочка)";
+            return result;
+        }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
     private void validateSearchCandidate(EngineManager.Candidate candidate)throws XrayConfig.InvalidProfile{
         if(!BuildConfig.SINGLE_APK_TUN&&(scanUseVpnDns||scanUseVpnTransport))
@@ -1522,7 +1541,10 @@ public final class TunnelService extends VpnService {
                 // Strict: a successful check must use the requested options.
                 config=ConnectionSettings.compileOutbound(config,candidate.engine.usesHostTun(),connection);
                 if(chain.enabled&&combined)throw new XrayConfig.InvalidProfile("Цепочка прокси несовместима с ByeDPI");
-                if(chain.enabled)config=compileSelectedChain(candidate,profile,config);
+                if(chain.enabled){
+                    if(!"off".equals(scanRelayMode))throw new XrayConfig.InvalidProfile("Выключите отдельный relay: вход задан цепочкой");
+                    config=compileSelectedChain(candidate,profile,config,State.SCANNING,true);
+                }
             }
             if(!"off".equals(scanRelayMode)){
                 if(combined||chain.enabled)throw new XrayConfig.InvalidProfile("Relay несовместим с ByeDPI или цепочкой прокси");
@@ -1542,7 +1564,7 @@ public final class TunnelService extends VpnService {
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
                 " · Настройки поиска: "+invalid.getMessage(),false);
         }catch(Exception failure){
-            if("off".equals(scanRelayMode))throw failure;
+            if("off".equals(scanRelayMode)&&!ChainSettings.relayFirst(chainEntries))throw failure;
             return new ScanPolicy.Result(ScanPolicy.Verdict.UNKNOWN,-1,-1,ScanPolicy.LOCAL_NETWORK_ERROR+
                 " · Relay: "+safeReason(failure),false);
         }finally{closeRelayHop();}
@@ -1831,7 +1853,7 @@ public final class TunnelService extends VpnService {
                 }else{
                 if(!hy2Notice.isEmpty())android.util.Log.i("IglaScan",hy2Notice);
                 EngineManager.ScanSelection selection=app.engines.scanCandidates(original.get(index),scanUseVpnTransport?scanTransportFields:new TransportFields());
-                if("off".equals(scanRelayMode))tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
+                if("off".equals(scanRelayMode)&&!chain.enabled)tcpMs=measureTcp(original.get(index),selection.candidates.isEmpty()?null:selection.candidates.get(0));
                 if(selection.fallback)android.util.Log.i("IglaScan","SCAN_COMPATIBLE_FALLBACK index="+index+" engine="+selection.candidates.get(0).engine.name()+" · "+selection.diagnostic);
                 boolean combined=scanByeDpi&&!ChainSettings.udpExit(original.get(index))&&selection.candidates.stream().anyMatch(ConnectionMode::compatible);
                 if(!combined)closeByeDpiHop();
@@ -2186,10 +2208,16 @@ public final class TunnelService extends VpnService {
     }
     private String attachConfiguredRelay(EngineManager.Candidate candidate,Profile p,String compiled,State state,RelaySettings cfg)throws Exception{
         boolean xray=candidate.engine.usesHostTun();
-        String mode=cfg.mode;
         if(cfg.udp&&ChainSettings.udpExit(p))return attachUdpRelayHop(p,compiled,xray,cfg,state);
-        if(ChainSettings.udpExit(p)||ChainSettings.byeDpiUnsupported(compiled,xray)!=null)
-            throw new XrayConfig.InvalidProfile("Relay: требуется TCP либо отдельный UDP-вход HTTPS API");
+        try{return ChainSettings.compileByeDpi(compiled,openTcpRelayEntry(candidate,p,compiled,state,cfg,true),xray);}
+        catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
+    }
+    private String openTcpRelayEntry(EngineManager.Candidate candidate,Profile p,String compiled,State state,RelaySettings cfg,boolean legacyPair)throws Exception{
+        boolean xray=candidate.engine.usesHostTun();
+        String mode=cfg.mode;
+        if(ChainSettings.udpExit(p))throw new XrayConfig.InvalidProfile("Relay: следующий узел использует UDP, нужен TCP");
+        String issue=legacyPair?ChainSettings.byeDpiUnsupported(compiled,xray):ChainSettings.relayTargetIssue(compiled,xray);
+        if(issue!=null)throw new XrayConfig.InvalidProfile("Relay: следующий узел — "+issue);
         org.json.JSONObject exit=new org.json.JSONObject(compiled).getJSONArray("outbounds").getJSONObject(0);
         org.json.JSONObject stream=xray?exit.optJSONObject("streamSettings"):exit;
         org.json.JSONObject tls=stream==null?null:stream.optJSONObject(xray?"tlsSettings":"tls");
@@ -2218,7 +2246,7 @@ public final class TunnelService extends VpnService {
             if(stopping)throw new IOException("cancelled");
             String entry=app.engines.compileVerified(candidate.engine,relay.vpnEntry(),true);
             stage(state,RelaySettings.label(mode)+" · подключение");
-            return ChainSettings.compileByeDpi(compiled,entry,xray);
+            return entry;
         }catch(Exception|LinkageError failure){closeRelayHop();throw failure;}
     }
     private String attachUdpRelayHop(Profile p,String compiled,boolean xray,RelaySettings cfg,State state)throws Exception{
@@ -2687,7 +2715,7 @@ public final class TunnelService extends VpnService {
         if(!checkOnly||scanUseVpnTransport||requestedByeDpi){
             // Recovery may supply a previously compiled candidate. Recompile from the profile.
             boolean requestedRelay=checkOnly?!"off".equals(scanRelayMode):wantsRelayHop();
-            if(requestedRelay&&chain.enabled)throw new XrayConfig.InvalidProfile("Relay и цепочка прокси вместе пока не поддерживаются");
+            if(requestedRelay&&chain.enabled)throw new XrayConfig.InvalidProfile("Выключите отдельный relay: вход задан цепочкой");
             if(checkOnly&&requestedByeDpi&&(chain.enabled||requestedRelay))throw new XrayConfig.InvalidProfile("ByeDPI несовместим с выбранной входной цепочкой поиска");
             String rawBase=(requestedByeDpi||requestedRelay)?app.engines.compileVerified(c.engine,p,true,checkOnly?scanUseVpnTransport?scanTransportFields:new TransportFields():liveTransportFields):c.config;
             String unsupported=requestedByeDpi&&!chain.enabled?ChainSettings.byeDpiUnsupported(rawBase,c.engine.usesHostTun()):null;
@@ -2730,7 +2758,7 @@ public final class TunnelService extends VpnService {
             }
             if(chain.enabled){
                 if(chainEntries.isEmpty())throw new XrayConfig.InvalidProfile("Входной сервер отсутствует");
-                configured=compileSelectedChain(c,p,configured);
+                configured=compileSelectedChain(c,p,configured,state,checkOnly);
             }
             if(useByeDpi){
                 effectiveTransportNotice=(effectiveTransportNotice.isEmpty()?"":effectiveTransportNotice+" · ")+"Вход: ByeDPI";
@@ -3043,7 +3071,7 @@ public final class TunnelService extends VpnService {
         if(!checkOnly&&BuildConfig.SINGLE_APK_TUN)loadServerTransport(p);
         if(!checkOnly&&routing.hasAppRules()&&android.os.Build.VERSION.SDK_INT<29)throw new IOException("Правила приложений требуют Android 10+");
         EngineManager.ScanSelection selection=app.engines.connectSelection(p,mode,checkOnly?scanUseVpnTransport?scanTransportFields:new TransportFields():liveTransportFields);
-        if(checkOnly?"off".equals(scanRelayMode):!wantsRelayHop())publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
+        if(!chain.enabled&&(checkOnly?"off".equals(scanRelayMode):!wantsRelayHop()))publishTcp(p,measureTcp(p,selection.candidates.isEmpty()?null:selection.candidates.get(0)));
         // Prefer eligible engines. If any eligible engine exists, an actual
         // ByeDPI failure must not silently downgrade to ordinary VPN.
         boolean requireByeDpi=(checkOnly?scanByeDpi:wantsByeDpiHop())&&!ChainSettings.udpExit(p)&&!chain.enabled&&selection.candidates.stream().anyMatch(c->

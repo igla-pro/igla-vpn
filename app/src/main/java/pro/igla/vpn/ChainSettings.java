@@ -46,7 +46,15 @@ final class ChainSettings {
         return true;
     }
     static boolean eligibleEntry(Profile p){
+        if(p!=null&&NodeType.of(p)==NodeType.RELAY)return RelayNode.chainSupported(p);
         return p!=null&&Arrays.asList("socks","socks4","socks4a","http","https","vless","vmess","trojan","ss","ssh").contains(p.protocol)&&!udpExit(p);
+    }
+    static boolean relayFirst(List<Profile> nodes){
+        return !nodes.isEmpty()&&NodeType.of(nodes.get(0))==NodeType.RELAY;
+    }
+    static void validateOrder(List<Profile> nodes){
+        for(int i=1;i<nodes.size();i++)if(NodeType.of(nodes.get(i))==NodeType.RELAY)
+            throw new IllegalArgumentException("Relay может быть только первым узлом цепочки");
     }
     private static final Set<String> TCP_TYPES=new HashSet<>(Arrays.asList("socks","http","vless","vmess","trojan","shadowsocks","ssh"));
     private static String tag(int index){return index==0?ENTRY:ENTRY+"-"+(index+1);}
@@ -77,6 +85,9 @@ final class ChainSettings {
         if(issue!=null)return issue;
         if(!detour(node,xray).isEmpty())return "уже задан промежуточный маршрут ("+(xray?"dialerProxy":"detour")+")";
         return null;
+    }
+    static String relayTargetIssue(String config,boolean xray)throws JSONException{
+        return chainIssue(new JSONObject(config).getJSONArray("outbounds").getJSONObject(0),xray);
     }
     private static void link(JSONObject node,String previous,boolean xray)throws JSONException{
         if(xray){
@@ -288,5 +299,6 @@ final class ChainSettings {
         return sock!=null&&ENTRY.equals(sock.optString("dialerProxy"));
     }
 }
+
 
 

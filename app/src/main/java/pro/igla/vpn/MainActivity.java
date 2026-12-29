@@ -4217,7 +4217,7 @@ public final class MainActivity extends Activity {
         java.util.Map<String,Profile> pool=new java.util.LinkedHashMap<>();
         for(Profile profile:app.profiles)if(ChainSettings.eligibleEntry(profile))pool.put(ProfileList.identity(profile),profile);
         LinearLayout wrap=box(true),rows=box(true);
-        CheckBox enabled=new CheckBox(this);enabled.setText("Использовать цепочку прокси");palette.check(enabled);enabled.setChecked(initial.enabled);
+        CheckBox enabled=new CheckBox(this);enabled.setText("Использовать цепочку");palette.check(enabled);enabled.setChecked(initial.enabled);
         formAdd(wrap,enabled,0,8);
         formAdd(wrap,routeNote("Устройство → выбранные серверы по порядку → конечный VPN → Интернет"),0,8);
         wrap.addView(rows,-1,-2);
@@ -4227,10 +4227,11 @@ public final class MainActivity extends Activity {
                 final int index=i;String id=ids.get(i);Profile profile=pool.get(id);
                 LinearLayout item=box(false);item.setBackground(shape(PANEL,14,EDGE));
                 Button drag=button("☰",MUTED,PANEL);drag.setContentDescription("Переместить сервер");item.addView(drag,dp(40),dp(48));
-                TextView label=text((i+1)+". "+(profile==null?"Сервер отсутствует":ProfileList.displayName(profile)+" · "+profile.protocol),14,INK,false);flex(item,label);
+                TextView label=text((i+1)+". "+(profile==null?"Сервер отсутствует":ProfileList.displayName(profile)+" · "+ProfileList.connectionLabel(profile)),14,INK,false);flex(item,label);
                 Button up=button("↑",INK,PANEL),down=button("↓",INK,PANEL),remove=button("×",INK,PANEL);
                 for(Button b:new Button[]{up,down,remove}){b.setPadding(0,0,0,0);item.addView(b,dp(36),dp(48));}
-                up.setEnabled(index>0);down.setEnabled(index+1<ids.size());
+                boolean relayFirst=!ids.isEmpty()&&pool.get(ids.get(0))!=null&&NodeType.of(pool.get(ids.get(0)))==NodeType.RELAY;
+                up.setEnabled(index>0&&(!relayFirst||index>1));down.setEnabled(index+1<ids.size()&&(!relayFirst||index>0));
                 up.setOnClickListener(v->{java.util.Collections.swap(ids,index,index-1);run();});
                 down.setOnClickListener(v->{java.util.Collections.swap(ids,index,index+1);run();});
                 remove.setOnClickListener(v->{ids.remove(id);run();});
@@ -4241,7 +4242,9 @@ public final class MainActivity extends Activity {
                         case DragEvent.ACTION_DRAG_STARTED:return true;
                         case DragEvent.ACTION_DRAG_ENTERED:v.setAlpha(.65f);return true;
                         case DragEvent.ACTION_DRAG_EXITED:case DragEvent.ACTION_DRAG_ENDED:v.setAlpha(1f);return true;
-                        case DragEvent.ACTION_DROP:v.setAlpha(1f);String moved=(String)e.getLocalState();ids.remove(moved);ids.add(Math.min(index,ids.size()),moved);rows.post(this);return true;
+                        case DragEvent.ACTION_DROP:v.setAlpha(1f);String moved=(String)e.getLocalState();
+                            if(relayFirst&&(index==0||ids.indexOf(moved)==0)){importNotice("Relay остаётся первым узлом");return true;}
+                            ids.remove(moved);ids.add(Math.min(index,ids.size()),moved);rows.post(this);return true;
                         default:return true;
                     }
                 });
@@ -4252,21 +4255,33 @@ public final class MainActivity extends Activity {
         rows.setVisibility(enabled.isChecked()?View.VISIBLE:View.GONE);
         enabled.setOnCheckedChangeListener((v,checked)->rows.setVisibility(checked?View.VISIBLE:View.GONE));
         draw.run();
-        return new SettingsPage<>("Цепочки","TCP-цепочка без Vision, QUIC и UDP-транспортов. При ошибке не выполняется прямой обход цепочки. Релеи и ByeDPI отдельно.",wrap,
-            ()->new ChainSettings(enabled.isChecked(),ids));
+        return new SettingsPage<>("Цепочки","TCP: VPN и прокси из подписок. Relay — только первым, перед узлом с проверяемым TLS/REALITY. DNS настраивается отдельно. QUIC/UDP и отдельный relay одновременно не поддерживаются.",wrap,
+            ()->{List<Profile> selected=new ArrayList<>();for(String id:ids){Profile node=pool.get(id);if(node!=null)selected.add(node);}
+                if(enabled.isChecked())ChainSettings.validateOrder(selected);
+                return new ChainSettings(enabled.isChecked(),ids);});
     }
     private void chooseChainSubscription(List<String> ids,java.util.Map<String,Profile> pool,Runnable redraw){
         try{
             List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             List<String> labels=new ArrayList<>();
-            labels.add("Все серверы");
-            for(SubscriptionSources.Entry entry:entries)labels.add(entry.title);
+            List<NodeType> types=new ArrayList<>();
+            List<SubscriptionSources.Entry> sources=new ArrayList<>();
+            boolean hasRelay=ids.stream().anyMatch(id->pool.get(id)!=null&&NodeType.of(pool.get(id))==NodeType.RELAY);
+            for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.PROXY,NodeType.RELAY}){
+                if(type==NodeType.RELAY&&hasRelay)continue;
+                labels.add(type.allLabel);types.add(type);sources.add(null);
+            }
+            for(SubscriptionSources.Entry entry:entries){
+                if(entry.type==NodeType.DNS||entry.type==null||entry.type==NodeType.RELAY&&hasRelay)continue;
+                labels.add(entry.title+" · "+entry.type.label);types.add(entry.type);sources.add(entry);
+            }
             new AlertDialog.Builder(this).setTitle("Выберите подписку")
                 .setItems(labels.toArray(new String[0]),(d,i)->{
                     try{
-                        java.util.Set<String> members=i==0?SubscriptionSources.currentMembers(entries):entries.get(i-1).members;
+                        SubscriptionSources.Entry source=sources.get(i);
+                        java.util.Set<String> members=source==null?SubscriptionSources.currentMembers(entries):source.members;
                         List<Profile> candidates=SubscriptionSources.presentProfiles(app.profiles,members);
-                        candidates.removeIf(profile->!ChainSettings.eligibleEntry(profile)||ids.contains(ProfileList.identity(profile)));
+                        candidates.removeIf(profile->NodeType.of(profile)!=types.get(i)||!ChainSettings.eligibleEntry(profile)||ids.contains(ProfileList.identity(profile)));
                         showChainServerSearch(labels.get(i),candidates,ids,pool,redraw);
                     }catch(RuntimeException invalid){importNotice("Не удалось открыть серверы подписки");}
                 }).setNegativeButton("Отмена",null).show();
@@ -4286,7 +4301,7 @@ public final class MainActivity extends Activity {
         List<String> labels=new ArrayList<>(),keys=new ArrayList<>(),titles=new ArrayList<>();
         for(Profile profile:candidates){
             String name=ProfileList.displayName(profile),endpoint=ProfileList.endpointGroup(profile);
-            String label=name+" · "+profile.protocol+(endpoint.isEmpty()?"":"\n"+endpoint);
+            String label=name+" · "+ProfileList.connectionLabel(profile)+(endpoint.isEmpty()?"":"\n"+endpoint);
             titles.add(label);keys.add((name+" "+endpoint+" "+profile.protocol+" "+ProfileList.connectionLabel(profile)).toLowerCase(Locale.ROOT));
         }
         ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels);list.setAdapter(choices);
@@ -4310,7 +4325,13 @@ public final class MainActivity extends Activity {
         list.setOnItemClickListener((parent,v,position,itemId)->{
             if(position<0||position>=visible.size())return;
             Profile profile=visible.get(position);String id=ProfileList.identity(profile);
-            if(!ids.contains(id)){ids.add(id);pool.put(id,profile);redraw.run();}
+            if(!ids.contains(id)){
+                if(NodeType.of(profile)==NodeType.RELAY){
+                    if(ids.stream().anyMatch(existing->pool.get(existing)!=null&&NodeType.of(pool.get(existing))==NodeType.RELAY))return;
+                    ids.add(0,id);
+                }else ids.add(id);
+                pool.put(id,profile);redraw.run();
+            }
             dialog.dismiss();
         });
         update.run();panel.setFocusableInTouchMode(true);panel.requestFocus();dialog.show();

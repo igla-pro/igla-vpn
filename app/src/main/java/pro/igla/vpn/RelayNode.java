@@ -25,6 +25,22 @@ final class RelayNode {
             return RelaySettings.local(mode,json.getString("endpoint"),json.getString("key"),json.optBoolean("udp"));
         }catch(Exception invalid){throw new IllegalArgumentException("Некорректный профиль relay");}
     }
+    /** Resolve a stored node to the existing carrier, without persisting a duplicate preset. */
+    static RelaySettings chainSettings(Profile p){
+        if("igla-relay".equals(p.protocol))return decode(p.raw);
+        if(!"turn".equals(p.protocol))throw new IllegalArgumentException("Relay: TURN TLS не поддерживается");
+        URI u=URI.create(p.raw);
+        String query=u.getQuery();
+        if(!"transport=tcp".equals(query)&&!"mode=tcp".equals(query)&&!"mode=auto".equals(query))
+            throw new IllegalArgumentException("TURN: для цепочки требуется явный TCP-режим");
+        if(u.getRawUserInfo()==null||u.getHost()==null)
+            throw new IllegalArgumentException("TURN: нужны логин и пароль");
+        String endpoint="turn://"+u.getRawUserInfo()+"@"+u.getHost()+":"+(u.getPort()>0?u.getPort():3478)+"?mode=tcp";
+        return RelaySettings.local(RelaySettings.TURN,endpoint,"",false);
+    }
+    static boolean chainSupported(Profile p){
+        try{chainSettings(p);return true;}catch(RuntimeException invalid){return false;}
+    }
     static String endpoint(Profile p){
         try{
             if("turn".equals(p.protocol)||"turns".equals(p.protocol)){URI u=URI.create(p.raw);return u.getHost()+":"+(u.getPort()>0?u.getPort():"turns".equals(p.protocol)?5349:3478);}

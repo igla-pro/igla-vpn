@@ -3228,7 +3228,6 @@ public final class MainActivity extends Activity {
             actions.add("Настройки транспорта сервера");actions.add("Удалить");
             if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
             actions.add("Адаптация маскировки");
-            if(canCompareByeDpi(profile))actions.add("Сравнить стратегии ByeDPI");
         }
         actions.add("Скопировать в…");
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
@@ -3237,7 +3236,6 @@ public final class MainActivity extends Activity {
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
                     if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
-                    if("Сравнить стратегии ByeDPI".equals(actions.get(w))){showByeDpiComparison(profile);return;}
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
                         case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")

@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Operator-owned authenticated relay; token encrypted at rest, no default service. */
 final class RelaySettings {
-    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", YANDEX="yandex_s3", VK="vk_s3", SELECTEL="selectel_s3", AUTO="auto";
+    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", YANDEX="yandex_s3", VK="vk_s3", SELECTEL="selectel_s3", S3="s3", AUTO="auto";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
@@ -73,7 +73,7 @@ final class RelaySettings {
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS API вида https://host/v1/relay");}
         }
     }
-    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
+    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":S3.equals(mode)?"S3":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
     RelaySettings forVpnTarget(String host,int port,boolean udpIngress){
         if(port<1||port>65535||!validHost(normalizeHost(host)))throw new IllegalArgumentException("Relay: недопустимый адрес выбранного VPN-сервера");
@@ -88,7 +88,7 @@ final class RelaySettings {
     static String localMode(Context c){return localMode(c,null);}
     static String localMode(Context c,String id){return roleMode(c,"whitelist_local",id);}
     private static String storage(Context c,String scope,String suffix,String id){return ProfileCatalog.relayKey(c,scope,suffix,id);}
-    static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,ICMP,YANDEX,VK,SELECTEL};
+    static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,ICMP,S3,YANDEX,VK,SELECTEL};
     static String autoScope(boolean local,boolean whitelist){return local?"whitelist_local":whitelist?"whitelist":"vpn";}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist){return autoModes(c,local,whitelist,null);}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist,String id){

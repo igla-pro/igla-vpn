@@ -91,16 +91,18 @@ final class SettingsRepository {
     // The new key resets the former default-off choice once; users can opt out.
     boolean autoMeasureSpeed(){return prefs.getBoolean("auto_measure_speed_v2",true);}
     void saveAutoMeasureSpeed(boolean enabled){prefs.edit().putBoolean("auto_measure_speed_v2",enabled).apply();}
-    String subscriptionMode(){
-        String mode=prefs.getString(subscriptionKey("subscription_transport_v2"),null);
-        if(mode==null){
+    static final String PRESET_HTTPS="preset_https";
+    private String storedSubscriptionMode(){return prefs.getString(subscriptionKey("subscription_transport_v2"),PRESET_HTTPS);}
+    String commonHttpsMode(){
+        String mode;
+        {
             // Existing explicit app plans remain authoritative. A new transport
             // preset derives the supported HTTPS variant without a second setup.
             TransportFields fields=catalog.transportFields(subscriptionId);
             ConnectionSettings options=catalog.transport(subscriptionId);
             String ech=fields.values.get("ech");
             boolean autoEch=ech==null?options.echMode==EchOptions.Mode.AUTO:EchOptions.automatic(ech);
-            autoEch|=prefs.getBoolean(subscriptionKey("subscription_ech_v1"),false);
+
             boolean dpi=catalog.byeDpi(subscriptionId),h3="h3".equals(fields.values.get("cdnHttp"));
             boolean fronting="fronting".equals(fields.values.get("cdnMode"))&&subscriptionFronting()!=null;
             // The HTTPS transport has no HTTP/3 + ByeDPI/fronting combination.
@@ -111,15 +113,28 @@ final class SettingsRepository {
             else if(autoEch)mode=dpi?"ech_byedpi":options.fragment?"ech_fragment":"ech";
             else mode=dpi?"byedpi":"https";
         }
+        return mode;
+    }
+    String subscriptionMode(){
+        String mode=storedSubscriptionMode();
+        if(PRESET_HTTPS.equals(mode))return commonHttpsMode();
         if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"auto_transport".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode)&&!RelaySettings.TURN.equals(mode)&&!RelaySettings.WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
     }
     // Priority is stable across loads; ordinary HTTPS is always an explicit opt-in.
-    static final String[] AUTO_SUBSCRIPTION_MODES={"http3_ech","ech","ech_fragment","ech_byedpi","fronting","fronting_byedpi",RelaySettings.MASQUE,RelaySettings.WEBRTC,RelaySettings.TURN,RelaySettings.API,RelaySettings.DNS,RelaySettings.ICMP,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL,"byedpi","http3","https"};
-    static final String[] AUTO_SUBSCRIPTION_LABELS={"HTTP/3 + ECH","CDN + ECH","ECH + TLS Fragment","ECH + ByeDPI","Domain Fronting","Domain Fronting + ByeDPI","MASQUE","WebRTC","TURN","HTTPS API relay","DNS-туннель","ICMP relay","Yandex Cloud S3","VK Cloud S3","Selectel S3","HTTPS + ByeDPI","HTTP/3 без ECH","Обычный HTTPS"};
-    java.util.List<String> subscriptionAutoModes(){
+    static final String[] AUTO_SUBSCRIPTION_MODES={"http3_ech","ech","ech_fragment","ech_byedpi","fronting","fronting_byedpi",RelaySettings.MASQUE,RelaySettings.WEBRTC,RelaySettings.TURN,RelaySettings.API,RelaySettings.DNS,RelaySettings.ICMP,RelaySettings.S3,RelaySettings.YANDEX,RelaySettings.VK,RelaySettings.SELECTEL,"byedpi","http3","https",PRESET_HTTPS};
+    static final String[] AUTO_SUBSCRIPTION_LABELS={"HTTP/3 + ECH","CDN + ECH","ECH + TLS Fragment","ECH + ByeDPI","Domain Fronting","Domain Fronting + ByeDPI","MASQUE","WebRTC","TURN","HTTPS API relay","DNS-туннель","ICMP relay","S3","Yandex Cloud S3","VK Cloud S3","Selectel S3","HTTPS + ByeDPI","HTTP/3 без ECH","Обычный HTTPS","HTTPS из пресета"};
+    private java.util.List<String> storedSubscriptionAutoModes(){
         java.util.Set<String> allowed=prefs.getStringSet(subscriptionKey("subscription_auto_modes_v1"),new java.util.HashSet<>(java.util.Arrays.asList("http3_ech","ech")));
         return orderedModes(allowed,prefs.getString(subscriptionKey("subscription_auto_order_v2"),""),AUTO_SUBSCRIPTION_MODES);
+    }
+    java.util.List<String> subscriptionAutoModes(){
+        java.util.List<String> result=new java.util.ArrayList<>();
+        for(String mode:storedSubscriptionAutoModes()){
+            String actual=PRESET_HTTPS.equals(mode)?commonHttpsMode():mode;
+            if(!result.contains(actual))result.add(actual);
+        }
+        return result;
     }
     static java.util.List<String> orderedModes(java.util.Set<String> allowed,String saved,String[] defaults){
         java.util.List<String> order=new java.util.ArrayList<>();
@@ -129,8 +144,8 @@ final class SettingsRepository {
         return order;
     }
     java.util.List<String> subscriptionPlan(){
-        String mode=subscriptionMode();
-        if("auto_transport".equals(mode))return subscriptionAutoModes();
+        String mode=storedSubscriptionMode();
+        if("auto_transport".equals(mode))return storedSubscriptionAutoModes();
         return new java.util.ArrayList<>("auto_ech".equals(mode)?java.util.Arrays.asList("ech","ech_byedpi"):java.util.Collections.singletonList(mode));
     }
     void saveSubscriptionPlan(java.util.List<String> modes,java.util.Map<String,RelaySettings> relays,SubscriptionFronting fronting){
@@ -153,7 +168,7 @@ final class SettingsRepository {
         e.putStringSet(subscriptionKey("subscription_auto_modes_v1"),copy)
             .putString(subscriptionKey("subscription_auto_order_v2"),String.join(",",modes))
             .putString(subscriptionKey("subscription_transport_v2"),mode).putBoolean(subscriptionKey("subscription_ech_v1"),mode.contains("ech"));
-        if(fronting!=null&&(copy.contains("fronting")||copy.contains("fronting_byedpi")))e.putString(subscriptionKey("subscription_fronting_v1"),fronting.serialize());
+        if(fronting!=null&&(copy.contains(PRESET_HTTPS)||copy.contains("fronting")||copy.contains("fronting_byedpi")))e.putString(subscriptionKey("subscription_fronting_v1"),fronting.serialize());
         for(RelaySettings cfg:relays.values())if(copy.contains(cfg.mode))RelaySettings.writeSubscriptionConfig(context,e,cfg,subscriptionId);
     }
     void saveSubscriptionAutoModes(java.util.Set<String> modes){

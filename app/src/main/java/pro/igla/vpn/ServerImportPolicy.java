@@ -18,7 +18,24 @@ final class ServerImportPolicy {
   String value=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString();
   return checked(value);
  }
- static boolean isUrl(String value){return value.startsWith("https://")&&!value.matches("(?s).*\\s.*");}
+ static boolean isUrl(String value){
+  return value.startsWith("https://")&&!value.matches("(?s).*\\s.*")&&!explicitHttpsProxy(value);
+ }
+ static boolean explicitHttpsProxy(String value){
+  try{
+   java.net.URI u=java.net.URI.create(value);
+   return "https".equalsIgnoreCase(u.getScheme())&&u.getHost()!=null&&u.getPort()>0
+       &&(u.getRawPath()==null||u.getRawPath().isEmpty())&&u.getRawQuery()==null
+       &&(u.getRawUserInfo()!=null||u.getPort()!=443||u.getRawFragment()!=null);
+  }catch(IllegalArgumentException e){return false;}
+ }
+ static boolean ambiguousHttpsProxy(String value){
+  try{
+   java.net.URI u=java.net.URI.create(value);
+   return isUrl(value)&&u.getPort()==443&&(u.getRawPath()==null||u.getRawPath().isEmpty())&&u.getRawQuery()==null;
+  }catch(IllegalArgumentException e){return false;}
+ }
  static boolean includes(Set<String> ids,Profile profile){return ids==null||ids.contains(ProfileList.identity(profile));}
  private ServerImportPolicy(){}
 }
+

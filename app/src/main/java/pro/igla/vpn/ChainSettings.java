@@ -4,40 +4,131 @@ import java.net.URI;
 import java.util.*;
 import org.json.*;
 
-/** Two hops with a mandatory SOCKS5 entry and a VLESS/TCP exit.
- * IPv4 literal endpoints avoid an unresolved bootstrap DNS dependency.
- * Never silently downgrade to a single hop. */
+/** Ordered TCP proxy chain, stored as references into the shared profile pool.
+ * Legacy one-hop relay and ByeDPI compilation is retained separately. */
 final class ChainSettings {
     static final String ENTRY="chain-entry";
     final boolean enabled;
-    final String entryId;
-    ChainSettings(boolean enabled,String entryId) {
-        this.entryId=Objects.requireNonNull(entryId);
-        if(enabled&&entryId.isEmpty())throw new IllegalArgumentException("Выберите входной SOCKS5-сервер");
-        this.enabled=enabled;
+    final String entryId; // legacy accessor
+    final List<String> entryIds;
+    ChainSettings(boolean enabled,String entryId){this(enabled,entryId.isEmpty()?Collections.emptyList():Collections.singletonList(entryId));}
+    ChainSettings(boolean enabled,List<String> ids){
+        if(ids.stream().anyMatch(id->id==null||id.isEmpty())||new HashSet<>(ids).size()!=ids.size())
+            throw new IllegalArgumentException("Повторяющиеся или пустые серверы цепочки");
+        if(enabled&&ids.isEmpty())throw new IllegalArgumentException("Добавьте сервер в цепочку");
+        this.enabled=enabled;entryIds=Collections.unmodifiableList(new ArrayList<>(ids));
+        entryId=ids.isEmpty()?"":ids.get(0);
     }
     static ChainSettings defaults(){return new ChainSettings(false,"");}
     String serialize() throws JSONException {
-        return new JSONObject().put("version",1).put("enabled",enabled).put("entryId",entryId).toString();
+        return new JSONObject().put("version",2).put("enabled",enabled).put("entryIds",new JSONArray(entryIds)).toString();
     }
     static ChainSettings deserialize(String raw) throws JSONException {
-        JSONObject j=new JSONObject(raw);
-        if(j.getInt("version")!=1)throw new JSONException("chain settings version");
-        return new ChainSettings(j.getBoolean("enabled"),j.getString("entryId"));
+        JSONObject j=new JSONObject(raw);int v=j.getInt("version");
+        if(v==1)return new ChainSettings(j.getBoolean("enabled"),j.getString("entryId"));
+        if(v!=2)throw new JSONException("chain settings version");
+        List<String> ids=new ArrayList<>();JSONArray arr=j.getJSONArray("entryIds");
+        for(int i=0;i<arr.length();i++)ids.add(arr.getString(i));
+        return new ChainSettings(j.getBoolean("enabled"),ids);
     }
-    Profile entry(List<Profile> profiles) {
-        if(!enabled)return null;
-        for(Profile p:profiles)if(entryId.equals(ProfileList.identity(p))&&eligibleEntry(p))return p;
-        return null;
+    List<Profile> entries(List<Profile> profiles){
+        if(!enabled)return Collections.emptyList();
+        Map<String,Profile> pool=new HashMap<>();
+        for(Profile p:profiles)if(eligibleEntry(p))pool.put(ProfileList.identity(p),p);
+        List<Profile> result=new ArrayList<>();
+        for(String id:entryIds){Profile p=pool.get(id);if(p==null)return Collections.emptyList();result.add(p);}
+        return result;
     }
+    Profile entry(List<Profile> profiles){List<Profile> list=entries(profiles);return list.isEmpty()?null:list.get(0);}
     private static boolean ipv4(String host){
         if(host==null||!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return false;
         for(String part:host.split("\\."))if(Integer.parseInt(part)>255)return false;
         return true;
     }
     static boolean eligibleEntry(Profile p){
-        if(p==null||!"socks".equals(p.protocol))return false;
-        try{return ipv4(URI.create(p.raw).getHost());}catch(IllegalArgumentException e){return false;}
+        return p!=null&&Arrays.asList("socks","socks4","socks4a","http","https","vless","vmess","trojan","ss","ssh").contains(p.protocol)&&!udpExit(p);
+    }
+    private static final Set<String> TCP_TYPES=new HashSet<>(Arrays.asList("socks","http","vless","vmess","trojan","shadowsocks","ssh"));
+    private static String tag(int index){return index==0?ENTRY:ENTRY+"-"+(index+1);}
+    private static String detour(JSONObject node,boolean xray){
+        if(!xray)return node.optString("detour");
+        JSONObject stream=node.optJSONObject("streamSettings");
+        JSONObject sock=stream==null?null:stream.optJSONObject("sockopt");
+        return sock==null?"":sock.optString("dialerProxy");
+    }
+    private static boolean tcpNode(JSONObject node,boolean xray){
+        if(!TCP_TYPES.contains(node.optString(xray?"protocol":"type")))return false;
+        JSONObject s=xray?node.optJSONObject("settings"):node;
+        if(s==null||!s.optString("flow").isEmpty())return false;
+        JSONObject stream=xray?node.optJSONObject("streamSettings"):node.optJSONObject("transport");
+        String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
+        return Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp","http","h2").contains(network);
+    }
+    private static void link(JSONObject node,String previous,boolean xray)throws JSONException{
+        if(xray){
+            JSONObject stream=node.optJSONObject("streamSettings");
+            if(stream==null){stream=new JSONObject();node.put("streamSettings",stream);}
+            JSONObject sock=stream.optJSONObject("sockopt");
+            if(sock==null){sock=new JSONObject();stream.put("sockopt",sock);}
+            sock.put("dialerProxy",previous);
+        }else node.put("detour",previous);
+    }
+    static String compileChain(String exitConfig,List<String> configs,boolean xray)throws JSONException,XrayConfig.InvalidProfile{
+        if(configs.isEmpty())throw new XrayConfig.InvalidProfile("Цепочка: нет входных серверов");
+        JSONObject root=new JSONObject(exitConfig);
+        JSONArray out=root.getJSONArray("outbounds");
+        JSONObject exit=out.getJSONObject(0);
+        if(!"proxy".equals(exit.optString("tag"))||!tcpNode(exit,xray)||!detour(exit,xray).isEmpty())
+            throw new XrayConfig.InvalidProfile("Цепочка: выходной сервер требует совместимый TCP-транспорт без Vision");
+        for(int i=0;i<configs.size();i++){
+            JSONObject upstream=new JSONObject(configs.get(i));
+            JSONObject node=upstream.getJSONArray("outbounds").getJSONObject(0);
+            if(!"proxy".equals(node.optString("tag"))||!tcpNode(node,xray)||!detour(node,xray).isEmpty())
+                throw new XrayConfig.InvalidProfile("Цепочка: несовместимый TCP-сервер №"+(i+1));
+            if(!xray){
+                JSONObject dns=root.optJSONObject("dns"),source=upstream.optJSONObject("dns");
+                JSONArray target=dns==null?null:dns.optJSONArray("servers"),servers=source==null?null:source.optJSONArray("servers");
+                if(target!=null&&servers!=null)for(int j=0;j<servers.length();j++){
+                    JSONObject server=servers.getJSONObject(j);String name=server.optString("tag");
+                    if(!Arrays.asList("bootstrap","ech-bootstrap").contains(name))continue;
+                    boolean exists=false;for(int k=0;k<target.length();k++)if(name.equals(target.getJSONObject(k).optString("tag")))exists=true;
+                    if(!exists)target.put(server);
+                }
+            }
+            node.put("tag",tag(i));
+            if(i>0)link(node,tag(i-1),xray);
+            out.put(node);
+        }
+        link(exit,tag(configs.size()-1),xray);
+        return root.toString();
+    }
+    /** Follow only the internally generated, ordered chain tags; no arbitrary routes. */
+    static JSONArray verifiedChain(JSONArray out,boolean xray)throws JSONException{
+        JSONObject primary=out.getJSONObject(0);
+        JSONArray kept=new JSONArray().put(primary);
+        String next=detour(primary,xray);
+        if(next.isEmpty())return kept;
+        Map<String,JSONObject> candidates=new HashMap<>();
+        for(int i=1;i<out.length();i++){
+            JSONObject node=out.getJSONObject(i);String t=node.optString("tag");
+            if(t.equals(ENTRY)||t.matches("chain-entry-[2-9][0-9]*|chain-entry-1[0-9]+")){
+                if(candidates.put(t,node)!=null)throw new JSONException("Duplicate chain tag");
+            }
+        }
+        // Retain the original SOCKS5 ByeDPI/relay shape, including Vision.
+        if(candidates.size()==1&&candidates.containsKey(ENTRY)&&detour(candidates.get(ENTRY),xray).isEmpty()&&validPair(primary,candidates.get(ENTRY),xray)){
+            kept.put(candidates.get(ENTRY));return kept;
+        }
+        if(!tcpNode(primary,xray)||candidates.isEmpty()||!tag(candidates.size()-1).equals(next))
+            throw new JSONException("Invalid proxy chain");
+        for(int i=candidates.size()-1;i>=0;i--){
+            JSONObject node=candidates.get(tag(i));
+            if(node==null||!tcpNode(node,xray)||!next.equals(tag(i)))throw new JSONException("Missing chain entry");
+            next=detour(node,xray);
+            if(!next.equals(i==0?"":tag(i-1)))throw new JSONException("Invalid chain order");
+            kept.put(node);
+        }
+        return kept;
     }
     static String compile(String exitConfig,String entryConfig,boolean xray) throws JSONException,XrayConfig.InvalidProfile {
         return compile(exitConfig,entryConfig,xray,false);

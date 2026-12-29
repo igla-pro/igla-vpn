@@ -9,9 +9,9 @@ import java.util.*;
 /** Structured share links only; no arbitrary routes, listeners, file paths or direct fallback. */
 final class SingBoxConfig {
     static final Set<String> PROTOCOLS=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "ss","vless","vmess","trojan","hysteria2","hy2","tuic","socks","wireguard","ssh")));
+        "ss","vless","vmess","trojan","hysteria2","hy2","tuic","socks","socks4","socks4a","http","https","wireguard","ssh")));
     private static final Set<String> OUTBOUNDS=new HashSet<>(Arrays.asList(
-        "shadowsocks","vless","vmess","trojan","hysteria2","tuic","socks","ssh"));
+        "shadowsocks","vless","vmess","trojan","hysteria2","tuic","socks","http","ssh"));
     private SingBoxConfig() {}
     static boolean isProxyType(String type) { return OUTBOUNDS.contains(type); }
     static String create(Profile p) throws XrayConfig.InvalidProfile {
@@ -19,6 +19,10 @@ final class SingBoxConfig {
             URI uri=URI.create(p.raw);
             Map<String,String> q=query(uri);
             String kind=p.protocol.equals("hy2")?"hysteria2":p.protocol;
+            String socksVersion="socks4".equals(kind)?"4":"socks4a".equals(kind)?"4a":"5";
+            boolean httpsProxy="https".equals(kind);
+            if(kind.startsWith("socks"))kind="socks";
+            if(httpsProxy)kind="http";
             String host=uri.getHost(),auth=uri.getUserInfo();
             int port=uri.getPort();
             JSONObject vm=null;
@@ -64,11 +68,23 @@ final class SingBoxConfig {
                 }
                 case "socks": {
                     requirePlain(q,network);
-                    out.put("version","5");
+                    out.put("version",socksVersion);
                     if(auth!=null&&!auth.isEmpty()) {
-                        String[] pair=pair(auth);
-                        out.put("username",pair[0]).put("password",pair[1]);
+                        if(!"5".equals(socksVersion)){
+                            require(!auth.contains(":"),"SOCKS4: только user ID");
+                            out.put("username",auth);
+                        }else{
+                            String[] pair=pair(auth);out.put("username",pair[0]).put("password",pair[1]);
+                        }
                     }
+                    break;
+                }
+                case "http": {
+                    requirePlain(q,network);
+                    if(auth!=null&&!auth.isEmpty()){
+                        String[] pair=pair(auth);out.put("username",pair[0]).put("password",pair[1]);
+                    }
+                    if(httpsProxy)tls(out,q,true);
                     break;
                 }
                 case "vless":

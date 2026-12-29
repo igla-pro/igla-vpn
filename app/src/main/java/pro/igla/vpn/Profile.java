@@ -7,7 +7,7 @@ import java.util.Set;
 
 public final class Profile {
     private static final Set<String> SCHEMES = new HashSet<>(Arrays.asList(
-            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "wireguard", "tuic", "ssh", "amneziawg"));
+            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "socks4", "socks4a", "socks5", "http", "https", "wireguard", "tuic", "ssh", "amneziawg"));
     public final String protocol;
     public final String raw;
     private final AwgProfile nativeAwg;
@@ -64,6 +64,7 @@ public final class Profile {
         if (start < 1 || !SCHEMES.contains(value.substring(0, start).toLowerCase(java.util.Locale.ROOT)) || value.length() <= start + 3)
             throw new IllegalArgumentException("Unsupported or empty profile");
         String scheme = value.substring(0, start).toLowerCase(java.util.Locale.ROOT);
+        if("socks5".equals(scheme))scheme="socks";
         value = scheme + value.substring(start);
         if("amneziawg".equals(scheme))return fromAwgQuick(decodeAwg(value));
         // Providers often append an unescaped human-readable name, including punctuation.
@@ -86,6 +87,9 @@ public final class Profile {
         if (!scheme.equals("vmess") && !scheme.equals("ss")
                 && (uri.getHost() == null || uri.getPort() < 1 || uri.getPort() > 65535))
             throw new IllegalArgumentException("Invalid endpoint");
+        if(("http".equals(scheme)||"https".equals(scheme))&&
+            ((uri.getRawPath()!=null&&!uri.getRawPath().isEmpty())||uri.getRawQuery()!=null))
+            throw new IllegalArgumentException("HTTP proxy requires an explicit endpoint without path or query");
         return new Profile(scheme, value);
     }
 }

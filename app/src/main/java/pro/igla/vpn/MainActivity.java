@@ -1750,9 +1750,10 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
         settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
         settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
+        settingsEntry(root,"HTTPS загрузки","Использовать общие настройки транспорта",()->showPresetHttps(repo,id));
         formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
         settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
-        settingsEntry(root,"Цепочки прокси","Входной SOCKS5 из серверов",()->{
+        settingsEntry(root,"Цепочки прокси","Порядок серверов из общего пула",()->{
             showPresetChain(repo,id);
         });
         styleForm(root);
@@ -1772,7 +1773,7 @@ public final class MainActivity extends Activity {
             try{if(!dnsEditAllowed())return;repo.saveChain(ChainSettings.defaults());editor[0].dismiss();presetSaved(activeTransportProfile(id));showPresetChain(repo,id);}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         },()->{
-            try{if(!dnsEditAllowed())return;ChainSettings next=page.read.get(),before=repo.chain();repo.saveChain(next);editor[0].dismiss();presetSaved((before.enabled!=next.enabled||!before.entryId.equals(next.entryId))&&activeTransportProfile(id));}
+            try{if(!dnsEditAllowed())return;ChainSettings next=page.read.get(),before=repo.chain();repo.saveChain(next);editor[0].dismiss();presetSaved((before.enabled!=next.enabled||!before.entryIds.equals(next.entryIds))&&activeTransportProfile(id));}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         },true);
     }
@@ -2098,7 +2099,8 @@ public final class MainActivity extends Activity {
             this.settings=settings;this.id=id;
             originalApp=settings.subscriptionPlan();originalVpn=RelaySettings.sharedOrder(MainActivity.this,id);
             appOrder=new ArrayList<>(originalApp);vpnOrder=new ArrayList<>(originalVpn);
-            rows=new ArrayList<>(appOrder);
+            rows=new ArrayList<>();
+            for(String mode:appOrder)if(isRelayTransport(mode))rows.add(mode);
             for(String mode:vpnOrder)if(!rows.contains(mode))rows.add(mode);
         }
         boolean appChanged(){return !appOrder.equals(originalApp)||!appRelays.isEmpty()||fronting[0]!=null;}
@@ -2115,7 +2117,8 @@ public final class MainActivity extends Activity {
             for(List<String> role:Arrays.asList(appOrder,vpnOrder)){
                 List<String> reordered=new ArrayList<>();
                 for(String m:rows)if(role.contains(m))reordered.add(m);
-                role.clear();role.addAll(reordered);
+                int next=0;
+                for(int i=0;i<role.size();i++)if(isRelayTransport(role.get(i)))role.set(i,reordered.get(next++));
             }
         }
     }
@@ -2169,11 +2172,11 @@ public final class MainActivity extends Activity {
                 });
             }
             formAdd(panel,routingButton("+ Добавить транспорт",()->{
-                List<String> types=new ArrayList<>();types.add("https");
-                for(String m:RelaySettings.AUTO_ORDER)if(!draft.rows.contains(m))types.add(m);
-                String[] labels=types.stream().map(m->"https".equals(m)?"HTTPS / HTTP/3":RelaySettings.label(m)).toArray(String[]::new);
+                List<String> types=new ArrayList<>();
+                for(String m:RelaySettings.AUTO_ORDER)if(!draft.rows.contains(m)&&(!CloudRelay.mode(m)||RelaySettings.S3.equals(m)))types.add(m);
+                String[] labels=types.stream().map(RelaySettings::label).toArray(String[]::new);
                 new AlertDialog.Builder(MainActivity.this).setTitle("Тип транспорта").setItems(labels,(d,i)->{
-                    String m=types.get(i);if("https".equals(m))editUnifiedHttps(draft,null,this);else editUnifiedTransport(draft,m,this);
+                    editUnifiedTransport(draft,types.get(i),this);
                 }).setNegativeButton("Отмена",null).show();
             }),8,8);
         }};
@@ -2192,16 +2195,43 @@ public final class MainActivity extends Activity {
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private void editUnifiedHttps(TransportDraft draft,String old,Runnable redraw){
-        showAppHttpsOptions(draft.settings,old==null?"https":old,draft.fronting,
-            mode->!draft.appOrder.contains(mode)||mode.equals(old),mode->{
-                if(old==null){draft.rows.add(mode);draft.appOrder.add(mode);}
-                else{draft.rows.set(draft.rows.indexOf(old),mode);draft.appOrder.set(draft.appOrder.indexOf(old),mode);}
-                redraw.run();
-            });
+    private void showPresetHttps(SettingsRepository settings,String id){
+        List<String> original=settings.subscriptionPlan();
+        boolean hasHttps=original.stream().anyMatch(m->!isRelayTransport(m));
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(12));
+        CheckBox enabled=transportOption(panel,"HTTPS для загрузки подписок",hasHttps);
+        formAdd(panel,routeNote("HTTPS использует ECH, HTTP/2 или HTTP/3, Fragmentation и ByeDPI из общих настроек пресета. Релеи настраиваются отдельно."),0,8);
+        formAdd(panel,text("Текущий вариант: "+appTransportName(settings.commonHttpsMode()),14,INK,false),0,8);
+        formAdd(panel,text("Приоритет HTTPS относительно релеев",14,INK,false),8,4);
+        Spinner priority=new Spinner(this);
+        priority.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Сохранить порядок","HTTPS первым","HTTPS последним"}));
+        formAdd(panel,priority,0,8);
+        SubscriptionFronting[] fronting={settings.subscriptionFronting()};
+        settingsEntry(panel,"Domain Fronting для подписок","Адрес подключения и исходный домен",()->showSubscriptionFronting(settings,fronting[0],false,cfg->fronting[0]=cfg));
+        if(hasHttps&&!original.contains(SettingsRepository.PRESET_HTTPS))
+            formAdd(panel,routeNote("Сохранение заменит прежние варианты HTTPS одним вариантом из общих настроек."),0,8);
+        styleForm(panel);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("HTTPS загрузки").setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!profileEditAllowed()||app.importing)return;
+            try{
+                List<String> plan=new ArrayList<>();
+                for(String m:original){
+                    if(isRelayTransport(m))plan.add(m);
+                    else if(enabled.isChecked()&&!plan.contains(SettingsRepository.PRESET_HTTPS))plan.add(SettingsRepository.PRESET_HTTPS);
+                }
+                if(enabled.isChecked()&&!plan.contains(SettingsRepository.PRESET_HTTPS))plan.add(SettingsRepository.PRESET_HTTPS);
+                if(enabled.isChecked()&&priority.getSelectedItemPosition()!=0){
+                    plan.remove(SettingsRepository.PRESET_HTTPS);
+                    plan.add(priority.getSelectedItemPosition()==1?0:plan.size(),SettingsRepository.PRESET_HTTPS);
+                }
+                settings.saveSubscriptionPlan(plan,java.util.Collections.emptyMap(),fronting[0]);
+                d.dismiss();presetSaved(false);
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
     }
     private void editUnifiedTransport(TransportDraft draft,String mode,Runnable redraw){
-        if(!isRelayTransport(mode)){editUnifiedHttps(draft,mode,redraw);return;}
+        if(!isRelayTransport(mode))return;
         try{
             RelaySettings sub=draft.appRelays.containsKey(mode)?draft.appRelays.get(mode):RelaySettings.readSubscription(this,mode,draft.id);
             RelaySettings.SharedRelay shared=draft.vpnRelays.containsKey(mode)?draft.vpnRelays.get(mode):RelaySettings.readShared(this,draft.id,mode);
@@ -2231,7 +2261,20 @@ public final class MainActivity extends Activity {
         CheckBox useApp=transportOption(panel,"Для подписок",!existing||draft.appOrder.contains(mode));
         CheckBox useVpn=transportOption(panel,"Для VPN / noVPN",draft.vpnOrder.contains(mode));
         LinearLayout commonFields=box(true);
+        if(RelaySettings.S3.equals(mode)){
+            formAdd(commonFields,text("Провайдер S3",14,INK,false),0,4);
+        }
         EditText endpoint=relayPasteField(commonFields,relayEndpointLabel(mode),relayEndpointHint(mode),base==null?"":base.endpoint);
+        if(RelaySettings.S3.equals(mode)){
+            Spinner provider=new Spinner(this);
+            provider.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,CloudRelay.PRESETS));
+            formAdd(commonFields,provider,0,8);
+            formAdd(commonFields,routingButton("Вставить шаблон провайдера",()->{
+                String template=CloudRelay.presetHint(provider.getSelectedItemPosition());
+                if(endpoint.getText().toString().trim().isEmpty())endpoint.setText(template);
+                else new AlertDialog.Builder(this).setTitle("Заменить S3 URL шаблоном?").setNegativeButton("Отмена",null).setPositiveButton("Заменить",(d,i)->endpoint.setText(template)).show();
+            }),0,8);
+        }
         EditText key=relayPasteField(commonFields,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         formAdd(panel,commonFields,8,8);
         if(secretEndpoint)endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -2513,14 +2556,34 @@ public final class MainActivity extends Activity {
         p.getMenu().add(0,2,1,"Сканировать QR-код");
         p.getMenu().add(0,3,2,"Импорт из файла");
         p.getMenu().add(0,6,3,"Ввести вручную");
+        p.getMenu().add(0,8,3,"Загрузить список прокси");
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 7:showSubscriptionManagement();break;
             case 1:importClipboard();break;
             case 2:scanImportQr();break;
             case 3:pickImportFile();break;
             case 6:if(importReady())showImport();break;
+            case 8:if(importReady())showProxySourceImport();break;
             default:return false;
         }return true;});p.show();
+    }
+    private void showProxySourceImport(){
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(12));
+        EditText url=relayPasteField(panel,"Ссылка на список прокси","https://example.org/proxies.txt","");
+        formAdd(panel,text("Тип адресов без схемы",14,INK,false),8,4);
+        Spinner type=new Spinner(this);
+        type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS"}));
+        formAdd(panel,type,0,8);styleForm(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Загрузить список прокси").setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Загрузить",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(subscriptionChangeBlocked()||!importReady())return;
+            String address=url.getText().toString().trim();
+            try{
+                if(!ServerImportPolicy.isUrl(address))throw new IllegalArgumentException("Укажите HTTPS-ссылку на список");
+                Subscription.rememberProxyType(address,Subscription.PROXY_TYPES[type.getSelectedItemPosition()]);
+                dialog.dismiss();importPayload(address,true);
+            }catch(Exception invalid){importNotice("Некорректная HTTPS-ссылка или не удалось сохранить тип прокси");}
+        });
     }
     private void spaceSubscriptionRows(AlertDialog dialog){
         android.widget.ListView list=dialog.getListView();
@@ -2641,45 +2704,6 @@ public final class MainActivity extends Activity {
     private CheckBox transportOption(LinearLayout panel,String label,boolean checked){
         CheckBox value=new CheckBox(this);value.setText(label);value.setChecked(checked);panel.addView(value,-1,-2);return value;
     }
-    private void showAppHttpsOptions(SettingsRepository settings,String initial,SubscriptionFronting[] fronting,java.util.function.Predicate<String> available,java.util.function.Consumer<String> selected){
-        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        formAdd(panel,text("Протокол",14,INK,false),0,4);
-        Spinner protocol=new Spinner(this);
-        protocol.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"HTTPS / TCP","HTTP/3 (QUIC)"}));
-        protocol.setSelection(initial.startsWith("http3")?1:0);formAdd(panel,protocol,0,8);
-        CheckBox ech=transportOption(panel,"ECH / CDN DNS",initial.contains("ech"));
-        CheckBox front=transportOption(panel,"Domain Fronting",initial.startsWith("fronting"));
-        CheckBox fragment=transportOption(panel,"TLS Record Fragmentation",initial.contains("fragment"));
-        CheckBox bye=transportOption(panel,"ByeDPI",initial.contains("byedpi"));
-        panel.addView(routeNote("Без HTTP/3 используется HTTPS по TCP. ECH и Fronting — разные способы. Fragment доступен с ECH, ByeDPI — только по TCP."));
-        Runnable availability=()->{
-            protocol.setEnabled(!front.isChecked()&&!fragment.isChecked()&&!bye.isChecked());
-            ech.setEnabled(!front.isChecked()&&!fragment.isChecked());
-            front.setEnabled(protocol.getSelectedItemPosition()!=1&&!ech.isChecked()&&!fragment.isChecked());
-            fragment.setEnabled(ech.isChecked()&&protocol.getSelectedItemPosition()!=1&&!front.isChecked()&&!bye.isChecked());
-            bye.setEnabled(protocol.getSelectedItemPosition()!=1&&!fragment.isChecked()&&(bye.isChecked()||ByeDpiScanner.available(this)));
-        };
-        for(CheckBox option:new CheckBox[]{ech,front,fragment,bye})option.setOnCheckedChangeListener((v,checked)->availability.run());
-        protocol.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> parent,View view,int position,long id){availability.run();}
-            public void onNothingSelected(AdapterView<?> parent){}
-        });
-        availability.run();styleForm(panel);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Параметры HTTPS").setView(panel)
-            .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
-        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(!profileEditAllowed()||subscriptionChangeBlocked()||app.importing)return;
-            if(bye.isChecked()&&!ByeDpiScanner.available(this)){importNotice("ByeDPI отсутствует в сборке");return;}
-            String mode=protocol.getSelectedItemPosition()==1?(ech.isChecked()?"http3_ech":"http3"):
-                front.isChecked()?(bye.isChecked()?"fronting_byedpi":"fronting"):
-                ech.isChecked()?(fragment.isChecked()?"ech_fragment":bye.isChecked()?"ech_byedpi":"ech"):
-                bye.isChecked()?"byedpi":"https";
-            if(!available.test(mode)){importNotice("Этот вариант уже добавлен");return;}
-            if(front.isChecked()){
-                showSubscriptionFronting(settings,fronting[0],bye.isChecked(),cfg->{fronting[0]=cfg;selected.accept(mode);d.dismiss();});
-            }else{selected.accept(mode);d.dismiss();}
-        });
-    }
     private void showSubscriptionResolver(){showSubscriptionResolver(new SettingsRepository(this));}
     private void showSubscriptionResolver(SettingsRepository settings){
         if(!profileEditAllowed())return;
@@ -2701,7 +2725,7 @@ public final class MainActivity extends Activity {
             case RelaySettings.MASQUE:return "HTTPS-транспорт: MASQUE ▾";
             case RelaySettings.TURN:return "HTTPS-транспорт: TURN ▾";
             case RelaySettings.WEBRTC:return "HTTPS-транспорт: WebRTC ▾";
-            case RelaySettings.YANDEX:case RelaySettings.VK:case RelaySettings.SELECTEL:return "HTTPS-транспорт: "+RelaySettings.label(settings.subscriptionMode())+" ▾";
+            case RelaySettings.S3:case RelaySettings.YANDEX:case RelaySettings.VK:case RelaySettings.SELECTEL:return "HTTPS-транспорт: "+RelaySettings.label(settings.subscriptionMode())+" ▾";
             case "byedpi":return "HTTPS-транспорт: HTTPS + ByeDPI ▾";
             case "ech_byedpi":return "HTTPS-транспорт: CDN + ECH + ByeDPI ▾";
             case "http3":return "HTTPS-транспорт: HTTP/3 ▾";
@@ -2829,9 +2853,22 @@ public final class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();
         if(filter!=null)filter.setText("");
     }
-    private void importPayload(String value){
+    private void importPayload(String value){importPayload(value,false);}
+    private void importPayload(String value,boolean classified){
         if(subscriptionChangeBlocked()||!importReady())return;
         try{value=ServerImportPolicy.checked(value);}catch(Exception e){importNotice("Пустые, слишком большие или некорректные данные");return;}
+        if(!classified&&Subscription.bareProxyList(value)&&!value.toLowerCase(java.util.Locale.ROOT).contains("#proxy-type:")){
+            final String payload=value;
+            new AlertDialog.Builder(this).setTitle("Тип прокси")
+                .setItems(new String[]{"SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS"},(d,i)->importPayload("#proxy-type: "+Subscription.PROXY_TYPES[i]+"\n"+payload,true))
+                .setNegativeButton("Отмена",null).show();return;
+        }
+        if(!classified&&ServerImportPolicy.ambiguousHttpsProxy(value)){
+            final String payload=value;
+            new AlertDialog.Builder(this).setTitle("Тип HTTPS-ссылки")
+                .setItems(new String[]{"Подписка","HTTPS-прокси"},(d,i)->importPayload(i==0?payload:"#proxy-type: https\n"+payload,true))
+                .setNegativeButton("Отмена",null).show();return;
+        }
         if(ServerImportPolicy.isUrl(value))try{Subscription.validateUrl(value);}catch(Exception bad){importNotice("Некорректная HTTPS-ссылка подписки");return;}
         showScreen(1);
         app.importIntoSubscription(value,sourceFilter,new IglaApp.ImportResultListener(){
@@ -3751,8 +3788,8 @@ public final class MainActivity extends Activity {
     private void showProtocolChoice() {
         LinearLayout wrap=box(true);
         wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        Button protocol=filterMultiChoice(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS","WireGuard","AmneziaWG","TUIC","SSH"},
-                new String[]{"","vless","vmess","ss","trojan","hysteria2","socks","wireguard","amneziawg","tuic","ssh"},protocolFilter);
+        Button protocol=filterMultiChoice(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS","WireGuard","AmneziaWG","TUIC","SSH"},
+                new String[]{"","vless","vmess","ss","trojan","hysteria2","socks","socks4","socks4a","http","https","wireguard","amneziawg","tuic","ssh"},protocolFilter);
         Button security=filterMultiChoice(wrap,"Безопасность",new String[]{"Все","TLS","REALITY","Без TLS / REALITY"},new String[]{"","TLS","REALITY","none"},securityFilter);
         Button transport=filterMultiChoice(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
         Button flow=filterMultiChoice(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
@@ -3973,22 +4010,51 @@ public final class MainActivity extends Activity {
     }
     private SettingsPage<ChainSettings> chainPage(SettingsRepository repo) {
         ChainSettings initial=repo.chain();
-        LinearLayout wrap=box(true);
-        CheckBox enable=new CheckBox(this);enable.setText("Использовать два прокси последовательно");enable.setChecked(initial.enabled);enable.setTag("settings-chain-enabled");wrap.addView(enable);
-        wrap.addView(text("Входной сервер SOCKS5 (IPv4)",14,INK,false));
-        java.util.List<String> names=new java.util.ArrayList<>(),ids=new java.util.ArrayList<>();
-        names.add("Не выбран");ids.add("");
-        for(int i=0;i<app.profiles.size();i++){
-            Profile profile=app.profiles.get(i);
-            if(!ChainSettings.eligibleEntry(profile))continue;
-            names.add("#"+(i+1)+" · "+ProfileList.displayName(profile));ids.add(ProfileList.identity(profile));
-        }
-        Spinner entry=new Spinner(this);entry.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));
-        int saved=ids.indexOf(initial.entryId);entry.setSelection(Math.max(0,saved));entry.setTag("settings-chain-entry");wrap.addView(entry,-1,-2);
-        entry.setEnabled(initial.enabled);enable.setOnCheckedChangeListener((v,on)->entry.setEnabled(on));
-        wrap.addView(text("Устройство → SOCKS5 → VLESS TCP → Интернет",14,INK,true));
-        return new SettingsPage<>("Цепочки","Входной SOCKS5 и выходной VLESS TCP без Vision должны иметь IPv4-адреса и разные конечные точки. Выход выбирается в основном списке или автовыбором. Предварительная проверка и TUN используют одну цепочку. При её отказе прямое подключение к выходу не выполняется. Правила прямой маршрутизации остаются прямыми; массовая проверка и проверка отдельного профиля измеряют серверы по отдельности. UDP не подтверждён тестами. Выключите цепочку для обычного VPN.",wrap,
-            ()->new ChainSettings(enable.isChecked(),ids.get(entry.getSelectedItemPosition())));
+        List<String> ids=new ArrayList<>(initial.entryIds);
+        java.util.Map<String,Profile> pool=new java.util.LinkedHashMap<>();
+        for(Profile profile:app.profiles)if(ChainSettings.eligibleEntry(profile))pool.put(ProfileList.identity(profile),profile);
+        LinearLayout wrap=box(true),rows=box(true);
+        CheckBox enable=transportOption(wrap,"Использовать цепочку прокси",initial.enabled);
+        formAdd(wrap,routeNote("Устройство → выбранные серверы по порядку → конечный VPN → Интернет"),0,8);
+        wrap.addView(rows,-1,-2);
+        Runnable draw=new Runnable(){public void run(){
+            rows.removeAllViews();
+            for(int i=0;i<ids.size();i++){
+                final int index=i;String id=ids.get(i);Profile profile=pool.get(id);
+                LinearLayout item=box(false);item.setBackground(shape(PANEL,14,EDGE));
+                Button drag=button("☰",MUTED,PANEL);drag.setContentDescription("Переместить сервер");item.addView(drag,dp(40),dp(48));
+                TextView label=text((i+1)+". "+(profile==null?"Сервер отсутствует":ProfileList.displayName(profile)+" · "+profile.protocol),14,INK,false);flex(item,label);
+                Button up=button("↑",INK,PANEL),down=button("↓",INK,PANEL),remove=button("×",INK,PANEL);
+                for(Button b:new Button[]{up,down,remove}){b.setPadding(0,0,0,0);item.addView(b,dp(36),dp(48));}
+                up.setEnabled(index>0);down.setEnabled(index+1<ids.size());
+                up.setOnClickListener(v->{java.util.Collections.swap(ids,index,index-1);run();});
+                down.setOnClickListener(v->{java.util.Collections.swap(ids,index,index+1);run();});
+                remove.setOnClickListener(v->{ids.remove(id);run();});
+                drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("chain",""),new View.DragShadowBuilder(item),id,0));
+                item.setOnDragListener((v,e)->{
+                    if(!(e.getLocalState() instanceof String)||!ids.contains(e.getLocalState()))return false;
+                    switch(e.getAction()){
+                        case DragEvent.ACTION_DRAG_STARTED:return true;
+                        case DragEvent.ACTION_DRAG_ENTERED:v.setAlpha(.65f);return true;
+                        case DragEvent.ACTION_DRAG_EXITED:case DragEvent.ACTION_DRAG_ENDED:v.setAlpha(1f);return true;
+                        case DragEvent.ACTION_DROP:v.setAlpha(1f);String moved=(String)e.getLocalState();ids.remove(moved);ids.add(Math.min(index,ids.size()),moved);rows.post(this);return true;
+                        default:return true;
+                    }
+                });
+                formAdd(rows,item,0,8);
+            }
+            formAdd(rows,routingButton("+ Добавить сервер",()->{
+                List<String> available=new ArrayList<>();List<String> names=new ArrayList<>();
+                for(java.util.Map.Entry<String,Profile> e:pool.entrySet())if(!ids.contains(e.getKey())){
+                    available.add(e.getKey());names.add(ProfileList.displayName(e.getValue())+" · "+e.getValue().protocol);
+                }
+                if(available.isEmpty()){importNotice("Нет других совместимых серверов");return;}
+                new AlertDialog.Builder(MainActivity.this).setTitle("Добавить из общего пула").setItems(names.toArray(new String[0]),(d,i)->{ids.add(available.get(i));run();}).setNegativeButton("Отмена",null).show();
+            }),4,8);
+        }};
+        draw.run();
+        return new SettingsPage<>("Цепочки","TCP-цепочка без Vision, QUIC и UDP-транспортов. При ошибке не выполняется прямой обход цепочки. Релеи и ByeDPI отдельно.",wrap,
+            ()->new ChainSettings(enable.isChecked(),ids));
     }
     android.app.Dialog showSettings(int selected) {return showSettings(selected,activeSettingsScope());}
     private android.app.Dialog showSettings(int selected,boolean whitelist) {return showSettings(selected,whitelist?SettingsRepository.Scope.WHITELIST:SettingsRepository.Scope.VPN);}

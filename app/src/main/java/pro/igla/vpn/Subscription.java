@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
-     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks|wireguard|tuic|ssh|amneziawg)://", java.util.regex.Pattern.CASE_INSENSITIVE);
+     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks(?:4a?|5)?|https?|wireguard|tuic|ssh|amneziawg)://", java.util.regex.Pattern.CASE_INSENSITIVE);
  private static void addProfile(List<Profile> profiles,String value,SubscriptionMetadata.Builder meta){
   try{if(value.matches("(?is)^vless://00000000-0000-0000-0000-000000000000@0\\.0\\.0\\.0:1(?:[?#].*)?$")){meta.ignored++;return;}profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
@@ -104,6 +104,37 @@ public final class Subscription {
   }
   Result withSourceId(String id){return new Result(profiles,metadata,id,true);}
  }
+ static final String[] PROXY_TYPES={"socks5","socks4","socks4a","http","https"};
+ static boolean bareProxy(String line){
+  return line.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5}|\\[[0-9a-fA-F:]+\\]:[0-9]{1,5}");
+ }
+ static boolean bareProxyList(String body){
+  boolean found=false;
+  for(String line:body.split("\\R")){
+   line=line.trim();if(line.isEmpty()||line.startsWith("#"))continue;
+   if(!bareProxy(line))return false;found=true;
+  }
+  return found;
+ }
+ static void rememberProxyType(String source,String type)throws IOException{
+  validateUrl(source);
+  if(!Arrays.asList(PROXY_TYPES).contains(type)||identityContext==null)throw new IllegalArgumentException("Unknown proxy type");
+  if(!identityContext.getSharedPreferences("proxy_source_types",android.content.Context.MODE_PRIVATE).edit()
+      .putString(SubscriptionMetadata.hash(source),type).commit())throw new IOException("Не удалось сохранить тип прокси");
+ }
+ static String proxyTypeHint(String source){
+  if(source==null)return null;
+  if(identityContext!=null){
+   String saved=identityContext.getSharedPreferences("proxy_source_types",android.content.Context.MODE_PRIVATE).getString(SubscriptionMetadata.hash(source),null);
+   if(Arrays.asList(PROXY_TYPES).contains(saved))return saved;
+  }
+  try{
+   String path=URI.create(source).getPath().toLowerCase(Locale.ROOT);
+   String file=path.substring(path.lastIndexOf('/')+1);
+   for(String type:PROXY_TYPES)if(file.matches(".*(?:^|[^a-z0-9])"+type+"(?:[^a-z0-9]|$).*"))return type;
+  }catch(Exception ignored){}
+  return null;
+ }
  public static List<Profile> decode(String body){return new ArrayList<>(decodeInternal(body,Collections.emptyMap(),null,false).profiles);}
  static Result decodeResult(String body,Map<String,List<String>> headers,String source){return decodeInternal(body,headers,source,true);}
  private static Result decodeInternal(String body,Map<String,List<String>> headers,String source,boolean bounded){
@@ -119,12 +150,27 @@ public final class Subscription {
  if(JsonSubscription.looksLike(s))return new Result(JsonSubscription.decode(s,meta),meta.build(),source);
  if(s.startsWith("<"))throw new IllegalArgumentException("Unsupported subscription format");
  List<Profile> profiles=new ArrayList<>();
+ String proxyType=proxyTypeHint(source);
+ // Explicit declaration takes precedence over a filename hint.
+ for(String raw:s.split("\\R")){
+  String line=raw.trim().toLowerCase(Locale.ROOT);
+  if(line.startsWith("#proxy-type:")){
+   String type=line.substring(12).trim();
+   if(!Arrays.asList(PROXY_TYPES).contains(type))throw new IllegalArgumentException("Unknown proxy type");
+   proxyType=type;break;
+  }
+ }
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
  for(String raw:s.split("\\R")){
   String trimmed=raw.trim();
   if(trimmed.isEmpty())continue;
   if(trimmed.startsWith("#")){meta.comment(trimmed);continue;}
   if(meta.command(trimmed))continue;
+  if(bareProxy(trimmed)&&proxyType!=null){
+   addProfile(profiles,proxyType+"://"+trimmed,meta);
+   if(bounded&&profiles.size()>20000)throw new IllegalArgumentException("Too many profiles");
+   continue;
+  }
   if(!PROFILE_START.matcher(trimmed).lookingAt()){meta.ignored++;continue;}
   for(String line:trimmed.replace("\\r\\n","\n").replace("\\n","\n").replace("\\r","\n").split("\\R")){
   line=line.trim();

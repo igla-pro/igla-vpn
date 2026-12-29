@@ -65,9 +65,10 @@ final class SubscriptionSources {
   result.sort(Comparator.comparingLong(e->e.schedule.nextAttemptAt));
   return result;
  }
- static Entry findTitle(List<Entry> entries,String title){
+ static Entry findTitle(List<Entry> entries,String title){return findTitle(entries,title,null);}
+ static Entry findTitle(List<Entry> entries,String title,NodeType type){
   String key=ProfileList.groupKey(title);
-  for(Entry e:entries)if(ProfileList.groupKey(e.title).equals(key))return e;
+  for(Entry e:entries)if((type==null||e.type==type)&&ProfileList.groupKey(e.title).equals(key))return e;
   return null;
  }
  /** The virtual All view is the union of current memberships, never historical seen IDs. */

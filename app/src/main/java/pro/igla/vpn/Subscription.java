@@ -93,17 +93,17 @@ public final class Subscription {
  static final class Result {
   final List<Profile> profiles;
   final SubscriptionMetadata metadata;
-  final String sourceId;
+  final String sourceId,sourceUrl;
   Result(List<Profile> profiles,SubscriptionMetadata metadata,String source){
-   this.profiles=Collections.unmodifiableList(new ArrayList<>(profiles));this.metadata=metadata;
+   this.profiles=Collections.unmodifiableList(new ArrayList<>(profiles));this.metadata=metadata;this.sourceUrl=source;
    Set<String> ids=new TreeSet<>();for(Profile p:profiles)ids.add(ProfileList.identity(p));
    sourceId=SubscriptionMetadata.hash(source==null?"paste:"+String.join(",",ids):"url:"+source);
   }
-  private Result(List<Profile> profiles,SubscriptionMetadata metadata,String sourceId,boolean stable){
-   this.profiles=profiles;this.metadata=metadata;this.sourceId=sourceId;
+  private Result(List<Profile> profiles,SubscriptionMetadata metadata,String sourceId,boolean stable,String sourceUrl){
+   this.profiles=profiles;this.metadata=metadata;this.sourceId=sourceId;this.sourceUrl=sourceUrl;
   }
-  Result withProfiles(List<Profile> nodes){return new Result(Collections.unmodifiableList(new ArrayList<>(nodes)),metadata,sourceId,true);}
-  Result withSourceId(String id){return new Result(profiles,metadata,id,true);}
+  Result withProfiles(List<Profile> nodes){return new Result(Collections.unmodifiableList(new ArrayList<>(nodes)),metadata,sourceId,true,sourceUrl);}
+  Result withSourceId(String id){return new Result(profiles,metadata,id,true,sourceUrl);}
  }
  static final String[] PROXY_TYPES={"socks5","socks4","socks4a","http","https"};
  static boolean bareProxy(String line){

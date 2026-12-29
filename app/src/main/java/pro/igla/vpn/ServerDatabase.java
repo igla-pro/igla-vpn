@@ -216,7 +216,7 @@ final class ServerDatabase extends SQLiteOpenHelper {
             JSONObject meta=e.serialize();meta.remove("seen");meta.remove("members");
             String json=meta.toString();boolean existing=metadata.containsKey(e.id);
             if(!existing||!json.equals(metadata.get(e.id))||positions.get(e.id)!=pos){
-                ContentValues source=new ContentValues();source.put("position",pos);source.put("name_key",ProfileList.groupKey(e.title));source.put("metadata",json);
+                ContentValues source=new ContentValues();source.put("position",pos);source.put("name_key",(e.type==null?"legacy":e.type.name())+":"+ProfileList.groupKey(e.title));source.put("metadata",json);
                 if(!existing){source.put("id",e.id);db.insertOrThrow("sources",null,source);}
                 else if(db.update("sources",source,"id=?",new String[]{e.id})!=1)throw new IllegalStateException("Source update failed");
             }

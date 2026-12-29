@@ -21,6 +21,8 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.SSLException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.EnumMap;
+import java.util.LinkedHashSet;
 
 /** Activity and service share a process. Only the main thread publishes state changes. */
 public final class IglaApp extends Application {
@@ -647,7 +649,7 @@ public final class IglaApp extends Application {
     }
     private String persistLocalSubscription(String rawTitle,String copySourceId,List<Profile> snapshot,NodeType type){
         java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
-        String title=checkedLocalTitle(rawTitle,entries);
+        String title=checkedLocalTitle(rawTitle,entries,type);
         String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
         java.util.Set<String> members=new java.util.LinkedHashSet<>();
         if(copySourceId!=null){
@@ -667,13 +669,13 @@ public final class IglaApp extends Application {
         }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить подписку");}
         return id;
     }
-    private String checkedLocalTitle(String rawTitle,List<SubscriptionSources.Entry> entries){
+    private String checkedLocalTitle(String rawTitle,List<SubscriptionSources.Entry> entries,NodeType type){
         String title=rawTitle.trim();
         String key=ProfileList.groupKey(title);
         if(key.isEmpty()||title.length()>100||NodeType.reserved(title))throw new IllegalArgumentException("Введите название до 100 символов");
         if(NodeType.reserved(title)||key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
             throw new IllegalArgumentException("Это название зарезервировано");
-        if(SubscriptionSources.findTitle(entries,title)!=null)
+        if(SubscriptionSources.findTitle(entries,title,type)!=null)
             throw new IllegalArgumentException("Подписка с таким названием уже существует");
         if(SubscriptionSources.ordinaryCount(entries)>=SubscriptionSources.MAX_SOURCES)
             throw new IllegalArgumentException("Достигнут лимит подписок: "+SubscriptionSources.MAX_SOURCES);
@@ -748,7 +750,7 @@ public final class IglaApp extends Application {
         String title=raw.trim(),key=ProfileList.groupKey(title);
         if(key.isEmpty()||title.length()>100||NodeType.reserved(title))throw new IllegalArgumentException("Введите название до 100 символов");
         for(String reserved:new String[]{"Все серверы","Все подписки","Общий пул"})if(key.equals(ProfileList.groupKey(reserved)))throw new IllegalArgumentException("Это название зарезервировано");
-        for(SubscriptionSources.Entry e:entries)if(!e.id.equals(id)&&key.equals(ProfileList.groupKey(e.title)))throw new IllegalArgumentException("Подписка с таким названием уже существует");
+        for(SubscriptionSources.Entry e:entries)if(!e.id.equals(id)&&e.type==old.type&&key.equals(ProfileList.groupKey(e.title)))throw new IllegalArgumentException("Подписка с таким названием уже существует");
         entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,title,old.seen,old.members,old.updatedAt,old.schedule,old.type));
         saveSubscriptionEntries(entries);
     }
@@ -804,7 +806,7 @@ public final class IglaApp extends Application {
             throw new IllegalStateException("Завершите текущую операцию");
         if(rawTitle==null&&(selectedId==null||selectedId.isEmpty()||SubscriptionSources.isBuiltin(selectedId)))
             throw new IllegalArgumentException("Выберите пользовательскую подписку для импорта");
-        String title=rawTitle==null?null:checkedLocalTitle(rawTitle,subscriptionSources());
+        String title=rawTitle==null?null:checkedLocalTitle(rawTitle,subscriptionSources(),NodeType.homogeneous(prepared.profiles));
         runImport("",null,false,null,false,selectedId,listener,prepared,title);
     }
     private void runImport(String input,String sourceId,boolean register,SubscriptionRefreshWorker.Ticket ticket,boolean clear,
@@ -855,7 +857,7 @@ public final class IglaApp extends Application {
                 SubscriptionSources.Entry existing=previous;
                 if(register&&existing==null){
                     Object title=imported.metadata.values.get("profile-title");
-                    if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title);
+                    if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title,importedType);
                     if(existing!=null&&existing.type!=importedType)throw new IllegalArgumentException("Название уже используется подпиской другого типа");
                     if(existing!=null&&SubscriptionSources.isBuiltin(existing.id))throw new IllegalArgumentException("Встроенная подписка защищена");
                 }
@@ -877,13 +879,16 @@ public final class IglaApp extends Application {
                         return;
                     }
                     if(prepared!=null&&localTitle!=null){
-                        String name=checkedLocalTitle(localTitle,entries);
-                        targetId=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
+                        String name=checkedLocalTitle(localTitle,entries,importedType);
+                        String originalUrl=imported.sourceUrl;
+                        targetId=originalUrl==null?SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID()):imported.sourceId;
+                        if(SubscriptionSources.find(entries,targetId)!=null)throw new IllegalArgumentException("Источник уже сохранён");
                         identified=imported.withSourceId(targetId);
-                        SubscriptionSources.Entry empty=new SubscriptionSources.Entry(targetId,"",name,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),importedType);
+                        String encrypted=originalUrl==null?"":SubscriptionVault.seal(targetId,originalUrl);
+                        SubscriptionSources.Entry empty=new SubscriptionSources.Entry(targetId,encrypted,name,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),importedType);
                         plan=SubscriptionSources.appendTo(empty,identified,System.currentTimeMillis());
                     }else if(prepared==null&&!ProfileList.groupKey(title).isEmpty()){
-                        SubscriptionSources.Entry duplicate=SubscriptionSources.findTitle(entries,title);
+                        SubscriptionSources.Entry duplicate=SubscriptionSources.findTitle(entries,title,importedType);
                         if(duplicate==null&&urlImport)duplicate=registeredSource(source);
                         if(duplicate!=null){
                             if(duplicate.type!=importedType)throw new IllegalArgumentException("Название уже используется подпиской другого типа");
@@ -1205,7 +1210,10 @@ public final class IglaApp extends Application {
     private static int remappedSelection(List<Profile> previous,List<Profile> next,int selected){
         if(next.isEmpty())return 0;
         int found=selected>=0&&selected<previous.size()?next.indexOf(previous.get(selected)):-1;
-        return found>=0?found:Math.min(Math.max(0,selected),next.size()-1);
+        int candidate=found>=0?found:Math.min(Math.max(0,selected),next.size()-1);
+        if(NodeType.vpn(next.get(candidate)))return candidate;
+        for(int i=0;i<next.size();i++)if(NodeType.vpn(next.get(i)))return i;
+        return candidate;
     }
     private static <T> void remapMeasurements(List<Profile> previous,List<Profile> next,Map<Integer,T> values){
         Map<Profile,Integer> positions=new java.util.IdentityHashMap<>();

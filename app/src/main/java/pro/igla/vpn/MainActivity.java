@@ -2830,7 +2830,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<=entries.size();i++){
                 final SubscriptionSources.Entry entry=i==0?null:entries.get(i-1);
                 String id=entry==null?"":entry.id;boolean selected=id.equals(sourceFilter);
-                Button row=button(entry==null?"Все серверы":entry.title+" · "+app.subscriptionCount(entry)+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
+                Button row=button((entry==null?"Все серверы · "+SubscriptionSources.presentProfiles(app.profiles,SubscriptionSources.currentMembers(entries)).size():entry.title+" · "+app.subscriptionCount(entry))+" серверов",selected?palette.onAccent:INK,selected?MINT:PANEL);
                 row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(46));lp.bottomMargin=dp(4);rows.addView(row,lp);
                 if(entry!=null){row.setContentDescription(row.getText()+", удерживайте для сведений");row.setOnLongClickListener(v->{if(!subscriptionChangeBlocked()){picker.dismiss();sourceActions(entry);}return true;});}
@@ -2903,6 +2903,22 @@ public final class MainActivity extends Activity {
         });
     }
     private void showUnnamedImportChoice(Subscription.Result result,String currentId,IglaApp.ImportResultListener listener){
+        if(currentId.isEmpty()||SubscriptionSources.isBuiltin(currentId)){
+            List<SubscriptionSources.Entry> targets=new ArrayList<>();
+            for(SubscriptionSources.Entry entry:app.subscriptionSources())
+                if(!SubscriptionSources.isBuiltin(entry.id))targets.add(entry);
+            List<String> labels=new ArrayList<>();for(SubscriptionSources.Entry entry:targets)labels.add(entry.title);
+            labels.add("Создать новую подписку");
+            new AlertDialog.Builder(this).setTitle("Выберите подписку для импорта")
+                .setItems(labels.toArray(new String[0]),(d,which)->{
+                    if(which==targets.size()){showUnnamedImportName(result,listener);return;}
+                    try{
+                        if(subscriptionChangeBlocked()||!importReady())return;
+                        app.completeUnnamedImport(result,targets.get(which).id,null,listener);
+                    }catch(IllegalArgumentException|IllegalStateException e){importNotice(e.getMessage());}
+                }).setNegativeButton("Отмена",(d,w)->importNotice("Импорт отменён")).show();
+            return;
+        }
         new AlertDialog.Builder(this).setTitle("Импорт серверов")
             .setItems(new String[]{"Добавить в текущую подписку","Создать новую подписку"},(d,which)->{
                 if(which==1){showUnnamedImportName(result,listener);return;}
@@ -4992,14 +5008,17 @@ public final class MainActivity extends Activity {
 
     private void showExport() {
         if(!canExport()) return;
-        int verified=app.verifiedCount();
-        String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+app.profiles.size()+")",
+        List<Profile> all=app.subscribedProfiles();
+        int verified=0;for(Profile profile:all)if(app.isVerified(profile))verified++;
+        String[] labels={"Экспортировать проверенные ("+verified+")","Экспортировать все ("+all.size()+")",
                 "Экспортировать выбранные ("+exportSelection.count()+")"};
         new AlertDialog.Builder(this).setTitle("Экспорт серверов")
                 .setItems(labels,(dialog,which)->{
                     if(!canExport()) return;
                     if(which==2){exportSelected();return;}
-                    String snapshot=app.exportProfiles(which==0);
+                    List<Profile> current=app.subscribedProfiles();
+                    if(which==0)current.removeIf(profile->!app.isVerified(profile));
+                    String snapshot=ScanPolicy.serialize(current);
                     if(snapshot.isEmpty()) {
                         new AlertDialog.Builder(this).setTitle("Нет проверенных серверов")
                             .setMessage("Проверенными считаются только серверы с успешной задержкой и замером скорости. Экспортируются только серверы, прошедшие оба порога. Последний результат: "+app.detail)
@@ -5535,8 +5554,9 @@ public final class MainActivity extends Activity {
         SubscriptionSources.Entry selected=sourceFilter.isEmpty()?null:SubscriptionSources.find(entries,sourceFilter);
         if(selected==null&&!sourceFilter.isEmpty()){sourceFilter="";getPreferences(MODE_PRIVATE).edit().remove("selectedSubscription").apply();}
         renderedSourceRevision=revision;renderedSourceFilter=sourceFilter;
-        java.util.Set<String> next=selected==null?null:selected.members;
-        providerStatus.setText(selected==null?"Все подписки · "+app.profiles.size()+"  ▾":selected.title+" · "+app.subscriptionCount(selected)+"  ▾");
+        java.util.Set<String> next=selected==null?SubscriptionSources.currentMembers(entries):selected.members;
+        int count=SubscriptionSources.presentProfiles(app.profiles,next).size();
+        providerStatus.setText((selected==null?"Все подписки":selected.title)+" · "+count+"  ▾");
         subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);subscriptionClear.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";

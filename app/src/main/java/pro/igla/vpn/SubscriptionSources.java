@@ -66,6 +66,18 @@ final class SubscriptionSources {
   for(Entry e:entries)if(ProfileList.groupKey(e.title).equals(key))return e;
   return null;
  }
+ /** The virtual All view is the union of current memberships, never historical seen IDs. */
+ static Set<String> currentMembers(List<Entry> entries){
+  Set<String> ids=new LinkedHashSet<>();
+  for(Entry entry:entries)ids.addAll(entry.members);
+  return ids;
+ }
+ static List<Profile> presentProfiles(List<Profile> pool,Set<String> members){
+  List<Profile> result=new ArrayList<>();Set<String> remaining=new HashSet<>(members);
+  for(int i=0;i<pool.size()&&!remaining.isEmpty();i++)
+   if(remaining.remove(ProfileList.identityAt(pool,i)))result.add(pool.get(i));
+  return result;
+ }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
   if(isBuiltin(remove))throw new IllegalArgumentException("Встроенную подписку нельзя удалить");

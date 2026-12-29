@@ -22,6 +22,18 @@ public class SubscriptionSourcesTest{
   List<Profile> existing=Subscription.decode(A);
   assertEquals(2,ProfileList.append(existing,second.candidates).size());
  }
+ @Test public void allViewUnionsCurrentMembersAndExcludesOrphans(){
+  List<Profile> pool=Subscription.decode(A+"\n"+B+"\n"+C);
+  String a=ProfileList.identity(pool.get(0)),b=ProfileList.identity(pool.get(1)),c=ProfileList.identity(pool.get(2));
+  Set<String> historical=new LinkedHashSet<>(Arrays.asList(a,b,c));
+  SubscriptionSources.Entry first=new SubscriptionSources.Entry(SubscriptionSources.id(URL),"","First",historical,new LinkedHashSet<>(Arrays.asList(a,b)),0);
+  SubscriptionSources.Entry second=new SubscriptionSources.Entry(SubscriptionSources.id("https://other.example.org/sub"),"","Second",historical,Collections.singleton(b),0);
+  assertEquals(Arrays.asList(a,b),new ArrayList<>(SubscriptionSources.currentMembers(Arrays.asList(first,second))));
+  assertEquals(2,SubscriptionSources.presentProfiles(pool,SubscriptionSources.currentMembers(Arrays.asList(first,second))).size());
+  assertEquals(Collections.singletonList(pool.get(1)),SubscriptionSources.presentProfiles(pool,SubscriptionSources.currentMembers(Collections.singletonList(second))));
+  assertTrue(SubscriptionSources.presentProfiles(pool,SubscriptionSources.currentMembers(Collections.emptyList())).isEmpty());
+  assertEquals(3,pool.size());
+ }
  @Test public void sourcesRoundTripAndRemove()throws Exception{
   SubscriptionSources.Plan plan=SubscriptionSources.plan(null,"encrypted",result("#profile-title: First\n"+A),1);
   String saved=SubscriptionSources.write(Collections.emptyList(),plan.entry,null);

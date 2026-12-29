@@ -72,7 +72,9 @@ final class ServerDatabase extends SQLiteOpenHelper {
     private List<Integer> search(SQLiteDatabase db,List<Profile> profiles,String source,String category,boolean byIp,String protocols,String query,boolean useFts){
         StringBuilder sql=new StringBuilder("SELECT p.position,p.identity FROM profile_rows p WHERE p.kind='profiles'");
         List<String> args=new ArrayList<>();
-        if(!source.isEmpty()){sql.append(" AND EXISTS(SELECT 1 FROM source_members m WHERE m.source_id=? AND m.current_member=1 AND m.identity=p.identity)");args.add(source);}
+        sql.append(" AND EXISTS(SELECT 1 FROM source_members m JOIN sources s ON s.id=m.source_id WHERE m.current_member=1 AND m.identity=p.identity");
+        if(!source.isEmpty()){sql.append(" AND m.source_id=?");args.add(source);}
+        sql.append(")");
         if(!category.isEmpty()){sql.append(byIp?" AND p.endpoint_key=?":" AND p.name_key=?");args.add(category);}
         Set<String> selected=ServerFilters.values(protocols);
         if(!selected.isEmpty()){

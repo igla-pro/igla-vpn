@@ -593,10 +593,8 @@ public final class IglaApp extends Application {
         if(copySourceId!=null){
             SubscriptionSources.Entry source=copySourceId.isEmpty()?null:SubscriptionSources.find(entries,copySourceId);
             if(!copySourceId.isEmpty()&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
-            for(Profile profile:snapshot){
-                String identity=ProfileList.identity(profile);
-                if(source==null||source.members.contains(identity))members.add(identity);
-            }
+            java.util.Set<String> allowed=source==null?SubscriptionSources.currentMembers(entries):source.members;
+            for(Profile profile:SubscriptionSources.presentProfiles(snapshot,allowed))members.add(ProfileList.identity(profile));
             if(members.isEmpty())throw new IllegalArgumentException("Нет серверов для сохранения");
             if(members.size()>SubscriptionSources.MAX_IDS)throw new IllegalArgumentException("Слишком много серверов для подписки");
         }
@@ -667,7 +665,10 @@ public final class IglaApp extends Application {
         return true;
     }
     int subscriptionCount(SubscriptionSources.Entry entry){
-        int count=0;for(Profile p:profiles)if(entry.members.contains(ProfileList.identity(p)))count++;return count;
+        return SubscriptionSources.presentProfiles(profiles,entry.members).size();
+    }
+    List<Profile> subscribedProfiles(){
+        return SubscriptionSources.presentProfiles(profiles,SubscriptionSources.currentMembers(subscriptionSources()));
     }
     private void checkSubscriptionEdit(){
         if(importing||savingSubscription||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
@@ -741,6 +742,8 @@ public final class IglaApp extends Application {
     void completeUnnamedImport(Subscription.Result prepared,String selectedId,String rawTitle,ImportResultListener listener){
         if(GatewaySharingService.blocksVpn(this)||importing||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
             throw new IllegalStateException("Завершите текущую операцию");
+        if(rawTitle==null&&(selectedId==null||selectedId.isEmpty()||SubscriptionSources.isBuiltin(selectedId)))
+            throw new IllegalArgumentException("Выберите пользовательскую подписку для импорта");
         String title=rawTitle==null?null:checkedLocalTitle(rawTitle,subscriptionSources());
         runImport("",null,false,null,false,selectedId,listener,prepared,title);
     }

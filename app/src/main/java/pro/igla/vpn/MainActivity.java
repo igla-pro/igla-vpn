@@ -1719,9 +1719,8 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
         settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
         settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
-        settingsEntry(root,"HTTPS загрузки","Использовать общие настройки транспорта",()->showPresetHttps(repo,id));
         formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
-        settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
+        settingsEntry(root,"Релеи и HTTPS","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
         settingsEntry(root,"Цепочки прокси","Порядок серверов из общего пула",()->{
             showPresetChain(repo,id);
         });
@@ -1811,11 +1810,22 @@ public final class MainActivity extends Activity {
         ConnectionSettings legacy=catalog.transport(id);
         final String originalFields=fields.serialize();
         fields.seedLegacy(legacy,keys);
+        SubscriptionFronting previousFronting=null;
+        if(keys==TransportFields.CDN&&fields.cdnEndpoint==null){
+            previousFronting=new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id).legacySubscriptionFronting();
+            if(previousFronting!=null){
+                fields.values.putIfAbsent("host",previousFronting.host);
+                fields.values.putIfAbsent("sni",previousFronting.sni);
+                if(new SettingsRepository(this,SettingsRepository.Scope.VPN,null,id).subscriptionPlan().stream().anyMatch(mode->mode.startsWith("fronting")))
+                    fields.values.putIfAbsent("cdnMode","fronting");
+                fields.cdnEndpoint=previousFronting.cdn;fields.cdnTimeout=previousFronting.timeoutSeconds;
+            }
+        }
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         CheckBox genericFragment=new CheckBox(this);genericFragment.setText("Совместимая фрагментация (TLS ClientHello)");genericFragment.setChecked(legacy.fragment);
         if(keys==TransportFields.FRAGMENT)formAdd(panel,genericFragment,0,8);
         final EditText[] echResolver={null},echStatic={null};
-        final Spinner[] echMode={null};
+        final Spinner[] echMode={null},cdnMode={null};
         formAdd(panel,routeNote("Пустое поле — не задано. Без галочки справа значение используется только при отсутствии в ссылке сервера."),0,8);
         LinearLayout header=box(false);flex(header,text("Параметр",14,MUTED,false));header.addView(text("Переопр.",12,MUTED,false));formAdd(panel,header,0,4);
         java.util.Map<String,java.util.function.Supplier<String>> reads=new java.util.LinkedHashMap<>();
@@ -1834,6 +1844,7 @@ public final class MainActivity extends Activity {
                 String[] labels="cdnHttp".equals(key)?new String[]{"Не задано","HTTP/2","HTTP/3"}:"cdnMode".equals(key)?new String[]{"Не задано","Domain Fronting"}:"fragmentPackets".equals(key)?new String[]{"Не задано","TLS ClientHello","Все","Диапазон"}:new String[]{"Из конфигурации","Выключено","Авто","Статический"};
                 Spinner value=new Spinner(this);value.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));
                 int found=Arrays.asList(values).indexOf(old);value.setSelection(found<0?values.length-1:found);flex(row,value);
+                if("cdnMode".equals(key))cdnMode[0]=value;
                 if(values.length==4){
                     EditText custom=field("ech".equals(key)?"ECHConfigList (Base64)":"1-3");custom.setText(found<0?old:"ech".equals(key)?fields.echStaticDraft:"");
                     LinearLayout extra=box(true);extra.addView(row);
@@ -1861,6 +1872,25 @@ public final class MainActivity extends Activity {
             CheckBox force=new CheckBox(this);force.setContentDescription("Переопределить: "+label);force.setChecked(fields.override.contains(key));row.addView(force);overrides.put(key,force);
             if(row.getParent()==null)formAdd(panel,row,0,8);
         }
+        final EditText[] cdnEndpoint={null},cdnTimeout={null};
+        if(keys==TransportFields.CDN){
+            LinearLayout extra=box(true);
+            cdnEndpoint[0]=relayPasteField(extra,"Адрес CDN (для загрузки подписок)","Домен или публичный IP",fields.cdnEndpoint==null?"":fields.cdnEndpoint);
+            cdnTimeout[0]=dpiField(extra,"Таймаут загрузки, с","15–90",String.valueOf(fields.cdnTimeout));
+            cdnTimeout[0].setInputType(InputType.TYPE_CLASS_NUMBER);
+            Runnable timeoutVisibility=()->fieldVisible(cdnTimeout[0],!cdnEndpoint[0].getText().toString().trim().isEmpty());
+            timeoutVisibility.run();
+            cdnEndpoint[0].addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence v,int start,int count,int after){}public void onTextChanged(CharSequence v,int start,int before,int count){timeoutVisibility.run();}public void afterTextChanged(Editable v){}});
+            formAdd(extra,routeNote("Host и SNI общие. Адрес CDN необязателен для VPN; для подписок требуется совместимый CDN."),0,8);
+            if(previousFronting!=null&&(!previousFronting.host.equals(fields.values.get("host"))||!previousFronting.sni.equals(fields.values.get("sni"))))
+                formAdd(extra,routeNote("В старых настройках подписок были другие Host/SNI. Проверьте общие значения перед сохранением."),0,8);
+            formAdd(panel,extra,0,8);
+            extra.setVisibility(cdnMode[0].getSelectedItemPosition()==1?View.VISIBLE:View.GONE);
+            cdnMode[0].setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> p,View v,int i,long l){extra.setVisibility(i==1?View.VISIBLE:View.GONE);}
+                public void onNothingSelected(AdapterView<?> p){}
+            });
+        }
         CheckBox all=new CheckBox(this);all.setText("Переопределить все");all.setChecked(fields.override.containsAll(Arrays.asList(keys)));
         all.setOnClickListener(v->{boolean enabled=all.isChecked();for(CheckBox cb:overrides.values())cb.setChecked(enabled);});
         for(CheckBox cb:overrides.values())cb.setOnCheckedChangeListener((v,on)->all.setChecked(overrides.values().stream().allMatch(CheckBox::isChecked)));
@@ -1872,6 +1902,7 @@ public final class MainActivity extends Activity {
                 TransportFields reset=catalog.transportFields(id);
                 for(String key:keys){reset.values.remove(key);reset.override.remove(key);}
                 if(keys==TransportFields.TLS)reset.echStaticDraft="";
+                if(keys==TransportFields.CDN){reset.cdnEndpoint="";reset.cdnTimeout=90;}
                 ConnectionSettings next=reset.afterGroup(legacy,keys,false,keys==TransportFields.TLS?EchOptions.DEFAULT_DOH:legacy.echDoh);
                 catalog.saveTransportFields(id,reset,next);dialog[0].dismiss();presetSaved(activeTransportProfile(id));showTransportFields(id,keys,title);
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
@@ -1879,6 +1910,11 @@ public final class MainActivity extends Activity {
             try{
                 if(!dnsEditAllowed())return;
                 for(String key:keys){String value=reads.get(key).get();if(value.isEmpty())fields.values.remove(key);else fields.values.put(key,value);if(overrides.get(key).isChecked())fields.override.add(key);else fields.override.remove(key);}
+                if(cdnEndpoint[0]!=null&&cdnMode[0].getSelectedItemPosition()==1){
+                    fields.cdnEndpoint=cdnEndpoint[0].getText().toString().trim();
+                    if(!fields.cdnEndpoint.isEmpty())fields.cdnTimeout=Integer.parseInt(cdnTimeout[0].getText().toString().trim());
+                    fields.fronting();
+                }
                 if(echStatic[0]!=null){
                     String draft=echStatic[0].getText().toString().trim();
                     if(!draft.isEmpty())try{DpiOptions.ech(draft);fields.echStaticDraft=draft;}catch(Exception bad){if(echMode[0].getSelectedItemPosition()==3)throw new IllegalArgumentException("Некорректный ECHConfigList");}
@@ -1973,6 +2009,11 @@ public final class MainActivity extends Activity {
     private void showSubscriptionSettingsHome(){
         LinearLayout root=box(true);root.setPadding(dp(16),dp(8),dp(16),dp(12));
         SubscriptionConnection options=new SubscriptionConnection(this);
+        final LinearLayout backupFields=box(true);
+        Runnable connectionVisibility=()->{
+            SubscriptionConnection.Mode mode=options.mode();
+            backupFields.setVisibility(mode==SubscriptionConnection.Mode.AUTO||mode==SubscriptionConnection.Mode.BACKUP?View.VISIBLE:View.GONE);
+        };
         Button type=routingButton("Подключение: "+options.mode().label+"  ▾",()->{});
         root.addView(type,-1,-2);
         type.setOnClickListener(v->{
@@ -1980,15 +2021,16 @@ public final class MainActivity extends Activity {
             SubscriptionConnection.Mode[] modes=SubscriptionConnection.Mode.values();
             String[] labels=Arrays.stream(modes).map(m->m.label).toArray(String[]::new);
             new AlertDialog.Builder(this).setTitle("Тип подключения").setSingleChoiceItems(labels,options.mode().ordinal(),(d,i)->{
-                if(!profileEditAllowed())return;options.saveMode(modes[i]);type.setText("Подключение: "+labels[i]+"  ▾");d.dismiss();
+                if(!profileEditAllowed())return;options.saveMode(modes[i]);type.setText("Подключение: "+labels[i]+"  ▾");connectionVisibility.run();d.dismiss();
             }).setNegativeButton("Отмена",null).show();
         });
         addProfileSelectors(root,()->ProfileCatalog.Use.SUBSCRIPTIONS);
         refreshProfileSelectors(root,ProfileCatalog.Use.SUBSCRIPTIONS);
+        settingsEntry(root,"HTTPS загрузки","Использовать параметры выбранного пресета",()->showPresetHttps(new SettingsRepository(this,SettingsRepository.Scope.VPN)));
         Button sources=routingButton("Резервные серверы: "+options.source().label+"  ▾",()->{});
-        root.addView(sources,-1,-2);
+        backupFields.addView(sources,-1,-2);
         Button selected=routingButton("Выбрать подписки…",()->showBackupSubscriptionChoices(options));
-        selected.setVisibility(options.source()==SubscriptionConnection.Source.SELECTED?View.VISIBLE:View.GONE);root.addView(selected,-1,-2);
+        selected.setVisibility(options.source()==SubscriptionConnection.Source.SELECTED?View.VISIBLE:View.GONE);backupFields.addView(selected,-1,-2);
         sources.setOnClickListener(v->{
             if(!profileEditAllowed())return;
             SubscriptionConnection.Source[] choices=SubscriptionConnection.Source.values();
@@ -1998,8 +2040,9 @@ public final class MainActivity extends Activity {
                 selected.setVisibility(choices[i]==SubscriptionConnection.Source.SELECTED?View.VISIBLE:View.GONE);d.dismiss();
             }).setNegativeButton("Отмена",null).show();
         });
-        CheckBox verified=new CheckBox(this);verified.setText("Только проверенные резервные серверы");verified.setChecked(options.verifiedOnly());root.addView(verified);
-        CheckBox retry=new CheckBox(this);retry.setText("Перебирать резервные серверы при ошибке");retry.setChecked(options.retry());root.addView(retry);
+        CheckBox verified=new CheckBox(this);verified.setText("Только проверенные резервные серверы");verified.setChecked(options.verifiedOnly());backupFields.addView(verified);
+        CheckBox retry=new CheckBox(this);retry.setText("Перебирать резервные серверы при ошибке");retry.setChecked(options.retry());backupFields.addView(retry);
+        root.addView(backupFields,-1,-2);connectionVisibility.run();
         verified.setEnabled(canEditDnsSettings());retry.setEnabled(canEditDnsSettings());
         verified.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveVerified(on);});
         retry.setOnCheckedChangeListener((v,on)->{if(profileEditAllowed())options.saveRetry(on);});
@@ -2110,7 +2153,7 @@ public final class MainActivity extends Activity {
             originalApp=settings.subscriptionPlan();originalVpn=RelaySettings.sharedOrder(MainActivity.this,id);
             appOrder=new ArrayList<>(originalApp);vpnOrder=new ArrayList<>(originalVpn);
             rows=new ArrayList<>();
-            for(String mode:appOrder)if(isRelayTransport(mode))rows.add(mode);
+            for(String mode:appOrder)rows.add(mode);
             for(String mode:vpnOrder)if(!rows.contains(mode))rows.add(mode);
         }
         boolean appChanged(){return !appOrder.equals(originalApp)||!appRelays.isEmpty()||fronting[0]!=null;}
@@ -2128,7 +2171,7 @@ public final class MainActivity extends Activity {
                 List<String> reordered=new ArrayList<>();
                 for(String m:rows)if(role.contains(m))reordered.add(m);
                 int next=0;
-                for(int i=0;i<role.size();i++)if(isRelayTransport(role.get(i)))role.set(i,reordered.get(next++));
+                for(int i=0;i<role.size();i++)role.set(i,reordered.get(next++));
             }
         }
     }
@@ -2142,7 +2185,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         Runnable draw=new Runnable(){public void run(){
             panel.removeAllViews();
-            formAdd(panel,routeNote("Один список транспорта. Новые и изменённые релеи используются для подписок и VPN/noVPN. UDP настраивается отдельно."),0,8);
+            formAdd(panel,routeNote("HTTPS используется для подписок; релеи — для подписок и VPN/noVPN. Перетаскивайте для изменения приоритета."),0,8);
             if(!RelaySettings.shared(MainActivity.this,id)&&(!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"vpn"))||
                     !"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist"))||!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist_local"))))
                 formAdd(panel,routeNote("Старые настройки VPN/noVPN сохранены. При изменении реле для VPN будет использован новый список."),0,8);
@@ -2154,7 +2197,7 @@ public final class MainActivity extends Activity {
                 TextView name=text(appTransportName(mode),15,INK,true);name.setSingleLine(false);flex(row,name);
                 Button gear=button("⚙",BLUE,PANEL),remove=button("×",INK,PANEL);
                 gear.setContentDescription("Настроить "+appTransportName(mode));remove.setContentDescription("Удалить "+appTransportName(mode));
-                for(Button b:new Button[]{gear,remove}){b.setPadding(0,0,0,0);row.addView(b,dp(40),dp(48));}
+                if(isRelayTransport(mode))for(Button b:new Button[]{gear,remove}){b.setPadding(0,0,0,0);row.addView(b,dp(40),dp(48));}
                 item.addView(row,-1,-2);
                 LinearLayout status=box(false);
                 String roles=(draft.appOrder.contains(mode)?"Подписки · "+(draft.appOrder.indexOf(mode)+1):"")+
@@ -2167,7 +2210,7 @@ public final class MainActivity extends Activity {
                 down.setOnClickListener(v->{draft.move(index,index+1);run();});
                 item.addView(status,-1,-2);formAdd(panel,item,0,8);
                 gear.setOnClickListener(v->editUnifiedTransport(draft,mode,this));
-                name.setOnClickListener(v->editUnifiedTransport(draft,mode,this));
+                if(isRelayTransport(mode))name.setOnClickListener(v->editUnifiedTransport(draft,mode,this));
                 remove.setOnClickListener(v->{draft.remove(mode);run();});
                 drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("transport",""),new View.DragShadowBuilder(item),mode,0));
                 item.setOnDragListener((v,event)->{
@@ -2205,37 +2248,31 @@ public final class MainActivity extends Activity {
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
     }
-    private void showPresetHttps(SettingsRepository settings,String id){
+    private void showPresetHttps(SettingsRepository settings){
         List<String> original=settings.subscriptionPlan();
         boolean hasHttps=original.stream().anyMatch(m->!isRelayTransport(m));
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(12));
         CheckBox enabled=transportOption(panel,"HTTPS для загрузки подписок",hasHttps);
-        formAdd(panel,routeNote("HTTPS использует ECH, HTTP/2 или HTTP/3, Fragmentation и ByeDPI из общих настроек пресета. Релеи настраиваются отдельно."),0,8);
-        formAdd(panel,text("Текущий вариант: "+appTransportName(settings.commonHttpsMode()),14,INK,false),0,8);
-        formAdd(panel,text("Приоритет HTTPS относительно релеев",14,INK,false),8,4);
-        Spinner priority=new Spinner(this);
-        priority.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Сохранить порядок","HTTPS первым","HTTPS последним"}));
-        formAdd(panel,priority,0,8);
-        SubscriptionFronting[] fronting={settings.subscriptionFronting()};
-        settingsEntry(panel,"Domain Fronting для подписок","Адрес подключения и исходный домен",()->showSubscriptionFronting(settings,fronting[0],false,cfg->fronting[0]=cfg));
+        LinearLayout details=box(true);
+        formAdd(details,text("Текущий вариант: "+appTransportName(settings.commonHttpsMode()),14,INK,false),0,8);
+        formAdd(details,routeNote("Использует ECH, HTTP, Fragmentation и ByeDPI из пресета. Приоритет меняется в «Релеи и HTTPS»."),0,8);
         if(hasHttps&&!original.contains(SettingsRepository.PRESET_HTTPS))
-            formAdd(panel,routeNote("Сохранение заменит прежние варианты HTTPS одним вариантом из общих настроек."),0,8);
+            formAdd(details,routeNote("При сохранении прежние варианты HTTPS объединяются в один вариант из пресета."),0,8);
+        formAdd(panel,details,0,8);
+        details.setVisibility(hasHttps?View.VISIBLE:View.GONE);
+        enabled.setOnCheckedChangeListener((v,on)->details.setVisibility(on?View.VISIBLE:View.GONE));
         styleForm(panel);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("HTTPS загрузки").setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!profileEditAllowed()||app.importing)return;
             try{
                 List<String> plan=new ArrayList<>();
-                for(String m:original){
-                    if(isRelayTransport(m))plan.add(m);
+                for(String mode:original){
+                    if(isRelayTransport(mode))plan.add(mode);
                     else if(enabled.isChecked()&&!plan.contains(SettingsRepository.PRESET_HTTPS))plan.add(SettingsRepository.PRESET_HTTPS);
                 }
                 if(enabled.isChecked()&&!plan.contains(SettingsRepository.PRESET_HTTPS))plan.add(SettingsRepository.PRESET_HTTPS);
-                if(enabled.isChecked()&&priority.getSelectedItemPosition()!=0){
-                    plan.remove(SettingsRepository.PRESET_HTTPS);
-                    plan.add(priority.getSelectedItemPosition()==1?0:plan.size(),SettingsRepository.PRESET_HTTPS);
-                }
-                settings.saveSubscriptionPlan(plan,java.util.Collections.emptyMap(),fronting[0]);
+                if(!plan.equals(original))settings.saveSubscriptionPlan(plan,Collections.emptyMap(),null);
                 d.dismiss();presetSaved(false);
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
@@ -2717,30 +2754,6 @@ public final class MainActivity extends Activity {
             case "ech":return "HTTPS-транспорт: CDN + ECH ▾";
             default:return "HTTPS-транспорт: HTTPS ▾";
         }
-    }
-    private void showSubscriptionFronting(SettingsRepository settings,SubscriptionFronting draft,boolean byeDpi,java.util.function.Consumer<SubscriptionFronting> changed){
-        SubscriptionFronting saved;
-        try{saved=draft!=null?draft:settings.subscriptionFronting();}catch(RuntimeException invalid){saved=null;}
-        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        EditText cdn=dpiField(panel,"Адрес CDN","Домен или публичный IP",saved==null?"":saved.cdn);
-        EditText sni=dpiField(panel,"TLS SNI","Домен сертификата CDN",saved==null?"":saved.sni);
-        EditText host=dpiField(panel,"HTTP Host","Домен исходной HTTPS-ссылки",saved==null?"":saved.host);
-        EditText timeout=dpiField(panel,"Таймаут (секунды)","15–90",saved==null?"90":String.valueOf(saved.timeoutSeconds));
-        timeout.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        panel.addView(text("Общие параметры Fronting в этом пресете. Только для указанного домена подписки. Требуется настроенный совместимый CDN. TLS проверяет SNI; CDN должен быть доверенным. При ошибке обычный HTTPS не используется автоматически.",13,MUTED,false));
-        styleForm(panel);
-        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle(byeDpi?"Domain Fronting + ByeDPI":"Domain Fronting").setView(scroll)
-            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        d.show();d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(subscriptionChangeBlocked()||app.importing){importNotice("Дождитесь импорта");return;}
-            try{
-                int seconds=Integer.parseInt(timeout.getText().toString().trim());
-                SubscriptionFronting cfg=new SubscriptionFronting(cdn.getText().toString(),sni.getText().toString(),host.getText().toString(),seconds);
-                changed.accept(cfg);d.dismiss();
-            }catch(NumberFormatException bad){timeout.setError("15–90 секунд");}
-            catch(IllegalArgumentException|IllegalStateException bad){importNotice(bad.getMessage());}
-        });
     }
     private void showAddSubscription(){showLocalSubscriptionDialog(false);}
     private void showSaveSubscriptionAs(){showLocalSubscriptionDialog(true);}
@@ -3974,14 +3987,15 @@ public final class MainActivity extends Activity {
         Spinner interval=new Spinner(this);interval.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"15 секунд","30 секунд","60 секунд","120 секунд"}));
         for(int i=0;i<intervals.length;i++)if(intervals[i]==initial.healthSeconds)interval.setSelection(i);
         wrap.addView(interval,-1,-2);
-        backup.setEnabled(initial.enabled);retries.setEnabled(initial.enabled);handover.setEnabled(initial.enabled);interval.setEnabled(initial.enabled);
-        enable.setOnCheckedChangeListener((v,on)->{backup.setEnabled(on);retries.setEnabled(on);handover.setEnabled(on);interval.setEnabled(on);});
+        java.util.function.Consumer<Boolean> recoveryVisibility=on->{fieldVisible(backup,on);fieldVisible(retries,on);handover.setVisibility(on?View.VISIBLE:View.GONE);fieldVisible(interval,on);};
+        recoveryVisibility.accept(initial.enabled);
+        enable.setOnCheckedChangeListener((v,on)->recoveryVisibility.accept(on));
         Button systemVpn=button("Android Always-on / Kill Switch",BLUE,PANEL);
         systemVpn.setOnClickListener(v->openVpnSettings());wrap.addView(systemVpn,-1,-2);
         TextView note=text("Сначала успешно подключите сервер. В настройках Android включите постоянный VPN и «Блокировать подключения без VPN». Android блокирует выход вне TUN при остановке. Исключённые приложения теряют сеть; явные правила DIRECT внутри ядра по-прежнему работают напрямую. Это не защита системных исключений Android или раздачи LAN. Без системной блокировки при восстановлении возможен прямой трафик. При выключенном экране или системной экономии заряда интервал проверки не менее 3 минут; потеря сети и остановка ядра обрабатываются сразу.",14,MUTED,false);
         note.setSingleLine(false);wrap.addView(note);
         return new SettingsPage<>("Стабильность","Автопереподключение выключено по умолчанию. Две последовательные ошибки HTTPS, остановка ядра или потеря исходной сети запускают восстановление. Ожидание сети ограничено 30 секундами; задержки повторных попыток 1/2/4 секунды. После ограниченного числа попыток текущего сервера проверяется выбранный резерв. Если исходное подключение не удалось, резерв проверяется сразу. Удалённый или совпадающий сервер не используется. При смене сервера TUN и ядро перезапускаются. Защита от прямого выхода обеспечивается только системным режимом блокировки Android. Always-on восстанавливает последний подтверждённый профиль, а не выделенную строку. Управляйте отключением Always-on в настройках Android.",wrap,
-            ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),Integer.parseInt(retries.getText().toString().trim()),intervals[interval.getSelectedItemPosition()],handover.isChecked()));
+            ()->new RecoverySettings(enable.isChecked(),ids.get(backup.getSelectedItemPosition()),enable.isChecked()?Integer.parseInt(retries.getText().toString().trim()):initial.retries,intervals[interval.getSelectedItemPosition()],handover.isChecked()));
     }
     private SettingsPage<BalanceSettings> balancePage(SettingsRepository repo) {
         BalanceSettings initial=repo.balance();
@@ -4556,6 +4570,8 @@ public final class MainActivity extends Activity {
             countryHint.setVisibility(country?View.VISIBLE:View.GONE);
             directFallback.setVisibility(country?View.VISIBLE:View.GONE);
             countryHint.setText("Правила страны загружены в редактор. Изменения вступят в силу после сохранения. Списки не исчерпывающие.");
+            fieldVisible(sites,selected==RoutingSettings.Mode.SELECTED||selected==RoutingSettings.Mode.EXCLUDED||country);
+            fieldVisible(rules,selected==RoutingSettings.Mode.CUSTOM||country);
         };
         updateHint.accept(modes.get(initialIndex));
         mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
@@ -4585,14 +4601,22 @@ public final class MainActivity extends Activity {
         CheckBox ad=new CheckBox(this); ad.setText("Блокировать указанные рекламные домены"); ad.setChecked(initial.blockAds); wrap.addView(ad);
         EditText ads=field("Рекламные домены"); ads.setSingleLine(false); ads.setMinLines(2);
         ads.setText(String.join("\n",initial.ads)); wrap.addView(ads,-1,-2);
+        Runnable appsVisibility=()->{boolean on=apps.getSelectedItemPosition()!=0;packages.setVisibility(on?View.VISIBLE:View.GONE);choose.setVisibility(on?View.VISIBLE:View.GONE);};
+        appsVisibility.run();
+        apps.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> p,View v,int i,long l){appsVisibility.run();}
+            public void onNothingSelected(AdapterView<?> p){}
+        });
+        ads.setVisibility(ad.isChecked()?View.VISIBLE:View.GONE);
+        ad.setOnCheckedChangeListener((v,on)->ads.setVisibility(on?View.VISIBLE:View.GONE));
         mode.setTag("settings-routing-mode");
         sites.setTag("settings-routing-sites");
         return new SettingsPage<>("Маршрутизация",
             "Весь трафик — через VPN. Только выбранные сайты — указанные домены через VPN, остальные напрямую. Кроме выбранных сайтов — указанные домены напрямую, остальные через VPN. Пользовательские правила — отдельные условия, по умолчанию через VPN. Выбор страны загружает редактируемые правила. «Всё, кроме местных»: указанные местные сервисы напрямую, остальные через VPN. «Только заблокированные»: через VPN идут указанные сервисы, остальные напрямую. Галочка меняет маршрут по умолчанию. Списки не исчерпывающие. При запуске страна определяется по публичному IP; api.country.is видит исходный IP. Изменение только после подтверждения.\n\nДомены и поддомены: один домен на строку, например youtube.com. Правила: действие + тип + значение, например proxy domain youtube.com, direct ip 192.0.2.0/24, block port 25. Тип exact означает только точный домен. Для геокатегорий сначала установите базы, выберите пользовательские правила, затем добавьте, например direct geoip de или block geosite category-ads-all. Категории разных источников могут различаться. GeoSite применяется также к раздельному DNS; GeoIP применяется к трафику, а не к выбору DNS-сервера. AsIs не добавляет разрешение имён. IPIfNonMatch (Xray) разрешает при отсутствии совпадения, IPOnDemand — при IP-условии; второй проход возможен только при fallback VPN. Resolve (sing-box) — отдельная нативная стратегия для назначения с доменным именем, не точный аналог Xray. Распознанный домен сам по себе не гарантирует замену исходного IP. При IPIfNonMatch совпадение в первом проходе имеет приоритет над IP после DNS; IPOnDemand может дать другой результат. Для разрешения имён включите DNS без FakeDNS. Приоритет Block → Proxy → Direct.\n\nПриложения: выберите все, только выбранные или исключите выбранные. Блокировка рекламы работает по введённым доменам. igLA остаётся в TUN для диагностики.\n\nDirect означает выход без VPN. Доменные правила зависят от распознавания домена: скрытый DNS/ECH и IP-only соединения могут не совпасть. По умолчанию DNS идёт через VPN; раздельный DNS настраивается отдельно.",
             wrap,()->new RoutingSettings(!selectionChanged[0]&&CountryRouting.isAuto(initial.mode)?RoutingSettings.Mode.COUNTRY_AUTO:CountryRouting.variant(modes.get(mode.getSelectedItemPosition()),directFallback.isChecked()),
-                    RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],RoutingSettings.lines(sites.getText().toString()),
-                    RoutingSettings.lines(packages.getText().toString()),RoutingSettings.parseRules(rules.getText().toString()),
-                    ad.isChecked(),RoutingSettings.lines(ads.getText().toString()),RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
+                    RoutingSettings.Apps.values()[apps.getSelectedItemPosition()],sites.getVisibility()==View.VISIBLE?RoutingSettings.lines(sites.getText().toString()):initial.sites,
+                    apps.getSelectedItemPosition()==0?initial.packages:RoutingSettings.lines(packages.getText().toString()),rules.getVisibility()==View.VISIBLE?RoutingSettings.parseRules(rules.getText().toString()):initial.editableRules(),
+                    ad.isChecked(),ad.isChecked()?RoutingSettings.lines(ads.getText().toString()):initial.ads,RoutingSettings.DomainStrategy.values()[domainStrategy.getSelectedItemPosition()],CountryRouting.isPreset(modes.get(mode.getSelectedItemPosition())),
                     !selectionChanged[0]&&directFallback.isChecked()==(initial.fallback()==RoutingSettings.Action.DIRECT)?initial.fallbackOverride:null,
                     !selectionChanged[0]?initial.udpRules:java.util.Collections.emptyList()));
     }

@@ -207,9 +207,19 @@ final class SettingsRepository {
         if(!prefs.edit().putString(subscriptionKey("subscription_transport_v2"),enabled?"ech":"https").putBoolean(subscriptionKey("subscription_ech_v1"),enabled).commit())
             throw new IllegalStateException("Не удалось сохранить режим загрузки");
     }
-    SubscriptionFronting subscriptionFronting(){
+    SubscriptionFronting legacySubscriptionFronting(){
         String value=prefs.getString(subscriptionKey("subscription_fronting_v1"),null);
         return value==null?null:SubscriptionFronting.parse(value);
+    }
+    SubscriptionFronting subscriptionFronting(){
+        TransportFields fields=catalog.transportFields(subscriptionId);
+        if(fields.cdnEndpoint!=null){
+            if("fronting".equals(fields.values.get("cdnMode")))return fields.fronting();
+            // Explicit legacy fronting plans survive until HTTPS is migrated in settings.
+            if(subscriptionPlan().stream().anyMatch(mode->mode.startsWith("fronting")))return legacySubscriptionFronting();
+            return null;
+        }
+        return legacySubscriptionFronting();
     }
     void saveSubscriptionFronting(SubscriptionFronting value){saveSubscriptionFronting(value,false);}
     void saveSubscriptionFronting(SubscriptionFronting value,boolean byeDpi){

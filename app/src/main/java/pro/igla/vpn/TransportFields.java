@@ -16,21 +16,32 @@ final class TransportFields {
     final Map<String,String> values=new LinkedHashMap<>();
     final Set<String> override=new LinkedHashSet<>();
     String echStaticDraft="";
+    // Subscription-only CDN destination; Host and SNI are shared with the transport fields.
+    String cdnEndpoint=null;
+    int cdnTimeout=90;
     static TransportFields read(String raw){
         TransportFields fields=new TransportFields();
         try{
             JSONObject root=new JSONObject(raw),v=root.optJSONObject("values");JSONArray o=root.optJSONArray("override");
             fields.echStaticDraft=root.optString("echStaticDraft","");
+            if(root.has("cdnEndpoint"))fields.cdnEndpoint=root.optString("cdnEndpoint","");
+            fields.cdnTimeout=root.optInt("cdnTimeout",90);
             if(v!=null)for(String key:KEYS)if(v.has(key)&&!v.isNull(key))fields.values.put(key,v.getString(key));
             if(o!=null)for(int i=0;i<o.length();i++)if(KEYS.contains(o.getString(i)))fields.override.add(o.getString(i));
             return fields;
         }catch(JSONException e){throw new IllegalArgumentException("Повреждены параметры транспорта",e);}
     }
     String serialize(){
-        try{return new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).put("echStaticDraft",echStaticDraft).toString();}
+        try{JSONObject root=new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).put("echStaticDraft",echStaticDraft);
+            if(cdnEndpoint!=null)root.put("cdnEndpoint",cdnEndpoint).put("cdnTimeout",cdnTimeout);
+            return root.toString();}
         catch(JSONException e){throw new IllegalStateException(e);}
     }
+    SubscriptionFronting fronting(){
+        return cdnEndpoint==null||cdnEndpoint.isEmpty()?null:new SubscriptionFronting(cdnEndpoint,values.getOrDefault("sni",""),values.getOrDefault("host",""),cdnTimeout);
+    }
     void validate(){
+        if("fronting".equals(values.get("cdnMode")))fronting();
         for(Map.Entry<String,String> e:values.entrySet()){
             String k=e.getKey(),v=e.getValue();
             if(v.isEmpty())continue;

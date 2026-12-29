@@ -2133,7 +2133,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
         Runnable draw=new Runnable(){public void run(){
             panel.removeAllViews();
-            formAdd(panel,routeNote("Один список транспорта. Для каждого relay выберите применение. Цифры — порядок попыток. Перемещение задаёт общий порядок для обеих ролей."),0,8);
+            formAdd(panel,routeNote("Один список транспорта. Новые и изменённые релеи используются для подписок и VPN/noVPN. UDP настраивается отдельно."),0,8);
             if(!RelaySettings.shared(MainActivity.this,id)&&(!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"vpn"))||
                     !"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist"))||!"off".equals(RelaySettings.legacyMode(MainActivity.this,id,"whitelist_local"))))
                 formAdd(panel,routeNote("Старые настройки VPN/noVPN сохранены. При изменении реле для VPN будет использован новый список."),0,8);
@@ -2256,11 +2256,9 @@ public final class MainActivity extends Activity {
     }
     private void showUnifiedRelayForm(TransportDraft draft,String mode,RelaySettings sub,RelaySettings oldVpn,RelaySettings oldLocal,Runnable redraw){
         RelaySettings shared=oldVpn!=null?oldVpn:oldLocal,base=shared!=null?shared:sub;
-        boolean existing=draft.rows.contains(mode),secretEndpoint=RelaySettings.TURN.equals(mode)||CloudRelay.mode(mode);
+        boolean secretEndpoint=RelaySettings.TURN.equals(mode)||CloudRelay.mode(mode);
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
-        CheckBox useApp=transportOption(panel,"Для подписок",!existing||draft.appOrder.contains(mode));
-        CheckBox useVpn=transportOption(panel,"Для VPN / noVPN",draft.vpnOrder.contains(mode));
         LinearLayout commonFields=box(true);
         if(RelaySettings.S3.equals(mode)){
             formAdd(commonFields,text("Провайдер S3",14,INK,false),0,4);
@@ -2280,52 +2278,23 @@ public final class MainActivity extends Activity {
         formAdd(panel,commonFields,8,8);
         if(secretEndpoint)endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout appFields=box(true),separateFields=box(true),vpnFields=box(true);
-        EditText origin=relayPasteField(appFields,"Домен подписки","Домен исходной HTTPS-ссылки",sub==null?"":sub.origin);
-        boolean differs=shared!=null&&sub!=null&&(!shared.endpoint.equals(sub.endpoint)||!shared.keyHex.equals(sub.keyHex));
-        CheckBox separate=transportOption(appFields,"Отдельные реквизиты для подписок",differs);
-        EditText appEndpoint=relayPasteField(separateFields,relayEndpointLabel(mode),relayEndpointHint(mode),sub==null?"":sub.endpoint);
-        EditText appKey=relayPasteField(separateFields,"Ключ relay","64 hex-символа",sub==null?"":sub.keyHex);
-        if(secretEndpoint)appEndpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        appKey.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        appFields.addView(separateFields,-1,-2);formAdd(panel,appFields,8,8);
-        CheckBox udpIngress=transportOption(vpnFields,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
+        CheckBox udpIngress=transportOption(panel,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         udpIngress.setVisibility(vpnUdpAllowed?View.VISIBLE:View.GONE);
-        CheckBox udpLocal=transportOption(vpnFields,"UDP через локальный relay",oldLocal!=null&&oldLocal.udp);
-        formAdd(panel,vpnFields,8,8);
-        formAdd(panel,routeNote("Подписки: фиксированный домен:443, без UDP. VPN: адрес выбранного сервера, noVPN: локальный выход. Нужен совместимый сервер relay."),0,8);
-        Runnable visible=()->{
-            appFields.setVisibility(useApp.isChecked()?View.VISIBLE:View.GONE);
-            vpnFields.setVisibility(useVpn.isChecked()?View.VISIBLE:View.GONE);
-            separate.setVisibility(useVpn.isChecked()||separate.isChecked()?View.VISIBLE:View.GONE);
-            separateFields.setVisibility(separate.isChecked()?View.VISIBLE:View.GONE);
-            commonFields.setVisibility(useVpn.isChecked()||!useApp.isChecked()||!separate.isChecked()?View.VISIBLE:View.GONE);
-        };
-        for(CheckBox b:new CheckBox[]{useApp,useVpn,separate})b.setOnCheckedChangeListener((v,on)->visible.run());
-        visible.run();styleForm(panel);
+        CheckBox udpLocal=transportOption(panel,"Поддержка UDP через relay",oldLocal!=null&&oldLocal.udp);
+        styleForm(panel);
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(RelaySettings.label(mode)).setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
         dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!profileEditAllowed()||app.importing)return;
             try{
-                if(!useApp.isChecked()&&!useVpn.isChecked())throw new IllegalArgumentException("Выберите применение relay");
                 String address=endpoint.getText().toString(),secret=key.getText().toString();
-                RelaySettings nextSub=null;RelaySettings.SharedRelay nextShared=null;
-                if(useApp.isChecked()){
-                    boolean custom=separate.isChecked();
-                    nextSub=new RelaySettings(mode,custom?appEndpoint.getText().toString():address,origin.getText().toString(),custom?appKey.getText().toString():secret);
-                }
-                if(useVpn.isChecked()){
-                    boolean udp=vpnUdpAllowed&&udpIngress.isChecked();
-                    RelaySettings input=RelaySettings.local(mode,address,secret,udp);
-                    if(!udp&&oldVpn!=null&&!oldVpn.local()&&!oldVpn.udp&&oldVpn.endpoint.equals(input.endpoint)&&oldVpn.keyHex.equals(input.keyHex))
-                        input=new RelaySettings(mode,address,oldVpn.origin,secret,oldVpn.port,false);
-                    nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,udpLocal.isChecked()));
-                }
-                if(nextSub!=null)draft.appRelays.put(mode,nextSub);else draft.appRelays.remove(mode);
-                if(nextShared!=null)draft.vpnRelays.put(mode,nextShared);else draft.vpnRelays.remove(mode);
-                draft.role(draft.appOrder,mode,useApp.isChecked());draft.role(draft.vpnOrder,mode,useVpn.isChecked());
+                RelaySettings nextSub=RelaySettings.subscription(mode,address,secret);
+                RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdpAllowed&&udpIngress.isChecked());
+                RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,udpLocal.isChecked()));
+                draft.appRelays.put(mode,nextSub);
+                draft.vpnRelays.put(mode,nextShared);
+                draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);
                 if(!draft.rows.contains(mode))draft.rows.add(mode);
                 dialog.dismiss();redraw.run();
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}

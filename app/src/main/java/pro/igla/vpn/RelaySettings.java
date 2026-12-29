@@ -35,7 +35,7 @@ final class RelaySettings {
         if(udp&&!local()&&!API.equals(mode)&&!ICMP.equals(mode))throw new IllegalArgumentException("Фиксированный UDP-вход доступен только для HTTPS API / ICMP");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
-        if((!local()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
+        if((!local()&&!subscriptionAuto()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Укажите публичный адрес, порт и ключ из 64 hex-символов");
         if(DNS.equals(mode)){
             this.endpoint=endpoint.trim().toLowerCase(Locale.ROOT).replaceFirst("\\.$","");
@@ -75,6 +75,16 @@ final class RelaySettings {
     }
     static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":S3.equals(mode)?"S3":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
+    boolean subscriptionAuto(){return origin.isEmpty()&&port==443&&!udp&&!dynamicVpn;}
+    static RelaySettings subscription(String mode,String endpoint,String key){return new RelaySettings(mode,endpoint,"",key,443,false);}
+    RelaySettings forSubscriptionTarget(String host){
+        if(udp||port!=443)throw new IllegalArgumentException("Неверный профиль relay подписки");
+        String normalized=normalizeHost(host);
+        if(!validHost(normalized))throw new IllegalArgumentException("Неверный домен подписки");
+        if(subscriptionAuto())return new RelaySettings(mode,endpoint,normalized,keyHex,443,false,true);
+        if(!origin.equals(normalized))throw new IllegalArgumentException("Relay: домен подписки не совпадает");
+        return this;
+    }
     RelaySettings forVpnTarget(String host,int port,boolean udpIngress){
         if(port<1||port>65535||!validHost(normalizeHost(host)))throw new IllegalArgumentException("Relay: недопустимый адрес выбранного VPN-сервера");
         if(udpIngress&&(!udp||(!API.equals(mode)&&!ICMP.equals(mode))))throw new IllegalArgumentException("UDP-вход relay не включён или не поддерживается");
@@ -274,6 +284,7 @@ final class RelaySettings {
     }
     private static void writeConfig(Context c,android.content.SharedPreferences.Editor edit,RelaySettings settings,String scope,String id,boolean select){
         if(settings.udp&&"subscription".equals(scope))throw new IllegalArgumentException("UDP не применяется к подпискам");
+        if(settings.subscriptionAuto()&&!"subscription".equals(scope))throw new IllegalArgumentException("Неверный профиль relay");
         if(settings.local()!="whitelist_local".equals(scope))throw new IllegalArgumentException("Неверный профиль relay");
         try{
             String name=pref(settings.mode,scope);

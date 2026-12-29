@@ -82,11 +82,14 @@ final class SubscriptionRelay implements AutoCloseable {
     static Subscription.Result fetch(Context c,String address,RelaySettings cfg,Network network,Subscription.Cancellation cancel)throws IOException{
         URL url=Subscription.validateUrl(address);
         if(cfg==null)throw new IOException("Relay: параметры не заданы");
-        if(cfg.udp||cfg.port!=443||!cfg.origin.equals(RelaySettings.normalizeHost(url.getHost())))throw new IOException("Relay: домен подписки не совпадает");
-        try(SubscriptionRelay tunnel=new SubscriptionRelay(c,cfg,network,cancel,null)){
-            if(tunnel.icmp||tunnel.masque||tunnel.cloud!=null)tunnel.verifyFixedCarrier();
+        final RelaySettings bound;
+        try{bound=cfg.forSubscriptionTarget(url.getHost());}
+        catch(IllegalArgumentException invalid){throw new IOException(invalid.getMessage(),invalid);}
+        try(SubscriptionRelay tunnel=new SubscriptionRelay(c,bound,network,cancel,null)){
+            if(bound.dynamicVpn)tunnel.verifyLocalCarrier();
+            else if(tunnel.icmp||tunnel.masque||tunnel.cloud!=null)tunnel.verifyFixedCarrier();
             okhttp3.OkHttpClient client=new okhttp3.OkHttpClient.Builder()
-                .dns(host->{if(!cfg.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
+                .dns(host->{if(!bound.origin.equalsIgnoreCase(host))throw new UnknownHostException("Relay: origin mismatch");return Collections.singletonList(ROUTE_ADDRESS);})
                 .socketFactory(tunnel.sockets()).proxy(Proxy.NO_PROXY).cookieJar(okhttp3.CookieJar.NO_COOKIES)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
                 .connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(90,TimeUnit.SECONDS).build();
@@ -671,7 +674,9 @@ final class SubscriptionRelay implements AutoCloseable {
         try(Socket s=socket){
             s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
             String target=null;
-            if(service==null){byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;}
+            if(service==null){byte[] check=new byte[localToken.length];in.readFully(check);if(!MessageDigest.isEqual(check,localToken))return;
+                if(settings.dynamicVpn)target=(settings.origin.indexOf(':')>=0?"["+settings.origin+"]":settings.origin)+":"+settings.port;
+            }
             else {
                 SocksRequest req=socks(in,out);if(req==null)return;
                 if(req.command==3){udpAssociate(s,in,out,req.port);return;}
@@ -686,10 +691,10 @@ final class SubscriptionRelay implements AutoCloseable {
                 for(int off=0;off<destination.length;){
                     int n=Math.min(buffer.length,destination.length-off);System.arraycopy(destination,off,buffer,0,n);off+=n;
                     reply=exchange(4,id,++seq,buffer,n);
-                    if(reply[1]!=0){socksReply(out,5);throw new IOException("Relay: destination rejected");}
+                    if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: destination rejected");}
                 }
                 reply=exchange(5,id,++seq,buffer,0);
-                if(reply[1]!=0){socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
+                if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
             }
             if(service==null){out.write(1);out.flush();}else socksReply(out,0);
             s.setSoTimeout(40);

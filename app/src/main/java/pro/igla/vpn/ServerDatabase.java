@@ -101,14 +101,14 @@ final class ServerDatabase extends SQLiteOpenHelper {
     synchronized List<Profile> loadProfiles(){
         List<ProfileList.StoredProfile> result=new ArrayList<>();
         try(Cursor c=getReadableDatabase().query("profile_rows",new String[]{"raw","identity","name","endpoint","connection_label"},"kind=?",new String[]{PROFILES},null,null,"position")){
-            while(c.moveToNext())result.add(new ProfileList.StoredProfile(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4)));
+            while(c.moveToNext())result.add(new ProfileList.StoredProfile(RelayRecordVault.open(c.getString(1),c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getString(4)));
         }
         return new ProfileList.StoredSnapshot(result);
     }
     private String readProfiles(String key){
         StringBuilder out=new StringBuilder();
-        try(Cursor c=getReadableDatabase().query("profile_rows",new String[]{"raw"},"kind=?",new String[]{key},null,null,"position")){
-            while(c.moveToNext())out.append(c.getString(0)).append('\n');
+        try(Cursor c=getReadableDatabase().query("profile_rows",new String[]{"raw","identity"},"kind=?",new String[]{key},null,null,"position")){
+            while(c.moveToNext())out.append(RelayRecordVault.open(c.getString(1),c.getString(0))).append('\n');
         }
         return out.length()==0?null:out.toString();
     }
@@ -182,7 +182,7 @@ final class ServerDatabase extends SQLiteOpenHelper {
         if(profiles.isEmpty()){db.delete("profile_rows","kind=?",new String[]{kind});return;}
         Map<String,String> before=new HashMap<>();Map<String,Integer> positions=new HashMap<>();
         try(Cursor c=db.query("profile_rows",new String[]{"identity","raw","position"},"kind=?",new String[]{kind},null,null,null)){
-            while(c.moveToNext()){before.put(c.getString(0),c.getString(1));positions.put(c.getString(0),c.getInt(2));}
+            while(c.moveToNext()){before.put(c.getString(0),RelayRecordVault.open(c.getString(0),c.getString(1)));positions.put(c.getString(0),c.getInt(2));}
         }
         int pos=0;
         Set<String> seen=new HashSet<>();
@@ -193,7 +193,7 @@ final class ServerDatabase extends SQLiteOpenHelper {
             ContentValues row=new ContentValues();row.put("position",pos);
             if(!p.raw.equals(old)){
                 String name=ProfileList.displayName(p),endpoint=ProfileList.endpointGroup(p);
-                row.put("raw",p.raw);row.put("name",name);row.put("endpoint",endpoint);row.put("connection_label",ProfileList.connectionLabel(p));row.put("protocol",p.protocol);
+                row.put("raw",NodeType.of(p)==NodeType.RELAY?RelayRecordVault.seal(id,p.raw):p.raw);row.put("name",name);row.put("endpoint",endpoint);row.put("connection_label",ProfileList.connectionLabel(p));row.put("protocol",p.protocol);
                 row.put("name_key",ProfileList.groupKey(name));row.put("endpoint_key",ProfileList.groupKey(endpoint));
                 row.put("search_name",name.toLowerCase(Locale.ROOT));row.put("search_endpoint",endpoint.toLowerCase(Locale.ROOT));row.put("search_connection",ProfileList.connectionLabel(p).toLowerCase(Locale.ROOT));
                 if(old==null){row.put("kind",kind);row.put("identity",id);db.insertOrThrow("profile_rows",null,row);}

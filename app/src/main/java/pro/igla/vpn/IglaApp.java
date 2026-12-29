@@ -222,7 +222,9 @@ public final class IglaApp extends Application {
             }else {
                 next=new ScanCheckpoint(BuildConfig.VERSION_NAME,engines.mode(),minimum,maxPing,throughTun,deleteBad,timeouts,byeDpi);
                 next.settingsSignature=settingsSignature;
-                next.setScope(scope);
+                Set<String> vpnScope=new LinkedHashSet<>();
+                for(Profile node:profiles)if(NodeType.vpn(node)&&(scope==null||scope.contains(ProfileList.identity(node))))vpnScope.add(ProfileList.identity(node));
+                next.setScope(vpnScope);
                 if(next.targets(profiles).isEmpty())throw new IllegalArgumentException("Нет серверов для проверки");
                 if(byeDpi)next.byeDpiPreset=ProfileCatalog.preset(this,ProfileCatalog.Use.SCAN);
                 ByeDpiPresets.selected(next.byeDpiPreset);
@@ -349,11 +351,11 @@ public final class IglaApp extends Application {
     }
 
     void check(boolean auto) {
-        if (!engines.supportsProbe() || profiles.isEmpty() || (state != State.IDLE && state != State.ACTIVE)
+        if (!engines.supportsProbe() || profiles.isEmpty()||!NodeType.vpn(profiles.get(selected)) || (state != State.IDLE && state != State.ACTIVE)
                 || (engines.dual() && state == State.ACTIVE && !activeHostTun)) return;
         cancelChecks();
         automatic = auto;
-        limit = auto ? Math.min(12, profiles.size()) : 1;
+        limit = auto ? Math.min(12, (int)profiles.stream().filter(NodeType::vpn).count()) : 1;
         scheduled = finished = 0;
         checking = true;
         int token = generation;
@@ -371,7 +373,10 @@ public final class IglaApp extends Application {
     }
 
     private void schedule() {
-        int index = (selected + scheduled++) % profiles.size();
+        int offset=scheduled++;
+        int next=selected;
+        while(offset>0){next=(next+1)%profiles.size();if(NodeType.vpn(profiles.get(next)))offset--;}
+        final int index=next;
         int token = generation;
         Profile profile = profiles.get(index);
         report = automatic ? "Автоподбор · " + finished + " из " + limit : "Проверка сервера…";
@@ -441,18 +446,21 @@ public final class IglaApp extends Application {
             try{new SettingsRepository(this,SettingsRepository.Scope.BYEDPI).initializeModeProfile();}
             catch(RuntimeException invalid){error("Не удалось сохранить отдельный профиль ByeDPI");}
         }
+        migrateTypedSubscriptions();
         initializeBuiltinSubscription();
+        if(!profiles.isEmpty()&&!NodeType.vpn(profiles.get(selected)))for(int i=0;i<profiles.size();i++)if(NodeType.vpn(profiles.get(i))){remember(i);break;}
         restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());
         try{GeoUpdateWorker.reconcile(this);ProviderGeoWorker.reconcile(this,false);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
     }
 
-    int alwaysOnProfileIndex(){return AlwaysOnPolicy.savedIndex(profiles,prefs.getString("always_on_verified_id",""));}
+    int alwaysOnProfileIndex(){int i=AlwaysOnPolicy.savedIndex(profiles,prefs.getString("always_on_verified_id",""));return i>=0&&i<profiles.size()&&NodeType.vpn(profiles.get(i))?i:-1;}
     boolean rememberAlwaysOnProfile(Profile profile){
-        return prefs.edit().putString("always_on_verified_id",ProfileList.identity(profile)).commit();
+        return NodeType.vpn(profile)&&prefs.edit().putString("always_on_verified_id",ProfileList.identity(profile)).commit();
     }
     void select(int index) {
+        if(index<0||index>=profiles.size()||!NodeType.vpn(profiles.get(index)))return;
         cancelChecks();
         remember(index);
         refresh();
@@ -488,7 +496,9 @@ public final class IglaApp extends Application {
     }
     List<Integer> searchProfiles(List<Profile> snapshot,String source,String category,boolean byIp,String protocols,String query){
         if(snapshot!=profiles)return null;
-        return prefs.search(snapshot,source,category,byIp,protocols,query);
+        List<Integer> found=prefs.search(snapshot,NodeType.view(source)!=null?"":source,category,byIp,protocols,query);
+        if(found!=null){NodeType type=subscriptionType(source);found.removeIf(i->NodeType.of(snapshot.get(i))!=type);}
+        return found;
     }
     org.json.JSONObject subscriptionAnnouncement(String id){
         try{org.json.JSONArray all=new org.json.JSONArray(prefs.getString("subscription_receipts_v1","[]"));for(int i=0;i<all.length();i++){org.json.JSONObject e=all.optJSONObject(i);if(e!=null&&id.equals(e.optString("sourceId")))return e.optJSONObject("values");}}catch(Exception ignored){}
@@ -555,10 +565,60 @@ public final class IglaApp extends Application {
             if(merged.size()!=profiles.size())profiles=merged;
         }catch(Exception invalid){error("Не удалось загрузить встроенные серверы");}
     }
-    String createLocalSubscription(String rawTitle){
+    private void migrateTypedSubscriptions(){
+        try{
+            List<SubscriptionSources.Entry> old=subscriptionSources(),next=new ArrayList<>();
+            Set<String> titles=new HashSet<>();
+            for(SubscriptionSources.Entry e:old)titles.add(ProfileList.groupKey(e.title));
+            boolean changed=false;
+            for(SubscriptionSources.Entry e:old){
+                if(e.type!=null){next.add(e);continue;}
+                changed=true;
+                Map<NodeType,Set<String>> members=new EnumMap<>(NodeType.class),seen=new EnumMap<>(NodeType.class);
+                for(NodeType t:NodeType.values()){
+                    members.put(t,NodeType.members(profiles,e.members,t));seen.put(t,NodeType.members(profiles,e.seen,t));
+                }
+                NodeType primary=NodeType.VPN;
+                if(!SubscriptionSources.isBuiltin(e.id)&&members.get(primary).isEmpty())
+                    for(NodeType t:NodeType.values())if(!members.get(t).isEmpty()){primary=t;break;}
+                // Preserve historical tombstones whose raw profile is no longer available.
+                Set<String> unknown=new LinkedHashSet<>(e.seen);
+                for(Set<String> ids:seen.values())unknown.removeAll(ids);
+                seen.get(primary).addAll(unknown);
+                for(NodeType t:NodeType.values()){
+                    if(t!=primary&&members.get(t).isEmpty()&&seen.get(t).isEmpty())continue;
+                    String id=e.id,title=e.title,cipher=e.cipher;
+                    if(t!=primary){
+                        id=SubscriptionMetadata.hash("typed:"+e.id+":"+t.name());
+                        String base=e.title.substring(0,Math.min(76,e.title.length()))+" · "+t.label;
+                        title=base;int suffix=2;while(!titles.add(ProfileList.groupKey(title)))title=base+" "+suffix++;
+                        if(e.hasSource())cipher=SubscriptionVault.seal(id,SubscriptionVault.open(e.id,e.cipher));
+                    }
+                    next.add(new SubscriptionSources.Entry(id,cipher,title,seen.get(t),members.get(t),e.updatedAt,e.schedule,t));
+                }
+            }
+            if(changed&&!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(next,null,null)).commit())
+                throw new IllegalStateException();
+        }catch(Exception failure){error("Не удалось разделить старые подписки по типам");}
+    }
+    NodeType subscriptionType(String id){
+        NodeType type=NodeType.view(id);if(type!=null)return type;
+        SubscriptionSources.Entry e=SubscriptionSources.find(subscriptionSources(),id);
+        return e==null||e.type==null?NodeType.VPN:e.type;
+    }
+    Set<String> subscriptionMembers(String id){
+        NodeType type=NodeType.view(id);
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
+        if(type!=null)return NodeType.members(profiles,SubscriptionSources.currentMembers(entries),type);
+        SubscriptionSources.Entry e=SubscriptionSources.find(entries,id);
+        return e==null?Collections.emptySet():NodeType.members(profiles,e.members,subscriptionType(id));
+    }
+    List<Profile> subscriptionProfiles(String id){return SubscriptionSources.presentProfiles(profiles,subscriptionMembers(id));}
+    String createLocalSubscription(String rawTitle){return createLocalSubscription(rawTitle,NodeType.VPN);}
+    String createLocalSubscription(String rawTitle,NodeType type){
         if(importing||checking||speedChecking||state!=State.IDLE)
             throw new IllegalStateException("Отключите VPN и завершите текущую операцию");
-        String id=persistLocalSubscription(rawTitle,null,profiles);
+        String id=persistLocalSubscription(rawTitle,null,profiles,type);
         refresh();
         return id;
     }
@@ -574,7 +634,7 @@ public final class IglaApp extends Application {
         update(State.IMPORTING,"Сохранение подписки…");
         imports.execute(()->{
             String id=null,message=null;
-            try{id=persistLocalSubscription(rawTitle,sourceId,snapshot);}
+            try{id=persistLocalSubscription(rawTitle,sourceId,snapshot,subscriptionType(sourceId));}
             catch(IllegalArgumentException|IllegalStateException e){message=e.getMessage();}
             catch(RuntimeException e){message="Не удалось сохранить подписку";}
             final String result=id, failure=message==null&&id==null?"Не удалось сохранить подписку":message;
@@ -585,22 +645,22 @@ public final class IglaApp extends Application {
             });
         });
     }
-    private String persistLocalSubscription(String rawTitle,String copySourceId,List<Profile> snapshot){
+    private String persistLocalSubscription(String rawTitle,String copySourceId,List<Profile> snapshot,NodeType type){
         java.util.List<SubscriptionSources.Entry> entries=subscriptionSources();
         String title=checkedLocalTitle(rawTitle,entries);
         String id=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
         java.util.Set<String> members=new java.util.LinkedHashSet<>();
         if(copySourceId!=null){
-            SubscriptionSources.Entry source=copySourceId.isEmpty()?null:SubscriptionSources.find(entries,copySourceId);
-            if(!copySourceId.isEmpty()&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
+            SubscriptionSources.Entry source=NodeType.view(copySourceId)!=null?null:SubscriptionSources.find(entries,copySourceId);
+            if(NodeType.view(copySourceId)==null&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
             java.util.Set<String> allowed=source==null?SubscriptionSources.currentMembers(entries):source.members;
-            for(Profile profile:SubscriptionSources.presentProfiles(snapshot,allowed))members.add(ProfileList.identity(profile));
+            for(Profile profile:SubscriptionSources.presentProfiles(snapshot,allowed))if(NodeType.of(profile)==type)members.add(ProfileList.identity(profile));
             if(members.isEmpty())throw new IllegalArgumentException("Нет серверов для сохранения");
             if(members.size()>SubscriptionSources.MAX_IDS)throw new IllegalArgumentException("Слишком много серверов для подписки");
         }
         // Keep existing profile identities and measurements in the shared pool.
         // The new subscription owns a separate membership set with no remote URL.
-        SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,members,members,0);
+        SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,"",title,members,members,0,SubscriptionSchedule.defaults(),type);
         try{
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null)).commit())
                 throw new IllegalStateException();
@@ -610,8 +670,8 @@ public final class IglaApp extends Application {
     private String checkedLocalTitle(String rawTitle,List<SubscriptionSources.Entry> entries){
         String title=rawTitle.trim();
         String key=ProfileList.groupKey(title);
-        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
-        if(key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
+        if(key.isEmpty()||title.length()>100||NodeType.reserved(title))throw new IllegalArgumentException("Введите название до 100 символов");
+        if(NodeType.reserved(title)||key.equals(ProfileList.groupKey("Все серверы"))||key.equals(ProfileList.groupKey("Все подписки"))||key.equals(ProfileList.groupKey("Общий пул")))
             throw new IllegalArgumentException("Это название зарезервировано");
         if(SubscriptionSources.findTitle(entries,title)!=null)
             throw new IllegalArgumentException("Подписка с таким названием уже существует");
@@ -633,11 +693,11 @@ public final class IglaApp extends Application {
         if(toId==null||toId.isEmpty()||toId.equals(fromId))
             throw new IllegalArgumentException("Выберите другую подписку");
         List<SubscriptionSources.Entry> entries=subscriptionSources();
-        SubscriptionSources.Entry from=fromId==null||fromId.isEmpty()?null:SubscriptionSources.find(entries,fromId);
+        SubscriptionSources.Entry from=fromId==null||NodeType.view(fromId)!=null?null:SubscriptionSources.find(entries,fromId);
         SubscriptionSources.Entry to=SubscriptionSources.find(entries,toId);
         java.util.Set<String> identities=new java.util.LinkedHashSet<>();
         for(Profile profile:selected)identities.add(ProfileList.identity(profile));
-        if(to==null||(fromId!=null&&!fromId.isEmpty()&&(from==null||!from.members.containsAll(identities))))
+        if(to==null||selected.stream().anyMatch(p->NodeType.of(p)!=to.type)||(fromId!=null&&NodeType.view(fromId)==null&&(from==null||!from.members.containsAll(identities))))
             throw new IllegalArgumentException("Выбранные серверы должны принадлежать текущей подписке");
         if(move&&from==null)throw new IllegalArgumentException("Из общего пула можно только копировать");
         if(!move&&to.members.containsAll(identities))return false;
@@ -646,14 +706,14 @@ public final class IglaApp extends Application {
         targetSeen.addAll(identities);targetMembers.addAll(identities);
         if(targetSeen.size()>SubscriptionSources.MAX_IDS||targetMembers.size()>SubscriptionSources.MAX_IDS)
             throw new IllegalArgumentException("Достигнут лимит серверов в подписке");
-        SubscriptionSources.Entry target=new SubscriptionSources.Entry(to.id,to.cipher,to.title,targetSeen,targetMembers,to.updatedAt,to.schedule);
+        SubscriptionSources.Entry target=new SubscriptionSources.Entry(to.id,to.cipher,to.title,targetSeen,targetMembers,to.updatedAt,to.schedule,to.type);
         List<SubscriptionSources.Entry> next=new java.util.ArrayList<>(entries.size());
         for(SubscriptionSources.Entry entry:entries){
             if(entry.id.equals(toId))next.add(target);
             else if(move&&entry.id.equals(fromId)){
                 java.util.Set<String> remaining=new java.util.LinkedHashSet<>(entry.members);
                 remaining.removeAll(identities);
-                next.add(new SubscriptionSources.Entry(entry.id,entry.cipher,entry.title,entry.seen,remaining,entry.updatedAt,entry.schedule));
+                next.add(new SubscriptionSources.Entry(entry.id,entry.cipher,entry.title,entry.seen,remaining,entry.updatedAt,entry.schedule,entry.type));
             }else next.add(entry);
         }
         try{
@@ -665,10 +725,10 @@ public final class IglaApp extends Application {
         return true;
     }
     int subscriptionCount(SubscriptionSources.Entry entry){
-        return SubscriptionSources.presentProfiles(profiles,entry.members).size();
+        return subscriptionMembers(entry.id).size();
     }
     List<Profile> subscribedProfiles(){
-        return SubscriptionSources.presentProfiles(profiles,SubscriptionSources.currentMembers(subscriptionSources()));
+        return subscriptionProfiles("");
     }
     private void checkSubscriptionEdit(){
         if(importing||savingSubscription||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
@@ -686,10 +746,10 @@ public final class IglaApp extends Application {
         SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
         if(old==null)throw new IllegalArgumentException("Подписка не найдена");
         String title=raw.trim(),key=ProfileList.groupKey(title);
-        if(key.isEmpty()||title.length()>100)throw new IllegalArgumentException("Введите название до 100 символов");
+        if(key.isEmpty()||title.length()>100||NodeType.reserved(title))throw new IllegalArgumentException("Введите название до 100 символов");
         for(String reserved:new String[]{"Все серверы","Все подписки","Общий пул"})if(key.equals(ProfileList.groupKey(reserved)))throw new IllegalArgumentException("Это название зарезервировано");
         for(SubscriptionSources.Entry e:entries)if(!e.id.equals(id)&&key.equals(ProfileList.groupKey(e.title)))throw new IllegalArgumentException("Подписка с таким названием уже существует");
-        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,title,old.seen,old.members,old.updatedAt,old.schedule));
+        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,title,old.seen,old.members,old.updatedAt,old.schedule,old.type));
         saveSubscriptionEntries(entries);
     }
     void reorderSubscription(String from,String to){
@@ -706,7 +766,7 @@ public final class IglaApp extends Application {
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
         if(old==null)throw new IllegalArgumentException("Сначала выберите подписку");
-        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,old.title,old.seen,Collections.emptySet(),old.updatedAt,old.schedule));
+        entries.set(entries.indexOf(old),new SubscriptionSources.Entry(old.id,old.cipher,old.title,old.seen,Collections.emptySet(),old.updatedAt,old.schedule,old.type));
         saveSubscriptionEntries(entries);
     }
     void removeSubscriptionSource(String id){
@@ -784,10 +844,19 @@ public final class IglaApp extends Application {
                 boolean urlImport=ServerImportPolicy.isUrl(source);
                 Subscription.Result imported=prepared!=null?prepared:(savedSource||(interactive?urlImport:(source.startsWith("https://")&&!source.contains("\n")))
                         ? fetchSubscription(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null));
+                if(previous!=null&&previous.type!=null){
+                    List<Profile> filtered=new ArrayList<>();
+                    for(Profile p:imported.profiles)if(NodeType.of(p)==previous.type)filtered.add(p);
+                    if(filtered.isEmpty())throw new IllegalArgumentException("В источнике нет элементов типа "+previous.type.label);
+                    imported=imported.withProfiles(filtered);
+                }
+                final Subscription.Result typedImported=imported;
+                final NodeType importedType=NodeType.homogeneous(imported.profiles);
                 SubscriptionSources.Entry existing=previous;
                 if(register&&existing==null){
                     Object title=imported.metadata.values.get("profile-title");
                     if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title);
+                    if(existing!=null&&existing.type!=importedType)throw new IllegalArgumentException("Название уже используется подпиской другого типа");
                     if(existing!=null&&SubscriptionSources.isBuiltin(existing.id))throw new IllegalArgumentException("Встроенная подписка защищена");
                 }
                 final boolean replace=clear&&existing==null;
@@ -803,7 +872,7 @@ public final class IglaApp extends Application {
                             importing=false;
                             String message="Выберите список для импорта";
                             if(state==State.IMPORTING)update(State.IDLE,message);else{report=message;refresh();}
-                            listener.onUnnamed(imported);
+                            listener.onUnnamed(typedImported);
                         });
                         return;
                     }
@@ -811,12 +880,13 @@ public final class IglaApp extends Application {
                         String name=checkedLocalTitle(localTitle,entries);
                         targetId=SubscriptionMetadata.hash("local:"+java.util.UUID.randomUUID());
                         identified=imported.withSourceId(targetId);
-                        SubscriptionSources.Entry empty=new SubscriptionSources.Entry(targetId,"",name,Collections.emptySet(),Collections.emptySet(),0);
+                        SubscriptionSources.Entry empty=new SubscriptionSources.Entry(targetId,"",name,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),importedType);
                         plan=SubscriptionSources.appendTo(empty,identified,System.currentTimeMillis());
                     }else if(prepared==null&&!ProfileList.groupKey(title).isEmpty()){
                         SubscriptionSources.Entry duplicate=SubscriptionSources.findTitle(entries,title);
                         if(duplicate==null&&urlImport)duplicate=registeredSource(source);
                         if(duplicate!=null){
+                            if(duplicate.type!=importedType)throw new IllegalArgumentException("Название уже используется подпиской другого типа");
                             final SubscriptionSources.Entry found=duplicate;
                             main.post(()->{
                                 importing=false;
@@ -900,12 +970,13 @@ public final class IglaApp extends Application {
                         // Resolve against stored membership after deduplication:
                         // include existing members and never assign removed rows.
                         List<Profile> members=plan==null?result:SubscriptionSources.presentProfiles(merged,plan.entry.members);
-                        new ProfileCatalog(this).importServerTransports(members,plan==null?"":plan.entry.title,identified.sourceId,identified.metadata);
+                        if(importedType==NodeType.VPN)new ProfileCatalog(this).importServerTransports(members,plan==null?"":plan.entry.title,identified.sourceId,identified.metadata);
                     }catch(RuntimeException invalid){presetFailed=true;error("Не удалось создать транспортные пресеты подписки");}
                     if(replace){
                         checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();
                         latency.clear();scanResults.clear();connectedSpeeds.clear();verifiedIds.clear();
                     }else if(added>0){profiles=merged;groupOrder();}
+                    if(!profiles.isEmpty()&&!NodeType.vpn(profiles.get(selected)))for(int k=0;k<profiles.size();k++)if(NodeType.vpn(profiles.get(k))){remember(k);break;}
                     importing=false;
                     String message=(replace?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(interactive&&plan!=null)message="Добавлено в подписку: "+listAdded+" · всего в списке: "+listTotal;
@@ -1274,7 +1345,7 @@ public final class IglaApp extends Application {
                 if(options.source()==SubscriptionConnection.Source.ALL||selected.contains(entry.id))members.addAll(entry.members);
             for(Profile profile:profiles)if(members.contains(ProfileList.identity(profile)))candidates.add(profile);
         }
-        candidates.removeIf(p->p.isAwg()||(options.verifiedOnly()&&!isVerified(p)));
+        candidates.removeIf(p->!NodeType.vpn(p)||p.isAwg()||(options.verifiedOnly()&&!isVerified(p)));
         return candidates;
     }
     private static boolean terminalSubscriptionFailure(java.io.IOException failure){

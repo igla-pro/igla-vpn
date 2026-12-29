@@ -85,6 +85,10 @@ final class ProfileList {
     }
     static String displayName(Profile profile) {
         String cached=profile.nameCache;if(cached!=null)return cached;
+        if(NodeType.of(profile)==NodeType.RELAY||NodeType.of(profile)==NodeType.DNS){
+            URI u=URI.create(profile.raw);String name=u.getFragment();
+            return profile.nameCache=name!=null&&!name.isEmpty()?name:NodeType.of(profile)==NodeType.RELAY?RelayNode.endpoint(profile):u.getHost()==null?"DNS stamp":u.getHost();
+        }
         String full=XrayConfig.label(profile);
         int separator=full.indexOf("  ·  ");
         return profile.nameCache=separator<0?full:full.substring(separator+5);
@@ -93,9 +97,10 @@ final class ProfileList {
         String cached=profile.endpointCache;if(cached!=null)return cached;
         return profile.endpointCache=computeEndpointGroup(profile);
     }
-    static String connectionLabel(Profile profile){String cached=profile.connectionCache;return cached!=null?cached:(profile.connectionCache=XrayConfig.connectionLabel(profile));}
+    static String connectionLabel(Profile profile){String cached=profile.connectionCache;return cached!=null?cached:(profile.connectionCache=NodeType.of(profile)==NodeType.RELAY?RelayNode.label(profile):NodeType.of(profile)==NodeType.DNS?profile.protocol.toUpperCase(Locale.ROOT):XrayConfig.connectionLabel(profile));}
     private static String computeEndpointGroup(Profile profile){
         try{
+            if(NodeType.of(profile)==NodeType.RELAY)return RelayNode.endpoint(profile);
             URI uri=URI.create(profile.raw);
             String host=profile.isAwg()?profile.awg().host:uri.getHost();
             if("ss".equals(profile.protocol)&&host==null){
@@ -159,7 +164,7 @@ final class ProfileList {
     }
     static List<ScanItem> scanPlan(List<Profile> original,List<String> order,Set<String> scope) {
         List<Integer> all=new ArrayList<>(original.size());
-        for(int i=0;i<original.size();i++) if(scope==null||scope.contains(identityAt(original,i))) all.add(i);
+        for(int i=0;i<original.size();i++) if(NodeType.vpn(original.get(i))&&(scope==null||scope.contains(identityAt(original,i)))) all.add(i);
         List<ScanItem> plan=new ArrayList<>(original.size());
         for(NameGroup group:orderedGroups(names(original),all,order)) {
             for(int i=0;i<group.indices.size();i++)
@@ -185,7 +190,7 @@ final class ProfileList {
                 json.remove("ps");
                 normalized="vmess:"+canonical(json);
                 if(uri.getRawQuery()!=null) normalized+="?"+uri.getRawQuery();
-            } else if(!profile.isAwg()&&uri.getHost()!=null) {
+            } else if(!profile.isAwg()&&!"sdns".equals(scheme)&&uri.getHost()!=null) {
                 String host=uri.getHost().toLowerCase(Locale.ROOT);
                 List<String> query=new ArrayList<>();
                 if(uri.getRawQuery()!=null) {

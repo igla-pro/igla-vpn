@@ -364,6 +364,7 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Некорректное переключение"); return START_NOT_STICKY;
             }
             Profile target = app.profiles.get(next);
+            if(!NodeType.vpn(target)){stopTunnel("Выберите VPN-сервер");return;}
             String requestedMode=intent.getStringExtra(EXTRA_ENGINE_MODE);
             worker.execute(() -> switchTunnel(next, previous, target, requestedMode));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
@@ -431,6 +432,7 @@ public final class TunnelService extends VpnService {
                 } else {
                     int index = app.selected;
                     Profile profile = app.profiles.get(index);
+                    if(!NodeType.vpn(profile)){stopTunnel("Выберите VPN-сервер");return;}
                     boolean checkOnly = CHECK.equals(intent.getAction());
                     searchSession=false;
                     if(checkOnly){routing=RoutingSettings.defaults();requestedRouting=routing;loadSearchSettings();}
@@ -3207,6 +3209,7 @@ public final class TunnelService extends VpnService {
                 stage(State.SWITCHING,"Восстановление · сервер #"+(index+1));
                 try {
                     Profile profile=profiles.get(index);
+                    if(!NodeType.vpn(profile))continue;
                     if(profile.isAwg())continue; // native AWG is currently manual selection only
                     Verified verified=connectCandidates(profile,State.SWITCHING,false);
                     if(stopping)return;
@@ -3247,6 +3250,7 @@ public final class TunnelService extends VpnService {
                 android.util.Log.i("IglaConnect","BALANCE_TRY index="+index);
                 try {
                     Profile profile=profiles.get(index);
+                    if(!NodeType.vpn(profile))continue;
                     Verified verified=connectCandidates(profile,State.STARTING,false);
                     if(stopping)return;
                     current=verified.candidate;
@@ -3281,7 +3285,7 @@ public final class TunnelService extends VpnService {
             try {verified=connectCandidates(profile,State.STARTING,checkOnly);}
             catch(Exception | LinkageError primaryFailure) {
                 int backup=checkOnly||manualHandoff?-1:recovery.backupIndex(app.profiles,index);
-                if(backup<0||stopping||cleanupFailed||prepare(this)!=null
+                if(backup<0||!NodeType.vpn(app.profiles.get(backup))||stopping||cleanupFailed||prepare(this)!=null
                     ||(!systemBootstrap&&!app.systemAlwaysOn&&primaryFailure instanceof ConnectionFailure&&((ConnectionFailure)primaryFailure).certProfile!=null))throw primaryFailure;
                 closeScanSession();
                 stage(State.STARTING,"Основной сервер недоступен · проверка резерва");

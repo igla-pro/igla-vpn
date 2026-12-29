@@ -5,13 +5,14 @@ import java.util.*;
 /** Source registry stores encrypted URLs and stable hashed membership only. */
 final class SubscriptionSources {
  static final String KEY="subscription_sources_v1";
- static final int MAX_SOURCES=16,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
+ static final int MAX_SOURCES=64,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
  static final String BUILTIN_ID=SubscriptionMetadata.hash("builtin:igla-vpn:v1"),BUILTIN_TITLE="Встроенные серверы";
  static boolean isBuiltin(String id){return BUILTIN_ID.equals(id);}
  static long ordinaryCount(List<Entry> entries){return entries.stream().filter(e->!isBuiltin(e.id)).count();}
  static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
  static final class Entry {
   final String id,cipher,title;
+  final NodeType type;
   final Set<String> seen,members;
   final long updatedAt;
   final SubscriptionSchedule schedule;
@@ -19,22 +20,25 @@ final class SubscriptionSources {
    this(id,cipher,title,seen,members,updatedAt,SubscriptionSchedule.defaults());
   }
   Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt,SubscriptionSchedule schedule){
+   this(id,cipher,title,seen,members,updatedAt,schedule,NodeType.VPN);
+  }
+  Entry(String id,String cipher,String title,Set<String> seen,Set<String> members,long updatedAt,SubscriptionSchedule schedule,NodeType type){
    if(!id.matches("[0-9a-f]{64}")||(cipher.isEmpty()&&schedule.choiceHours!=0)||cipher.length()>24000||title.length()>100||seen.size()>MAX_IDS||members.size()>MAX_IDS||!seen.containsAll(members))
     throw new IllegalArgumentException("Invalid subscription source");
-   this.id=id;this.cipher=cipher;this.title=title;
+   this.id=id;this.cipher=cipher;this.title=title;this.type=type;
    this.seen=Collections.unmodifiableSet(new LinkedHashSet<>(seen));
    this.members=Collections.unmodifiableSet(new LinkedHashSet<>(members));
    this.updatedAt=updatedAt;this.schedule=Objects.requireNonNull(schedule);
   }
   JSONObject serialize()throws JSONException{
    return new JSONObject().put("id",id).put("cipher",cipher).put("title",title).put("seen",new JSONArray(seen))
-    .put("members",new JSONArray(members)).put("updatedAt",updatedAt).put("schedule",schedule.serialize());
+    .put("members",new JSONArray(members)).put("updatedAt",updatedAt).put("schedule",schedule.serialize()).put("type",type==null?JSONObject.NULL:type.name());
   }
   static Entry parse(JSONObject j)throws JSONException{
-   return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"),SubscriptionSchedule.parse(j.optJSONObject("schedule")));
+   return new Entry(j.getString("id"),j.getString("cipher"),j.getString("title"),ids(j.getJSONArray("seen")),ids(j.getJSONArray("members")),j.getLong("updatedAt"),SubscriptionSchedule.parse(j.optJSONObject("schedule")),j.isNull("type")?null:NodeType.valueOf(j.getString("type")));
   }
   boolean hasSource(){return !cipher.isEmpty();}
-  Entry withSchedule(SubscriptionSchedule s){return new Entry(id,cipher,title,seen,members,updatedAt,s);}
+  Entry withSchedule(SubscriptionSchedule s){return new Entry(id,cipher,title,seen,members,updatedAt,s,type);}
   private static Set<String> ids(JSONArray a)throws JSONException{
    if(a.length()>MAX_IDS)throw new JSONException("Too many source members");
    Set<String> ids=new LinkedHashSet<>();
@@ -94,6 +98,7 @@ final class SubscriptionSources {
  }
  /** Unnamed imports extend the chosen list without changing its source or schedule. */
  static Plan appendTo(Entry previous,Subscription.Result result,long now){
+  if(previous.type!=NodeType.homogeneous(result.profiles))throw new IllegalArgumentException("Тип подписки не совпадает");
   if(isBuiltin(previous.id))throw new IllegalArgumentException("Встроенную подписку нельзя изменять вручную");
   Set<String> members=new LinkedHashSet<>(previous.members),seen=new LinkedHashSet<>(previous.seen);
   Set<String> imported=new LinkedHashSet<>();List<Profile> candidates=new ArrayList<>();
@@ -102,7 +107,7 @@ final class SubscriptionSources {
    if(imported.add(id))candidates.add(p);
   }
   seen.addAll(members);
-  return new Plan(new Entry(previous.id,previous.cipher,previous.title,seen,members,now,previous.schedule),candidates);
+  return new Plan(new Entry(previous.id,previous.cipher,previous.title,seen,members,now,previous.schedule,previous.type),candidates);
  }
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now){
   return plan(previous,cipher,result,now,false);
@@ -110,6 +115,9 @@ final class SubscriptionSources {
  /** An explicit import or manual refresh restores missing members; automatic refresh preserves deletions. */
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now,boolean explicitImport){
   if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
+  NodeType type=previous==null?NodeType.homogeneous(result.profiles):previous.type;
+  if(type==null)type=NodeType.homogeneous(result.profiles);
+  if(type!=NodeType.homogeneous(result.profiles))throw new IllegalArgumentException("Тип подписки изменился");
   Set<String> seen=new LinkedHashSet<>(),members=new LinkedHashSet<>();
   boolean builtin=previous!=null&&isBuiltin(previous.id);
   if(previous!=null)seen.addAll(previous.seen);
@@ -127,6 +135,6 @@ final class SubscriptionSources {
   int provider=interval instanceof Number?((Number)interval).intValue():0;
   if(builtin){title=BUILTIN_TITLE;if(provider<=0)provider=24;}
   SubscriptionSchedule schedule=(previous==null?SubscriptionSchedule.defaults():previous.schedule).succeeded(provider,now);
-  return new Plan(new Entry(previous==null?result.sourceId:previous.id,cipher,title,seen,members,now,schedule),candidates);
+  return new Plan(new Entry(previous==null?result.sourceId:previous.id,cipher,title,seen,members,now,schedule,type),candidates);
  }
 }

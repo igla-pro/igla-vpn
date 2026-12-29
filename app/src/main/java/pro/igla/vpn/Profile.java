@@ -7,7 +7,7 @@ import java.util.Set;
 
 public final class Profile {
     private static final Set<String> SCHEMES = new HashSet<>(Arrays.asList(
-            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "socks4", "socks4a", "socks5", "http", "https", "wireguard", "tuic", "ssh", "amneziawg"));
+            "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "socks", "socks4", "socks4a", "socks5", "http", "https", "wireguard", "tuic", "ssh", "amneziawg", "turn", "turns", "igla-relay", "dns", "dns+tcp", "doh", "dot", "doq", "doh3", "sdns"));
     public final String protocol;
     public final String raw;
     private final AwgProfile nativeAwg;
@@ -60,6 +60,12 @@ public final class Profile {
     }
     public static Profile parse(String input) {
         String value = input.trim();
+        if(NodeType.isDoh(value))value="doh"+value.substring(5);
+        if(value.matches("(?i)^turns?:[^/].*")){int colon=value.indexOf(':');value=value.substring(0,colon+1)+"//"+value.substring(colon+1);}
+        if(value.matches("(?i)^(udp|tcp|tls|quic)://.*")){
+            int colon=value.indexOf(':');String scheme=value.substring(0,colon).toLowerCase(java.util.Locale.ROOT);
+            value=("udp".equals(scheme)?"dns":"tcp".equals(scheme)?"dns+tcp":"tls".equals(scheme)?"dot":"doq")+value.substring(colon);
+        }
         int start = value.indexOf("://");
         if (start < 1 || !SCHEMES.contains(value.substring(0, start).toLowerCase(java.util.Locale.ROOT)) || value.length() <= start + 3)
             throw new IllegalArgumentException("Unsupported or empty profile");
@@ -84,6 +90,23 @@ public final class Profile {
                     .replace("/", "%2F").replace("@", "%40") + value.substring(at);
         }
         URI uri = URI.create(value);
+        if("igla-relay".equals(scheme)){RelayNode.decode(value);return new Profile(scheme,value);}
+        if("turn".equals(scheme)||"turns".equals(scheme)){
+            if(uri.getHost()==null||uri.getPort()==0||uri.getPort()>65535||(uri.getPath()!=null&&!uri.getPath().isEmpty()&&!"/".equals(uri.getPath())))
+                throw new IllegalArgumentException("TURN: укажите сервер; для собственного UDP relay используйте форму");
+            String query=uri.getQuery();
+            if(query!=null&&!query.matches("(?:transport=(?:tcp|udp)|mode=(?:tcp|auto))"))
+                throw new IllegalArgumentException("TURN: неизвестный режим");
+            return new Profile(scheme,value);
+        }
+        if(NodeType.of(scheme)==NodeType.DNS){
+            if("sdns".equals(scheme)){
+                String stamp=value.substring(7).split("#",2)[0];
+                if(!stamp.matches("[A-Za-z0-9_-]{4,4096}")||java.util.Base64.getUrlDecoder().decode(stamp).length<3)throw new IllegalArgumentException("Invalid DNS stamp");
+            }else if(uri.getHost()==null||uri.getUserInfo()!=null||uri.getPort()==0||uri.getPort()>65535)
+                throw new IllegalArgumentException("Invalid DNS endpoint");
+            return new Profile(scheme,value);
+        }
         if (!scheme.equals("vmess") && !scheme.equals("ss")
                 && (uri.getHost() == null || uri.getPort() < 1 || uri.getPort() > 65535))
             throw new IllegalArgumentException("Invalid endpoint");

@@ -19,7 +19,7 @@ final class ServerImportPolicy {
   return checked(value);
  }
  static boolean isUrl(String value){
-  return value.startsWith("https://")&&!value.matches("(?s).*\\s.*")&&!explicitHttpsProxy(value);
+  return value.startsWith("https://")&&!value.matches("(?s).*\\s.*")&&!explicitHttpsProxy(value)&&!NodeType.isDoh(value);
  }
  static boolean explicitHttpsProxy(String value){
   try{

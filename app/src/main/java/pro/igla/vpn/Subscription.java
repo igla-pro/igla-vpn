@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 public final class Subscription {
  private static final java.util.regex.Pattern PROFILE_START=java.util.regex.Pattern.compile(
-     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks(?:4a?|5)?|https?|wireguard|tuic|ssh|amneziawg)://", java.util.regex.Pattern.CASE_INSENSITIVE);
+     "(?:vless|vmess|trojan|ss|hysteria2|hy2|socks(?:4a?|5)?|https?|wireguard|tuic|ssh|amneziawg|turns?|igla-relay|dns(?:\\+tcp)?|doh3?|dot|doq|sdns|udp|tcp|tls|quic)://", java.util.regex.Pattern.CASE_INSENSITIVE);
  private static void addProfile(List<Profile> profiles,String value,SubscriptionMetadata.Builder meta){
   try{if(value.matches("(?is)^vless://00000000-0000-0000-0000-000000000000@0\\.0\\.0\\.0:1(?:[?#].*)?$")){meta.ignored++;return;}profiles.add(Profile.parse(value.replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","")));}catch(IllegalArgumentException ignored){meta.ignored++;}
  }
@@ -102,6 +102,7 @@ public final class Subscription {
   private Result(List<Profile> profiles,SubscriptionMetadata metadata,String sourceId,boolean stable){
    this.profiles=profiles;this.metadata=metadata;this.sourceId=sourceId;
   }
+  Result withProfiles(List<Profile> nodes){return new Result(Collections.unmodifiableList(new ArrayList<>(nodes)),metadata,sourceId,true);}
   Result withSourceId(String id){return new Result(profiles,metadata,id,true);}
  }
  static final String[] PROXY_TYPES={"socks5","socks4","socks4a","http","https"};
@@ -163,6 +164,7 @@ public final class Subscription {
  // Clipboard text may lose line breaks or use CR, Unicode separators or literal escaped newlines.
  for(String raw:s.split("\\R")){
   String trimmed=raw.trim();
+  if(trimmed.matches("(?i)^turns?:[^/].*")){int colon=trimmed.indexOf(':');trimmed=trimmed.substring(0,colon+1)+"//"+trimmed.substring(colon+1);}
   if(trimmed.isEmpty())continue;
   if(trimmed.startsWith("#")){meta.comment(trimmed);continue;}
   if(meta.command(trimmed))continue;

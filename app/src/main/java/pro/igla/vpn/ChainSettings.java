@@ -56,13 +56,27 @@ final class ChainSettings {
         JSONObject sock=stream==null?null:stream.optJSONObject("sockopt");
         return sock==null?"":sock.optString("dialerProxy");
     }
-    private static boolean tcpNode(JSONObject node,boolean xray){
-        if(!TCP_TYPES.contains(node.optString(xray?"protocol":"type")))return false;
-        JSONObject s=xray?node.optJSONObject("settings"):node;
-        if(s==null||!s.optString("flow").isEmpty())return false;
+    private static String tcpIssue(JSONObject node,boolean xray){
+        String protocol=node.optString(xray?"protocol":"type","не задан");
+        if(!TCP_TYPES.contains(protocol))return "неподдерживаемый протокол "+protocol;
+        JSONObject settings=xray?node.optJSONObject("settings"):node;
+        if(settings==null)return "отсутствуют настройки протокола "+protocol;
         JSONObject stream=xray?node.optJSONObject("streamSettings"):node.optJSONObject("transport");
         String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
-        return Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp","http","h2").contains(network);
+        String flow=settings.optString("flow","");
+        String details=" (протокол: "+protocol+", транспорт: "+network+", flow: "+(flow.isEmpty()?"нет":flow)+")";
+        if(!flow.isEmpty())return "flow не поддерживается в этой реализации цепочки"+details;
+        if(!Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp","http","h2").contains(network))
+            return "неподдерживаемый транспорт"+details;
+        return null;
+    }
+    private static boolean tcpNode(JSONObject node,boolean xray){return tcpIssue(node,xray)==null;}
+    private static String chainIssue(JSONObject node,boolean xray){
+        if(!"proxy".equals(node.optString("tag")))return "неожиданный тег исходящего соединения";
+        String issue=tcpIssue(node,xray);
+        if(issue!=null)return issue;
+        if(!detour(node,xray).isEmpty())return "уже задан промежуточный маршрут ("+(xray?"dialerProxy":"detour")+")";
+        return null;
     }
     private static void link(JSONObject node,String previous,boolean xray)throws JSONException{
         if(xray){
@@ -78,13 +92,13 @@ final class ChainSettings {
         JSONObject root=new JSONObject(exitConfig);
         JSONArray out=root.getJSONArray("outbounds");
         JSONObject exit=out.getJSONObject(0);
-        if(!"proxy".equals(exit.optString("tag"))||!tcpNode(exit,xray)||!detour(exit,xray).isEmpty())
-            throw new XrayConfig.InvalidProfile("Цепочка: выходной сервер требует совместимый TCP-транспорт без Vision");
+        String exitIssue=chainIssue(exit,xray);
+        if(exitIssue!=null)throw new XrayConfig.InvalidProfile("Цепочка: выходной сервер — "+exitIssue);
         for(int i=0;i<configs.size();i++){
             JSONObject upstream=new JSONObject(configs.get(i));
             JSONObject node=upstream.getJSONArray("outbounds").getJSONObject(0);
-            if(!"proxy".equals(node.optString("tag"))||!tcpNode(node,xray)||!detour(node,xray).isEmpty())
-                throw new XrayConfig.InvalidProfile("Цепочка: несовместимый TCP-сервер №"+(i+1));
+            String entryIssue=chainIssue(node,xray);
+            if(entryIssue!=null)throw new XrayConfig.InvalidProfile("Цепочка: промежуточный сервер №"+(i+1)+" — "+entryIssue);
             if(!xray){
                 JSONObject dns=root.optJSONObject("dns"),source=upstream.optJSONObject("dns");
                 JSONArray target=dns==null?null:dns.optJSONArray("servers"),servers=source==null?null:source.optJSONArray("servers");

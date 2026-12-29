@@ -1714,6 +1714,31 @@ public final class MainActivity extends Activity {
         settingsEntry(root,"Сеть и Mux","MTU, IP, UDP, Vision, Sniffing, Mux",()->showNamedConnectionSection(repo,id,"network"));
         settingsEntry(root,"TCP","Keep Alive, Fast Open, Multipath",()->showNamedConnectionSection(repo,id,"tcp"));
         formAdd(root,text("Маскировка и обход",16,INK,true),16,8);
+        settingsEntry(root,"ByeDPI","Включение, выбор и загрузка пресетов",()->showNamedByeDpi(id));
+        settingsEntry(root,"TLS и ECH","ECH, sing-box TLS fragment",()->showNamedConnectionSection(repo,id,"tls"));
+        settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
+        settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
+        settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
+        settingsEntry(root,"HTTPS загрузки","Использовать общие настройки транспорта",()->showPresetHttps(repo,id));
+        formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
+        settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
+        settingsEntry(root,"Цепочки прокси","Порядок серверов из общего пула",()->{
+            showPresetChain(repo,id);
+        });
+        styleForm(root);
+        final android.app.Dialog[] editor={null};
+        editor[0]=transportForm(catalog.label(ProfileCatalog.Kind.TRANSPORT,id),root,overrideAll,()->{
+            try{if(!dnsEditAllowed())return;catalog.resetTransport(id);editor[0].dismiss();presetSaved(activeTransportProfile(id));showNamedTransportProfile(id);}
+            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        },()->editor[0].dismiss(),false);
+        editor[0].getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focused->{
+            if(focused)overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
+        });
+    }
+    private void showNamedByeDpi(String id){
+        if(!dnsEditAllowed())return;
+        ProfileCatalog catalog=new ProfileCatalog(this);
+        LinearLayout root=box(true);root.setPadding(dp(16),dp(8),dp(16),dp(8));
         CheckBox bye=new CheckBox(this);bye.setText("Использовать ByeDPI");bye.setChecked(catalog.byeDpi(id));root.addView(bye,-1,-2);
         String presetKey=ProfileCatalog.presetKey(id);
         android.content.SharedPreferences byePrefs=ByeDpiCatalog.prefs(this);
@@ -1746,25 +1771,12 @@ public final class MainActivity extends Activity {
             byeFields.setVisibility(requested?View.VISIBLE:View.GONE);
             presetSaved(activeTransportProfile(id));
         });
-        settingsEntry(root,"TLS и ECH","ECH, sing-box TLS fragment",()->showNamedConnectionSection(repo,id,"tls"));
-        settingsEntry(root,"Fragmentation","Xray и sing-box",()->showNamedConnectionSection(repo,id,"fragment"));
-        settingsEntry(root,"Noise","UDP Noise · Xray",()->showNamedConnectionSection(repo,id,"noise"));
-        settingsEntry(root,"CDN / Domain Fronting","HTTP, Host и SNI",()->showTransportFields(id,TransportFields.CDN,"CDN / Domain Fronting"));
-        settingsEntry(root,"HTTPS загрузки","Использовать общие настройки транспорта",()->showPresetHttps(repo,id));
-        formAdd(root,text("Промежуточные соединения",16,INK,true),16,8);
-        settingsEntry(root,"Релеи","Порядок и параметры промежуточных соединений",()->chooseUnifiedTransport(repo,id));
-        settingsEntry(root,"Цепочки прокси","Порядок серверов из общего пула",()->{
-            showPresetChain(repo,id);
-        });
         styleForm(root);
         final android.app.Dialog[] editor={null};
-        editor[0]=transportForm(catalog.label(ProfileCatalog.Kind.TRANSPORT,id),root,overrideAll,()->{
-            try{if(!dnsEditAllowed())return;catalog.resetTransport(id);editor[0].dismiss();presetSaved(activeTransportProfile(id));showNamedTransportProfile(id);}
+        editor[0]=transportForm("ByeDPI",root,null,()->{
+            try{if(!dnsEditAllowed())return;catalog.saveByeDpi(id,false);byePrefs.edit().remove(presetKey).apply();editor[0].dismiss();presetSaved(activeTransportProfile(id));showNamedByeDpi(id);}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         },()->editor[0].dismiss(),false);
-        editor[0].getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focused->{
-            if(focused)overrideAll.setChecked(catalog.transportFields(id).override.containsAll(TransportFields.KEYS));
-        });
     }
     private void showPresetChain(SettingsRepository repo,String id){
         SettingsPage<ChainSettings> page=chainPage(repo);styleSettingsForm(page.form);

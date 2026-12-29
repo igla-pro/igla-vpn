@@ -2294,23 +2294,27 @@ public final class MainActivity extends Activity {
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         LinearLayout commonFields=box(true);
+        Spinner provider=null;
         if(RelaySettings.S3.equals(mode)){
             formAdd(commonFields,text("Провайдер S3",14,INK,false),0,4);
-        }
-        EditText endpoint=relayPasteField(commonFields,relayEndpointLabel(mode),relayEndpointHint(mode),base==null?"":base.endpoint);
-        if(RelaySettings.S3.equals(mode)){
-            Spinner provider=new Spinner(this);
+            provider=new Spinner(this);
             provider.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,CloudRelay.PRESETS));
             formAdd(commonFields,provider,0,8);
-            formAdd(commonFields,routingButton("Вставить шаблон провайдера",()->{
-                String template=CloudRelay.presetHint(provider.getSelectedItemPosition());
-                if(endpoint.getText().toString().trim().isEmpty())endpoint.setText(template);
-                else new AlertDialog.Builder(this).setTitle("Заменить S3 URL шаблоном?").setNegativeButton("Отмена",null).setPositiveButton("Заменить",(d,i)->endpoint.setText(template)).show();
-            }),0,8);
+        }
+        EditText endpoint=relayPasteField(commonFields,relayEndpointLabel(mode),relayEndpointHint(mode),base==null?"":base.endpoint);
+        if(provider!=null){
+            final boolean[] initial={true};
+            provider.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){
+                    if(initial[0]){initial[0]=false;if(!endpoint.getText().toString().trim().isEmpty())return;}
+                    endpoint.setText(CloudRelay.presetHint(i));
+                }
+                public void onNothingSelected(android.widget.AdapterView<?> p){}
+            });
         }
         EditText key=relayPasteField(commonFields,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         formAdd(panel,commonFields,8,8);
-        if(secretEndpoint)endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if(secretEndpoint&&!RelaySettings.S3.equals(mode))endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         CheckBox udpIngress=transportOption(panel,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         udpIngress.setVisibility(vpnUdpAllowed?View.VISIBLE:View.GONE);

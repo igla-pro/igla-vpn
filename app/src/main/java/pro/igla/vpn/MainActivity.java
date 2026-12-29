@@ -3828,19 +3828,13 @@ public final class MainActivity extends Activity {
         button.setContentDescription(title+": "+filterSummary(current,labels,values));
         button.setOnClickListener(v->{
             java.util.Set<String> selected=ServerFilters.values(filterValue(button));
-            boolean[] checked=new boolean[values.length];
-            checked[0]=selected.isEmpty();
-            for(int i=1;i<checked.length;i++)checked[i]=selected.contains(values[i]);
+            String[] choices=Arrays.copyOfRange(labels,1,labels.length);
+            boolean[] checked=new boolean[choices.length];
+            for(int i=0;i<checked.length;i++)checked[i]=selected.isEmpty()||selected.contains(values[i+1]);
+            if(selected.isEmpty())for(int i=1;i<values.length;i++)selected.add(values[i]);
             new AlertDialog.Builder(this).setTitle(title)
-                .setMultiChoiceItems(labels,checked,(dialog,index,on)->{
-                    ListView list=((AlertDialog)dialog).getListView();
-                    if(index==0&&on){
-                        selected.clear();
-                        for(int i=1;i<checked.length;i++)list.setItemChecked(i,false);
-                    }else if(index>0){
-                        if(on)selected.add(values[index]);else selected.remove(values[index]);
-                    }
-                    list.setItemChecked(0,selected.isEmpty());
+                .setMultiChoiceItems(choices,checked,(dialog,index,on)->{
+                    if(on)selected.add(values[index+1]);else selected.remove(values[index+1]);
                 })
                 .setNegativeButton("Отмена",null)
                 .setNeutralButton("Все",(d,w)->setFilterChoice(button,title,"",labels,values))

@@ -20,3 +20,9 @@ ECH, HTTP/3, ECH + fragment, Fronting, ByeDPI and their explicit subscription
 combinations remain separate from these relay modes; their support is not proof
 that any given network permits them. Native AAR, APK, server setup, integration,
 MTU, device traffic and all other runtime checks: NOT RUN.
+
+## TURN performance stage 1 (source only / NOT RUN)
+- Android allocates at most four independent TURN sessions lazily, with stable lane assignment by authenticated stream ID. A failed lane is reopened independently; reply authentication and sequence checks run before that lane is released. The request's inner frame is retained across its retry.
+- TURN TCP polling uses a short read wait while downloading and a bounded idle backoff. The Go relay limits a TURN upload's downstream wait to 3 ms and an empty poll to 15 ms; unrelated server sessions no longer wait on a socket while holding the global session-map lock.
+- Existing frame format, 1024-byte data limit, keys, port allowlists and authenticated replay protection are unchanged. No coturn or native AAR upgrade is required by these source changes, but coturn must allow up to four allocations per authenticated client. Rebuild Android and the Go peer.
+- This is parallelism across streams, not a sliding window within one stream. Each individual stream still waits for each acknowledged block, so its throughput remains RTT-limited. Next stage: versioned windowed transfer with independent ACKs and loss recovery. Measure concurrent and single-stream throughput, packet loss/reordering, cleanup, memory, subscription and both VPN engines before release.

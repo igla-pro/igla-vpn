@@ -117,12 +117,16 @@ func (r *relay) expire(){
  r.mu.Lock();defer r.mu.Unlock()
  now:=time.Now()
  for id,s:=range r.sessions{
-  s.mu.Lock()
+  // Never hold the session-map lock while waiting for a slow socket.
+  if !s.mu.TryLock(){continue}
   if now.After(s.expires){s.close();delete(r.sessions,id)}else if !s.closed&&now.After(s.expires.Add(-ttl+idle)){s.close()}
   s.mu.Unlock()
  }
 }
 func(r *relay) exchange(req []byte,limit int) []byte {
+ return r.exchangeTimed(req,limit,false)
+}
+func(r *relay) exchangeTimed(req []byte,limit int,fastTurn bool) []byte {
  if len(req)>header+maxData+macSize+nonceSize{return nil}
  data,valid:=r.decode(req);if !valid{return nil}
  v:=req[0];op:=req[1];id:=string(req[0:1])+string(req[2:18]);seq:=binary.BigEndian.Uint32(req[18:22])
@@ -145,7 +149,7 @@ func(r *relay) exchange(req []byte,limit int) []byte {
   s.lastReq=append([]byte(nil),req...);s.lastResp=r.reply(req,status,nil)
   return s.lastResp
  }
- s.mu.Lock();r.mu.Unlock()
+ r.mu.Unlock();s.mu.Lock()
  defer s.mu.Unlock()
  if seq==s.seq&&bytes.Equal(req,s.lastReq){return s.lastResp}
  if s.closed||op==1||seq!=s.seq+1||seq==0{return r.reply(req,2,nil)}
@@ -159,8 +163,14 @@ func(r *relay) exchange(req []byte,limit int) []byte {
   if s.conn!=nil||len(s.destination)==0{s.close();status=2}else{
    target:=string(s.destination);host,port,err:=net.SplitHostPort(target)
    ports,network:=r.ports,"tcp";if op==6{ports,network=r.udpPorts,"udp"}
-   if err!=nil||host==""||!ports[port]{s.close();status=2}else{
-    c,e:=dialNetwork(target,network);if e!=nil{s.close();status=2}else{s.conn=c;s.udp=op==6;s.udpOverDNS=dnsCarrier}
+   if err!=nil||host==""||!ports[port]{
+    if fastTurn{log.Printf("TURN destination rejected: invalid endpoint or disallowed %s port %q",network,port)}
+    s.close();status=2
+   }else{
+    c,e:=dialNetwork(target,network);if e!=nil{
+     if fastTurn{log.Printf("TURN %s connect failed: %v",network,e)}
+     s.close();status=2
+    }else{s.conn=c;s.udp=op==6;s.udpOverDNS=dnsCarrier}
    }
    s.destination=nil
   }
@@ -204,7 +214,11 @@ func(r *relay) exchange(req []byte,limit int) []byte {
    if err!=nil||n!=len(data){s.close();status=2}
   }
   if status==0{
-   s.conn.SetReadDeadline(time.Now().Add(50*time.Millisecond))
+   wait:=50*time.Millisecond
+   // TURN uses small datagrams. Do not block each upload for a reply;
+   // a following poll can collect any pending downstream data.
+   if fastTurn{if len(data)>0{wait=3*time.Millisecond}else{wait=15*time.Millisecond}}
+   s.conn.SetReadDeadline(time.Now().Add(wait))
    b:=make([]byte,limit)
    n,err:=s.conn.Read(b);payload=b[:n]
    if err!=nil{
@@ -344,7 +358,7 @@ func(r *relay) turnFrame(q []byte)[]byte{
  if len(q)<70||len(q)>1106||!bytes.Equal(q[:4],[]byte("TQ01")){return nil}
  g,e:=r.carrierCipher("igla-turn-v1",'Q');if e!=nil{return nil}
  raw,e:=g.Open(nil,q[4:16],q[16:],q[:4]);if e!=nil{return nil}
- reply:=r.exchange(raw,1024);if reply==nil{return nil}
+ reply:=r.exchangeTimed(raw,1024,true);if reply==nil{return nil}
  g,e=r.carrierCipher("igla-turn-v1",'R');if e!=nil{return nil}
  nonce:=make([]byte,nonceSize);if _,e=rand.Read(nonce);e!=nil{return nil}
  magic:=[]byte("TR01");out:=append(append([]byte(nil),magic...),nonce...)

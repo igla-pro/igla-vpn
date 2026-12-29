@@ -222,15 +222,23 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     private byte[] exchange(int op,byte[] id,int seq,byte[] data,int size)throws IOException{
         guard();byte[] request=frame(op,id,seq,data,size),reply=null;
+        if(turn)return turnExchange(request,id,seq);
         IOException failure=null;
         // A retry keeps the same session and sequence; the server caches the exact reply.
         for(int i=0;i<(dns?3:2);i++){
             guard();
-            try{reply=dns?query(request):icmp?echo(request):masque?masqueExchange(request):post(request);break;}
+            try{
+                reply=dns?query(request):icmp?echo(request):masque?masqueExchange(request):post(request);
+                break;
+            }
             catch(IOException e){failure=e;}
         }
         if(reply==null)throw failure==null?new IOException("Relay: no reply"):failure;
+        return checkedReply(reply,id,seq);
+    }
+    private byte[] checkedReply(byte[] reply,byte[] id,int seq)throws IOException{
         guard();
+        if(reply==null)throw new IOException("Relay: no reply");
         int overhead=HEADER+TAG+(v2()?NONCE:0);
         if(reply.length<overhead||reply.length>HEADER+TAG+(dns?DNS_DOWN:(icmp?ICMP_CHUNK:API_CHUNK)+(v2()?NONCE:0))||
              reply[0]!=(v2()?2:1)||!Arrays.equals(id,Arrays.copyOfRange(reply,2,18))||ByteBuffer.wrap(reply,18,4).getInt()!=seq)
@@ -276,9 +284,13 @@ final class SubscriptionRelay implements AutoCloseable {
             });
     }
     private volatile Object masqueSession;
-    private synchronized Object openMasque()throws IOException{
+    // Four independently allocated TURN lanes keep unrelated TCP streams from
+    // blocking on the native session's single exchange mutex. A stream stays
+    // on its lane; its authenticated sequence/replay protocol is unchanged.
+    private static final class TurnLane { volatile Object session; }
+    private final TurnLane[] turnLanes={new TurnLane(),new TurnLane(),new TurnLane(),new TurnLane()};
+    private Object createDatagramSession()throws IOException{
         guard();
-        if(masqueSession!=null)return masqueSession;
         try{
             Class<?> api=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
             Class<?> binding=Class.forName("io.nekohasekai.libv2ray.SubscriptionNetwork");
@@ -306,17 +318,61 @@ final class SubscriptionRelay implements AutoCloseable {
                 }
             }
             if(session==null)throw new IOException("Datagram relay: нет сессии");
-            masqueSession=session;
-            try{guard();}catch(IOException stopped){closeMasque();throw stopped;}
             return session;
         }catch(ReflectiveOperationException|LinkageError|RuntimeException failed){throw new IOException("Datagram relay: сервер или AAR недоступен",failed);}
     }
+    private synchronized Object openMasque()throws IOException{
+        guard();
+        if(masqueSession==null){
+            Object session=createDatagramSession();
+            masqueSession=session;
+            try{guard();}catch(IOException stopped){masqueSession=null;closeDatagram(session);throw stopped;}
+        }
+        return masqueSession;
+    }
+    private static void closeDatagram(Object session){
+        if(session!=null)try{session.getClass().getMethod("close").invoke(session);}catch(ReflectiveOperationException|RuntimeException ignored){}
+    }
     private void closeMasque(){
         Object session=masqueSession;masqueSession=null;
-        if(session!=null)try{session.getClass().getMethod("close").invoke(session);}catch(ReflectiveOperationException|RuntimeException ignored){}
+        closeDatagram(session);
+        // Do not wait on a lane monitor: close must unblock a native receive.
+        for(TurnLane lane:turnLanes){
+            Object current=lane.session;lane.session=null;closeDatagram(current);
+        }
+    }
+    private byte[] turnExchange(byte[] request,byte[] id,int seq)throws IOException{
+        TurnLane lane=turnLanes[id[id.length-1]&3];
+        synchronized(lane){
+            IOException failure=null;
+            for(int attempt=0;attempt<2;attempt++){
+                guard();
+                Object session=lane.session;
+                try{
+                    if(session==null){
+                        session=createDatagramSession();lane.session=session;guard();
+                    }
+                    // Validate before releasing the lane, and retry the same
+                    // inner frame/sequence. A failed lane is reopened alone.
+                    return checkedReply(exchangeDatagram(session,request),id,seq);
+                }catch(IOException failed){
+                    failure=failed;
+                    if(lane.session==session)lane.session=null;
+                    closeDatagram(session);
+                }
+            }
+            throw failure==null?new IOException("TURN: no reply"):failure;
+        }
     }
     private byte[] masqueExchange(byte[] data)throws IOException{
         Object session=openMasque();
+        try{return exchangeDatagram(session,data);}
+        catch(IOException failed){
+            synchronized(this){if(masqueSession==session){masqueSession=null;closeDatagram(session);}}
+            throw failed;
+        }
+    }
+    private byte[] exchangeDatagram(Object session,byte[] data)throws IOException{
         try{
             byte[] request=data;
             byte[] responseMagic={'T','R','0','1'};
@@ -332,7 +388,6 @@ final class SubscriptionRelay implements AutoCloseable {
                 throw new IOException("TURN: ответ не подтверждён");
             return carrierCipher("igla-turn-v1",(byte)'R',javax.crypto.Cipher.DECRYPT_MODE,Arrays.copyOfRange(reply,4,16),responseMagic).doFinal(reply,16,reply.length-16);
         }catch(ReflectiveOperationException|java.security.GeneralSecurityException|LinkageError|RuntimeException failed){
-            synchronized(this){if(masqueSession==session)closeMasque();}
             throw new IOException("Datagram relay: обмен не подтверждён",failed);
         }
     }
@@ -697,9 +752,11 @@ final class SubscriptionRelay implements AutoCloseable {
                 if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
             }
             if(service==null){out.write(1);out.flush();}else socksReply(out,0);
-            s.setSoTimeout(40);
+            s.setSoTimeout(turn?10:40);
+            int lastDown=0,idlePolls=0;
             while(!closed){
                 guard();int n;
+                if(turn)s.setSoTimeout(lastDown>0?1:10);
                 try{n=in.read(buffer);}catch(SocketTimeoutException wait){n=0;}
                 if(n<0)break;
                 reply=exchange(2,id,++seq,buffer,n);
@@ -708,9 +765,17 @@ final class SubscriptionRelay implements AutoCloseable {
                 int count=reply.length-HEADER-TAG;
                 if(count>0){out.write(reply,HEADER,count);out.flush();}
                 if(status==1){opened=false;break;}
-                if(n==0&&count==0)Thread.sleep(dns?80:40);
+                lastDown=count;
+                if(n==0&&count==0){
+                    if(turn){idlePolls=Math.min(idlePolls+1,4);Thread.sleep(5L*idlePolls);}
+                    else Thread.sleep(dns?80:40);
+                }else idlePolls=0;
             }
-        }catch(Exception ignored){/* closing the socket fails the TLS/HTTP request; no fallback */}
+        }catch(Exception failed){
+            if(turn&&!closed&&!(failed instanceof InterruptedException))
+                android.util.Log.w("igLA-Relay","TURN TCP stream failed at sequence "+seq+" ("+failed.getClass().getSimpleName()+")");
+            // Closing the socket fails the TLS/HTTP request; no fallback.
+        }
         finally{
             clients.remove(socket);
             if(opened&&!closed)try{exchange(3,id,++seq,new byte[0],0);}catch(Exception ignored){}

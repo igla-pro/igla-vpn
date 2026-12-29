@@ -1643,35 +1643,23 @@ public final class MainActivity extends Activity {
     }
     private android.app.Dialog transportForm(String title,LinearLayout content,CheckBox all,
             Runnable reset,Runnable close,boolean saveOnBack){
-        android.app.Dialog dialog=new android.app.Dialog(this,palette.theme());
+        styleForm(content);
+        ScrollView scroll=new ScrollView(this);scroll.addView(content);
+        LinearLayout panel=box(true);
+        panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
+        if(all!=null)formAdd(panel,all,0,4);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(panel)
+            .setNeutralButton("По умолчанию",null).setPositiveButton("Закрыть",null).create();
         dialog.setOwnerActivity(this);
-        LinearLayout root=box(true);root.setBackgroundColor(BG);root.setFocusableInTouchMode(true);
-        TextView heading=text(title,22,INK,true);heading.setPadding(dp(16),dp(12),dp(16),dp(8));
-        root.addView(heading,-1,-2);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(content);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout footer=box(true);footer.setBackgroundColor(BG);footer.setPadding(dp(16),dp(4),dp(16),dp(8));
-        if(all!=null)formAdd(footer,all,0,4);
-        LinearLayout buttons=box(false);
-        Button defaults=button("По умолчанию",INK,PANEL),done=button("Закрыть",palette.onAccent,MINT);
-        flex(buttons,defaults);buttons.addView(new Space(this),dp(8),1);flex(buttons,done);
-        footer.addView(buttons,-1,-2);root.addView(footer,-1,-2);styleForm(footer);
-        defaults.setOnClickListener(v->reset.run());done.setOnClickListener(v->close.run());
         if(saveOnBack){dialog.setCancelable(false);dialog.setOnKeyListener((d,k,e)->{
             if(k==android.view.KeyEvent.KEYCODE_BACK){if(e.getAction()==android.view.KeyEvent.ACTION_UP)close.run();return true;}return false;
         });}
-        dialog.setContentView(root);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->reset.run());
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->close.run());
         Window window=dialog.getWindow();
-        if(window!=null){
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            if(Build.VERSION.SDK_INT>=30){window.setDecorFitsSystemWindows(false);root.setOnApplyWindowInsetsListener((v,insets)->{
-                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
-                v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;
-            });}
-        }
-        dialog.show();if(window!=null)window.setLayout(-1,-1);
-        root.requestFocus();root.requestApplyInsets();return dialog;
+        if(window!=null)window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        return dialog;
     }
     private void showNamedTransportProfile(String id){
         if(!dnsEditAllowed())return;

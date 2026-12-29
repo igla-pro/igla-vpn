@@ -1813,9 +1813,10 @@ public final class MainActivity extends Activity {
             formAdd(panel,text(label,14,INK,false),4,4);
             LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
             if(TransportFields.bool(key)){
-                CheckBox defined=new CheckBox(this);defined.setText("Задано");defined.setChecked(!old.isEmpty());row.addView(defined);
-                CheckBox value=new CheckBox(this);value.setText("Вкл.");value.setChecked("true".equalsIgnoreCase(old)||"1".equals(old));value.setEnabled(defined.isChecked());flex(row,value);
-                defined.setOnCheckedChangeListener((v,on)->value.setEnabled(on));reads.put(key,()->defined.isChecked()?Boolean.toString(value.isChecked()):"");
+                String[] values={"","true","false"};
+                Spinner value=new Spinner(this);value.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Не задано","Включено","Выключено"}));
+                value.setSelection(old.isEmpty()?0:("true".equalsIgnoreCase(old)||"1".equals(old))?1:2);flex(row,value);
+                reads.put(key,()->values[value.getSelectedItemPosition()]);
             }else if("cdnHttp".equals(key)||"cdnMode".equals(key)||"fragmentPackets".equals(key)||"ech".equals(key)){
                 String[] values="cdnHttp".equals(key)?new String[]{"","h2","h3"}:"cdnMode".equals(key)?new String[]{"","fronting"}:"fragmentPackets".equals(key)?new String[]{"","tlshello","all","custom"}:new String[]{"","off","auto","custom"};
                 String[] labels="cdnHttp".equals(key)?new String[]{"Не задано","HTTP/2","HTTP/3"}:"cdnMode".equals(key)?new String[]{"Не задано","Domain Fronting"}:"fragmentPackets".equals(key)?new String[]{"Не задано","TLS ClientHello","Все","Диапазон"}:new String[]{"Из конфигурации","Выключено","Авто","Статический"};

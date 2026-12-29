@@ -3225,9 +3225,8 @@ public final class MainActivity extends Activity {
         // Scans own their immutable list snapshot. Read-only actions can use
         // the displayed profile even if a scan later prunes it.
         if(canChoose()){
-            actions.add("Настройки транспорта сервера");actions.add("Удалить");
+            actions.add("Пресет транспорта");actions.add("Удалить");
             if(Hy2TlsPolicy.applies(profile))actions.add("TLS · сертификат HY2");
-            actions.add("Адаптация маскировки");
         }
         actions.add("Скопировать в…");
         new AlertDialog.Builder(this).setTitle(ProfileList.displayName(profile))
@@ -3235,7 +3234,6 @@ public final class MainActivity extends Activity {
                     if("Скопировать в…".equals(actions.get(w))){showTransferSubscription(profile);return;}
                     if(w==0&&(!canOpenProfileActions()||!app.profiles.contains(profile)))return;
                     if(w>=4&&(!canChoose()||!app.profiles.contains(profile)))return;
-                    if("Адаптация маскировки".equals(actions.get(w))){showTransportAdaptation(profile);return;}
                     switch(w){
                         case 0:chooseServer(app.profiles.indexOf(profile));break;
                         case 1:new AlertDialog.Builder(this).setTitle("Копировать ссылку?")

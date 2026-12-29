@@ -895,8 +895,13 @@ public final class IglaApp extends Application {
                         if(state==State.IMPORTING)update(State.IDLE,"Ошибка сохранения импорта");else{report="Ошибка сохранения импорта";refresh();}
                         finishAuto(ticket);return;
                     }
-                    try{new ProfileCatalog(this).importServerTransports(result,plan==null?"":plan.entry.title,identified.sourceId,identified.metadata);}
-                    catch(RuntimeException invalid){error("Не удалось создать транспортные пресеты подписки");}
+                    boolean presetFailed=false;
+                    try{
+                        // Resolve against stored membership after deduplication:
+                        // include existing members and never assign removed rows.
+                        List<Profile> members=plan==null?result:SubscriptionSources.presentProfiles(merged,plan.entry.members);
+                        new ProfileCatalog(this).importServerTransports(members,plan==null?"":plan.entry.title,identified.sourceId,identified.metadata);
+                    }catch(RuntimeException invalid){presetFailed=true;error("Не удалось создать транспортные пресеты подписки");}
                     if(replace){
                         checkpoint=null;scanRemoved=0;profiles=merged;selected=0;resetGroupOrder();
                         latency.clear();scanResults.clear();connectedSpeeds.clear();verifiedIds.clear();
@@ -904,6 +909,7 @@ public final class IglaApp extends Application {
                     importing=false;
                     String message=(replace?"Список заменён · ":plan==null?"":"Источник сохранён · ")+"Добавлено: "+added+(ticket==null?" · дубликатов: ":" · пропущено: ")+(result.size()-added)+" · всего: "+profiles.size();
                     if(interactive&&plan!=null)message="Добавлено в подписку: "+listAdded+" · всего в списке: "+listTotal;
+                    if(presetFailed)message+=" · Не удалось сохранить транспортный пресет";
                     if(state==State.IMPORTING) update(State.IDLE,message);
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();

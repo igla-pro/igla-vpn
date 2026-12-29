@@ -329,29 +329,62 @@ final class ProfileCatalog {
             title=base+" "+suffix++;
         }
     }
+    /** Only values identical on every eligible server are common defaults.
+     * Different values and missing fields stay in the original server links. */
+    private static TransportFields commonImportedFields(List<Profile> profiles){
+        TransportFields common=new TransportFields();
+        boolean first=true;
+        for(Profile p:profiles){
+            if(p.isAwg())continue;
+            Map<String,String> values=TransportFields.imported(p);
+            if(first){common.values.putAll(values);first=false;}
+            else common.values.entrySet().removeIf(e->!e.getValue().equals(values.get(e.getKey())));
+            if(common.values.isEmpty())break;
+        }
+        // A Host/SNI without its explicit CDN mode is not an independent setting.
+        if(!common.values.containsKey("cdnMode")&&!common.values.containsKey("cdnHttp")){
+            common.values.remove("host");common.values.remove("sni");
+        }
+        for(String k:new ArrayList<>(common.values.keySet())){
+            TransportFields one=new TransportFields();one.values.put(k,common.values.get(k));
+            try{one.validate();}catch(IllegalArgumentException invalid){common.values.remove(k);}
+        }
+        return common;
+    }
     /** Source-level defaults remain independent of original links and manually
      * assigned presets. A shared server identity is not reassigned by another subscription. */
-    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer){
+    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer,TransportFields fields){
         String sourceKey=importedCommonKey(sourceId),id=prefs.getString(sourceKey,"");
         String source=title==null?"":title.trim();
-        if(source.isEmpty())source=offer.name;
-        if(source.length()>52)source=source.substring(0,52);
-        String label=source+" · подписка";
+        if(source.isEmpty())source=offer==null?"Из подписки":offer.name;
+        if(source.length()>72)source=source.substring(0,72);
+        String label=source;
         boolean created=!names(Kind.TRANSPORT).has(id);
         if(created)id=UUID.randomUUID().toString();
         String offerKey=key(Kind.TRANSPORT,id,"provider_offer_v1");
+        JSONObject existingTransports=names(Kind.TRANSPORT);
         String dnsKey=key(Kind.TRANSPORT,id,"provider_dns_id_v1"),snapshotKey=key(Kind.TRANSPORT,id,"provider_dns_snapshot_v1");
         try{
-            SharedPreferences.Editor edit=prefs.edit().putString(offerKey,offer.serialize().toString());
+            SharedPreferences.Editor edit=prefs.edit();
+            if(offer!=null)edit.putString(offerKey,offer.serialize().toString());
             if(created){
                 JSONObject transports=names(Kind.TRANSPORT);
                 putEntry(edit,transports,Kind.TRANSPORT,id,uniqueName(Kind.TRANSPORT,label),ConnectionSettings.defaults().serialize());
                 edit.putString(namesKey(Kind.TRANSPORT),transports.toString()).putString(sourceKey,id).putString(dnsLink(id),DEFAULT_DNS);
             }
+            String fieldsKey=key(Kind.TRANSPORT,id,"server_fields_v1");
+            String fieldsSnapshot=key(Kind.TRANSPORT,id,"provider_fields_snapshot_v1");
+            String previousFields=prefs.getString(fieldsKey,"");
+            // Update only untouched generated settings. Never overwrite the
+            // user's own edits on refresh, including explicit field overrides.
+            if(created||previousFields.isEmpty()||previousFields.equals(prefs.getString(fieldsSnapshot,""))){
+                String serialized=fields.serialize();
+                edit.putString(fieldsKey,serialized).putString(fieldsSnapshot,serialized);
+            }
             // Only the VPN resolver is automatically applied. Provider Direct,
             // Hosts, and routing rules need the existing explicit preview.
             String dns=prefs.getString(dnsKey,"");
-            if(!offer.remote.isEmpty()){
+            if(offer!=null&&!offer.remote.isEmpty()){
                 DnsSettings value=single(DnsSettings.Source.CUSTOM,offer.remote,DnsSettings.Strategy.AUTO,false,"");
                 String serialized=value.serialize();
                 if(created||DEFAULT_DNS.equals(dns)&&DEFAULT_DNS.equals(dnsId(id))){
@@ -367,7 +400,9 @@ final class ProfileCatalog {
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;
                 String k=importedServerKey(p),prior=prefs.getString(k,"");
-                if(prior.isEmpty()||prior.startsWith(sourceId+":"))edit.putString(k,sourceId+":"+id);
+                int separator=prior.indexOf(':');
+                boolean priorExists=separator>=0&&existingTransports.has(prior.substring(separator+1));
+                if(!priorExists||prior.startsWith(sourceId+":"))edit.putString(k,sourceId+":"+id);
             }
             if(!edit.commit())throw new IllegalStateException("Не удалось сохранить параметры подписки");
         }catch(JSONException invalid){throw new IllegalArgumentException("Некорректные параметры подписки",invalid);}
@@ -410,8 +445,29 @@ final class ProfileCatalog {
     void importServerTransports(List<Profile> profiles,String sourceTitle){importServerTransports(profiles,sourceTitle,"",null);}
     void importServerTransports(List<Profile> profiles,String sourceTitle,String sourceId,SubscriptionMetadata metadata){
         synchronized(ProfileCatalog.class){
-            if(metadata!=null&&metadata.offer!=null&&!profiles.isEmpty()){
-                importCommonTransport(profiles,sourceTitle,sourceId,metadata.offer);
+            RoutingOffer offer=metadata==null?null:metadata.offer;
+            // Named subscription imports always use a stable source ID. Only
+            // actual server identities are bound to the generated preset;
+            // sourceId is a reuse key, not a routing assignment.
+            if(!sourceId.isEmpty()&&sourceTitle!=null&&!sourceTitle.trim().isEmpty()){
+                boolean eligible=false,hasFields=false;
+                for(Profile p:profiles){
+                    if(p.isAwg())continue;
+                    eligible=true;
+                    if(!TransportFields.imported(p).isEmpty())hasFields=true;
+                }
+                Map<String,String> declared=metadata==null?Collections.emptyMap():metadata.transportFields;
+                if(eligible&&(offer!=null||hasFields||!declared.isEmpty()||names(Kind.TRANSPORT).has(prefs.getString(importedCommonKey(sourceId),"")))){
+                    TransportFields fields=commonImportedFields(profiles);
+                    // Explicit subscription defaults take priority over inferred
+                    // common fields, but never override a server's own values.
+                    fields.values.putAll(declared);
+                    importCommonTransport(profiles,sourceTitle,sourceId,offer,fields);
+                }
+                return;
+            }
+            if(offer!=null&&!sourceId.isEmpty()&&!profiles.isEmpty()){
+                importCommonTransport(profiles,sourceTitle,sourceId,offer,commonImportedFields(profiles));
                 return;
             }
             for(Profile p:profiles){

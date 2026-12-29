@@ -12,11 +12,13 @@ final class SubscriptionMetadata {
      "usechunkfiles","hide-url","banner","support-email"));
  final Map<String,Object> values;
  final Map<String,String> origins;
+ final Map<String,String> transportFields;
  final int ignored,invalid;
  final boolean routingOffered,obsoleteChunks;
  final RoutingOffer offer;
- private SubscriptionMetadata(Map<String,Object> v,Map<String,String> o,int ignored,int invalid,boolean routing,boolean chunks,RoutingOffer offer){
+ private SubscriptionMetadata(Map<String,Object> v,Map<String,String> o,Map<String,String> transport,int ignored,int invalid,boolean routing,boolean chunks,RoutingOffer offer){
   values=Collections.unmodifiableMap(new LinkedHashMap<>(v));origins=Collections.unmodifiableMap(new LinkedHashMap<>(o));
+  transportFields=Collections.unmodifiableMap(new LinkedHashMap<>(transport));
   this.ignored=ignored;this.invalid=invalid;routingOffered=routing;obsoleteChunks=chunks;this.offer=offer;
  }
  /** The second identity can supply metadata absent from the first; explicit
@@ -24,7 +26,8 @@ final class SubscriptionMetadata {
  static SubscriptionMetadata merge(SubscriptionMetadata first,SubscriptionMetadata second){
   Map<String,Object> values=new LinkedHashMap<>(second.values);values.putAll(first.values);
   Map<String,String> origins=new LinkedHashMap<>(second.origins);origins.putAll(first.origins);
-  return new SubscriptionMetadata(values,origins,first.ignored+second.ignored,first.invalid+second.invalid,
+  Map<String,String> transport=new LinkedHashMap<>(second.transportFields);transport.putAll(first.transportFields);
+  return new SubscriptionMetadata(values,origins,transport,first.ignored+second.ignored,first.invalid+second.invalid,
    first.routingOffered||second.routingOffered,first.obsoleteChunks||second.obsoleteChunks,
    first.offer!=null?first.offer:second.offer);
  }
@@ -39,7 +42,7 @@ final class SubscriptionMetadata {
    for(Map.Entry<String,List<String>> e:source.entrySet()){
     if(e.getKey()==null||e.getValue()==null)continue;
     String key=e.getKey().toLowerCase(Locale.ROOT).trim();
-    if(!FIELDS.contains(key)&&!COMMANDS.contains(key))continue;
+    if(!FIELDS.contains(key)&&!COMMANDS.contains(key)&&transportName(key)==null)continue;
     for(String v:e.getValue())accept(headers,key,v);
    }
   }
@@ -62,7 +65,7 @@ final class SubscriptionMetadata {
     if(key.equals("usechunkfiles"))chunks=true;
     ignored++;return;
    }
-   if(!FIELDS.contains(key)){ignored++;return;}
+   if(!FIELDS.contains(key)&&transportName(key)==null){ignored++;return;}
    List<String> list=into.computeIfAbsent(key,k->new ArrayList<>());
    if(list.size()>=2){invalid++;return;}
    list.add(value==null||value.length()>4096?null:value.trim());
@@ -71,6 +74,19 @@ final class SubscriptionMetadata {
    List<String> list=source.get(key);if(list==null)return null;
    if(list.size()!=1||list.get(0)==null){invalid++;return null;}
    try{return parse(key,list.get(0));}catch(RuntimeException e){invalid++;return null;}
+  }
+  // Only transport keys already supported by the VPN compiler, not arbitrary
+  // provider directives or ordinary HTTP Host/SNI headers.
+  private static String transportName(String key){
+   for(String name:DpiOptions.SERVER_FIELDS)if(name.equalsIgnoreCase(key))return name;
+   return null;
+  }
+  private String readTransport(Map<String,List<String>> source,String name){
+   List<String> list=source.get(name.toLowerCase(Locale.ROOT));if(list==null)return null;
+   if(list.size()!=1||list.get(0)==null||list.get(0).isEmpty()){invalid++;return null;}
+   String value=list.get(0);
+   TransportFields one=new TransportFields();one.values.put(name,value);
+   try{one.validate();return value;}catch(IllegalArgumentException invalidValue){invalid++;return null;}
   }
   SubscriptionMetadata build(){
    Map<String,Object> values=new LinkedHashMap<>();Map<String,String> origins=new LinkedHashMap<>();
@@ -87,7 +103,13 @@ final class SubscriptionMetadata {
     if(proposals.size()!=1||proposals.get(0)==null)invalid++;
     else try{proposal=RoutingOffer.parse(proposals.get(0));}catch(Exception e){invalid++;}
    }
-   return new SubscriptionMetadata(values,origins,ignored,invalid,routing,chunks,proposal);
+   Map<String,String> transport=new LinkedHashMap<>();
+   for(String name:DpiOptions.SERVER_FIELDS){
+    String value=readTransport(headers,name);
+    if(value==null)value=readTransport(body,name);
+    if(value!=null)transport.put(name,value);
+   }
+   return new SubscriptionMetadata(values,origins,transport,ignored,invalid,routing,chunks,proposal);
   }
  }
  private static Object parse(String key,String raw){

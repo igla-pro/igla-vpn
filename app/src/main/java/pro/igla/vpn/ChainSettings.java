@@ -65,7 +65,7 @@ final class ChainSettings {
         String network=stream==null?"tcp":stream.optString(xray?"network":"type","tcp");
         String flow=settings.optString("flow","");
         String details=" (протокол: "+protocol+", транспорт: "+network+", flow: "+(flow.isEmpty()?"нет":flow)+")";
-        if(!flow.isEmpty())return "flow не поддерживается в этой реализации цепочки"+details;
+        if(!flow.isEmpty()&&!"xtls-rprx-vision".equals(flow))return "flow не поддерживается в этой реализации цепочки"+details;
         if(!Arrays.asList("tcp","raw","ws","grpc","httpupgrade","xhttp","http","h2").contains(network))
             return "неподдерживаемый транспорт"+details;
         return null;

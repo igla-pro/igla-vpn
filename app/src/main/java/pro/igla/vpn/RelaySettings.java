@@ -36,7 +36,8 @@ final class RelaySettings {
         if(DNSTT.equals(mode)&&udp)throw new IllegalArgumentException("DNSTT: только TCP");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
-        if((!local()&&!subscriptionAuto()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
+        boolean needsKey=!TURN.equals(mode)||TurnRelayEndpoint.parse(endpoint).custom();
+        if((!local()&&!subscriptionAuto()&&(!validHost(this.origin)||port<1||port>65535))||(needsKey&&!this.keyHex.matches("[0-9a-f]{64}"))||(!needsKey&&!this.keyHex.isEmpty()&&!this.keyHex.matches("[0-9a-f]{64}")))
             throw new IllegalArgumentException("Укажите публичный адрес, порт и ключ из 64 hex-символов");
         if(DNSTT.equals(mode)){this.endpoint=DnsttEndpoint.parse(endpoint).encode();}
         else if(DNS.equals(mode)){
@@ -57,7 +58,9 @@ final class RelaySettings {
             try{URL u=Subscription.validateUrl(endpoint.trim());if(!"/v1/webrtc".equals(u.getPath())||u.getQuery()!=null)throw new IllegalArgumentException();this.endpoint=u.toExternalForm();}
             catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS URL вида https://host/v1/webrtc");}
         }else if(TURN.equals(mode)){
-            TurnRelayEndpoint.parse(endpoint);this.endpoint=endpoint.trim();
+            TurnRelayEndpoint t=TurnRelayEndpoint.parse(endpoint);
+            if(udp&&t.standard())throw new IllegalArgumentException("TURN TCP: UDP трафик не поддерживается");
+            this.endpoint=endpoint.trim();
         }else if(MASQUE.equals(mode)){
             try{
                 URL u=Subscription.validateUrl(endpoint.trim());
@@ -259,6 +262,7 @@ final class RelaySettings {
             throw new IllegalStateException("Не удалось сохранить транспорт VPN");
     }
     byte[] key(){
+        if(keyHex.isEmpty())return new byte[0];
         byte[] key=new byte[32];for(int i=0;i<key.length;i++)key[i]=(byte)Integer.parseInt(keyHex.substring(i*2,i*2+2),16);
         return key;
     }

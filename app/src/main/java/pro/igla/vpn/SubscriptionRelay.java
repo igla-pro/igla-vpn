@@ -37,6 +37,9 @@ final class SubscriptionRelay implements AutoCloseable {
     final InetAddress resolver;
     final CloudRelay cloud;
     private DnsttCarrier dnstt;
+    private final TurnRelayEndpoint turnEndpoint;
+    private final Set<NativeTurnTcp> tcpStreams=ConcurrentHashMap.newKeySet();
+    private final Map<String,Boolean> turnModes=new ConcurrentHashMap<>();
     final ExecutorService workers=Executors.newFixedThreadPool(12,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
     final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     final Set<DatagramSocket> datagrams=ConcurrentHashMap.newKeySet();
@@ -45,6 +48,7 @@ final class SubscriptionRelay implements AutoCloseable {
         this.context=c.getApplicationContext();this.settings=settings;this.cancellation=cancel;this.service=service;
         cloud=CloudRelay.mode(settings.mode)?CloudRelay.parse(settings.mode,settings.endpoint):null;
         dns=RelaySettings.DNS.equals(settings.mode);icmp=RelaySettings.ICMP.equals(settings.mode);turn=RelaySettings.TURN.equals(settings.mode);rtc=RelaySettings.WEBRTC.equals(settings.mode);masque=RelaySettings.MASQUE.equals(settings.mode)||turn||rtc;key=settings.key();
+        turnEndpoint=turn?TurnRelayEndpoint.parse(settings.endpoint):null;
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
         guard();RANDOM.nextBytes(localToken);
@@ -110,6 +114,7 @@ final class SubscriptionRelay implements AutoCloseable {
         catch(IOException|RuntimeException failure){relay.close();throw failure;}
     }
     void verifyFixedCarrier()throws IOException{
+        if(verifyTurnTcp())return;
         if(dnstt!=null){dnstt.verify();return;}
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         if(exchange(1,id,0,EMPTY,0)[1]!=0)throw new IOException("Relay: подключение к серверу не подтверждено");
@@ -117,6 +122,7 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     // Confirm authenticated v2 carrier before establishing Android TUN.
     void verifyLocalCarrier()throws IOException{
+        if(verifyTurnTcp())return;
         if(dnstt!=null){dnstt.verify();return;}
         if(!v2())throw new IOException("Relay: профиль v2 обязателен");
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
@@ -915,6 +921,86 @@ final class SubscriptionRelay implements AutoCloseable {
         }catch(IOException stopped){/* fail closed: the native VPN peer has no direct route */}
         finally{datagrams.remove(udp);for(UdpFlow f:flows.values())f.finish();}
     }
+    private static final class NativeTurnTcp implements AutoCloseable {
+        final Object stream;
+        NativeTurnTcp(Object stream){this.stream=stream;}
+        Object call(String name,Class<?>[] types,Object... args)throws IOException{
+            try{return stream.getClass().getMethod(name,types).invoke(stream,args);}
+            catch(ReflectiveOperationException|RuntimeException e){throw new IOException("TURN TCP: "+name,e);}
+        }
+        byte[] read()throws IOException{return (byte[])call("read",new Class<?>[0]);}
+        void write(byte[] b)throws IOException{call("write",new Class<?>[]{byte[].class},b);}
+        void closeWrite()throws IOException{call("closeWrite",new Class<?>[0]);}
+        public void close(){try{call("close",new Class<?>[0]);}catch(IOException ignored){}}
+    }
+    private String fixedTurnTarget(){
+        return settings.local()?"":(settings.origin.indexOf(':')>=0?"["+settings.origin+"]":settings.origin)+":"+settings.port;
+    }
+    private NativeTurnTcp openTurnTcp(String target)throws IOException{
+        guard();
+        String address="";
+        if(!target.isEmpty()){
+            int split=target.lastIndexOf(':');
+            if(split<=0)throw new IOException("TURN TCP: неверный адрес");
+            String host=target.substring(0,split);
+            if(host.startsWith("[")&&host.endsWith("]"))host=host.substring(1,host.length()-1);
+            for(InetAddress ip:network.getAllByName(host)){
+                if(ip instanceof Inet4Address&&Subscription.publicAddress(ip)){address=ip.getHostAddress()+target.substring(split);break;}
+            }
+            if(address.isEmpty())throw new IOException("TURN TCP: требуется публичный IPv4 назначения");
+        }
+        try{
+            Class<?> api=Class.forName("io.nekohasekai.libv2ray.Libv2ray");
+            Class<?> binding=Class.forName("io.nekohasekai.libv2ray.SubscriptionNetwork");
+            Object nativeStream=api.getMethod("openTurnTcp",String.class,String.class,String.class,String.class,binding)
+                .invoke(null,turnEndpoint.server,address,turnEndpoint.username,turnEndpoint.password,nativeNetwork(binding));
+            NativeTurnTcp stream=new NativeTurnTcp(nativeStream);
+            tcpStreams.add(stream);
+            try{guard();return stream;}catch(IOException stopped){tcpStreams.remove(stream);stream.close();throw stopped;}
+        }catch(ReflectiveOperationException|RuntimeException failure){throw new IOException("TURN TCP: не удалось открыть RFC 6062",failure);}
+    }
+    private boolean verifyTurnTcp()throws IOException{
+        if(!turn||!turnEndpoint.standard())return false;
+        String target=fixedTurnTarget();
+        try(NativeTurnTcp stream=openTurnTcp(target)){
+            tcpStreams.remove(stream);
+            android.util.Log.i("igLA-Relay","TURN RFC 6062 confirmed");
+            return true;
+        }catch(IOException failed){
+            guard();
+            if(!turnEndpoint.custom())throw failed;
+            android.util.Log.i("igLA-Relay","TURN RFC 6062 unavailable; trying configured UDP tunnel");
+            return false;
+        }
+    }
+    private NativeTurnTcp selectTurnTcp(String target)throws IOException{
+        if(!turn||!turnEndpoint.standard())return null;
+        if(turnEndpoint.custom()&&Boolean.FALSE.equals(turnModes.get(target)))return null;
+        try{
+            NativeTurnTcp stream=openTurnTcp(target);
+            if(turnModes.size()<256)turnModes.put(target,true);
+            android.util.Log.i("igLA-Relay","TURN RFC 6062 active");
+            return stream;
+        }catch(IOException failed){
+            guard();
+            if(!turnEndpoint.custom())throw failed;
+            if(turnModes.size()<256)turnModes.put(target,false);
+            android.util.Log.i("igLA-Relay","TURN TCP unavailable; using configured UDP tunnel");
+            return null;
+        }
+    }
+    private void pipeTurnTcp(NativeTurnTcp stream,Socket socket,InputStream in,OutputStream out)throws IOException{
+        try(NativeTurnTcp upstream=stream){
+            socket.setSoTimeout(0);
+            Thread upload=new Thread(()->{
+                byte[] data=new byte[16384];
+                try{int n;while((n=in.read(data))!=-1){guard();upstream.write(Arrays.copyOf(data,n));}upstream.closeWrite();}
+                catch(IOException failure){upstream.close();try{socket.close();}catch(IOException ignored){}}
+            },"turn-rfc6062-up");
+            upload.setDaemon(true);upload.start();
+            byte[] data;while((data=upstream.read())!=null&&data.length!=0){guard();out.write(data);out.flush();}
+        }finally{tcpStreams.remove(stream);}
+    }
     private void pump(Socket socket){
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         int seq=0;boolean opened=false;
@@ -939,6 +1025,15 @@ final class SubscriptionRelay implements AutoCloseable {
                     try{copyStream(upstream.getInputStream(),out);}finally{try{s.close();}catch(IOException ignored){}}
                 }
                 return;
+            }
+            if(turn){
+                if(target==null)target=fixedTurnTarget();
+                NativeTurnTcp stream=selectTurnTcp(target);
+                if(stream!=null){
+                    try{if(service==null){out.write(1);out.flush();}else socksReply(out,0);pipeTurnTcp(stream,s,in,out);}
+                    finally{tcpStreams.remove(stream);stream.close();}
+                    return;
+                }
             }
             byte[] buffer=new byte[upSize()];
             byte[] reply=exchange(1,id,0,buffer,0);
@@ -995,6 +1090,8 @@ final class SubscriptionRelay implements AutoCloseable {
     }
     @Override public void close(){
         closed=true;
+        for(NativeTurnTcp stream:tcpStreams)stream.close();
+        tcpStreams.clear();
         if(dnstt!=null)dnstt.close();
         closeMasque();
         try{listener.close();}catch(IOException ignored){}

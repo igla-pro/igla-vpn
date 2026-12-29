@@ -2213,6 +2213,12 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=dp(top);lp.bottomMargin=dp(bottom);parent.addView(view,lp);
     }
+    private void setRelayFieldVisible(LinearLayout parent,EditText input,boolean visible){
+        View row=(View)input.getParent();
+        int index=parent.indexOfChild(row),state=visible?View.VISIBLE:View.GONE;
+        row.setVisibility(state);
+        if(index>0)parent.getChildAt(index-1).setVisibility(state);
+    }
     private EditText relayPasteField(LinearLayout parent,String label,String hint,String value){
         TextView caption=text(label,14,INK,false);caption.setSingleLine(false);formAdd(parent,caption,0,4);
         LinearLayout row=box(false);
@@ -2398,6 +2404,13 @@ public final class MainActivity extends Activity {
         final CloudRelay template=cloud?CloudRelay.parse(mode,CloudRelay.hint(mode).replace("ACCESS:SECRET","access:secret").replace("REGION","region").replace("ACCOUNT","account")):null;
         final boolean turn=RelaySettings.TURN.equals(mode);
         final TurnRelayEndpoint savedTurn=turn&&base!=null?TurnRelayEndpoint.parse(base.endpoint):null;
+        final Spinner turnMode=turn?new Spinner(this):null;
+        if(turn){
+            formAdd(commonFields,text("Режим TURN",14,INK,false),0,4);
+            turnMode.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Авто","Стандартный TCP","UDP-туннель igLA"}));
+            turnMode.setSelection(savedTurn==null||TurnRelayEndpoint.AUTO.equals(savedTurn.mode)?0:TurnRelayEndpoint.TCP.equals(savedTurn.mode)?1:2);
+            formAdd(commonFields,turnMode,0,8);
+        }
         EditText endpoint=relayPasteField(commonFields,"Сервер",cloud?"s3.example.org":turn?"IPv4:порт":relayEndpointHint(mode),cloud?(saved==null?template.host:saved.host):turn?(savedTurn==null?"":savedTurn.server):base==null?"":base.endpoint);
         EditText peer=turn?relayPasteField(commonFields,"Адрес relay","IPv4:порт",savedTurn==null?"":savedTurn.peer):null;
         EditText login=turn?relayPasteField(commonFields,"Логин","Логин TURN",savedTurn==null?"":savedTurn.username):null;
@@ -2427,6 +2440,20 @@ public final class MainActivity extends Activity {
         CheckBox udpIngress=transportOption(panel,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         udpIngress.setVisibility(vpnUdpAllowed?View.VISIBLE:View.GONE);
         CheckBox udpLocal=transportOption(panel,"Поддержка UDP через relay",oldLocal!=null&&oldLocal.udp);
+        if(turn){
+            Runnable visibility=()->{
+                int i=turnMode.getSelectedItemPosition();
+                // Each paste field is a pair of rows (label and input).
+                setRelayFieldVisible(commonFields,peer,i!=1);
+                setRelayFieldVisible(commonFields,key,i!=1);
+                udpLocal.setVisibility(i==2?View.VISIBLE:View.GONE);
+            };
+            turnMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){visibility.run();}
+                public void onNothingSelected(android.widget.AdapterView<?> p){}
+            });
+            visibility.run();
+        }
         styleForm(panel);
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(RelaySettings.label(mode)).setView(scroll)
@@ -2443,12 +2470,15 @@ public final class MainActivity extends Activity {
                     try{
                         String[] server=address.trim().split(":",-1);
                         if(server.length!=2)throw new IllegalArgumentException();
-                        address=new java.net.URI("turn",login.getText().toString()+":"+password.getText().toString(),server[0],Integer.parseInt(server[1]),"/"+peer.getText().toString().trim(),null,null).toASCIIString();
+                        int choice=turnMode.getSelectedItemPosition();
+                        String relayPeer=choice==1?"":peer.getText().toString().trim();
+                        if(relayPeer.isEmpty())secret="";
+                        address=new java.net.URI("turn",login.getText().toString()+":"+password.getText().toString(),server[0],Integer.parseInt(server[1]),relayPeer.isEmpty()?"":"/"+relayPeer,"mode="+(choice==0?"auto":choice==1?"tcp":"udp"),null).toASCIIString();
                     }catch(Exception invalid){throw new IllegalArgumentException("Проверьте сервер, порт и учётные данные TURN");}
                 }
                 RelaySettings nextSub=RelaySettings.subscription(mode,address,secret);
                 RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdpAllowed&&udpIngress.isChecked());
-                RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,udpLocal.isChecked()));
+                RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,(!turn||turnMode.getSelectedItemPosition()==2)&&udpLocal.isChecked()));
                 draft.appRelays.put(mode,nextSub);
                 draft.vpnRelays.put(mode,nextShared);
                 draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);

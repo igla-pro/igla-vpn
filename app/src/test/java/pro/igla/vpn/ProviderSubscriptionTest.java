@@ -53,14 +53,16 @@ public class ProviderSubscriptionTest {
  }
  @Test public void httpHeaderMetadataAndEncodedBody()throws Exception{
   String url="https://example.org/sub";
+  List<String> agents=new ArrayList<>();
   OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{
-   assertEquals("igLA-VPN/"+BuildConfig.VERSION_NAME,chain.request().header("User-Agent"));
+   agents.add(chain.request().header("User-Agent"));
    assertNull(chain.request().header("Authorization"));
    return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("QA")
     .header("subscription-name","Header title")
     .body(ResponseBody.create(MediaType.parse("text/plain"),"#profile-title: Body title\n"+encode(V+"\n"+H,true))).build();
   }).build();
   Subscription.Result r=Subscription.fetchWithClient(url,Subscription.validateUrl(url),client);
+  assertEquals(Arrays.asList(Subscription.userAgent(false),Subscription.userAgent(true)),agents);
   assertEquals("Header title",r.metadata.values.get("profile-title"));assertEquals(2,r.profiles.size());
   assertEquals(SubscriptionSources.id(url),r.sourceId);
  }

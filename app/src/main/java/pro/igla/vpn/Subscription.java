@@ -38,7 +38,15 @@ public final class Subscription {
   for(boolean compatibility:new boolean[]{false,true}){
    if(cancellation!=null)cancellation.check();
    try{Result result=fetch.fetch(compatibility);if(result.profiles.isEmpty())throw new IOException("No supported profiles");if(compatibility)second=result;else first=result;}
-   catch(IOException|IllegalArgumentException e){if(cancellation!=null)cancellation.check();IOException err=e instanceof IOException?(IOException)e:new IOException("Invalid subscription response",e);if(failure==null)failure=err;else failure.addSuppressed(err);android.util.Log.i("IglaSubscription",(compatibility?"INCY":"igLA")+" identity fetch failed");}
+   catch(IOException|IllegalArgumentException e){
+    if(cancellation!=null)cancellation.check();
+    IOException err=e instanceof IOException?(IOException)e:new IOException("Invalid subscription response",e);
+    // Security and size limits apply to the entire import, not to a user agent.
+    // Never reattempt a rejected source with the alternate identity.
+    if(terminalFetchFailure(err))throw err;
+    if(failure==null)failure=err;else if(failure!=err)failure.addSuppressed(err);
+    if(identityContext!=null)android.util.Log.i("IglaSubscription",(compatibility?"INCY":"igLA")+" identity fetch failed");
+   }
   }
   if(cancellation!=null)cancellation.check();
   if(first==null&&second==null)throw failure;
@@ -46,6 +54,14 @@ public final class Subscription {
   Map<String,Profile> merged=new LinkedHashMap<>();for(Profile p:first.profiles)merged.putIfAbsent(ProfileList.identity(p),p);for(Profile p:second.profiles)merged.putIfAbsent(ProfileList.identity(p),p);
   if(merged.size()>20000)throw new IOException("Too many profiles");
   return new Result(new ArrayList<>(merged.values()),first.metadata.values.containsKey("profile-title")?first.metadata:second.metadata,address);
+ }
+ private static boolean terminalFetchFailure(IOException failure){
+  for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
+   String message=cause.getMessage();
+   if(Arrays.asList("Unsafe subscription URL","Unsafe subscription address","Cross-origin redirect rejected",
+       "Subscription too large","Too many redirects","Redirect without Location","Cancelled").contains(message))return true;
+  }
+  return false;
  }
  static String userAgent(boolean compatibility){
   return compatibility?"INCY/4.0.3/android":"igLA-VPN/"+BuildConfig.VERSION_NAME;

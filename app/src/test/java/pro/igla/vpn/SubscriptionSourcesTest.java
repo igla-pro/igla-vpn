@@ -75,11 +75,13 @@ public class SubscriptionSourcesTest{
   OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{
    Request req=chain.request();assertEquals("example.org",req.url().host());
    assertNull(req.header("Cookie"));assertNull(req.header("Authorization"));
-   if(hits.incrementAndGet()==1)return response(req,302,"","/next");
+   int n=hits.incrementAndGet();
+   assertEquals(Subscription.userAgent(n>2),req.header("User-Agent"));
+   if(n%2==1){assertEquals("/sub",req.url().encodedPath());return response(req,302,"","/next");}
    assertEquals("/next",req.url().encodedPath());return response(req,200,A,null);
   }).build();
   Subscription.Result result=Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),client);
-  assertEquals(2,hits.get());assertEquals("Header title",result.metadata.values.get("profile-title"));
+  assertEquals(4,hits.get());assertEquals("Header title",result.metadata.values.get("profile-title"));
   assertEquals(SubscriptionSources.id(URL),result.sourceId);assertEquals(1,result.profiles.size());
  }
  @Test public void crossOriginRedirectRejectedBeforeAnotherRequest()throws Exception{
@@ -93,12 +95,30 @@ public class SubscriptionSourcesTest{
  }
  @Test public void oversizeAndHttpFailureRejected()throws Exception{
   char[] large=new char[Subscription.LIMIT+1];Arrays.fill(large,'x');
-  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->response(chain.request(),200,new String(large),null)).build();
+  java.util.concurrent.atomic.AtomicInteger hits=new java.util.concurrent.atomic.AtomicInteger();
+  OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{hits.incrementAndGet();return response(chain.request(),200,new String(large),null);}).build();
   try{Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),client);fail();}
   catch(IOException expected){assertEquals("Subscription too large",expected.getMessage());}
-  OkHttpClient error=new OkHttpClient.Builder().addInterceptor(chain->response(chain.request(),403,"",null)).build();
+  assertEquals(1,hits.get());hits.set(0);
+  OkHttpClient error=new OkHttpClient.Builder().addInterceptor(chain->{hits.incrementAndGet();return response(chain.request(),403,"",null);}).build();
   try{Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),error);fail();}
   catch(IOException expected){assertEquals("HTTP 403",expected.getMessage());}
+  assertEquals(2,hits.get());
+ }
+ @Test public void mergesBothIdentitiesAndRecoversFromOneHttpFailure()throws Exception{
+  OkHttpClient both=new OkHttpClient.Builder().addInterceptor(chain->{
+   Request req=chain.request();boolean compat=Subscription.userAgent(true).equals(req.header("User-Agent"));
+   return response(req,200,compat?A+"\n"+B:A,null);
+  }).build();
+  Subscription.Result combined=Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),both);
+  assertEquals(2,combined.profiles.size());assertEquals(A,combined.profiles.get(0).raw);assertEquals(B,combined.profiles.get(1).raw);
+  for(boolean firstFails:new boolean[]{true,false}){
+   OkHttpClient one=new OkHttpClient.Builder().addInterceptor(chain->{
+    Request req=chain.request();boolean compat=Subscription.userAgent(true).equals(req.header("User-Agent"));
+    return compat!=firstFails?response(req,403,"",null):response(req,200,A,null);
+   }).build();
+   assertEquals(A,Subscription.fetchWithClient(URL,Subscription.validateUrl(URL),one).profiles.get(0).raw);
+  }
  }
  @Test public void rejectsUnsafeLiteralBeforeDial()throws Exception{
   OkHttpClient client=new OkHttpClient.Builder().addInterceptor(chain->{throw new AssertionError("must not dial");}).build();

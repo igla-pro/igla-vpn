@@ -6213,7 +6213,6 @@ public final class MainActivity extends Activity {
         if(!engine.equals(compatibilityEngine)||chain!=compatibilityChain){
             byeDpiCompatibility.clear();compatibilityEngine=engine;compatibilityChain=chain;
         }
-        if(chain)return false;
         Boolean cached=byeDpiCompatibility.get(item);
         if(cached==null){cached=ConnectionMode.compatible(app.engines,item);byeDpiCompatibility.put(item,cached);}
         return cached;

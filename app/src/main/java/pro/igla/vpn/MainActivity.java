@@ -1861,9 +1861,6 @@ public final class MainActivity extends Activity {
             CheckBox force=new CheckBox(this);force.setContentDescription("Переопределить: "+label);force.setChecked(fields.override.contains(key));row.addView(force);overrides.put(key,force);
             if(row.getParent()==null)formAdd(panel,row,0,8);
         }
-        if(keys==TransportFields.TLS){
-            settingsEntry(panel,"Проверка сертификата","Стандартная, SHA-256, SPKI · для отдельного TLS-сервера",()->choosePresetTlsServer(id));
-        }
         CheckBox all=new CheckBox(this);all.setText("Переопределить все");all.setChecked(fields.override.containsAll(Arrays.asList(keys)));
         all.setOnClickListener(v->{boolean enabled=all.isChecked();for(CheckBox cb:overrides.values())cb.setChecked(enabled);});
         for(CheckBox cb:overrides.values())cb.setOnCheckedChangeListener((v,on)->all.setChecked(overrides.values().stream().allMatch(CheckBox::isChecked)));

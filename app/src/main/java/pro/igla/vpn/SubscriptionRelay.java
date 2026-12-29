@@ -36,6 +36,7 @@ final class SubscriptionRelay implements AutoCloseable {
     final ServerSocket listener;final okhttp3.OkHttpClient api;
     final InetAddress resolver;
     final CloudRelay cloud;
+    private DnsttCarrier dnstt;
     final ExecutorService workers=Executors.newFixedThreadPool(12,r->{Thread t=new Thread(r,"igla-relay-stream");t.setDaemon(true);return t;});
     final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     final Set<DatagramSocket> datagrams=ConcurrentHashMap.newKeySet();
@@ -47,7 +48,8 @@ final class SubscriptionRelay implements AutoCloseable {
         ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
         network=preferred==null?cm.getActiveNetwork():preferred;
         guard();RANDOM.nextBytes(localToken);
-        if(dns){
+        if(RelaySettings.DNSTT.equals(settings.mode)){resolver=null;api=null;}
+        else if(dns){
             LinkProperties lp=cm.getLinkProperties(network);
             List<InetAddress> addresses=lp==null?Collections.emptyList():lp.getDnsServers();
             if(addresses.isEmpty())throw new IOException("Relay: нет DNS обычной сети");
@@ -68,6 +70,10 @@ final class SubscriptionRelay implements AutoCloseable {
         listener=new ServerSocket();
         try{listener.bind(new InetSocketAddress(InetAddress.getByAddress(LOCAL_ADDRESS),0),4);}
         catch(IOException e){close();throw e;}
+        if(RelaySettings.DNSTT.equals(settings.mode)){
+            try{dnstt=new DnsttCarrier(context,service,network,settings,this::guard);}
+            catch(IOException|RuntimeException e){close();throw e;}
+        }
         Thread accept=new Thread(this::accept,"igla-relay-listener");accept.setDaemon(true);accept.start();
     }
     private void guard()throws IOException{
@@ -104,12 +110,14 @@ final class SubscriptionRelay implements AutoCloseable {
         catch(IOException|RuntimeException failure){relay.close();throw failure;}
     }
     void verifyFixedCarrier()throws IOException{
+        if(dnstt!=null){dnstt.verify();return;}
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         if(exchange(1,id,0,EMPTY,0)[1]!=0)throw new IOException("Relay: подключение к серверу не подтверждено");
         if(exchange(3,id,1,EMPTY,0)[1]!=1)throw new IOException("Relay: закрытие сессии не подтверждено");
     }
     // Confirm authenticated v2 carrier before establishing Android TUN.
     void verifyLocalCarrier()throws IOException{
+        if(dnstt!=null){dnstt.verify();return;}
         if(!v2())throw new IOException("Relay: профиль v2 обязателен");
         byte[] id=new byte[16];RANDOM.nextBytes(id);ByteBuffer.wrap(id).putLong(System.currentTimeMillis()/1000);
         byte[] empty=new byte[0];
@@ -126,7 +134,7 @@ final class SubscriptionRelay implements AutoCloseable {
         }
         if(exchange(3,id,++seq,empty,0)[1]!=1)throw new IOException("Relay: не подтверждено закрытие проверочной сессии");
     }
-    boolean udpEnabled(){return settings.udp;}
+    boolean udpEnabled(){return dnstt==null&&settings.udp;}
     private boolean v2(){return settings.local()||settings.udp||settings.dynamicVpn;}
     private String localPassword(){
         StringBuilder b=new StringBuilder(64);
@@ -165,7 +173,7 @@ final class SubscriptionRelay implements AutoCloseable {
                             if(dest.getPort()!=443||!ROUTE_ADDRESS.equals(dest.getAddress()))throw new IOException("Relay: invalid route");
                             super.connect(new InetSocketAddress(InetAddress.getByAddress(LOCAL_ADDRESS),listener.getLocalPort()),timeout);
                             getOutputStream().write(localToken);getOutputStream().flush();
-                            int old=getSoTimeout();setSoTimeout(15000);
+                            int old=getSoTimeout();setSoTimeout(dnstt==null?15000:60000);
                             try{if(getInputStream().read()!=1)throw new IOException("Relay: соединение не установлено");}
                             finally{setSoTimeout(old);}
                         }catch(IOException|RuntimeException e){try{close();}catch(IOException ignored){}throw e;}
@@ -737,6 +745,17 @@ final class SubscriptionRelay implements AutoCloseable {
                 if(req.command==3){udpAssociate(s,in,out,req.port);return;}
                 target=req.target;
             }
+            if(dnstt!=null){
+                if(target==null)target=(settings.origin.indexOf(':')>=0?"["+settings.origin+"]":settings.origin)+":"+settings.port;
+                try(Socket upstream=dnstt.connect(target)){
+                    if(service==null){out.write(1);out.flush();}else socksReply(out,0);
+                    s.setSoTimeout(0);
+                    Thread upload=new Thread(()->{try{copyStream(in,upstream.getOutputStream());upstream.shutdownOutput();}catch(IOException failure){try{upstream.close();}catch(IOException ignored){}}},"dnstt-tcp-up");
+                    upload.setDaemon(true);upload.start();
+                    try{copyStream(upstream.getInputStream(),out);}finally{try{s.close();}catch(IOException ignored){}}
+                }
+                return;
+            }
             byte[] buffer=new byte[upSize()];
             byte[] reply=exchange(1,id,0,buffer,0);
             if(reply[1]!=0){if(service!=null)socksReply(out,5);throw new IOException("Relay: upstream unavailable");}
@@ -781,8 +800,12 @@ final class SubscriptionRelay implements AutoCloseable {
             if(opened&&!closed)try{exchange(3,id,++seq,new byte[0],0);}catch(Exception ignored){}
         }
     }
+    private static void copyStream(InputStream in,OutputStream out)throws IOException{
+        byte[] bytes=new byte[16384];int n;while((n=in.read(bytes))!=-1){out.write(bytes,0,n);out.flush();}
+    }
     @Override public void close(){
         closed=true;
+        if(dnstt!=null)dnstt.close();
         closeMasque();
         try{listener.close();}catch(IOException ignored){}
         synchronized(clients){for(Socket s:clients)try{s.close();}catch(IOException ignored){}}

@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 /** Operator-owned authenticated relay; token encrypted at rest, no default service. */
 final class RelaySettings {
-    static final String DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", YANDEX="yandex_s3", VK="vk_s3", SELECTEL="selectel_s3", S3="s3", AUTO="auto";
+    static final String DNSTT="dnstt_ssh", DNS="dns_tunnel", API="api_relay", ICMP="icmp_relay", MASQUE="masque_relay", TURN="turn_relay", WEBRTC="webrtc_relay", YANDEX="yandex_s3", VK="vk_s3", SELECTEL="selectel_s3", S3="s3", AUTO="auto";
     private static final String ALIAS="igla_relay_credentials_v1";
     final String mode,endpoint,origin,keyHex;
     final int port;
@@ -28,16 +28,18 @@ final class RelaySettings {
     RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp){this(mode,endpoint,origin,keyHex,port,udp,false);}
     private RelaySettings(String mode,String endpoint,String origin,String keyHex,int port,boolean udp,boolean dynamicVpn){
         this.dynamicVpn=dynamicVpn;
-        if(!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode)&&!MASQUE.equals(mode)&&!TURN.equals(mode)&&!WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
+        if(!DNSTT.equals(mode)&&!DNS.equals(mode)&&!API.equals(mode)&&!ICMP.equals(mode)&&!MASQUE.equals(mode)&&!TURN.equals(mode)&&!WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неизвестный транспорт relay");
         this.mode=mode;
         this.origin=normalizeHost(origin);
         this.port=port;
         if(udp&&!local()&&!API.equals(mode)&&!ICMP.equals(mode))throw new IllegalArgumentException("Фиксированный UDP-вход доступен только для HTTPS API / ICMP");
+        if(DNSTT.equals(mode)&&udp)throw new IllegalArgumentException("DNSTT: только TCP");
         this.udp=udp;
         this.keyHex=keyHex.trim().toLowerCase(Locale.ROOT);
         if((!local()&&!subscriptionAuto()&&(!validHost(this.origin)||port<1||port>65535))||!this.keyHex.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Укажите публичный адрес, порт и ключ из 64 hex-символов");
-        if(DNS.equals(mode)){
+        if(DNSTT.equals(mode)){this.endpoint=DnsttEndpoint.parse(endpoint).encode();}
+        else if(DNS.equals(mode)){
             this.endpoint=endpoint.trim().toLowerCase(Locale.ROOT).replaceFirst("\\.$","");
             if(this.endpoint.length()>64||!CdnTransport.validDomain(this.endpoint))
                 throw new IllegalArgumentException("Укажите делегированный DNS-домен до 64 символов");
@@ -73,7 +75,7 @@ final class RelaySettings {
             }catch(Exception invalid){throw new IllegalArgumentException("Укажите HTTPS API вида https://host/v1/relay");}
         }
     }
-    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":S3.equals(mode)?"S3":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
+    static String label(String mode){return AUTO.equals(mode)?"Авто relay":DNSTT.equals(mode)?"DNSTT + SSH":DNS.equals(mode)?"DNS-туннель":ICMP.equals(mode)?"ICMP relay":MASQUE.equals(mode)?"MASQUE":TURN.equals(mode)?"TURN":WEBRTC.equals(mode)?"WebRTC":S3.equals(mode)?"S3":YANDEX.equals(mode)?"Yandex Cloud S3":VK.equals(mode)?"VK Cloud S3":SELECTEL.equals(mode)?"Selectel S3":API.equals(mode)?"HTTPS API relay":"Выключен";}
     boolean local(){return origin.isEmpty()&&port==0;}
     boolean subscriptionAuto(){return origin.isEmpty()&&port==443&&!udp&&!dynamicVpn;}
     static RelaySettings subscription(String mode,String endpoint,String key){return new RelaySettings(mode,endpoint,"",key,443,false);}
@@ -98,7 +100,7 @@ final class RelaySettings {
     static String localMode(Context c){return localMode(c,null);}
     static String localMode(Context c,String id){return roleMode(c,"whitelist_local",id);}
     private static String storage(Context c,String scope,String suffix,String id){return ProfileCatalog.relayKey(c,scope,suffix,id);}
-    static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,ICMP,S3,YANDEX,VK,SELECTEL};
+    static final String[] AUTO_ORDER={MASQUE,WEBRTC,API,TURN,DNS,DNSTT,ICMP,S3,YANDEX,VK,SELECTEL};
     static String autoScope(boolean local,boolean whitelist){return local?"whitelist_local":whitelist?"whitelist":"vpn";}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist){return autoModes(c,local,whitelist,null);}
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist,String id){

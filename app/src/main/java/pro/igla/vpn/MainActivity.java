@@ -2290,6 +2290,7 @@ public final class MainActivity extends Activity {
     }
     private void showUnifiedRelayForm(TransportDraft draft,String mode,RelaySettings sub,RelaySettings oldVpn,RelaySettings oldLocal,Runnable redraw){
         RelaySettings shared=oldVpn!=null?oldVpn:oldLocal,base=shared!=null?shared:sub;
+        if(RelaySettings.DNSTT.equals(mode)){showDnsttForm(draft,base,redraw);return;}
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         LinearLayout commonFields=box(true);
@@ -2358,6 +2359,37 @@ public final class MainActivity extends Activity {
                 RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,udpLocal.isChecked()));
                 draft.appRelays.put(mode,nextSub);
                 draft.vpnRelays.put(mode,nextShared);
+                draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);
+                if(!draft.rows.contains(mode))draft.rows.add(mode);
+                dialog.dismiss();redraw.run();
+            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+        });
+    }
+    private void showDnsttForm(TransportDraft draft,RelaySettings base,Runnable redraw){
+        DnsttEndpoint saved=base==null?null:DnsttEndpoint.parse(base.endpoint);
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
+        EditText zone=relayPasteField(panel,"DNS-зона","t.example.org",saved==null?"":saved.zone);
+        EditText resolver=relayPasteField(panel,"DNS resolver (IP)","Авто — DNS сети",saved==null?"":saved.resolver);
+        EditText pubkey=relayPasteField(panel,"Публичный ключ DNSTT","64 hex-символа",base==null?"":base.keyHex);
+        EditText user=relayPasteField(panel,"SSH логин","Пользователь SSH",saved==null?"":saved.user);
+        EditText pass=relayPasteField(panel,"SSH пароль","Пароль SSH",saved==null?"":saved.password);
+        pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText pin=relayPasteField(panel,"Отпечаток SSH сервера","SHA256:…",saved==null?"":saved.fingerprint);
+        if(!DnsttCarrier.available(this))formAdd(panel,text("DNSTT отсутствует в этой сборке",14,INK,false),8,8);
+        styleForm(panel);
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("DNSTT + SSH").setView(scroll)
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(!profileEditAllowed()||app.importing)return;
+            try{
+                String mode=RelaySettings.DNSTT;
+                String address=new DnsttEndpoint(zone.getText().toString(),resolver.getText().toString(),user.getText().toString(),pass.getText().toString(),pin.getText().toString()).encode();
+                String key=pubkey.getText().toString();
+                RelaySettings sub=RelaySettings.subscription(mode,address,key);
+                RelaySettings local=RelaySettings.local(mode,address,key,false);
+                draft.appRelays.put(mode,sub);
+                draft.vpnRelays.put(mode,new RelaySettings.SharedRelay(local,local));
                 draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);
                 if(!draft.rows.contains(mode))draft.rows.add(mode);
                 dialog.dismiss();redraw.run();
@@ -2753,6 +2785,7 @@ public final class MainActivity extends Activity {
     }
     private String subscriptionTransportLabel(SettingsRepository settings){
         switch(settings.subscriptionMode()){
+            case RelaySettings.DNSTT:return "HTTPS-транспорт: DNSTT + SSH ▾";
             case RelaySettings.DNS:return "HTTPS-транспорт: DNS-туннель ▾";
             case RelaySettings.API:return "HTTPS-транспорт: HTTPS API relay ▾";
             case RelaySettings.ICMP:return "HTTPS-транспорт: ICMP relay ▾";

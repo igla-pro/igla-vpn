@@ -139,12 +139,21 @@ if (hevAar != null) {
     }
 }
 
+def dnsttEnabled = providers.environmentVariable('IGLA_DNSTT_NATIVE').orNull == '1'
+def dnsttDir = layout.buildDirectory.dir('dnstt-jni')
+def buildDnstt = dnsttEnabled ? tasks.register('buildDnstt', Exec) {
+    inputs.files(rootProject.fileTree('tools/dnstt'))
+    outputs.dir(dnsttDir)
+    commandLine 'bash', rootProject.file('tools/dnstt/build-android.sh'), dnsttDir.get().asFile.absolutePath
+} : null
+
 android {
  namespace 'pro.igla.vpn'
  compileSdk 35
- if (extraAar != null) packaging.jniLibs.useLegacyPackaging = true
+ if (extraAar != null || dnsttEnabled) packaging.jniLibs.useLegacyPackaging = true
  sourceSets {
    main {
+     if (dnsttEnabled) jniLibs.srcDir dnsttDir.get().asFile
      if (singleApk) res.srcDir 'src/alwaysOn/res'
      if (dualAar != null) {
          java.srcDirs = ['src/main/java', 'src/privateLibbox/java', 'src/dual/java']
@@ -168,6 +177,8 @@ android {
  }
  buildTypes { debug { signingConfig signingConfigs.persistent } }
 }
+
+if (buildDnstt != null) tasks.named('preBuild').configure { dependsOn buildDnstt }
 
 // Upstream publishes gomobile bindings as a GitHub release, outside Maven Central.
 def liteVersion = 'v26.12.11'

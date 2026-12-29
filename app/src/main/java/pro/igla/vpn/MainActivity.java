@@ -2294,6 +2294,8 @@ public final class MainActivity extends Activity {
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         LinearLayout commonFields=box(true);
+        final boolean cloud=CloudRelay.mode(mode);
+        final CloudRelay saved=cloud&&base!=null?CloudRelay.parse(mode,base.endpoint):null;
         Spinner provider=null;
         if(RelaySettings.S3.equals(mode)){
             formAdd(commonFields,text("Провайдер S3",14,INK,false),0,4);
@@ -2301,20 +2303,28 @@ public final class MainActivity extends Activity {
             provider.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,CloudRelay.PRESETS));
             formAdd(commonFields,provider,0,8);
         }
-        EditText endpoint=relayPasteField(commonFields,relayEndpointLabel(mode),relayEndpointHint(mode),base==null?"":base.endpoint);
+        final CloudRelay template=cloud?CloudRelay.parse(mode,CloudRelay.hint(mode).replace("ACCESS:SECRET","access:secret").replace("REGION","region").replace("ACCOUNT","account")):null;
+        EditText endpoint=relayPasteField(commonFields,cloud?"Сервер":relayEndpointLabel(mode),cloud?"s3.example.org":relayEndpointHint(mode),cloud?(saved==null?template.host:saved.host):base==null?"":base.endpoint);
+        EditText region=cloud?relayPasteField(commonFields,"Region","us-east-1",saved==null?template.region:saved.region):null;
+        EditText bucket=cloud?relayPasteField(commonFields,"Bucket","bucket",saved==null?"":saved.bucket):null;
+        EditText prefix=cloud?relayPasteField(commonFields,"Prefix","prefix",saved==null?"":saved.prefix):null;
+        EditText access=cloud?relayPasteField(commonFields,"Access Key ID","Access Key",saved==null?"":saved.access):null;
+        EditText secretKey=cloud?relayPasteField(commonFields,"Secret Access Key","Secret Key",saved==null?"":saved.secret):null;
+        if(cloud)secretKey.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         if(provider!=null){
             final boolean[] initial={true};
             provider.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){
-                    if(initial[0]){initial[0]=false;if(!endpoint.getText().toString().trim().isEmpty())return;}
-                    endpoint.setText(CloudRelay.presetHint(i));
+                    if(initial[0]){initial[0]=false;return;}
+                    CloudRelay next=CloudRelay.parse(mode,CloudRelay.presetHint(i).replace("ACCESS:SECRET","access:secret").replace("REGION","region").replace("ACCOUNT","account"));
+                    endpoint.setText(next.host);region.setText(next.region);
                 }
                 public void onNothingSelected(android.widget.AdapterView<?> p){}
             });
         }
         EditText key=relayPasteField(commonFields,"Ключ relay","64 hex-символа",base==null?"":base.keyHex);
         formAdd(panel,commonFields,8,8);
-        if(secretEndpoint&&!RelaySettings.S3.equals(mode))endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if(secretEndpoint&&!cloud)endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         CheckBox udpIngress=transportOption(panel,"UDP-вход (Hysteria2 / TUIC)",vpnUdpAllowed&&oldVpn!=null&&oldVpn.udp);
         udpIngress.setVisibility(vpnUdpAllowed?View.VISIBLE:View.GONE);
@@ -2327,6 +2337,10 @@ public final class MainActivity extends Activity {
             if(!profileEditAllowed()||app.importing)return;
             try{
                 String address=endpoint.getText().toString(),secret=key.getText().toString();
+                if(cloud){
+                    try{address=new java.net.URI("s3",access.getText().toString().trim()+":"+secretKey.getText().toString(),address.trim(),-1,"/"+bucket.getText().toString().trim()+"/"+prefix.getText().toString().trim(),"region="+region.getText().toString().trim(),null).toASCIIString();}
+                    catch(java.net.URISyntaxException invalid){throw new IllegalArgumentException("Проверьте параметры S3");}
+                }
                 RelaySettings nextSub=RelaySettings.subscription(mode,address,secret);
                 RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdpAllowed&&udpIngress.isChecked());
                 RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,udpLocal.isChecked()));

@@ -217,7 +217,7 @@ final class SubscriptionMetadata {
      if(info.optLong("expire",0)>0)b.append("\nДействует до: ").append(new java.util.Date(info.getLong("expire")*1000L));
     }
     if(v.has("profile-update-interval"))b.append("\nИнтервал подписки: ").append(v.getLong("profile-update-interval")).append(" ч (не активирован)");
-    if(v.has("routing-geo-update-interval"))b.append("\nИнтервал геобаз: ").append(v.getLong("routing-geo-update-interval")).append(" ч (не активирован)");
+    if(v.has("routing-geo-update-interval"))b.append("\nИнтервал геобаз: ").append(v.getLong("routing-geo-update-interval")).append(" ч").append(v.getLong("routing-geo-update-interval")==0?" (автообновление отключено)":"");
     if(v.length()>0){
      List<String> from=new ArrayList<>();
      for(Iterator<String> it=o.keys();it.hasNext();){String key=it.next();from.add(key+"="+o.optString(key));}
@@ -229,7 +229,7 @@ final class SubscriptionMetadata {
      b.append(offer==null?"\nМаршрутизация: профиль не распознан.":"\nМаршрутизация: настройки сохранены в импорте; назначение в транспортном пресете.");
      if(offer!=null&&!offer.optString("issues").isEmpty())b.append("\nОграничения:\n").append(offer.optString("issues"));
     }
-    if(e.optBoolean("obsoleteChunks"))b.append("\nUseChunkFiles проигнорирован.");
+
     entries.add(b.toString());
    }
    return String.join("\n\n",entries);

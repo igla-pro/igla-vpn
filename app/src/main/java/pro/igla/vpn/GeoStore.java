@@ -51,11 +51,12 @@ final class GeoStore {
     }
     static final class Snapshot {
         final File directory;
-        final boolean qa;
+        final boolean qa,provider;
         private final Set<String> checked=new HashSet<>();
         private final Map<String,String> hashes;
         Snapshot(File directory,boolean qa){this(directory,qa,null);}
-        Snapshot(File directory,boolean qa,Map<String,String> hashes){this.directory=directory;this.qa=qa;this.hashes=hashes;}
+        Snapshot(File directory,boolean qa,Map<String,String> hashes){this(directory,qa,hashes,false);}
+        Snapshot(File directory,boolean qa,Map<String,String> hashes,boolean provider){this.directory=directory;this.qa=qa;this.hashes=hashes;this.provider=provider;}
         private File file(String name)throws IOException{
             File file=new File(directory,name);
             if(!file.isFile()||file.length()==0||file.length()>LIMIT)throw new IOException("Геобаза отсутствует или повреждена: "+name);
@@ -68,15 +69,16 @@ final class GeoStore {
             return file;
         }
         String reference(RoutingSettings.Rule rule,boolean xray)throws IOException{
-            if(!supported(rule.kind,rule.value))throw new IOException("Нет подтверждённой категории: "+rule.value);
+            if(!provider&&!supported(rule.kind,rule.value))throw new IOException("Нет подтверждённой категории: "+rule.value);
             String kind=rule.kind.name().toLowerCase(Locale.ROOT);
+            if(provider)file(kind+"-"+rule.value+".json");
             if(xray){
                 File f=file(kind+".dat");
                 return "ext:"+directory.getName()+"/"+f.getName()+":"+rule.value;
             }
-            return file(kind+"-"+rule.value+(qa?".json":".srs")).getAbsolutePath();
+            return file(kind+"-"+rule.value+(qa||provider?".json":".srs")).getAbsolutePath();
         }
-        String format(){return qa?"source":"binary";}
+        String format(){return qa||provider?"source":"binary";}
     }
     static Snapshot open(Context c)throws IOException{
         File qaDir=new File(c.getFilesDir(),QA);

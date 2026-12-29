@@ -318,6 +318,23 @@ final class ProfileCatalog {
             if(!prefs.edit().putString(ROUTING_PROFILES,rows.toString()).commit())throw new IllegalStateException("Не удалось удалить маршрутизацию");
         }
     }
+    private static int geoHours(SubscriptionMetadata metadata){
+        Object value=metadata==null?null:metadata.values.get("routing-geo-update-interval");
+        try{return value==null?24:Math.max(0,Math.min(8760,Integer.parseInt(value.toString())));}catch(Exception invalid){return 24;}
+    }
+    ProviderGeoStore.Source providerGeo(String id){
+        JSONObject row=routingProfiles().optJSONObject(id);
+        if(row==null)return null;
+        String ip=row.optString("geoIpUrl"),site=row.optString("geoSiteUrl");
+        if(ip.isEmpty()&&site.isEmpty())return null;
+        return new ProviderGeoStore.Source(id,ip,site,row.optInt("geoHours",24),routingProfile(id));
+    }
+    List<ProviderGeoStore.Source> providerGeoSources(){
+        List<ProviderGeoStore.Source> result=new ArrayList<>();
+        for(String id:routingIds()){ProviderGeoStore.Source source=providerGeo(id);if(source!=null)result.add(source);}
+        return result;
+    }
+    ProviderGeoStore.Source providerGeoForTransport(String transport){return transport==null?null:providerGeo(routingId(transport));}
     RoutingSettings effectiveRouting(String transport,RoutingSettings global){
         String id=routingId(transport);
         if(ROUTING_INHERIT.equals(id))return global;
@@ -441,7 +458,7 @@ final class ProfileCatalog {
     }
     /** Source-level defaults remain independent of original links and manually
      * assigned presets. A shared server identity is not reassigned by another subscription. */
-    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer,TransportFields fields,boolean routingEnabled){
+    private void importCommonTransport(List<Profile> profiles,String title,String sourceId,RoutingOffer offer,TransportFields fields,boolean routingEnabled,int geoHours){
         String sourceKey=importedCommonKey(sourceId),id=prefs.getString(sourceKey,"");
         String source=title==null?"":title.trim();
         if(source.isEmpty())source=offer==null?"Из подписки":offer.name;
@@ -497,7 +514,7 @@ final class ProfileCatalog {
                 // Keep the last complete active rules if a refresh is incomplete.
                 if(untouched&&(newRoute||offer.completeRouting||!row.optString("issues").isEmpty())){
                     if(newRoute){route=UUID.randomUUID().toString();row=new JSONObject().put("name",uniqueRoutingName(rows,source+" · Маршрутизация"));}
-                    row.put("value",serialized).put("issues",warning);
+                    row.put("value",serialized).put("issues",warning).put("geoIpUrl",offer.geoIpUrl).put("geoSiteUrl",offer.geoSiteUrl).put("geoHours",geoHours);
                     rows.put(route,row);
                     edit.putString(ROUTING_PROFILES,rows.toString()).putString(providerKey,route).putString(snapKey,serialized);
                 }
@@ -573,12 +590,12 @@ final class ProfileCatalog {
                     // Explicit subscription defaults take priority over inferred
                     // common fields, but never override a server's own values.
                     fields.values.putAll(declared);
-                    importCommonTransport(profiles,sourceTitle,sourceId,offer,fields,metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")));
+                    importCommonTransport(profiles,sourceTitle,sourceId,offer,fields,metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")),geoHours(metadata));
                 }
                 return;
             }
             if(offer!=null&&!sourceId.isEmpty()&&!profiles.isEmpty()){
-                importCommonTransport(profiles,sourceTitle,sourceId,offer,commonImportedFields(profiles),metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")));
+                importCommonTransport(profiles,sourceTitle,sourceId,offer,commonImportedFields(profiles),metadata==null||!Boolean.FALSE.equals(metadata.values.get("routing-enable")),geoHours(metadata));
                 return;
             }
             for(Profile p:profiles){

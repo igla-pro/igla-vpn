@@ -220,7 +220,7 @@ final class RoutingSettings {
             return v;
         }
         if(kind==Kind.GEOIP||kind==Kind.GEOSITE) {
-            if(!v.matches("[a-z0-9][a-z0-9-]{0,63}")||!GeoStore.supported(kind,v))
+            if(!v.matches("[a-z0-9][a-z0-9-]{0,63}"))
                 throw new IllegalArgumentException("Неизвестная геокатегория");
             return v;
         }

@@ -445,7 +445,7 @@ public final class IglaApp extends Application {
         restoreScanCheckpoint();
         reconcileSubscriptionWork();
         GeoUpdateStore.cleanup(getFilesDir());
-        try{GeoUpdateWorker.reconcile(this);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
+        try{GeoUpdateWorker.reconcile(this);ProviderGeoWorker.reconcile(this,false);}catch(Exception unavailable){error("Не удалось настроить обновление геобаз");}
     }
 
     int alwaysOnProfileIndex(){return AlwaysOnPolicy.savedIndex(profiles,prefs.getString("always_on_verified_id",""));}
@@ -917,6 +917,7 @@ public final class IglaApp extends Application {
                     else { report=message; refresh(); }
                     if(plan!=null&&ticket==null)reconcileSubscriptionWork();
                     finishAuto(ticket);
+                    try{ProviderGeoWorker.reconcile(this,true);}catch(Exception unavailable){error("Не удалось настроить геобазы подписки");}
                     if(interactive)listener.onImported(targetId);
                 });
             } catch (Exception e) {

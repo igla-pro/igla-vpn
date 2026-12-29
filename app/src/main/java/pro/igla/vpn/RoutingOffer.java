@@ -10,17 +10,17 @@ final class RoutingOffer {
   "BlockSites","BlockIp","ProxySites","ProxyIp","DirectSites","DirectIp",
   "RemoteDNSType","RemoteDNSDomain","RemoteDNSIP","RemoteDns","DomesticDNSType","DomesticDNSDomain","DomesticDNSIP","DomesticDns",
   "DnsHosts","FakeDNS","Geoipurl","Geositeurl","LastUpdated","UseChunkFiles"));
- final String name,ruleText,remote,domestic,hosts;
+ final String name,ruleText,remote,domestic,hosts,geoIpUrl,geoSiteUrl;
  final RoutingSettings.DomainStrategy strategy;
  final boolean hasStrategy,hasHosts,hasFake,geoSourceIgnored,chunksIgnored;
  final boolean globalProxy,fakeEnabled;
  final String routeOrder,issues;
  final boolean completeRouting;
  private RoutingOffer(String name,String rules,RoutingSettings.DomainStrategy strategy,boolean hasStrategy,
-   String remote,String domestic,String hosts,boolean hasHosts,boolean hasFake,boolean geoIgnored,boolean chunksIgnored,boolean globalProxy,boolean fakeEnabled,String routeOrder,String issues,boolean completeRouting){
+   String remote,String domestic,String hosts,boolean hasHosts,boolean hasFake,boolean geoIgnored,boolean chunksIgnored,boolean globalProxy,boolean fakeEnabled,String routeOrder,String issues,boolean completeRouting,String geoIpUrl,String geoSiteUrl){
   this.name=name;ruleText=rules;this.strategy=strategy;this.hasStrategy=hasStrategy;
   this.remote=remote;this.domestic=domestic;this.hosts=hosts;this.hasHosts=hasHosts;this.hasFake=hasFake;
-  geoSourceIgnored=geoIgnored;this.chunksIgnored=chunksIgnored;this.globalProxy=globalProxy;this.fakeEnabled=fakeEnabled;this.routeOrder=routeOrder;this.issues=issues;this.completeRouting=completeRouting;
+  geoSourceIgnored=geoIgnored;this.chunksIgnored=chunksIgnored;this.globalProxy=globalProxy;this.fakeEnabled=fakeEnabled;this.routeOrder=routeOrder;this.issues=issues;this.completeRouting=completeRouting;this.geoIpUrl=geoIpUrl;this.geoSiteUrl=geoSiteUrl;
  }
  static RoutingOffer parse(String input)throws JSONException{
   if(input==null||input.length()>LIMIT)throw invalid("Слишком большой профиль");
@@ -67,10 +67,11 @@ final class RoutingOffer {
    case "IPOnDemand":strategy=RoutingSettings.DomainStrategy.IP_ON_DEMAND;break;
    default:routeWarnings.add("Неподдерживаемая стратегия разрешения");
   }
+  String geoIpUrl=geoUrl(j,"Geoipurl",routeWarnings),geoSiteUrl=geoUrl(j,"Geositeurl",routeWarnings);
   List<RoutingSettings.Rule> rules=new ArrayList<>();
   for(RoutingSettings.Action action:RoutingSettings.Action.values()){
    String p=action.name().substring(0,1)+action.name().substring(1).toLowerCase(Locale.ROOT);
-   add(j,p+"Sites",action,true,rules,routeWarnings);add(j,p+"Ip",action,false,rules,routeWarnings);
+   add(j,p+"Sites",action,true,rules,routeWarnings,!geoSiteUrl.isEmpty());add(j,p+"Ip",action,false,rules,routeWarnings,!geoIpUrl.isEmpty());
   }
   List<String> lines=new ArrayList<>();
   for(RoutingSettings.Rule r:rules)lines.add(r.action.name().toLowerCase(Locale.ROOT)+" "+r.kind.name().toLowerCase(Locale.ROOT)+" "+r.value);
@@ -84,7 +85,7 @@ final class RoutingOffer {
    else for(Iterator<String> it=h.keys();it.hasNext();){
     String host=it.next();
     try{
-     Object value=h.get(host);JSONArray ips=value instanceof JSONArray?(JSONArray)value:new JSONArray().put(value);
+     Object hostValue=h.get(host);JSONArray ips=hostValue instanceof JSONArray?(JSONArray)hostValue:new JSONArray().put(hostValue);
      if(ips.length()>32)throw invalid("Слишком много IP");
      for(int i=0;i<ips.length();i++)entries.add(RoutingSettings.normalize(RoutingSettings.Kind.EXACT,host)+" "+literal(ips.getString(i)));
     }catch(Exception invalid){warnings.add("Неподдерживаемое правило Hosts");}
@@ -96,7 +97,12 @@ final class RoutingOffer {
   boolean complete=routeWarnings.isEmpty();
   warnings.addAll(routeWarnings);
   return new RoutingOffer(name,String.join("\n",lines),strategy,j.has("DomainStrategy"),remote,domestic,hosts,j.has("DnsHosts"),
-   j.has("FakeDNS"),j.has("Geoipurl")||j.has("Geositeurl"),j.has("UseChunkFiles"),globalProxy,fakeEnabled,routeOrder,String.join("\n",warnings),complete);
+   j.has("FakeDNS"),false,false,globalProxy,fakeEnabled,routeOrder,String.join("\n",warnings),complete,geoIpUrl,geoSiteUrl);
+ }
+ private static String geoUrl(JSONObject j,String key,List<String> warnings){
+  if(!j.has(key))return "";
+  try{String value=string(j,key);if(value.isEmpty())return "";return Subscription.validateUrl(value).toExternalForm();}
+  catch(Exception invalid){warnings.add(key+": недопустимый HTTPS-адрес");return "";}
  }
  private static IllegalArgumentException invalid(String s){return new IllegalArgumentException(s);}
  private static String string(JSONObject j,String key)throws JSONException{
@@ -112,7 +118,7 @@ final class RoutingOffer {
   if(text.contains("/"))throw invalid("DNS: требуется IP без CIDR");
   return RoutingSettings.normalize(RoutingSettings.Kind.IP,text).split("/")[0];
  }
- private static void add(JSONObject j,String key,RoutingSettings.Action action,boolean site,List<RoutingSettings.Rule> out,List<String> warnings)throws JSONException{
+ private static void add(JSONObject j,String key,RoutingSettings.Action action,boolean site,List<RoutingSettings.Rule> out,List<String> warnings,boolean provider)throws JSONException{
   if(!j.has(key))return;
   Object valueList=j.opt(key);
   JSONArray a=valueList instanceof JSONArray?(JSONArray)valueList:new JSONArray();
@@ -127,7 +133,7 @@ final class RoutingOffer {
    else if(site&&raw.startsWith("full:")){kind=RoutingSettings.Kind.EXACT;raw=raw.substring(5);}
    else if(site&&raw.startsWith("domain:"))raw=raw.substring(7);
    else if(site&&raw.contains(":")){warnings.add(key+": "+raw.substring(0,Math.min(raw.length(),120)));continue;}
-   try{out.add(new RoutingSettings.Rule(action,kind,raw));}
+   try{RoutingSettings.Rule rule=new RoutingSettings.Rule(action,kind,raw);if((kind==RoutingSettings.Kind.GEOIP||kind==RoutingSettings.Kind.GEOSITE)&&!provider&&!GeoStore.supported(kind,rule.value))throw invalid("Неизвестная геокатегория без URL базы");out.add(rule);}
    catch(IllegalArgumentException unsupported){warnings.add(key+": "+raw.substring(0,Math.min(raw.length(),120))+" — "+unsupported.getMessage());}
   }
  }
@@ -171,6 +177,7 @@ final class RoutingOffer {
  }
  Draft draft(RoutingSettings old,DnsSettings dns,ConnectionSettings connection,String engine){
   if(!completeRouting)throw invalid("Неполная маршрутизация: "+issues);
+  if(!geoIpUrl.isEmpty()||!geoSiteUrl.isEmpty())throw invalid("Геобазы провайдера назначаются через транспортный пресет подписки");
   RoutingSettings.DomainStrategy s=hasStrategy?strategy:old.domainStrategy;
   List<RoutingSettings.Rule> rules=RoutingSettings.parseRules(ruleText);
   RoutingSettings r=new RoutingSettings(RoutingSettings.Mode.CUSTOM,old.apps,old.sites,old.packages,rules,old.blockAds,old.ads,s,false,globalProxy?RoutingSettings.Action.PROXY:RoutingSettings.Action.DIRECT,old.mode==RoutingSettings.Mode.CUSTOM?old.udpRules:Collections.emptyList());
@@ -191,7 +198,7 @@ final class RoutingOffer {
    "\n\nDNS через VPN: "+d.dns.remote.address()+"\nDNS напрямую: "+(d.dns.split?d.dns.domestic.address():"выключен")+
    "\nDNS включён: "+d.dns.enabled+"\nFakeDNS: "+d.dns.fake+"\nHosts:\n"+d.dns.hostText()+
    (geoSourceIgnored?"\nURL геобаз провайдера не применяются; используются локальные проверенные категории. Их содержание может отличаться.":"")+
-   (chunksIgnored?"\nUseChunkFiles проигнорирован.":"")+
+   
    "\n\nDirect отправляет трафик вне VPN. Изменения действуют при следующем подключении.";
  }
  String summary(){
@@ -199,14 +206,14 @@ final class RoutingOffer {
    "\nDomainStrategy: "+(hasStrategy?strategy.name():"не указана")+"\nFakeDNS: "+(hasFake?(fakeEnabled?"включён":"выключен"):"не указан")+
    "\nМаршрут по умолчанию: "+(globalProxy?"VPN":"Direct")+"\nПорядок: "+routeOrder+"\n\n"+(ruleText.isEmpty()?"Нет правил":ruleText)+
    (hasHosts?"\n\nDNS Hosts:\n"+hosts:"")+
-   (geoSourceIgnored?"\nURL геобаз не применены.":"")+(chunksIgnored?"\nUseChunkFiles не поддерживается.":"")+
+   (geoSourceIgnored?"\nURL геобаз не применены.":"")+(!geoIpUrl.isEmpty()||!geoSiteUrl.isEmpty()?"\nГеобазы провайдера: отдельное обновление для пресета.":"")+
    (issues.isEmpty()?"":"\n\nНе применены / требуют проверки:\n"+issues)+
    (completeRouting?"":"\nМаршрутизация неполная: автоматическое назначение отключено.");
  }
  JSONObject serialize()throws JSONException{
   return new JSONObject().put("name",name).put("rules",ruleText).put("strategy",strategy.name()).put("hasStrategy",hasStrategy)
    .put("remote",remote).put("domestic",domestic).put("hosts",hosts).put("hasHosts",hasHosts).put("hasFake",hasFake)
-   .put("geoIgnored",geoSourceIgnored).put("chunksIgnored",chunksIgnored)
+   .put("geoIgnored",geoSourceIgnored).put("chunksIgnored",false).put("geoIpUrl",geoIpUrl).put("geoSiteUrl",geoSiteUrl)
    .put("globalProxy",globalProxy).put("fakeEnabled",fakeEnabled).put("routeOrder",routeOrder).put("issues",issues).put("completeRouting",completeRouting);
  }
  static RoutingOffer deserialize(JSONObject j)throws JSONException{
@@ -214,6 +221,6 @@ final class RoutingOffer {
   RoutingSettings.parseRules(rules);
   if(!remote.isEmpty())new DnsSettings.Endpoint(remote);if(!domestic.isEmpty())new DnsSettings.Endpoint(domestic);
   return new RoutingOffer(name,rules,RoutingSettings.DomainStrategy.valueOf(j.getString("strategy")),j.getBoolean("hasStrategy"),
-   remote,domestic,hosts,j.getBoolean("hasHosts"),j.getBoolean("hasFake"),j.getBoolean("geoIgnored"),j.getBoolean("chunksIgnored"),j.optBoolean("globalProxy",true),j.optBoolean("fakeEnabled",false),j.optString("routeOrder","block-proxy-direct"),j.optString("issues",""),j.optBoolean("completeRouting",true));
+   remote,domestic,hosts,j.getBoolean("hasHosts"),j.getBoolean("hasFake"),j.getBoolean("geoIgnored"),j.getBoolean("chunksIgnored"),j.optBoolean("globalProxy",true),j.optBoolean("fakeEnabled",false),j.optString("routeOrder","block-proxy-direct"),j.optString("issues",""),j.optBoolean("completeRouting",true),j.optString("geoIpUrl",""),j.optString("geoSiteUrl",""));
  }
 }

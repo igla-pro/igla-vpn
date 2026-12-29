@@ -3990,11 +3990,12 @@ public final class MainActivity extends Activity {
     }
     private SettingsPage<ChainSettings> chainPage(SettingsRepository repo) {
         ChainSettings initial=repo.chain();
-        // A previously disabled legacy chain must not become active just by opening settings.
-        List<String> ids=new ArrayList<>(initial.enabled?initial.entryIds:Collections.emptyList());
+        List<String> ids=new ArrayList<>(initial.entryIds);
         java.util.Map<String,Profile> pool=new java.util.LinkedHashMap<>();
         for(Profile profile:app.profiles)if(ChainSettings.eligibleEntry(profile))pool.put(ProfileList.identity(profile),profile);
         LinearLayout wrap=box(true),rows=box(true);
+        CheckBox enabled=new CheckBox(this);enabled.setText("Использовать цепочку прокси");palette.check(enabled);enabled.setChecked(initial.enabled);
+        formAdd(wrap,enabled,0,8);
         formAdd(wrap,routeNote("Устройство → выбранные серверы по порядку → конечный VPN → Интернет"),0,8);
         wrap.addView(rows,-1,-2);
         Runnable draw=new Runnable(){public void run(){
@@ -4025,9 +4026,11 @@ public final class MainActivity extends Activity {
             }
             formAdd(rows,routingButton("+ Добавить сервер",()->chooseChainSubscription(ids,pool,this)),4,8);
         }};
+        rows.setVisibility(enabled.isChecked()?View.VISIBLE:View.GONE);
+        enabled.setOnCheckedChangeListener((v,checked)->rows.setVisibility(checked?View.VISIBLE:View.GONE));
         draw.run();
         return new SettingsPage<>("Цепочки","TCP-цепочка без Vision, QUIC и UDP-транспортов. При ошибке не выполняется прямой обход цепочки. Релеи и ByeDPI отдельно.",wrap,
-            ()->new ChainSettings(!ids.isEmpty(),ids));
+            ()->new ChainSettings(enabled.isChecked(),ids));
     }
     private void chooseChainSubscription(List<String> ids,java.util.Map<String,Profile> pool,Runnable redraw){
         try{

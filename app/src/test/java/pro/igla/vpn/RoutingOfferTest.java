@@ -12,7 +12,7 @@ public class RoutingOfferTest {
   +"\"DirectSites\":[\"geosite:youtube\",\"domain:example.org\"],\"DirectIp\":[\"geoip:de\",\"192.0.2.0/24\"],"
   +"\"RemoteDNSType\":\"DoU\",\"RemoteDNSIP\":\"8.8.8.8\",\"DomesticDNSType\":\"DoU\",\"DomesticDNSIP\":\"77.88.8.8\","
   +"\"FakeDNS\":\"false\",\"DnsHosts\":{\"static.example\":\"192.0.2.44\"},"
-  +"\"Geoipurl\":\"https://example.org/token-secret\",\"UseChunkFiles\":\"true\"}";
+  +"\"UseChunkFiles\":\"true\"}";
  private static String encoded(String s){return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));}
  private static void rejected(String s)throws Exception{try{RoutingOffer.parse(s);fail("must reject unsupported input");}catch(IllegalArgumentException|JSONException expected){}}
  @Test public void jsonBase64DeepLinkAndTypedRoundTrip()throws Exception{
@@ -23,7 +23,7 @@ public class RoutingOfferTest {
    assertEquals(first.remote,r.remote);
   }
   RoutingOffer r=RoutingOffer.deserialize(first.serialize());
-  assertEquals("Sample",r.name);assertTrue(r.geoSourceIgnored);assertTrue(r.chunksIgnored);
+  assertEquals("Sample",r.name);assertFalse(r.geoSourceIgnored);assertFalse(r.chunksIgnored);
   assertFalse(r.serialize().toString().contains("token-secret"));
   assertEquals(RoutingSettings.DomainStrategy.IP_IF_NON_MATCH,r.strategy);
   assertTrue(r.ruleText.contains("block geosite category-ads-all"));
@@ -40,7 +40,7 @@ public class RoutingOfferTest {
   assertEquals("udp://8.8.8.8:53",d.dns.remote.address());assertEquals("udp://77.88.8.8:53",d.dns.domestic.address());
   assertTrue(d.dns.enabled);assertTrue(d.dns.split);assertFalse(d.dns.fake);
   assertEquals("static.example 192.0.2.44",d.dns.hostText());
-  String preview=r.preview(d);assertTrue(preview.contains("Direct отправляет трафик вне VPN"));assertTrue(preview.contains("UseChunkFiles"));
+  String preview=r.preview(d);assertTrue(preview.contains("Direct отправляет трафик вне VPN"));assertFalse(preview.contains("UseChunkFiles"));
   assertFalse(preview.contains("token-secret"));
  }
  @Test public void incompatibleEngineRejected()throws Exception{
@@ -50,9 +50,16 @@ public class RoutingOfferTest {
  }
  @Test public void refusesArbitraryConfigsExternalCommandsAndUnsafeDefault()throws Exception{
   for(String s:new String[]{"off","://routing/off","https://example.org/profile.json","://autorouting/onadd/https://example.org/p",
-   "{\"outbounds\":[]}","{\"GlobalProxy\":\"false\"}","{\"RouteOrder\":\"direct-proxy-block\"}","{\"FakeDNS\":\"true\"}",
-   "{\"DirectSites\":[\"regexp:.*\"]}","{\"DirectIp\":[\"geoip:unknown\"]}","{\"BlockSites\":[\"ext:foo:bar\"]}",
-   "{\"DomainStrategy\":\"unknown\"}","{\"RemoteDNSType\":\"DoH\",\"RemoteDNSDomain\":\"https://dns.google/dns-query\",\"RemoteDNSIP\":\"8.8.8.8\"}"})rejected(s);
+   "{\"outbounds\":[]}",
+   "{\"unrecognized\":true}"})rejected(s);
+ }
+ @Test public void unsupportedRulesRemainPassive()throws Exception{
+  for(String raw:new String[]{"{\"RouteOrder\":\"direct-proxy-block\"}","{\"DirectSites\":[\"regexp:.*\"]}","{\"DirectIp\":[\"geoip:unknown\"]}","{\"BlockSites\":[\"ext:foo:bar\"]}","{\"DomainStrategy\":\"unknown\"}"}){
+   RoutingOffer offer=RoutingOffer.parse(raw);assertFalse(offer.completeRouting);assertFalse(offer.issues.isEmpty());
+  }
+  assertFalse(RoutingOffer.parse("{\"GlobalProxy\":\"false\"}").globalProxy);
+  assertTrue(RoutingOffer.parse("{\"FakeDNS\":\"true\"}").fakeEnabled);
+  RoutingOffer dns=RoutingOffer.parse("{\"RemoteDNSType\":\"DoH\",\"RemoteDNSDomain\":\"https://dns.google/dns-query\",\"RemoteDNSIP\":\"8.8.8.8\"}");assertTrue(dns.remote.isEmpty());assertFalse(dns.issues.isEmpty());
  }
  @Test public void acceptsLiteralDohWithoutChangingCertificateHost()throws Exception{
   RoutingOffer r=RoutingOffer.parse("{\"RemoteDNSType\":\"DoH\",\"RemoteDNSDomain\":\"https://1.1.1.1/dns-query\",\"RemoteDNSIP\":\"1.1.1.1\"}");

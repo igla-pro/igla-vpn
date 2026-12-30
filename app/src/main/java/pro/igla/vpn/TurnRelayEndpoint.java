@@ -10,6 +10,7 @@ final class TurnRelayEndpoint {
     boolean custom(){return !TCP.equals(mode)&&!peer.isEmpty();}
     private TurnRelayEndpoint(String s,String p,String u,String k,String m,String dp,String dk,boolean du){server=s;peer=p;username=u;password=k;mode=m;draftPeer=dp;draftKey=dk;draftUdp=du;}
     static String draftQuery(String mode,String peer,String key,boolean udp){
+        if((!TCP.equals(mode)||peer.isEmpty())&&key.isEmpty()&&(!udp||UDP.equals(mode)))return "mode="+mode;
         if(peer.length()>256||key.length()>256)throw new IllegalArgumentException("TURN: слишком длинные параметры");
         String data=peer+"\n"+key;
         return "mode="+mode+"&draft="+java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(data.getBytes(java.nio.charset.StandardCharsets.UTF_8))+"&udpDraft="+(udp?"1":"0");

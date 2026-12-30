@@ -3192,19 +3192,20 @@ public final class MainActivity extends Activity {
         if(filter!=null)filter.setText("");
     }
     private void importPayload(String value){importPayload(value,false);}
-    private void importPayload(String value,boolean classified){
+    private void importPayload(String value,boolean classified){importPayload(value,classified,false);}
+    private void importPayload(String value,boolean classified,boolean manual){
         if(subscriptionChangeBlocked()||!importReady())return;
         try{value=ServerImportPolicy.checked(value);}catch(Exception e){importNotice("Пустые, слишком большие или некорректные данные");return;}
         if(!classified&&Subscription.bareProxyList(value)&&!value.toLowerCase(java.util.Locale.ROOT).contains("#proxy-type:")){
             final String payload=value;
             new AlertDialog.Builder(this).setTitle("Тип прокси")
-                .setItems(new String[]{"SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS"},(d,i)->importPayload("#proxy-type: "+Subscription.PROXY_TYPES[i]+"\n"+payload,true))
+                .setItems(new String[]{"SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS"},(d,i)->importPayload("#proxy-type: "+Subscription.PROXY_TYPES[i]+"\n"+payload,true,manual))
                 .setNegativeButton("Отмена",null).show();return;
         }
         if(!classified&&ServerImportPolicy.ambiguousHttpsProxy(value)){
             final String payload=value;
             new AlertDialog.Builder(this).setTitle("Тип HTTPS-ссылки")
-                .setItems(new String[]{"Подписка","HTTPS-прокси"},(d,i)->importPayload(i==0?payload:"#proxy-type: https\n"+payload,true))
+                .setItems(new String[]{"Подписка","HTTPS-прокси"},(d,i)->importPayload(i==0?payload:"#proxy-type: https\n"+payload,true,manual))
                 .setNegativeButton("Отмена",null).show();return;
         }
         if(ServerImportPolicy.isUrl(value))try{Subscription.validateUrl(value);}catch(Exception bad){importNotice("Некорректная HTTPS-ссылка подписки");return;}
@@ -3220,6 +3221,12 @@ public final class MainActivity extends Activity {
             }
             @Override public void onUnnamed(Subscription.Result result){
                 if(isFinishing()||isDestroyed())return;
+                if(manual&&result.sourceUrl==null){
+                    try{
+                        NodeType type=NodeType.homogeneous(result.profiles);
+                        if(type==NodeType.VPN||type==NodeType.RELAY){app.completeUnnamedImport(result,SubscriptionSources.addedId(type),null,this);return;}
+                    }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
+                }
                 showUnnamedImportChoice(result,sourceFilter,this);
             }
             @Override public void onExisting(SubscriptionSources.Entry entry){
@@ -4265,7 +4272,7 @@ public final class MainActivity extends Activity {
                 .setView(wrap).setNegativeButton("Отмена", null)
                 .setPositiveButton(R.string.import_servers, (d, which) -> {
                     String value = input.getText().toString().trim();
-                    if (!value.isEmpty() && canChoose()) importPayload(value);
+                    if (!value.isEmpty() && canChoose()) importPayload(value,false,true);
                 }).show();
     }
 

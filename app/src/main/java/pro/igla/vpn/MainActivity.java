@@ -827,7 +827,8 @@ public final class MainActivity extends Activity {
     private void updateRoutingNavigation(){
         if(homeRoutingPreset!=null){
             homeRoutingPreset.setVisibility(BuildConfig.SINGLE_APK_TUN?View.VISIBLE:View.GONE);
-            try{homeRoutingPreset.setText(RoutingPresetEditor.label(new SettingsRepository(this).routing().mode)+"  ▾");}catch(Exception e){homeRoutingPreset.setText("Пресет маршрутизации  ▾");}
+            try{ProfileCatalog c=new ProfileCatalog(this);String active=c.activeRoutingId();
+                homeRoutingPreset.setText((active.isEmpty()?RoutingPresetEditor.label(new SettingsRepository(this).routing().mode):c.routingLabel(active))+"  ▾");}catch(Exception e){homeRoutingPreset.setText("Пресет маршрутизации  ▾");}
             homeRoutingPreset.setEnabled(canEditRoutingNow());
         }
         if(navRouting!=null){boolean visible=routingVisible();navRouting.setVisibility(visible?View.VISIBLE:View.GONE);if(!visible&&screen==3)showScreen(0);}
@@ -839,17 +840,19 @@ public final class MainActivity extends Activity {
 
                 if(!routingEditable())return;
                 RoutingSettings.Mode[] modes=RoutingPresetEditor.MODES;
-                String[] labels=new String[modes.length];int selected=-1;
-                for(int i=0;i<modes.length;i++){labels[i]=RoutingPresetEditor.label(modes[i]);if(modes[i]==RoutingPresetEditor.key(r.mode))selected=i;}
+                String[] labels=new String[modes.length+1];int selected=-1;
+                boolean named=!new ProfileCatalog(this).activeRoutingId().isEmpty();
+                for(int i=0;i<modes.length;i++){labels[i]=RoutingPresetEditor.label(modes[i]);if(!named&&modes[i]==RoutingPresetEditor.key(r.mode))selected=i;}
+                labels[modes.length]="Именованные пресеты…";if(named)selected=modes.length;
                 showRouteDialog(new AlertDialog.Builder(this).setTitle("Пресет").setSingleChoiceItems(labels,selected,(d,i)->{
                     d.dismiss();if(!routingEditable())return;
-                    selectRoutingPreset(repo,modes[i]);
+                    if(i==modes.length)chooseNamedRouting(false);else selectRoutingPreset(repo,modes[i]);
                 }).setNegativeButton("Отмена",null));
         }catch(Exception e){routeError(e);}
     }
     private void selectRoutingPreset(SettingsRepository repo,RoutingSettings.Mode mode){
         try{
-            if(mode==RoutingPresetEditor.key(repo.routing().mode))return;
+            if(mode==RoutingPresetEditor.key(repo.routing().mode)&&new ProfileCatalog(this).activeRoutingId().isEmpty())return;
             if(CountryRouting.isPreset(mode)&&!repo.hasRoutingPreset(mode)){
                 LinearLayout content=box(true);content.setPadding(dp(20),dp(8),dp(20),dp(8));
                 CheckBox direct=new CheckBox(this);direct.setText("Остальной трафик через Direct");direct.setChecked(true);palette.check(direct);
@@ -1692,11 +1695,6 @@ public final class MainActivity extends Activity {
                 catalog.saveTransportFields(id,fields);presetSaved(activeTransportProfile(id));}
             catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         });
-        RoutingOffer importedOffer=catalog.subscriptionOffer(id);
-        if(importedOffer!=null)settingsEntry(root,"Параметры подписки","DNS и предложенные правила маршрутизации",()->{
-            try{new AlertDialog.Builder(this).setTitle(importedOffer.name).setMessage(importedOffer.summary()).setPositiveButton("Закрыть",null).show();}
-            catch(RuntimeException invalid){importNotice(invalid.getMessage());}
-        });
         formAdd(root,text("Сеть и соединение",16,INK,true),0,8);
         LinearLayout dnsRow=box(false);
         Button dnsChoice=routingButton("DNS: "+catalog.label(ProfileCatalog.Kind.DNS,catalog.dnsId(id))+"  ▾",()->{});
@@ -1719,16 +1717,6 @@ public final class MainActivity extends Activity {
             }).setNegativeButton("Отмена",null).show();
         });
         dnsGear.setOnClickListener(v->{if(dnsEditAllowed())showNamedDnsProfile(catalog.dnsId(id));});
-        LinearLayout routingRow=box(false);
-        Button routingChoice=routingButton("Маршрутизация: "+catalog.routingLabel(catalog.routingId(id))+"  ▾",()->{});
-        flex(routingRow,routingChoice);
-        Button routingGear=button("⚙",MINT,PANEL);routingGear.setContentDescription("Редактировать пресет маршрутизации");
-        routingGear.setPadding(0,0,0,0);LinearLayout.LayoutParams routingGearParams=new LinearLayout.LayoutParams(dp(48),dp(48));routingGearParams.setMarginStart(dp(6));
-        routingRow.addView(routingGear,routingGearParams);root.addView(routingRow,-1,-2);
-        Runnable refreshRouting=()->routingChoice.setText("Маршрутизация: "+catalog.routingLabel(catalog.routingId(id))+"  ▾");
-        routingChoice.setOnClickListener(v->chooseTransportRouting(id,refreshRouting,false));
-        routingGear.setOnClickListener(v->chooseTransportRouting(id,refreshRouting,true));
-
         settingsEntry(root,"Сеть и Mux","MTU, IP, UDP, Vision, Sniffing, Mux",()->showNamedConnectionSection(repo,id,"network"));
         settingsEntry(root,"TCP","Keep Alive, Fast Open, Multipath",()->showNamedConnectionSection(repo,id,"tcp"));
         formAdd(root,text("Маскировка и обход",16,INK,true),16,8);
@@ -1753,23 +1741,21 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void chooseTransportRouting(String transport,Runnable changed,boolean manage){
-        if(!dnsEditAllowed())return;
+    private void chooseNamedRouting(boolean manage){
+        if(!routingEditable())return;
         ProfileCatalog catalog=new ProfileCatalog(this);
-        List<String> ids=new ArrayList<>();
-        if(!manage){ids.add(ProfileCatalog.ROUTING_INHERIT);ids.add(ProfileCatalog.ROUTING_OFF);}
-        ids.addAll(manage?catalog.routingIds():catalog.routingSelectableIds());
+        List<String> ids=catalog.routingIds();
         List<String> labels=new ArrayList<>();
         for(String id:ids)labels.add(catalog.routingLabel(id)+(catalog.routingIssues(id).isEmpty()?"":" ⚠"));
-        labels.add("Создать пресет…");
+        labels.add(manage?"Создать пресет…":"Управление пресетами…");
         new AlertDialog.Builder(this).setTitle("Пресеты маршрутизации")
             .setItems(labels.toArray(new String[0]),(dialog,index)->{
-                if(index==ids.size()){showNamedRoutingProfile(transport,null,changed);return;}
+                if(index==ids.size()){if(manage)showNamedRoutingProfile(null);else chooseNamedRouting(true);return;}
                 String id=ids.get(index);
-                if(manage){showNamedRoutingProfile(transport,id,changed);return;}
+                if(manage){showNamedRoutingProfile(id);return;}
                 Runnable select=()->{
-                    try{catalog.setRoutingId(transport,id);changed.run();presetSaved(activeTransportProfile(transport));}
-                    catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                    try{if(!routingEditable())return;new SettingsRepository(this).selectNamedRouting(id);routingQuery="";routingChanged();}
+                    catch(RuntimeException invalid){routeError(invalid);}
                 };
                 String issue=catalog.routingIssues(id);
                 if(issue.isEmpty())select.run();
@@ -1777,7 +1763,7 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("Отмена",null).setPositiveButton("Применить",(d,i)->select.run()).show();
             }).setNegativeButton("Закрыть",null).show();
     }
-    private void showNamedRoutingProfile(String transport,String id,Runnable changed){
+    private void showNamedRoutingProfile(String id){
         ProfileCatalog catalog=new ProfileCatalog(this);boolean create=id==null;
         RoutingSettings initial=create?RoutingSettings.defaults():catalog.routingProfile(id);
         LinearLayout form=box(true);form.setPadding(dp(16),dp(8),dp(16),dp(12));
@@ -1794,7 +1780,7 @@ public final class MainActivity extends Activity {
         if(!create){
             Button remove=button("Удалить",PEACH,PANEL);formAdd(form,remove,8,8);
             remove.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Удалить пресет?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{
-                try{catalog.deleteRouting(id);editor[0].dismiss();changed.run();}catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+                try{catalog.deleteRouting(id);editor[0].dismiss();chooseNamedRouting(true);}catch(RuntimeException invalid){importNotice(invalid.getMessage());}
             }).show());
         }
         styleForm(form);
@@ -1807,9 +1793,12 @@ public final class MainActivity extends Activity {
                 RoutingSettings.Action route=fallback.getSelectedItemPosition()==0?RoutingSettings.Action.PROXY:RoutingSettings.Action.DIRECT;
                 RoutingSettings next=list.isEmpty()&&route==RoutingSettings.Action.PROXY&&ds==RoutingSettings.DomainStrategy.AS_IS&&initial.udpRules.isEmpty()?RoutingSettings.defaults():
                     new RoutingSettings(RoutingSettings.Mode.CUSTOM,RoutingSettings.Apps.ALL,Collections.emptyList(),Collections.emptyList(),list,false,Collections.emptyList(),ds,false,route,initial.udpRules);
-                if(create){String created=catalog.createRouting(name.getText().toString(),next);catalog.setRoutingId(transport,created);}
+                if(create)catalog.createRouting(name.getText().toString(),next);
                 else catalog.saveRoutingProfile(id,name.getText().toString(),next);
-                editor[0].dismiss();changed.run();presetSaved(activeTransportProfile(transport)||!create&&id.equals(catalog.routingId(catalog.currentVpnTransport())));
+                if(!create&&id.equals(catalog.activeRoutingId())){
+                    new SettingsRepository(this).selectNamedRouting(id);routingChanged();
+                }
+                editor[0].dismiss();chooseNamedRouting(true);
             }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
         },true);
     }

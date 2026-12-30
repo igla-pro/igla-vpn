@@ -64,7 +64,8 @@ final class DnsDiagnostics {
                 JSONArray outbounds=root.optJSONArray("outbounds"), relevant=new JSONArray();
                 if(outbounds!=null)for(int i=0;i<outbounds.length();i++){
                     JSONObject outbound=outbounds.optJSONObject(i);
-                    if(outbound!=null&&"dns".equals(outbound.optString("protocol"))){
+                    if(outbound!=null&&("dns".equals(outbound.optString("protocol"))||
+                        outbound.optString("tag").startsWith("dns-dot-"))){
                         dnsOut.add(outbound.optString("tag"));relevant.put(outbound);
                     }
                 }

@@ -248,10 +248,15 @@ final class SettingsRepository {
         try { return RoutingSettings.deserialize(saved); }
         catch(Exception e) { throw new IllegalArgumentException("Повреждены настройки маршрутизации"); }
     }
-    /** Global UI routing stays independent; live VPN resolves the server's transport link. */
-    RoutingSettings effectiveRouting(){
-        RoutingSettings global=routing();
-        return scope==Scope.VPN?catalog.effectiveRouting(transportId,global):global;
+    /** Routing is global and independent of the transport/server preset. */
+    RoutingSettings effectiveRouting(){return routing();}
+    void selectNamedRouting(String id){
+        RoutingSettings next=RoutingPresetEditor.restore(catalog.routingProfile(id),routing());
+        validateLocalRouting(next.mode);dns().validate(next);
+        try{
+            if(!prefs.edit().putString("routing_v1",next.serialize()).putString(ProfileCatalog.ACTIVE_ROUTING,id).commit())
+                throw new IllegalStateException("Не удалось сохранить маршрутизацию");
+        }catch(org.json.JSONException e){throw new IllegalArgumentException("Некорректные настройки");}
     }
     ConnectionSettings connection(){return catalog.transport(transportId);}
     ConnectionSettings connectionForPureByeDpi(){return connection();}
@@ -343,10 +348,10 @@ final class SettingsRepository {
     RoutingSettings selectRoutingPreset(RoutingSettings.Mode mode,RoutingSettings.Action destination,RoutingSettings.Action fallback) {
         validateLocalRouting(mode);
         RoutingSettings old=routing();
-        if(RoutingPresetEditor.key(old.mode)==mode)return old;
+        if(RoutingPresetEditor.key(old.mode)==mode&&catalog.activeRoutingId().isEmpty())return old;
         try {
             org.json.JSONObject drafts=new org.json.JSONObject(prefs.getString("routing_presets_v1","{}"));
-            drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
+            if(catalog.activeRoutingId().isEmpty())drafts.put(RoutingPresetEditor.key(old.mode).name(),old.serialize());
             RoutingSettings next=drafts.has(mode.name())?
                 RoutingPresetEditor.restore(RoutingSettings.deserialize(drafts.getString(mode.name())),old):
                 RoutingPresetEditor.fresh(old,mode,destination,fallback);
@@ -358,7 +363,7 @@ final class SettingsRepository {
                 vpn.dns().validate(next);
             }
             if(!prefs.edit().putString("routing_v1",next.serialize())
-                    .putString("routing_presets_v1",drafts.toString()).commit())
+                    .putString("routing_presets_v1",drafts.toString()).remove(ProfileCatalog.ACTIVE_ROUTING).commit())
                 throw new IllegalStateException("Не удалось сохранить пресет");
             return next;
         }catch(org.json.JSONException e){throw new IllegalArgumentException("Повреждены сохранённые пресеты");}

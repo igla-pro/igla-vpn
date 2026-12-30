@@ -3015,11 +3015,15 @@ public final class MainActivity extends Activity {
             List<SubscriptionSources.Entry> entries=app.subscriptionSources();
             LinearLayout content=box(true);content.setPadding(dp(16),dp(4),dp(16),dp(8));
             ScrollView scroll=new ScrollView(this);LinearLayout rows=box(true);scroll.addView(rows);
-            content.addView(scroll,-1,Math.min(dp(360),dp(48)*(entries.size()+NodeType.values().length)));
-            AlertDialog picker=new AlertDialog.Builder(this).setTitle("Подписки").setView(content).setNegativeButton("Закрыть",null).create();
+            LinearLayout header=box(false);header.setGravity(Gravity.CENTER_VERTICAL);header.addView(text("Подписки",18,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+            Spinner kind=new Spinner(this);kind.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"VPN","Proxies","Relays","DNS"}));header.addView(kind,new LinearLayout.LayoutParams(-2,-2));content.addView(header);
+            content.addView(scroll,-1,dp(360));
+            AlertDialog picker=new AlertDialog.Builder(this).setView(content).setNegativeButton("Закрыть",null).create();
+            Runnable refresh=()->{rows.removeAllViews();NodeType type=NodeType.values()[kind.getSelectedItemPosition()];
             for(int i=0;i<entries.size()+NodeType.values().length;i++){
                 final NodeType aggregate=i<NodeType.values().length?NodeType.values()[i]:null;
                 final SubscriptionSources.Entry entry=aggregate!=null?null:entries.get(i-NodeType.values().length);
+                if(entry==null?aggregate!=type:entry.type!=type)continue;
                 String id=entry==null?aggregate.viewId:entry.id;boolean selected=id.equals(sourceFilter);
                 Button row=button((entry==null?aggregate.allLabel+" · "+app.subscriptionMembers(id).size():entry.title+" · "+app.subscriptionCount(entry)+" · "+app.subscriptionType(id).label),selected?palette.onAccent:INK,selected?MINT:PANEL);
                 row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
@@ -3033,7 +3037,8 @@ public final class MainActivity extends Activity {
                     picker.dismiss();showScreen(1);
                 });
             }
-            picker.show();
+            };kind.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int pos,long id){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
+            kind.setSelection(0);refresh.run();picker.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");}
     }
     private boolean importReady(){
@@ -3996,8 +4001,20 @@ public final class MainActivity extends Activity {
     private void showProtocolChoice() {
         LinearLayout wrap=box(true);
         wrap.setPadding(dp(20),dp(8),dp(20),dp(8));
-        Button protocol=filterMultiChoice(wrap,"Протокол",new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS","WireGuard","AmneziaWG","TUIC","SSH"},
-                new String[]{"","vless","vmess","ss","trojan","hysteria2","socks","socks4","socks4a","http","https","wireguard","amneziawg","tuic","ssh"},protocolFilter);
+        NodeType kind=app.subscriptionType(sourceFilter);
+        String[] labels,values;
+        switch(kind){
+            case PROXY: labels=new String[]{"Все","SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS","SSH"};values=new String[]{"","socks","socks4","socks4a","http","https","ssh"};break;
+            case RELAY: labels=new String[]{"Все","TURN","TURN TLS","DNSTT","DNS tunnel","API","ICMP","MASQUE","WebRTC","S3","Yandex S3","VK S3","Selectel S3"};values=new String[]{"","turn","turns","dnstt_ssh","dns_tunnel","api_relay","icmp_relay","masque_relay","webrtc_relay","s3","yandex_s3","vk_s3","selectel_s3"};break;
+            case DNS: labels=new String[]{"Все","UDP","TCP","DoH","DoT","DoQ","DoH3","DNSCrypt"};values=new String[]{"","dns","dns+tcp","doh","dot","doq","doh3","sdns"};break;
+            default: labels=new String[]{"Все","VLESS","VMess","Shadowsocks","Trojan","Hysteria2","WireGuard","AmneziaWG","TUIC"};values=new String[]{"","vless","vmess","ss","trojan","hysteria2","wireguard","amneziawg","tuic"};
+        }
+        Button protocol=filterMultiChoice(wrap,"Протокол",labels,values,protocolFilter);
+        if(kind!=NodeType.VPN){
+            new AlertDialog.Builder(this).setTitle("Фильтры").setView(wrap).setNegativeButton("Отмена",null)
+                .setNeutralButton("Сбросить",(d,w)->{protocolFilter="";serverPage=0;clearExportSelection();adapter.rebuild();render();})
+                .setPositiveButton("Применить",(d,w)->{protocolFilter=filterValue(protocol);serverPage=0;clearExportSelection();adapter.rebuild();render();}).show();return;
+        }
         Button security=filterMultiChoice(wrap,"Безопасность",new String[]{"Все","TLS","REALITY","Без TLS / REALITY"},new String[]{"","TLS","REALITY","none"},securityFilter);
         Button transport=filterMultiChoice(wrap,"Транспорт",new String[]{"Все","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},new String[]{"","TCP","UDP","WebSocket","gRPC","XHTTP","HTTPUpgrade","QUIC","mKCP","HTTP/2"},transportFilter);
         Button flow=filterMultiChoice(wrap,"Flow",new String[]{"Все","Vision","Без Vision"},new String[]{"","Vision","none"},flowFilter);
@@ -5966,12 +5983,12 @@ public final class MainActivity extends Activity {
             String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
             if(candidateSnapshot!=displayed||candidateMembership!=sourceMembers||!query.equals(candidateQuery)||!sourceFilter.equals(candidateSource)
                     ||!categoryFilter.equals(candidateCategory)||!protocolFilter.equals(candidateProtocol)||groupByIp!=candidateByIp){
-                List<Integer> base=app.searchProfiles(displayed,sourceFilter,categoryFilter,groupByIp,protocolFilter,query);
+                List<Integer> base=app.subscriptionType(sourceFilter)==NodeType.RELAY?null:app.searchProfiles(displayed,sourceFilter,categoryFilter,groupByIp,protocolFilter,query);
                 if(base==null){
                     base=new ArrayList<>();
                     for(int i=0;i<names.size();i++){
                         final int index=i;Profile p=displayed.get(i);
-                        if(ServerImportPolicy.includes(sourceMembers,p)&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))
+                        if(NodeType.of(p)==app.subscriptionType(sourceFilter)&&ServerImportPolicy.includes(sourceMembers,p)&&(categoryFilter.isEmpty()||groupKey(i).equals(categoryFilter))
                                 &&ServerFilters.any(protocolFilter,wanted->ProfileList.matchesProtocol(displayed.get(index),wanted))
                                 &&(names.get(i).toLowerCase(Locale.ROOT).contains(query)||ProfileList.connectionLabel(p).toLowerCase(Locale.ROOT).contains(query)
                                 ||addressNames.get(i).toLowerCase(Locale.ROOT).contains(query)||p.protocol.contains(query)))base.add(i);

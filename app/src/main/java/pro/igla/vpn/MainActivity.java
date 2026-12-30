@@ -4396,10 +4396,11 @@ public final class MainActivity extends Activity {
     private SettingsPage<ChainSettings> chainPage(SettingsRepository repo) {
         ChainSettings initial=repo.chain();
         List<String> ids=new ArrayList<>(initial.entryIds);
+        for(Profile profile:app.profiles)if(NodeType.of(profile)==NodeType.RELAY)ids.remove(ProfileList.identity(profile));
         java.util.Map<String,Profile> pool=new java.util.LinkedHashMap<>();
         for(Profile profile:app.profiles)if(ChainSettings.eligibleEntry(profile))pool.put(ProfileList.identity(profile),profile);
         LinearLayout wrap=box(true),rows=box(true);
-        CheckBox enabled=new CheckBox(this);enabled.setText("Использовать цепочку");palette.check(enabled);enabled.setChecked(initial.enabled);
+        CheckBox enabled=new CheckBox(this);enabled.setText("Использовать цепочку");palette.check(enabled);enabled.setChecked(initial.enabled&&!ids.isEmpty());
         formAdd(wrap,enabled,0,8);
         formAdd(wrap,routeNote("Устройство → выбранные серверы по порядку → конечный VPN → Интернет"),0,8);
         wrap.addView(rows,-1,-2);
@@ -4441,7 +4442,7 @@ public final class MainActivity extends Activity {
         rows.setVisibility(enabled.isChecked()?View.VISIBLE:View.GONE);
         enabled.setOnCheckedChangeListener((v,checked)->rows.setVisibility(checked?View.VISIBLE:View.GONE));
         draw.run();
-        return new SettingsPage<>("Цепочки","TCP: VPN и прокси из подписок. Relay — только первым, перед узлом с проверяемым TLS/REALITY. DNS настраивается отдельно. QUIC/UDP и отдельный relay одновременно не поддерживаются.",wrap,
+        return new SettingsPage<>("Цепочки","TCP: VPN и прокси из подписок. Relays и DNS настраиваются отдельно. QUIC/UDP не поддерживаются в цепочках.",wrap,
             ()->{List<Profile> selected=new ArrayList<>();for(String id:ids){Profile node=pool.get(id);if(node!=null)selected.add(node);}
                 if(enabled.isChecked())ChainSettings.validateOrder(selected);
                 return new ChainSettings(enabled.isChecked(),ids);});
@@ -4452,9 +4453,7 @@ public final class MainActivity extends Activity {
             List<String> labels=new ArrayList<>();
             List<NodeType> types=new ArrayList<>();
             List<SubscriptionSources.Entry> sources=new ArrayList<>();
-            boolean hasRelay=ids.stream().anyMatch(id->pool.get(id)!=null&&NodeType.of(pool.get(id))==NodeType.RELAY);
-            for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.RELAY}){
-                if(type==NodeType.RELAY&&hasRelay)continue;
+            for(NodeType type:new NodeType[]{NodeType.VPN}){
                 labels.add(type.allLabel);types.add(type);sources.add(null);
                 for(SubscriptionSources.Entry entry:entries)if(entry.type==type){
                     labels.add(entry.title+" · "+type.label);types.add(type);sources.add(entry);
@@ -4476,10 +4475,8 @@ public final class MainActivity extends Activity {
         showServerSearch(title,candidates,()->chooseChainSubscription(ids,pool,redraw),profile->{
             String id=ProfileList.identity(profile);
             if(!ids.contains(id)){
-                if(NodeType.of(profile)==NodeType.RELAY){
-                    if(ids.stream().anyMatch(existing->pool.get(existing)!=null&&NodeType.of(pool.get(existing))==NodeType.RELAY))return;
-                    ids.add(0,id);
-                }else ids.add(id);
+                if(!ChainSettings.eligibleEntry(profile))return;
+                ids.add(id);
                 pool.put(id,profile);redraw.run();
             }
         });

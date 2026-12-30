@@ -548,8 +548,9 @@ public final class IglaApp extends Application {
     }
     List<Integer> searchProfiles(List<Profile> snapshot,String source,String category,boolean byIp,String protocols,String query){
         if(snapshot!=profiles)return null;
+        source=SubscriptionSources.canonicalSource(source);
         List<Integer> found=prefs.search(snapshot,NodeType.view(source)!=null?"":source,category,byIp,protocols,query);
-        if(found!=null){NodeType type=subscriptionType(source);found.removeIf(i->NodeType.of(snapshot.get(i))!=type);}
+        if(found!=null){NodeType type=subscriptionType(source);found.removeIf(i->NodeType.category(snapshot.get(i))!=type);}
         return found;
     }
     org.json.JSONObject subscriptionAnnouncement(String id){
@@ -561,13 +562,14 @@ public final class IglaApp extends Application {
         try{return SubscriptionSources.read(prefs.getString(SubscriptionSources.KEY,"[]"));}
         catch(Exception e){throw new IllegalArgumentException("Повреждены сохранённые источники");}
     }
+    private static final String BUILTIN_PROTECTED_KEY="builtin_protected_ids_v2";
     private volatile String builtinMemberRevision;
     private volatile java.util.Set<String> builtinMemberCache=Collections.emptySet();
     private synchronized java.util.Set<String> builtinMembers(){
         String raw=subscriptionRevision();
         if(!raw.equals(builtinMemberRevision)){
             SubscriptionSources.Entry entry=SubscriptionSources.find(subscriptionSources(),SubscriptionSources.BUILTIN_ID);
-            builtinMemberCache=entry==null?Collections.emptySet():entry.members;
+            builtinMemberCache=prefs.getStringSet(BUILTIN_PROTECTED_KEY,entry==null?Collections.emptySet():entry.members);
             builtinMemberRevision=raw;
         }
         return builtinMemberCache;
@@ -602,16 +604,18 @@ public final class IglaApp extends Application {
             }
             java.util.Set<String> members=new java.util.LinkedHashSet<>();
             if(old!=null)members.addAll(old.members);
-            for(Profile p:seed)members.add(ProfileList.identity(p));
+            Set<String> protectedIds=new LinkedHashSet<>(builtinMembers());
+            for(Profile p:seed){String member=ProfileList.identity(p);members.add(member);protectedIds.add(member);}
+            Set<String> seen=new LinkedHashSet<>(members);if(old!=null)seen.addAll(old.seen);
             boolean sameSource=old!=null&&old.hasSource()&&!url.isEmpty()&&url.equals(SubscriptionVault.open(id,old.cipher));
             SubscriptionSchedule schedule=url.isEmpty()?SubscriptionSchedule.defaults():
                 sameSource&&old.schedule.enabled()?old.schedule:
                 new SubscriptionSchedule(SubscriptionSchedule.FOLLOW_PROVIDER,24,false,true,System.currentTimeMillis(),0);
             SubscriptionSources.Entry entry=new SubscriptionSources.Entry(id,cipher,SubscriptionSources.BUILTIN_TITLE,
-                members,members,old==null?0:old.updatedAt,schedule);
+                seen,members,old==null?0:old.updatedAt,schedule);
             List<Profile> merged=ProfileList.append(profiles,seed);
             ServerDatabase.Editor edit=prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,entry,null))
-                .putString("builtin_asset_v1",signature);
+                .putString("builtin_asset_v1",signature).putStringSet(BUILTIN_PROTECTED_KEY,protectedIds);
             if(merged.size()!=profiles.size())edit.putProfiles("profiles",merged);
             if(!edit.commit())throw new IllegalStateException();
             if(merged.size()!=profiles.size())profiles=merged;
@@ -622,24 +626,34 @@ public final class IglaApp extends Application {
             List<SubscriptionSources.Entry> old=subscriptionSources(),next=new ArrayList<>();
             Set<String> titles=new HashSet<>();
             for(SubscriptionSources.Entry e:old)titles.add(ProfileList.groupKey(e.title));
+            SubscriptionSources.Entry previousBuiltin=SubscriptionSources.find(old,SubscriptionSources.BUILTIN_ID),legacyAdded=SubscriptionSources.find(old,SubscriptionSources.ADDED_PROXY_ID);
+            boolean initProtected=!prefs.contains(BUILTIN_PROTECTED_KEY);
+            Set<String> protectedIds=prefs.getStringSet(BUILTIN_PROTECTED_KEY,previousBuiltin==null?Collections.emptySet():previousBuiltin.members);
             boolean changed=false;
             for(SubscriptionSources.Entry e:old){
-                if(e.type!=null){next.add(e);continue;}
+                if(SubscriptionSources.ADDED_PROXY_ID.equals(e.id)){changed=true;continue;}
+                if(e.type!=null){
+                    NodeType category=NodeType.category(e.type);
+                    String title=SubscriptionSources.isBuiltin(e.id)?SubscriptionSources.BUILTIN_TITLE:e.title;
+                    if(category!=e.type||!title.equals(e.title)){next.add(new SubscriptionSources.Entry(e.id,e.cipher,title,e.seen,e.members,e.updatedAt,e.schedule,category));changed=true;}
+                    else next.add(e);
+                    continue;
+                }
                 changed=true;
                 Map<NodeType,Set<String>> members=new EnumMap<>(NodeType.class),seen=new EnumMap<>(NodeType.class);
-                for(NodeType t:NodeType.values()){
+                for(NodeType t:NodeType.SUBSCRIPTION_TYPES){
                     members.put(t,NodeType.members(profiles,e.members,t));seen.put(t,NodeType.members(profiles,e.seen,t));
                 }
                 NodeType primary=NodeType.VPN;
                 if(!SubscriptionSources.isBuiltin(e.id)&&members.get(primary).isEmpty())
-                    for(NodeType t:NodeType.values())if(!members.get(t).isEmpty()){primary=t;break;}
+                    for(NodeType t:NodeType.SUBSCRIPTION_TYPES)if(!members.get(t).isEmpty()){primary=t;break;}
                 // Preserve historical tombstones whose raw profile is no longer available.
                 Set<String> unknown=new LinkedHashSet<>(e.seen);
                 for(Set<String> ids:seen.values())unknown.removeAll(ids);
                 seen.get(primary).addAll(unknown);
-                for(NodeType t:NodeType.values()){
+                for(NodeType t:NodeType.SUBSCRIPTION_TYPES){
                     if(t!=primary&&members.get(t).isEmpty()&&seen.get(t).isEmpty())continue;
-                    String id=e.id,title=e.title,cipher=e.cipher;
+                    String id=e.id,title=SubscriptionSources.isBuiltin(e.id)?SubscriptionSources.BUILTIN_TITLE:e.title,cipher=e.cipher;
                     if(t!=primary){
                         id=SubscriptionMetadata.hash("typed:"+e.id+":"+t.name());
                         String base=e.title.substring(0,Math.min(76,e.title.length()))+" · "+t.label;
@@ -649,17 +663,27 @@ public final class IglaApp extends Application {
                     next.add(new SubscriptionSources.Entry(id,cipher,title,seen.get(t),members.get(t),e.updatedAt,e.schedule,t));
                 }
             }
-            if(changed&&!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(next,null,null)).commit())
-                throw new IllegalStateException();
-        }catch(Exception failure){error("Не удалось разделить старые подписки по типам");}
+            if(legacyAdded!=null){
+                SubscriptionSources.Entry builtin=SubscriptionSources.find(next,SubscriptionSources.BUILTIN_ID);
+                if(builtin==null)throw new IllegalStateException("Нет системной подписки");
+                Set<String> seen=new LinkedHashSet<>(builtin.seen),members=new LinkedHashSet<>(builtin.members);
+                seen.addAll(legacyAdded.seen);members.addAll(legacyAdded.members);seen.addAll(members);
+                next.set(next.indexOf(builtin),new SubscriptionSources.Entry(builtin.id,builtin.cipher,SubscriptionSources.BUILTIN_TITLE,seen,members,Math.max(builtin.updatedAt,legacyAdded.updatedAt),builtin.schedule,NodeType.VPN));
+            }
+            if(changed||initProtected){
+                ServerDatabase.Editor edit=prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(next,null,null));
+                if(initProtected)edit.putStringSet(BUILTIN_PROTECTED_KEY,protectedIds);
+                if(!edit.commit())throw new IllegalStateException();
+            }
+        }catch(Exception failure){error("Не удалось перенести старые подписки в новые категории");}
     }
     NodeType subscriptionType(String id){
-        NodeType type=NodeType.view(id);if(type!=null)return type;
+        id=SubscriptionSources.canonicalSource(id);NodeType type=NodeType.view(id);if(type!=null)return type;
         SubscriptionSources.Entry e=SubscriptionSources.find(subscriptionSources(),id);
-        return e==null||e.type==null?NodeType.VPN:e.type;
+        return e==null||e.type==null?NodeType.VPN:NodeType.category(e.type);
     }
     Set<String> subscriptionMembers(String id){
-        NodeType type=NodeType.view(id);
+        id=SubscriptionSources.canonicalSource(id);NodeType type=NodeType.view(id);
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         if(type!=null)return NodeType.members(profiles,SubscriptionSources.currentMembers(entries),type);
         SubscriptionSources.Entry e=SubscriptionSources.find(entries,id);
@@ -672,7 +696,7 @@ public final class IglaApp extends Application {
     Profile addManualNode(Profile profile){
         checkSubscriptionEdit();
         if(GatewaySharingService.blocksVpn(this))throw new IllegalStateException("Завершите текущую операцию");
-        NodeType type=NodeType.of(profile);
+        NodeType type=NodeType.category(profile);
         String targetId=SubscriptionSources.addedId(type),identity=ProfileList.identity(profile);
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry target=SubscriptionSources.find(entries,targetId);
@@ -682,7 +706,7 @@ public final class IglaApp extends Application {
         if(target.members.contains(identity)&&merged.size()==profiles.size())return stored;
         Set<String> members=new LinkedHashSet<>(target.members),seen=new LinkedHashSet<>(target.seen);
         members.add(identity);seen.add(identity);
-        SubscriptionSources.Entry next=new SubscriptionSources.Entry(targetId,"",SubscriptionSources.ADDED_TITLE,seen,members,System.currentTimeMillis(),SubscriptionSchedule.defaults(),type);
+        SubscriptionSources.Entry next=new SubscriptionSources.Entry(targetId,target.cipher,SubscriptionSources.ADDED_TITLE,seen,members,target.hasSource()?target.updatedAt:System.currentTimeMillis(),target.schedule,type);
         try{
             ServerDatabase.Editor edit=prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,next,null));
             if(merged.size()!=profiles.size())edit.putProfiles("profiles",merged).putInt("index",selected);
@@ -731,7 +755,7 @@ public final class IglaApp extends Application {
             SubscriptionSources.Entry source=NodeType.view(copySourceId)!=null?null:SubscriptionSources.find(entries,copySourceId);
             if(NodeType.view(copySourceId)==null&&source==null)throw new IllegalArgumentException("Исходная подписка не найдена");
             java.util.Set<String> allowed=source==null?SubscriptionSources.currentMembers(entries):source.members;
-            for(Profile profile:SubscriptionSources.presentProfiles(snapshot,allowed))if(NodeType.of(profile)==type)members.add(ProfileList.identity(profile));
+            for(Profile profile:SubscriptionSources.presentProfiles(snapshot,allowed))if(NodeType.category(profile)==type)members.add(ProfileList.identity(profile));
             if(members.isEmpty())throw new IllegalArgumentException("Нет серверов для сохранения");
             if(members.size()>SubscriptionSources.MAX_IDS)throw new IllegalArgumentException("Слишком много серверов для подписки");
         }
@@ -765,8 +789,8 @@ public final class IglaApp extends Application {
             throw new IllegalStateException("Завершите текущую операцию");
         if(selected.isEmpty()||!new java.util.HashSet<>(profiles).containsAll(selected))
             throw new IllegalArgumentException("Выбранные серверы больше не доступны");
-        if(SubscriptionSources.isBuiltin(toId)||(move&&SubscriptionSources.isBuiltin(fromId)))
-            throw new IllegalArgumentException("Встроенную подписку нельзя изменять вручную");
+        if(move&&SubscriptionSources.isBuiltin(fromId)&&selected.stream().anyMatch(this::isBuiltinProfile))
+            throw new IllegalArgumentException("Встроенные серверы нельзя перенести");
         if(toId==null||toId.isEmpty()||toId.equals(fromId))
             throw new IllegalArgumentException("Выберите другую подписку");
         List<SubscriptionSources.Entry> entries=subscriptionSources();
@@ -774,7 +798,7 @@ public final class IglaApp extends Application {
         SubscriptionSources.Entry to=SubscriptionSources.find(entries,toId);
         java.util.Set<String> identities=new java.util.LinkedHashSet<>();
         for(Profile profile:selected)identities.add(ProfileList.identity(profile));
-        if(to==null||selected.stream().anyMatch(p->NodeType.of(p)!=to.type)||(fromId!=null&&NodeType.view(fromId)==null&&(from==null||!from.members.containsAll(identities))))
+        if(to==null||selected.stream().anyMatch(p->NodeType.category(p)!=to.type)||(fromId!=null&&NodeType.view(fromId)==null&&(from==null||!from.members.containsAll(identities))))
             throw new IllegalArgumentException("Выбранные серверы должны принадлежать текущей подписке");
         if(move&&from==null)throw new IllegalArgumentException("Из общего пула можно только копировать");
         if(!move&&to.members.containsAll(identities))return false;
@@ -879,7 +903,7 @@ public final class IglaApp extends Application {
     void completeUnnamedImport(Subscription.Result prepared,String selectedId,String rawTitle,ImportResultListener listener){
         if(GatewaySharingService.blocksVpn(this)||importing||checking||speedChecking||(state!=State.IDLE&&state!=State.ACTIVE))
             throw new IllegalStateException("Завершите текущую операцию");
-        if(rawTitle==null&&(selectedId==null||selectedId.isEmpty()||SubscriptionSources.isBuiltin(selectedId)))
+        if(rawTitle==null&&(selectedId==null||selectedId.isEmpty()))
             throw new IllegalArgumentException("Выберите пользовательскую подписку для импорта");
         String title=rawTitle==null?null:checkedLocalTitle(rawTitle,subscriptionSources(),NodeType.homogeneous(prepared.profiles));
         runImport("",null,false,null,false,selectedId,listener,prepared,title);
@@ -923,7 +947,7 @@ public final class IglaApp extends Application {
                         ? fetchSubscription(source,autoNetwork,ticket==null?null:ticket.cancellation) : Subscription.decodeResult(source,Collections.emptyMap(),null));
                 if(previous!=null&&previous.type!=null){
                     List<Profile> filtered=new ArrayList<>();
-                    for(Profile p:imported.profiles)if(NodeType.of(p)==previous.type)filtered.add(p);
+                    for(Profile p:imported.profiles)if(NodeType.category(p)==previous.type)filtered.add(p);
                     if(filtered.isEmpty())throw new IllegalArgumentException("В источнике нет элементов типа "+previous.type.label);
                     imported=imported.withProfiles(filtered);
                 }
@@ -1038,6 +1062,11 @@ public final class IglaApp extends Application {
                         if(plan!=null){
                             edit.putString("subscription_events_v1",subscriptionEvent(plan.entry.id,"Успешно",result.size(),interactive?listAdded:added));
                             edit.putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),plan.entry,null));
+                            if(SubscriptionSources.isBuiltin(plan.entry.id)&&savedSource){
+                                Set<String> protectedIds=new LinkedHashSet<>(builtinMembers());
+                                for(Profile p:result)protectedIds.add(ProfileList.identity(p));
+                                edit.putStringSet(BUILTIN_PROTECTED_KEY,protectedIds);
+                            }
                         }
                         if(!edit.commit())throw new IllegalStateException("Не удалось записать импорт");
                     } catch(Exception e){

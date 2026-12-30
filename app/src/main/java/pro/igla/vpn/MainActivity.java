@@ -1653,12 +1653,12 @@ public final class MainActivity extends Activity {
                 DnsSettings before=catalog.dns(id),next=ProfileCatalog.single(DnsSettings.Source.AUTO,DnsSettings.DEFAULT_VPN_DNS,DnsSettings.Strategy.AUTO,false,"");
                 catalog.saveDns(id,next);editor[0].dismiss();
                 presetSaved(!before.serialize().equals(catalog.dns(id).serialize())&&activeDnsProfile(id));showNamedDnsProfile(id);
-            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            }catch(Exception invalid){importNotice(invalid.getMessage());}
         },()->{
             try{if(!dnsEditAllowed())return;
                 DnsSettings before=catalog.dns(id);catalog.saveDns(id,page.read.get());editor[0].dismiss();
                 presetSaved(!before.serialize().equals(catalog.dns(id).serialize())&&activeDnsProfile(id));
-            }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+            }catch(Exception invalid){importNotice(invalid.getMessage());}
         },true);
     }
     private android.app.Dialog transportForm(String title,LinearLayout content,CheckBox all,

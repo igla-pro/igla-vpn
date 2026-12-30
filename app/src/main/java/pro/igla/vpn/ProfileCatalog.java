@@ -264,7 +264,9 @@ final class ProfileCatalog {
         RoutingSettings.Mode mode=builtinRouting(id);if(mode!=null)return RoutingPresetEditor.label(mode);
         JSONObject row=routingProfiles().optJSONObject(id);return row==null?"Не найдено":row.optString("name");
     }
-    String routingId(String transport){return prefs.getString(routingLink(transport),ROUTING_INHERIT);}
+    String routingId(String transport){return ROUTING_INHERIT;} // Legacy transport links are deliberately ignored.
+    static final String ACTIVE_ROUTING="global_named_routing_id";
+    String activeRoutingId(){return prefs.getString(ACTIVE_ROUTING,"");}
     void setRoutingId(String transport,String id){
         if(!names(Kind.TRANSPORT).has(transport)||!ROUTING_INHERIT.equals(id)&&!ROUTING_OFF.equals(id)&&builtinRouting(id)==null&&!routingProfiles().has(id))
             throw new IllegalArgumentException("Пресет маршрутизации не найден");
@@ -313,7 +315,7 @@ final class ProfileCatalog {
     }
     void deleteRouting(String id){
         synchronized(ProfileCatalog.class){
-            for(String transport:ids(Kind.TRANSPORT))if(id.equals(routingId(transport)))throw new IllegalArgumentException("Пресет используется транспортом: "+label(Kind.TRANSPORT,transport));
+            if(id.equals(activeRoutingId()))throw new IllegalArgumentException("Сначала выберите другой пресет маршрутизации");
             JSONObject rows=routingProfiles();rows.remove(id);
             if(!prefs.edit().putString(ROUTING_PROFILES,rows.toString()).commit())throw new IllegalStateException("Не удалось удалить маршрутизацию");
         }
@@ -334,12 +336,9 @@ final class ProfileCatalog {
         for(String id:routingIds()){ProviderGeoStore.Source source=providerGeo(id);if(source!=null)result.add(source);}
         return result;
     }
-    ProviderGeoStore.Source providerGeoForTransport(String transport){return transport==null?null:providerGeo(routingId(transport));}
+    ProviderGeoStore.Source providerGeoForTransport(String transport){return providerGeo(activeRoutingId());}
     RoutingSettings effectiveRouting(String transport,RoutingSettings global){
-        String id=routingId(transport);
-        if(ROUTING_INHERIT.equals(id))return global;
-        if(ROUTING_OFF.equals(id))return RoutingPresetEditor.restore(RoutingSettings.defaults(),global);
-        return RoutingPresetEditor.restore(routingProfile(id),global);
+        return global;
     }
     boolean scanBaseline(String transport){return prefs.getBoolean(key(Kind.TRANSPORT,transport,"scan_baseline"),false);}
     static String presetKey(String id){return "named_transport_preset_"+id;}
@@ -503,14 +502,15 @@ final class ProfileCatalog {
             }else if(created)edit.putString(dnsKey,DEFAULT_DNS);
             if(offer!=null){
                 JSONObject rows=routingProfiles();
-                String providerKey=key(Kind.TRANSPORT,id,"provider_routing_id_v1");
-                String snapKey=key(Kind.TRANSPORT,id,"provider_routing_snapshot_v1");
-                String priorRoute=prefs.getString(providerKey,""),route=priorRoute;
+                String providerKey="subscription_routing_id_v1_"+sourceId;
+                String snapKey="subscription_routing_snapshot_v1_"+sourceId;
+                String priorRoute=prefs.getString(providerKey,prefs.getString(key(Kind.TRANSPORT,id,"provider_routing_id_v1"),"")),route=priorRoute;
+                String priorSnapshot=prefs.getString(snapKey,prefs.getString(key(Kind.TRANSPORT,id,"provider_routing_snapshot_v1"),""));
                 JSONObject row=rows.optJSONObject(route);
                 boolean newRoute=row==null;
                 String serialized=offer.providerRouting().serialize();
                 String warning=offer.completeRouting?"":offer.issues;
-                boolean untouched=newRoute||!row.optBoolean("manual")&&row.optString("value").equals(prefs.getString(snapKey,""));
+                boolean untouched=newRoute||!row.optBoolean("manual")&&row.optString("value").equals(priorSnapshot);
                 // Keep the last complete active rules if a refresh is incomplete.
                 if(untouched&&(newRoute||offer.completeRouting||!row.optString("issues").isEmpty())){
                     if(newRoute){route=UUID.randomUUID().toString();row=new JSONObject().put("name",uniqueRoutingName(rows,source+" · Маршрутизация"));}
@@ -518,12 +518,8 @@ final class ProfileCatalog {
                     rows.put(route,row);
                     edit.putString(ROUTING_PROFILES,rows.toString()).putString(providerKey,route).putString(snapKey,serialized);
                 }
-                String existing=routingId(id);
-                boolean linkUntouched=!prefs.getBoolean(key(Kind.TRANSPORT,id,"routing_manual"),false)&&(created||!prefs.contains(routingLink(id))||existing.equals(priorRoute)||existing.equals(prefs.getString(key(Kind.TRANSPORT,id,"provider_routing_link_v1"),"__")));
-                if(linkUntouched&&offer.completeRouting){
-                    String next=routingEnabled?route:ROUTING_OFF;
-                    edit.putString(routingLink(id),next).putString(key(Kind.TRANSPORT,id,"provider_routing_link_v1"),next);
-                }else if(linkUntouched&&!routingEnabled)edit.putString(routingLink(id),ROUTING_OFF);
+                // Retain source identity across transport reset/removal without activating provider rules.
+                if(rows.has(route)){edit.putString(providerKey,route);if(!prefs.contains(snapKey)&&!untouched)edit.putString(snapKey,priorSnapshot);}
             }
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;

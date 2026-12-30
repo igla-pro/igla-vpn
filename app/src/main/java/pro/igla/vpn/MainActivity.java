@@ -1686,7 +1686,9 @@ public final class MainActivity extends Activity {
             }catch(Exception invalid){importNotice(invalid.getMessage());}
         },()->{
             try{if(!dnsEditAllowed())return;
-                DnsSettings before=catalog.dns(id);catalog.saveDns(id,page.read.get());editor[0].dismiss();
+                DnsSettings before=catalog.dns(id),next=page.read.get();
+                saveManualDns(source,address,before.remote.address());saveManualDns(directSource,directAddress,before.domestic.address());
+                catalog.saveDns(id,next);editor[0].dismiss();
                 presetSaved(!before.serialize().equals(catalog.dns(id).serialize())&&activeDnsProfile(id));
             }catch(Exception invalid){importNotice(invalid.getMessage());}
         },true);
@@ -2872,7 +2874,7 @@ public final class MainActivity extends Activity {
     }
     private void showManualNodePicker(){
         if(subscriptionChangeBlocked()||!importReady())return;
-        new AlertDialog.Builder(this).setTitle("Ручное добавление").setItems(new String[]{"Прокси","Relay"},(d,i)->{if(i==0)showManualProxy(null);else showManualRelay();}).setNegativeButton("Отмена",null).show();
+        new AlertDialog.Builder(this).setTitle("Ручное добавление").setItems(new String[]{"Прокси","Relay","DNS"},(d,i)->{if(i==0)showManualProxy(null);else if(i==1)showManualRelay();else showManualDns();}).setNegativeButton("Отмена",null).show();
     }
     private void showManualProxy(java.util.function.Consumer<Profile> selected){
         if(subscriptionChangeBlocked()||!importReady())return;
@@ -3224,7 +3226,7 @@ public final class MainActivity extends Activity {
                 if(manual&&result.sourceUrl==null){
                     try{
                         NodeType type=NodeType.homogeneous(result.profiles);
-                        if(type==NodeType.VPN||type==NodeType.RELAY){app.completeUnnamedImport(result,SubscriptionSources.addedId(type),null,this);return;}
+                        if(type==NodeType.VPN||type==NodeType.RELAY||type==NodeType.DNS){app.completeUnnamedImport(result,SubscriptionSources.addedId(type),null,this);return;}
                     }catch(RuntimeException invalid){importNotice(invalid.getMessage());return;}
                 }
                 showUnnamedImportChoice(result,sourceFilter,this);
@@ -4842,7 +4844,61 @@ public final class MainActivity extends Activity {
             new String[]{"Авто","DNS VPN","Cloudflare","Google","Quad9","AdGuard","DNS сети","Пользовательский"}));
         picker.setSelection(dnsChoiceIndex(current));palette.field(picker);routeSpace(wrap,picker);return picker;
     }
+    private String dnsNodeAddress(Profile profile){
+        String raw=profile.raw.split("#",2)[0];
+        String scheme=profile.protocol;
+        String prefix;
+        switch(scheme){
+            case "dns":prefix="udp";break;
+            case "dns+tcp":prefix="tcp";break;
+            case "doh":prefix="https";break;
+            case "dot":prefix="tls";break;
+            default:throw new IllegalArgumentException("Неподдерживаемый DNS");
+        }
+        return new DnsSettings.Endpoint(prefix+raw.substring(raw.indexOf(':'))).address();
+    }
+    private void chooseDnsSubscription(Spinner picker,EditText address){
+        try{
+            List<SubscriptionSources.Entry> entries=app.subscriptionSources();
+            List<String> labels=new ArrayList<>();
+            List<SubscriptionSources.Entry> sources=new ArrayList<>();
+            labels.add(NodeType.DNS.allLabel);sources.add(null);
+            for(SubscriptionSources.Entry e:entries)if(e.type==NodeType.DNS){labels.add(e.title);sources.add(e);}
+            new AlertDialog.Builder(this).setTitle("Выберите подписку DNS").setItems(labels.toArray(new String[0]),(d,i)->{
+                SubscriptionSources.Entry e=sources.get(i);
+                List<Profile> candidates=new ArrayList<>();
+                for(Profile p:SubscriptionSources.presentProfiles(app.profiles,e==null?SubscriptionSources.currentMembers(entries):e.members)){
+                    if(NodeType.of(p)!=NodeType.DNS)continue;
+                    try{dnsNodeAddress(p);candidates.add(p);}catch(RuntimeException ignored){}
+                }
+                showServerSearch(labels.get(i),candidates,()->chooseDnsSubscription(picker,address),p->{
+                    address.setText(dnsNodeAddress(p));picker.setSelection(dnsChoiceIndex(DnsSettings.Source.CUSTOM));
+                });
+            }).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException invalid){importNotice(invalid.getMessage());}
+    }
+    private void saveManualDns(Spinner picker,EditText address,String previous){
+        if(selectedDnsSource(picker)!=DnsSettings.Source.CUSTOM)return;
+        String value=new DnsSettings.Endpoint(address.getText().toString()).address();
+        if(value.equals(previous))return;
+        for(Profile p:app.profiles)if(NodeType.of(p)==NodeType.DNS){
+            try{if(value.equals(dnsNodeAddress(p)))return;}catch(RuntimeException ignored){}
+        }
+        try{app.addManualNode(Profile.parse(value));}catch(Exception invalid){throw new IllegalArgumentException(invalid.getMessage(),invalid);}
+    }
+    private void showManualDns(){
+        EditText address=field("https://1.1.1.1/dns-query");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить DNS").setView(address).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{app.addManualNode(Profile.parse(new DnsSettings.Endpoint(address.getText().toString()).address()));openSavedSubscription(SubscriptionSources.addedId(NodeType.DNS),dialog);}
+            catch(Exception invalid){address.setError(invalid.getMessage());}
+        });
+    }
     private void bindCustomDnsField(android.widget.Spinner picker,EditText address){
+        LinearLayout parent=(LinearLayout)address.getParent();
+        Button choose=button("…",MINT,PANEL);choose.setContentDescription("Выбрать DNS из подписки");
+        parent.addView(choose, parent.indexOfChild(picker)+1, new LinearLayout.LayoutParams(dp(48),dp(48)));
+        choose.setOnClickListener(v->chooseDnsSubscription(picker,address));
         address.setVisibility(selectedDnsSource(picker)==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);
         picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){address.setVisibility(DNS_CHOICES[position]==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);}
@@ -4855,7 +4911,7 @@ public final class MainActivity extends Activity {
         LinearLayout wrap=box(true);wrap.setPadding(dp(20),dp(6),dp(20),dp(12));
         LinearLayout vpnCard=routeCard(wrap);routeHeading(vpnCard,"DNS через VPN","VPN",MINT);
         android.widget.Spinner vpnSource=dnsSourcePicker(vpnCard,"Источник DNS",initial.vpnSource);
-        final String savedRemote=initial.remote.address();
+        final String savedRemote=initial.remote.address(),savedDirect=initial.domestic.address(),savedBye=initial.byeDpi.address();
         EditText remote=field("Адрес");remote.setText(savedRemote);routeSpace(vpnCard,remote);
         bindCustomDnsField(vpnSource,remote);
         LinearLayout directCard=routeCard(wrap);routeHeading(directCard,"Обычный трафик","Direct",BLUE);
@@ -4889,9 +4945,10 @@ public final class MainActivity extends Activity {
         vpnSource.setTag("settings-vpn-dns-source");
         return new SettingsPage<>("DNS",
             "DNS VPN — запросы через VPN. Для Direct и ByeDPI выбирайте источники отдельно. В смешанном режиме источники автоматически применяются по однозначным доменным/GeoSite-правилам. При неоднозначных правилах IP/порт/приложение используется DNS основного профиля. В локальном режиме без VPN используется источник выбранного режима. DNS VPN без активного VPN недоступен. DNS сети выходят через обычную сеть.\n\nФормат своего DNS: IP-адрес, например https://1.1.1.1/dns-query, tcp://1.1.1.1:53, udp://1.1.1.1:53. TLS (tls://1.1.1.1) и FakeDNS доступны только в sing-box. TCP-переход ByeDPI не обслуживает UDP DNS. Независимый tun2socks поддерживает только DNS сети/Авто. AmneziaWG в режиме DNS по умолчанию использует DNS профиля.\n\nDNS Hosts: домен и IP через пробел, по одному на строку. Private DNS и собственный DoH приложений могут обходить эти настройки. Xray обрабатывает A/AAAA, прочие типы возвращают пустой ответ.",
-            wrap,()->new DnsSettings(true,false,fake.isChecked(),
+            wrap,()->{DnsSettings next=new DnsSettings(true,false,fake.isChecked(),
                     remote.getText().toString(),domestic.getText().toString(),DnsSettings.Strategy.values()[strategy.getSelectedItemPosition()],hosts.getText().toString(),
-                    selectedDnsSource(directSource),selectedDnsSource(byeSource),byeDns.getText().toString(),selectedDnsSource(vpnSource)!=DnsSettings.Source.AUTO,selectedDnsSource(vpnSource)));
+                    selectedDnsSource(directSource),selectedDnsSource(byeSource),byeDns.getText().toString(),selectedDnsSource(vpnSource)!=DnsSettings.Source.AUTO,selectedDnsSource(vpnSource));
+                saveManualDns(vpnSource,remote,savedRemote);saveManualDns(directSource,domestic,savedDirect);saveManualDns(byeSource,byeDns,savedBye);return next;});
     }
 
     private void showDnsDiagnostic(String selectedSources) {

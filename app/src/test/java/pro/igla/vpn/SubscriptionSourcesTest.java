@@ -49,7 +49,7 @@ public class SubscriptionSourcesTest{
  @Test public void refreshPreservesCustomTitleAndListOrder()throws Exception{
   SubscriptionSources.Entry first=SubscriptionSources.plan(null,"encrypted",result("#profile-title: First\n"+A),1).entry;
   SubscriptionSources.Entry second=new SubscriptionSources.Entry(SubscriptionSources.id("https://other.example.org/sub"),"","Local",Collections.emptySet(),Collections.emptySet(),0);
-  SubscriptionSources.Entry renamed=new SubscriptionSources.Entry(first.id,first.cipher,"Custom",first.seen,first.members,first.updatedAt,first.schedule);
+  SubscriptionSources.Entry renamed=new SubscriptionSources.Entry(first.id,first.cipher,"Custom",first.seen,first.members,first.updatedAt,first.schedule,first.type);
   List<SubscriptionSources.Entry> ordered=Arrays.asList(second,renamed);
   SubscriptionSources.Entry updated=SubscriptionSources.plan(renamed,"encrypted",result("#profile-title: Provider\n"+B),2).entry;
   List<SubscriptionSources.Entry> saved=SubscriptionSources.read(SubscriptionSources.write(ordered,updated,null));

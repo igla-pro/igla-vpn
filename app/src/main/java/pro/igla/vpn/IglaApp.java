@@ -666,6 +666,31 @@ public final class IglaApp extends Application {
         return e==null?Collections.emptySet():NodeType.members(profiles,e.members,subscriptionType(id));
     }
     List<Profile> subscriptionProfiles(String id){return SubscriptionSources.presentProfiles(profiles,subscriptionMembers(id));}
+    // A manually created proxy or relay is added to its fixed local subscription
+    // in the same DB transaction as the shared profile pool. Existing identities
+    // and measurements are retained even if the same node is added twice.
+    Profile addManualNode(Profile profile){
+        checkSubscriptionEdit();
+        if(GatewaySharingService.blocksVpn(this))throw new IllegalStateException("Завершите текущую операцию");
+        NodeType type=NodeType.of(profile);
+        String targetId=SubscriptionSources.addedId(type),identity=ProfileList.identity(profile);
+        List<SubscriptionSources.Entry> entries=subscriptionSources();
+        SubscriptionSources.Entry target=SubscriptionSources.find(entries,targetId);
+        List<Profile> merged=ProfileList.append(profiles,Collections.singletonList(profile));
+        Profile stored=profile;
+        for(Profile candidate:merged)if(identity.equals(ProfileList.identity(candidate))){stored=candidate;break;}
+        if(target.members.contains(identity)&&merged.size()==profiles.size())return stored;
+        Set<String> members=new LinkedHashSet<>(target.members),seen=new LinkedHashSet<>(target.seen);
+        members.add(identity);seen.add(identity);
+        SubscriptionSources.Entry next=new SubscriptionSources.Entry(targetId,"",SubscriptionSources.ADDED_TITLE,seen,members,System.currentTimeMillis(),SubscriptionSchedule.defaults(),type);
+        try{
+            ServerDatabase.Editor edit=prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(entries,next,null));
+            if(merged.size()!=profiles.size())edit.putProfiles("profiles",merged).putInt("index",selected);
+            if(!edit.commit())throw new IllegalStateException();
+        }catch(Exception failure){throw new IllegalStateException("Не удалось сохранить в подписку «Добавленные»");}
+        if(merged.size()!=profiles.size()){profiles=merged;groupOrder();}
+        refresh();return stored;
+    }
     String createLocalSubscription(String rawTitle){return createLocalSubscription(rawTitle,NodeType.VPN);}
     String createLocalSubscription(String rawTitle,NodeType type){
         if(importing||checking||speedChecking||state!=State.IDLE)
@@ -793,7 +818,7 @@ public final class IglaApp extends Application {
     }
     void renameSubscription(String id,String raw){
         checkSubscriptionEdit();
-        if(SubscriptionSources.isBuiltin(id))throw new IllegalArgumentException("Встроенную подписку нельзя переименовать");
+        if(SubscriptionSources.isSystem(id))throw new IllegalArgumentException("Системную подписку нельзя переименовать");
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry old=SubscriptionSources.find(entries,id);
         if(old==null)throw new IllegalArgumentException("Подписка не найдена");
@@ -806,7 +831,7 @@ public final class IglaApp extends Application {
     }
     void reorderSubscription(String from,String to){
         checkSubscriptionEdit();
-        if(SubscriptionSources.isBuiltin(from)||SubscriptionSources.isBuiltin(to))return;
+        if(SubscriptionSources.isSystem(from)||SubscriptionSources.isSystem(to))return;
         List<SubscriptionSources.Entry> entries=subscriptionSources();
         SubscriptionSources.Entry a=SubscriptionSources.find(entries,from),b=SubscriptionSources.find(entries,to);
         if(a==null||b==null||a==b)return;
@@ -822,7 +847,7 @@ public final class IglaApp extends Application {
         saveSubscriptionEntries(entries);
     }
     void removeSubscriptionSource(String id){
-        if(SubscriptionSources.isBuiltin(id)){error("Встроенную подписку нельзя удалить");refresh();return;}
+        if(SubscriptionSources.isSystem(id)){error("Системную подписку нельзя удалить");refresh();return;}
         if(importing||checking||speedChecking||state!=State.IDLE)return;
         try{
             if(!prefs.edit().putString(SubscriptionSources.KEY,SubscriptionSources.write(subscriptionSources(),null,id)).commit())
@@ -909,7 +934,7 @@ public final class IglaApp extends Application {
                     Object title=imported.metadata.values.get("profile-title");
                     if(title instanceof String)existing=SubscriptionSources.findTitle(subscriptionSources(),(String)title,importedType);
                     if(existing!=null&&existing.type!=importedType)throw new IllegalArgumentException("Название уже используется подпиской другого типа");
-                    if(existing!=null&&SubscriptionSources.isBuiltin(existing.id))throw new IllegalArgumentException("Встроенная подписка защищена");
+                    if(existing!=null&&SubscriptionSources.isSystem(existing.id))throw new IllegalArgumentException("Системная подписка защищена");
                 }
                 final boolean replace=clear&&existing==null;
                 final Subscription.Result identified;

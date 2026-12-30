@@ -336,7 +336,8 @@ final class ProfileCatalog {
         for(String id:routingIds()){ProviderGeoStore.Source source=providerGeo(id);if(source!=null)result.add(source);}
         return result;
     }
-    ProviderGeoStore.Source providerGeoForTransport(String transport){return providerGeo(activeRoutingId());}
+    ProviderGeoStore.Source activeProviderGeo(){return providerGeo(activeRoutingId());}
+    ProviderGeoStore.Source providerGeoForTransport(String transport){return activeProviderGeo();}
     RoutingSettings effectiveRouting(String transport,RoutingSettings global){
         return global;
     }
@@ -519,7 +520,7 @@ final class ProfileCatalog {
                     edit.putString(ROUTING_PROFILES,rows.toString()).putString(providerKey,route).putString(snapKey,serialized);
                 }
                 // Retain source identity across transport reset/removal without activating provider rules.
-                if(rows.has(route)){edit.putString(providerKey,route);if(!prefs.contains(snapKey)&&!untouched)edit.putString(snapKey,priorSnapshot);}
+                if(rows.has(route)){edit.putString(providerKey,route);if(!prefs.contains(snapKey)&&!(untouched&&(newRoute||offer.completeRouting||!row.optString("issues").isEmpty())))edit.putString(snapKey,priorSnapshot);}
             }
             for(Profile p:profiles){
                 if(p.isAwg()||hasServerAssignment(p))continue;

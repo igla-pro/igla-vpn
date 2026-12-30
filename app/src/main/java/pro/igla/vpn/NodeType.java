@@ -18,17 +18,21 @@ enum NodeType {
         }
     }
     static NodeType of(Profile p){return of(p.protocol);}
-    static boolean vpn(Profile p){return of(p)==VPN;}
-    static NodeType view(String id){for(NodeType t:values())if(t.viewId.equals(id))return t;return null;}
+    // Transport family remains independent of subscription grouping and engine availability.
+    static NodeType category(NodeType type){return type==PROXY?VPN:type;}
+    static NodeType category(Profile profile){return category(of(profile));}
+    static final NodeType[] SUBSCRIPTION_TYPES={VPN,RELAY,DNS};
+    static boolean vpn(Profile p){return category(p)==VPN;}
+    static NodeType view(String id){for(NodeType t:values())if(t.viewId.equals(id))return category(t);return null;}
     static NodeType homogeneous(List<Profile> profiles){
         if(profiles.isEmpty())throw new IllegalArgumentException("Нет элементов для импорта");
-        NodeType type=of(profiles.get(0));
-        for(Profile p:profiles)if(of(p)!=type)throw new IllegalArgumentException("Смешанный список: разделите элементы на VPN, Proxy, Relay и DNS");
+        NodeType type=category(profiles.get(0));
+        for(Profile p:profiles)if(category(p)!=type)throw new IllegalArgumentException("Смешанный список: разделите элементы на VPN, Relay и DNS");
         return type;
     }
     static Set<String> members(List<Profile> pool,Set<String> ids,NodeType type){
         Set<String> result=new LinkedHashSet<>();
-        for(Profile p:pool){String id=ProfileList.identity(p);if(ids.contains(id)&&of(p)==type)result.add(id);}
+        for(Profile p:pool){String id=ProfileList.identity(p);if(ids.contains(id)&&category(p)==type)result.add(id);}
         return result;
     }
     static boolean reserved(String name){if(ProfileList.groupKey(SubscriptionSources.ADDED_TITLE).equals(ProfileList.groupKey(name)))return true;for(NodeType t:values())if(ProfileList.groupKey(t.allLabel).equals(ProfileList.groupKey(name)))return true;return false;}

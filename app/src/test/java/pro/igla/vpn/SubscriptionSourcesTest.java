@@ -39,12 +39,15 @@ public class SubscriptionSourcesTest{
   String saved=SubscriptionSources.write(Collections.emptyList(),plan.entry,null);
   assertFalse(saved.contains(URL));assertFalse(saved.contains(A));
   List<SubscriptionSources.Entry> entries=SubscriptionSources.read(saved);
-  assertEquals(1,entries.size());assertEquals(plan.entry.id,entries.get(0).id);
-  SubscriptionSources.Plan update=SubscriptionSources.plan(entries.get(0),"encrypted",result("#profile-title: Updated\n"+B),2);
+  assertEquals(4,entries.size());assertEquals(plan.entry.id,entries.get(3).id);
+  for(int i=0;i<3;i++)assertTrue(SubscriptionSources.isSystem(entries.get(i).id));
+  SubscriptionSources.Plan update=SubscriptionSources.plan(entries.get(3),"encrypted",result("#profile-title: Updated\n"+B),2);
   entries=SubscriptionSources.read(SubscriptionSources.write(entries,update.entry,null));
-  assertEquals(1,entries.size());assertEquals("First",entries.get(0).title);
-  assertEquals(2,entries.get(0).seen.size());
-  assertTrue(SubscriptionSources.read(SubscriptionSources.write(entries,null,update.entry.id)).isEmpty());
+  assertEquals(4,entries.size());assertEquals("First",entries.get(3).title);
+  assertEquals(2,entries.get(3).seen.size());
+  List<SubscriptionSources.Entry> remaining=SubscriptionSources.read(SubscriptionSources.write(entries,null,update.entry.id));
+  assertEquals(3,remaining.size());assertNull(SubscriptionSources.find(remaining,update.entry.id));
+  for(SubscriptionSources.Entry e:remaining)assertTrue(SubscriptionSources.isSystem(e.id));
  }
  @Test public void refreshPreservesCustomTitleAndListOrder()throws Exception{
   SubscriptionSources.Entry first=SubscriptionSources.plan(null,"encrypted",result("#profile-title: First\n"+A),1).entry;
@@ -53,10 +56,10 @@ public class SubscriptionSourcesTest{
   List<SubscriptionSources.Entry> ordered=Arrays.asList(second,renamed);
   SubscriptionSources.Entry updated=SubscriptionSources.plan(renamed,"encrypted",result("#profile-title: Provider\n"+B),2).entry;
   List<SubscriptionSources.Entry> saved=SubscriptionSources.read(SubscriptionSources.write(ordered,updated,null));
-  assertEquals(second.id,saved.get(0).id);
-  assertEquals(first.id,saved.get(1).id);
-  assertEquals("Custom",saved.get(1).title);
-  assertEquals(2,saved.get(1).seen.size());
+  assertEquals(second.id,saved.get(3).id);
+  assertEquals(first.id,saved.get(4).id);
+  assertEquals("Custom",saved.get(4).title);
+  assertEquals(2,saved.get(4).seen.size());
  }
  @Test public void rejectsWrongSourceAndEmptyPayload(){
   SubscriptionSources.Entry e=SubscriptionSources.plan(null,"encrypted",result(A),1).entry;

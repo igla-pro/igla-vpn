@@ -123,7 +123,7 @@ final class DnsSettings {
         return new DnsSettings(enabled,value,fake,remote.address(),domestic.address(),strategy,hostText(),
             directSource,byeDpiSource,byeDpi.address(),vpnCustom,vpnSource,resolvedNetwork);
     }
-    boolean supports(boolean xray) {return !enabled||!xray||(!vpnEndpoint().type.equals("tls")&&(!split||((directSource!=Source.CUSTOM||!domestic.type.equals("tls"))&&(byeDpiSource!=Source.CUSTOM||!byeDpi.type.equals("tls"))))&&!fake);}
+    boolean supports(boolean xray) {return !enabled||!xray||!fake;}
     void validate(RoutingSettings routing) {
         if(routing.domainStrategy!=RoutingSettings.DomainStrategy.AS_IS && (!enabled||fake))
             throw new IllegalArgumentException("Стратегия разрешения требует пользовательский DNS без FakeDNS");

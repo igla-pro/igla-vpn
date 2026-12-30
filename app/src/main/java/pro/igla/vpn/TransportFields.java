@@ -15,7 +15,7 @@ final class TransportFields {
     static {for(String[] keys:new String[][]{TCP,TLS,FRAGMENT,NOISE,CDN}) Collections.addAll(KEYS,keys);}
     final Map<String,String> values=new LinkedHashMap<>();
     final Set<String> override=new LinkedHashSet<>();
-    String echStaticDraft="";
+    String echStaticDraft="",fragmentPacketsDraft="";
     // Subscription-only CDN destination; Host and SNI are shared with the transport fields.
     String cdnEndpoint=null;
     int cdnTimeout=90;
@@ -24,6 +24,7 @@ final class TransportFields {
         try{
             JSONObject root=new JSONObject(raw),v=root.optJSONObject("values");JSONArray o=root.optJSONArray("override");
             fields.echStaticDraft=root.optString("echStaticDraft","");
+            fields.fragmentPacketsDraft=root.optString("fragmentPacketsDraft","");
             if(root.has("cdnEndpoint"))fields.cdnEndpoint=root.optString("cdnEndpoint","");
             fields.cdnTimeout=root.optInt("cdnTimeout",90);
             if(v!=null)for(String key:KEYS)if(v.has(key)&&!v.isNull(key))fields.values.put(key,v.getString(key));
@@ -32,7 +33,7 @@ final class TransportFields {
         }catch(JSONException e){throw new IllegalArgumentException("Повреждены параметры транспорта",e);}
     }
     String serialize(){
-        try{JSONObject root=new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).put("echStaticDraft",echStaticDraft);
+        try{JSONObject root=new JSONObject().put("values",new JSONObject(values)).put("override",new JSONArray(override)).put("echStaticDraft",echStaticDraft).put("fragmentPacketsDraft",fragmentPacketsDraft);
             if(cdnEndpoint!=null)root.put("cdnEndpoint",cdnEndpoint).put("cdnTimeout",cdnTimeout);
             return root.toString();}
         catch(JSONException e){throw new IllegalStateException(e);}

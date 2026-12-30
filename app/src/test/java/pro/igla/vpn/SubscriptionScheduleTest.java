@@ -59,7 +59,7 @@ public class SubscriptionScheduleTest {
   first=first.withSchedule(first.schedule.configure(48,true,true,H,H));
   SubscriptionSources.Entry failed=first.withSchedule(first.schedule.failed(2*H));
   assertEquals(first.members,failed.members);assertEquals(first.updatedAt,failed.updatedAt);
-  SubscriptionSources.Entry saved=SubscriptionSources.read(SubscriptionSources.write(Collections.emptyList(),failed,null)).get(0);
+  SubscriptionSources.Entry saved=SubscriptionSources.find(SubscriptionSources.read(SubscriptionSources.write(Collections.emptyList(),failed,null)),failed.id);
   assertEquals(1,saved.schedule.failures);assertEquals(48,saved.schedule.hours());assertTrue(saved.schedule.wifiOnly);
   Subscription.Result r=Subscription.decodeResult("#profile-update-interval: 1\n"+P+"\n"+Q,Collections.emptyMap(),url);
   SubscriptionSources.Plan plan=SubscriptionSources.plan(saved,saved.cipher,r,3*H);

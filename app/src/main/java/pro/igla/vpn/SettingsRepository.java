@@ -117,6 +117,7 @@ final class SettingsRepository {
     }
     String subscriptionMode(){
         String mode=storedSubscriptionMode();
+        if(!RelaySettings.enabled(context,subscriptionId)&&java.util.Arrays.asList(RelaySettings.AUTO_ORDER).contains(mode))throw new IllegalArgumentException("Relays отключены; включите HTTPS для подписок");
         if(PRESET_HTTPS.equals(mode))return commonHttpsMode();
         if(!"https".equals(mode)&&!"ech".equals(mode)&&!"fronting".equals(mode)&&!"byedpi".equals(mode)&&!"http3".equals(mode)&&!"http3_ech".equals(mode)&&!"auto_ech".equals(mode)&&!"auto_transport".equals(mode)&&!"ech_fragment".equals(mode)&&!"ech_byedpi".equals(mode)&&!"fronting_byedpi".equals(mode)&&!RelaySettings.DNSTT.equals(mode)&&!RelaySettings.DNS.equals(mode)&&!RelaySettings.API.equals(mode)&&!RelaySettings.ICMP.equals(mode)&&!RelaySettings.MASQUE.equals(mode)&&!RelaySettings.TURN.equals(mode)&&!RelaySettings.WEBRTC.equals(mode)&&!CloudRelay.mode(mode))throw new IllegalArgumentException("Неверный режим загрузки подписок");
         return mode;
@@ -131,6 +132,7 @@ final class SettingsRepository {
     java.util.List<String> subscriptionAutoModes(){
         java.util.List<String> result=new java.util.ArrayList<>();
         for(String mode:storedSubscriptionAutoModes()){
+            if(!RelaySettings.enabled(context,subscriptionId)&&java.util.Arrays.asList(RelaySettings.AUTO_ORDER).contains(mode))continue;
             String actual=PRESET_HTTPS.equals(mode)?commonHttpsMode():mode;
             if(!result.contains(actual))result.add(actual);
         }

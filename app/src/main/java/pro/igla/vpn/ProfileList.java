@@ -236,6 +236,8 @@ final class ProfileList {
         if(protocol==null || protocol.isEmpty()) return true;
         String actual=profile.protocol.toLowerCase(Locale.ROOT);
         String wanted=protocol.toLowerCase(Locale.ROOT);
+        if("igla-relay".equals(actual)){try{String mode=RelayNode.decode(profile.raw).mode;return wanted.equals(mode)||("turn".equals(wanted)&&RelaySettings.TURN.equals(mode));}catch(RuntimeException invalid){return false;}}
+        if("socks".equals(wanted))return "socks".equals(actual)||"socks5".equals(actual);
         if("hysteria2".equals(wanted)) return "hysteria2".equals(actual)||"hy2".equals(actual);
         return wanted.equals(actual);
     }

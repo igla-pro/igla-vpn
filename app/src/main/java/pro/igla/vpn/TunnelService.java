@@ -364,7 +364,7 @@ public final class TunnelService extends VpnService {
                 stopTunnel("Некорректное переключение"); return START_NOT_STICKY;
             }
             Profile target = app.profiles.get(next);
-            if(!NodeType.vpn(target)){stopTunnel("Выберите VPN-сервер");return;}
+            if(!NodeType.vpn(target)){stopTunnel("Выберите VPN-сервер");return START_NOT_STICKY;}
             String requestedMode=intent.getStringExtra(EXTRA_ENGINE_MODE);
             worker.execute(() -> switchTunnel(next, previous, target, requestedMode));
         } else if (intent == null || (!CONNECT.equals(intent.getAction()) && !AUTO_CONNECT.equals(intent.getAction()) && !CHECK.equals(intent.getAction()) && !SCAN.equals(intent.getAction()))) {
@@ -1326,13 +1326,13 @@ public final class TunnelService extends VpnService {
             Checks.Result result=routedRequest(()->new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted()).verify(),SCAN_PING_BUDGET_MS);
             if(stopping)return;
             if(result.ms<0){
-                app.main.post(()->{if(obsoleteConnectionResult())return;if(index>=0){app.recordHttps(index,result.ms);app.recordConnectionError(profile,"Связь не подтверждена");}stopTunnel("AmneziaWG · HTTPS не подтверждён · "+result.errors);});return;
+                app.main.post(()->{if(obsoleteConnectionResult())return;if(index>=0){app.recordHttps(index,result.ms);if(index<app.profiles.size())app.recordConnectionError(app.profiles.get(index),"Связь не подтверждена");}stopTunnel("AmneziaWG · HTTPS не подтверждён · "+result.errors);});return;
             }
             phase="рукопожатие";
             if(!awgSession.handshake())throw new IOException("AWG handshake not verified");
             app.main.post(()->{
                 if(obsoleteConnectionResult())return;
-                if(index>=0){app.recordHttps(index,result.ms);app.recordConnectionError(profile,"");}
+                if(index>=0){app.recordHttps(index,result.ms);if(index<app.profiles.size())app.recordConnectionError(app.profiles.get(index),"");}
                 if(checkOnly){stopTunnel(null,"AmneziaWG · сервер доступен · "+result.ms+" мс");return;}
                 app.awgMode=true;app.active=index;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
                 app.actualConnectionMode=ConnectionMode.VPN.label;

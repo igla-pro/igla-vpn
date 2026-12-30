@@ -19,6 +19,7 @@ import android.widget.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -2287,6 +2288,13 @@ public final class MainActivity extends Activity {
         }
     }
     private boolean isRelayTransport(String mode){return Arrays.asList(RelaySettings.AUTO_ORDER).contains(mode);}
+    private void addWithPicker(LinearLayout parent,String label,Runnable manual,Runnable picker,int top,int bottom){
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        flex(row,routingButton(label,manual));
+        Button more=button("…",BLUE,PANEL);more.setPadding(0,0,0,0);more.setContentDescription("Выбрать из подписок");
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMarginStart(dp(8));row.addView(more,lp);
+        more.setOnClickListener(v->picker.run());formAdd(parent,row,top,bottom);
+    }
     private void chooseUnifiedTransport(SettingsRepository settings,String id){
         if(!profileEditAllowed()||app.importing)return;
         TransportDraft draft=new TransportDraft(settings,id);
@@ -2338,13 +2346,21 @@ public final class MainActivity extends Activity {
                     }
                 });
             }
-            formAdd(panel,routingButton("+ Добавить транспорт",()->{
+            addWithPicker(panel,"+ Добавить транспорт",()->{
                 List<String> types=new ArrayList<>();
                 for(String m:RelaySettings.AUTO_ORDER)if(!draft.rows.contains(m)&&(!CloudRelay.mode(m)||RelaySettings.S3.equals(m)))types.add(m);
                 String[] labels=types.stream().map(RelaySettings::label).toArray(String[]::new);
+                if(types.isEmpty()){importNotice("Все типы relay уже добавлены");return;}
                 new AlertDialog.Builder(MainActivity.this).setTitle("Тип транспорта").setItems(labels,(d,i)->{
                     editUnifiedTransport(draft,types.get(i),this);
                 }).setNegativeButton("Отмена",null).show();
+            },()->choosePresetRelay(null,new HashSet<>(draft.rows),selected->{
+                if(!profileEditAllowed()||app.importing)return;
+                String mode=selected.mode;
+                if(draft.rows.contains(mode))return;
+                draft.appRelays.put(mode,RelaySettings.subscription(mode,selected.endpoint,selected.keyHex));
+                draft.vpnRelays.put(mode,new RelaySettings.SharedRelay(RelaySettings.local(mode,selected.endpoint,selected.keyHex,false),selected));
+                draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);draft.rows.add(mode);run();
             }),8,8);
         }};
         draw.run();dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -2425,7 +2441,8 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Тип relay").setItems(labels,(d,i)->
             showUnifiedRelayForm(null,modes[i],null,null,null,()->{})).setNegativeButton("Отмена",null).show();
     }
-    private void choosePresetRelay(String mode,java.util.function.Consumer<RelaySettings> apply){
+    private void choosePresetRelay(String mode,java.util.function.Consumer<RelaySettings> apply){choosePresetRelay(mode,Collections.emptySet(),apply);}
+    private void choosePresetRelay(String mode,Set<String> excluded,java.util.function.Consumer<RelaySettings> apply){
         try{
             List<String> labels=new ArrayList<>(),ids=new ArrayList<>();
             labels.add(NodeType.RELAY.allLabel);ids.add(NodeType.RELAY.viewId);
@@ -2441,10 +2458,10 @@ public final class MainActivity extends Activity {
                         for(Profile profile:app.subscriptionProfiles(ids.get(i))){
                             try{
                                 RelaySettings cfg=RelayNode.chainSettings(profile);
-                                if(mode.equals(cfg.mode)){candidates.add(profile);configs.put(profile,cfg);}
+                                if((mode==null||mode.equals(cfg.mode))&&!excluded.contains(cfg.mode)){candidates.add(profile);configs.put(profile,cfg);}
                             }catch(RuntimeException unsupported){/* Not supported by this relay form. */}
                         }
-                        showServerSearch(labels.get(i),candidates,()->choosePresetRelay(mode,apply),
+                        showServerSearch(labels.get(i),candidates,()->choosePresetRelay(mode,excluded,apply),
                             profile->apply.accept(configs.get(profile)));
                     }catch(RuntimeException invalid){importNotice("Не удалось открыть список relay");}
                 }).setNegativeButton("Отмена",null).show();
@@ -2455,9 +2472,10 @@ public final class MainActivity extends Activity {
         if(RelaySettings.DNSTT.equals(mode)){showDnsttForm(draft,base,redraw);return;}
         boolean vpnUdpAllowed=RelaySettings.API.equals(mode)||RelaySettings.ICMP.equals(mode);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
-        EditText nodeName=draft==null?relayPasteField(panel,"Название сервера","Необязательно",""):null;
+        boolean newNode=draft==null||!draft.rows.contains(mode);
+        EditText nodeName=newNode?relayPasteField(panel,"Название сервера","Необязательно",""):null;
         LinearLayout commonFields=box(true);
-        Button fromList=draft==null?null:button("Выбрать из списка Relays",BLUE,PANEL);
+        Button fromList=newNode?null:button("Выбрать из списка Relays",BLUE,PANEL);
         if(fromList!=null)formAdd(panel,fromList,0,8);
         final boolean cloud=CloudRelay.mode(mode);
         final CloudRelay saved=cloud&&base!=null?CloudRelay.parse(mode,base.endpoint):null;
@@ -2561,10 +2579,8 @@ public final class MainActivity extends Activity {
                 RelaySettings nextSub=RelaySettings.subscription(mode,address,secret);
                 RelaySettings input=RelaySettings.local(mode,address,secret,vpnUdpAllowed&&udpIngress.isChecked());
                 RelaySettings.SharedRelay nextShared=new RelaySettings.SharedRelay(input,RelaySettings.local(mode,address,secret,(!turn||turnMode.getSelectedItemPosition()==2)&&udpLocal.isChecked()));
-                if(draft==null){
-                    Profile node=RelayNode.create(nextShared.local,nodeName.getText().toString().trim());
-                    dialog.dismiss();importPayload(node.raw,true);return;
-                }
+                if(newNode)app.addManualNode(RelayNode.create(nextShared.local,nodeName.getText().toString().trim()));
+                if(draft==null){openSavedSubscription(SubscriptionSources.addedId(NodeType.RELAY),dialog);return;}
                 draft.appRelays.put(mode,nextSub);
                 draft.vpnRelays.put(mode,nextShared);
                 draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);
@@ -2576,8 +2592,9 @@ public final class MainActivity extends Activity {
     private void showDnsttForm(TransportDraft draft,RelaySettings base,Runnable redraw){
         DnsttEndpoint saved=base==null?null:DnsttEndpoint.parse(base.endpoint);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
-        EditText nodeName=draft==null?relayPasteField(panel,"Название сервера","Необязательно",""):null;
-        Button fromList=draft==null?null:button("Выбрать из списка Relays",BLUE,PANEL);
+        boolean newNode=draft==null||!draft.rows.contains(RelaySettings.DNSTT);
+        EditText nodeName=newNode?relayPasteField(panel,"Название сервера","Необязательно",""):null;
+        Button fromList=newNode?null:button("Выбрать из списка Relays",BLUE,PANEL);
         if(fromList!=null)formAdd(panel,fromList,0,8);
         EditText zone=relayPasteField(panel,"DNS-зона","t.example.org",saved==null?"":saved.zone);
         EditText resolver=relayPasteField(panel,"DNS resolver (IP)","Авто — DNS сети",saved==null?"":saved.resolver);
@@ -2604,10 +2621,8 @@ public final class MainActivity extends Activity {
                 String key=pubkey.getText().toString();
                 RelaySettings sub=RelaySettings.subscription(mode,address,key);
                 RelaySettings local=RelaySettings.local(mode,address,key,false);
-                if(draft==null){
-                    Profile node=RelayNode.create(local,nodeName.getText().toString().trim());
-                    dialog.dismiss();importPayload(node.raw,true);return;
-                }
+                if(newNode)app.addManualNode(RelayNode.create(local,nodeName.getText().toString().trim()));
+                if(draft==null){openSavedSubscription(SubscriptionSources.addedId(NodeType.RELAY),dialog);return;}
                 draft.appRelays.put(mode,sub);
                 draft.vpnRelays.put(mode,new RelaySettings.SharedRelay(local,local));
                 draft.role(draft.appOrder,mode,true);draft.role(draft.vpnOrder,mode,true);
@@ -2844,6 +2859,7 @@ public final class MainActivity extends Activity {
         p.getMenu().add(0,6,3,"Ввести вручную");
         p.getMenu().add(0,8,3,"Загрузить список прокси");
         p.getMenu().add(0,9,3,"Добавить relay вручную");
+        p.getMenu().add(0,10,3,"Добавить прокси вручную");
         p.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 7:showSubscriptionManagement();break;
             case 1:importClipboard();break;
@@ -2852,8 +2868,41 @@ public final class MainActivity extends Activity {
             case 6:if(importReady())showImport();break;
             case 8:if(importReady())showProxySourceImport();break;
             case 9:if(importReady())showManualRelay();break;
+            case 10:if(importReady())showManualProxy(null);break;
             default:return false;
         }return true;});p.show();
+    }
+    private void showManualProxy(java.util.function.Consumer<Profile> selected){
+        if(subscriptionChangeBlocked()||!importReady())return;
+        LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(12));
+        EditText name=relayPasteField(panel,"Название сервера","Необязательно","");
+        String[] schemes={"socks","socks4","socks4a","http","https","ssh"};
+        Spinner type=new Spinner(this);type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"SOCKS5","SOCKS4","SOCKS4a","HTTP","HTTPS","SSH"}));
+        formAdd(panel,routeNote("Тип прокси"),0,4);formAdd(panel,type,0,8);
+        EditText host=relayPasteField(panel,"Сервер","Домен или IP","");
+        EditText port=relayPasteField(panel,"Порт","1080","");port.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText user=relayPasteField(panel,"Логин","Необязательно","");
+        EditText password=relayPasteField(panel,"Пароль","Необязательно","");((PasteField)password).maskSecret();
+        Runnable visibility=()->setRelayFieldVisible(panel,password,type.getSelectedItemPosition()!=1&&type.getSelectedItemPosition()!=2);
+        type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int i,long id){visibility.run();}public void onNothingSelected(AdapterView<?> p){}});visibility.run();
+        styleForm(panel);ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Добавить прокси").setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Добавить",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(subscriptionChangeBlocked()||!importReady())return;
+            try{
+                int index=type.getSelectedItemPosition(),number=Integer.parseInt(port.getText().toString().trim());
+                String login=user.getText().toString(),pass=password.getText().toString();
+                if((index==1||index==2))pass="";
+                if(login.isEmpty()&&!pass.isEmpty())throw new IllegalArgumentException("Укажите логин");
+                String credentials=login.isEmpty()?null:login+(index==1||index==2?"":":"+pass);
+                java.net.URI uri=new java.net.URI(schemes[index],credentials,host.getText().toString().trim(),number,null,null,name.getText().toString().trim());
+                Profile p=Profile.parse(uri.toASCIIString());
+                if(NodeType.of(p)!=NodeType.PROXY||!ChainSettings.eligibleEntry(p))throw new IllegalArgumentException("Несовместимый прокси");
+                Profile stored=app.addManualNode(p);
+                if(selected==null)openSavedSubscription(SubscriptionSources.addedId(NodeType.PROXY),dialog);
+                else{dialog.dismiss();selected.accept(stored);}
+            }catch(Exception invalid){importNotice(invalid instanceof IllegalStateException?invalid.getMessage():"Проверьте сервер, порт и учётные данные прокси");}
+        });
     }
     private void showProxySourceImport(){
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(12));
@@ -2917,7 +2966,7 @@ public final class MainActivity extends Activity {
     }
     private SubscriptionSources.Entry activeSubscription(){return sourceFilter.isEmpty()?null:SubscriptionSources.find(app.subscriptionSources(),sourceFilter);}
     private void confirmSubscriptionDelete(SubscriptionSources.Entry entry){
-        if(SubscriptionSources.isBuiltin(entry.id)){importNotice("Встроенную подписку нельзя удалить");return;}
+        if(SubscriptionSources.isSystem(entry.id)){importNotice("Системную подписку нельзя удалить");return;}
         if(subscriptionChangeBlocked())return;
         if(!canRefreshSource()){importNotice("Отключите VPN и завершите текущую операцию");return;}
         new AlertDialog.Builder(this).setTitle("Удалить подписку?").setMessage("Список серверов сохранится.")
@@ -2934,7 +2983,7 @@ public final class MainActivity extends Activity {
             }).show();
     }
     private void renameSubscription(SubscriptionSources.Entry entry){
-        if(SubscriptionSources.isBuiltin(entry.id))return;
+        if(SubscriptionSources.isSystem(entry.id))return;
         EditText name=field("Название подписки");name.setText(entry.title);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Переименовать подписку").setView(name)
             .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
@@ -2963,7 +3012,7 @@ public final class MainActivity extends Activity {
                 Button properties=button("⚙",BLUE,PANEL);properties.setContentDescription("Свойства "+entry.title);
                 line.addView(properties,dp(44),-1);
                 properties.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();sourceActions(entry);}});
-                if(SubscriptionSources.isBuiltin(entry.id)){line.addView(new View(this),dp(44),-1);continue;}
+                if(SubscriptionSources.isSystem(entry.id)){line.addView(new View(this),dp(44),-1);continue;}
                 Button drag=button("☰",INK,PANEL);drag.setContentDescription("Перетащить "+entry.title);line.addView(drag,dp(44),-1);
                 drag.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("subscription",entry.id),new View.DragShadowBuilder(line),entry.id,0));
                 line.setOnDragListener((v,event)->{
@@ -2982,6 +3031,8 @@ public final class MainActivity extends Activity {
             }
             Button relay=button("+ Добавить relay",MINT,PANEL);content.addView(relay,-1,-2);
             relay.setOnClickListener(v->{dialog.dismiss();showManualRelay();});
+            Button proxy=button("+ Добавить прокси",MINT,PANEL);content.addView(proxy,-1,-2);
+            proxy.setOnClickListener(v->{dialog.dismiss();showManualProxy(null);});
             Button add=button("+ Добавить",MINT,PANEL);content.addView(add,-1,-2);
             add.setOnClickListener(v->{if(!subscriptionChangeBlocked()){dialog.dismiss();showAddSubscription();}});
             dialog.show();
@@ -3085,7 +3136,7 @@ public final class MainActivity extends Activity {
     }
     private void openSavedSubscription(String id,AlertDialog dialog){
         clearExportSelection();resetImportFilters();sourceFilter=id;
-        getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).apply();
+        getPreferences(MODE_PRIVATE).edit().putString("selectedSubscription",id).putString("subscriptionPickerType",app.subscriptionType(id).name()).apply();
         renderSources();if(displayed!=null){adapter.rebuild();renderCategories();}
         dialog.dismiss();showScreen(1);
     }
@@ -3189,7 +3240,7 @@ public final class MainActivity extends Activity {
         List<SubscriptionSources.Entry> targets=new ArrayList<>();
         for(SubscriptionSources.Entry entry:app.subscriptionSources())
             if(!SubscriptionSources.isBuiltin(entry.id)&&entry.type==type)targets.add(entry);
-        targets.sort((a,b)->Boolean.compare(b.id.equals(currentId),a.id.equals(currentId)));
+        targets.sort((a,b)->{int system=Boolean.compare(SubscriptionSources.isAdded(b.id),SubscriptionSources.isAdded(a.id));return system!=0?system:Boolean.compare(b.id.equals(currentId),a.id.equals(currentId));});
         List<String> labels=new ArrayList<>();for(SubscriptionSources.Entry e:targets)labels.add(e.title);
         labels.add("Создать новую подписку");
         new AlertDialog.Builder(this).setTitle("Выберите подписку · "+type.label)
@@ -3436,7 +3487,7 @@ public final class MainActivity extends Activity {
         LinearLayout infoHeader=box(false);infoHeader.setGravity(Gravity.CENTER_VERTICAL);
         infoHeader.addView(text("Информация",16,INK,true),new LinearLayout.LayoutParams(0,-2,1));
         Button rename=button("✎",BLUE,PANEL);rename.setContentDescription("Переименовать");rename.setTooltipText("Переименовать");
-        if(!SubscriptionSources.isBuiltin(entry.id))infoHeader.addView(rename,dp(44),dp(44));
+        if(!SubscriptionSources.isSystem(entry.id))infoHeader.addView(rename,dp(44),dp(44));
         info.addView(infoHeader,-1,-2);
         info.addView(text("Серверов: "+app.subscriptionCount(entry),14,INK,false));
         java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
@@ -4369,7 +4420,11 @@ public final class MainActivity extends Activity {
                 });
                 formAdd(rows,item,0,8);
             }
-            formAdd(rows,routingButton("+ Добавить сервер",()->chooseChainSubscription(ids,pool,this)),4,8);
+            addWithPicker(rows,"+ Добавить прокси",()->showManualProxy(profile->{
+                String id=ProfileList.identity(profile);
+                if(ids.contains(id)){importNotice("Этот прокси уже в цепочке");return;}
+                pool.put(id,profile);ids.add(id);run();
+            }),()->chooseChainSubscription(ids,pool,this),4,8);
         }};
         rows.setVisibility(enabled.isChecked()?View.VISIBLE:View.GONE);
         enabled.setOnCheckedChangeListener((v,checked)->rows.setVisibility(checked?View.VISIBLE:View.GONE));
@@ -4389,10 +4444,9 @@ public final class MainActivity extends Activity {
             for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.PROXY,NodeType.RELAY}){
                 if(type==NodeType.RELAY&&hasRelay)continue;
                 labels.add(type.allLabel);types.add(type);sources.add(null);
-            }
-            for(SubscriptionSources.Entry entry:entries){
-                if(entry.type==NodeType.DNS||entry.type==null||entry.type==NodeType.RELAY&&hasRelay)continue;
-                labels.add(entry.title+" · "+entry.type.label);types.add(entry.type);sources.add(entry);
+                for(SubscriptionSources.Entry entry:entries)if(entry.type==type){
+                    labels.add(entry.title+" · "+type.label);types.add(type);sources.add(entry);
+                }
             }
             new AlertDialog.Builder(this).setTitle("Выберите подписку")
                 .setItems(labels.toArray(new String[0]),(d,i)->{
@@ -5972,7 +6026,7 @@ public final class MainActivity extends Activity {
         java.util.Set<String> next=app.subscriptionMembers(sourceFilter);
         int count=next.size();
         providerStatus.setText((selected==null?app.subscriptionType(sourceFilter).allLabel:selected.title)+" · "+count+"  ▾");
-        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));subscriptionInfo.setEnabled(selected!=null);subscriptionClear.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));
+        subscriptionRefresh.setEnabled(selected!=null&&selected.hasSource());subscriptionDelete.setEnabled(selected!=null&&!SubscriptionSources.isSystem(selected.id));subscriptionInfo.setEnabled(selected!=null);subscriptionClear.setEnabled(selected!=null&&!SubscriptionSources.isBuiltin(selected.id));
         if(!java.util.Objects.equals(next,sourceMembers)){
             sourceMembers=next;categoriesFrom=null;categorySignature="";
             if(!categoryFilter.isEmpty()&&displayed!=null){boolean found=false;for(int i=0;i<displayed.size();i++)if(ServerImportPolicy.includes(sourceMembers,displayed.get(i))&&groupKey(i).equals(categoryFilter)){found=true;break;}if(!found)categoryFilter="";}

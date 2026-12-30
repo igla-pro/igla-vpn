@@ -3072,8 +3072,13 @@ public final class MainActivity extends Activity {
                     picker.dismiss();showScreen(1);
                 });
             }
-            };kind.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int pos,long id){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
-            kind.setSelection(0);refresh.run();picker.show();
+            };
+            int remembered=0;
+            String savedKind=getPreferences(MODE_PRIVATE).getString("subscriptionPickerType",NodeType.VPN.name());
+            for(NodeType type:NodeType.values())if(type.name().equals(savedKind))remembered=type.ordinal();
+            kind.setSelection(remembered);
+            kind.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int pos,long id){getPreferences(MODE_PRIVATE).edit().putString("subscriptionPickerType",NodeType.values()[pos].name()).apply();refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
+            refresh.run();picker.show();
         }catch(RuntimeException e){importNotice("Не удалось открыть список подписок");}
     }
     private boolean importReady(){

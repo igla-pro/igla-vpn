@@ -10,16 +10,18 @@ final class SubscriptionSources {
  static boolean isBuiltin(String id){return BUILTIN_ID.equals(id);}
  static final String ADDED_TITLE="Добавленные";
  static final String ADDED_PROXY_ID=SubscriptionMetadata.hash("builtin:added:proxy:v1"),ADDED_RELAY_ID=SubscriptionMetadata.hash("builtin:added:relay:v1");
- static boolean isAdded(String id){return ADDED_PROXY_ID.equals(id)||ADDED_RELAY_ID.equals(id);}
+ static final String ADDED_DNS_ID=SubscriptionMetadata.hash("builtin:added:dns:v1");
+ static boolean isAdded(String id){return ADDED_PROXY_ID.equals(id)||ADDED_RELAY_ID.equals(id)||ADDED_DNS_ID.equals(id);}
  static boolean isSystem(String id){return isBuiltin(id)||isAdded(id);}
  static String addedId(NodeType type){
   if(NodeType.category(type)==NodeType.VPN)return BUILTIN_ID;
   if(type==NodeType.RELAY)return ADDED_RELAY_ID;
+  if(type==NodeType.DNS)return ADDED_DNS_ID;
   throw new IllegalArgumentException("Нет системного списка для этого типа");
  }
  static String canonicalSource(String id){return ADDED_PROXY_ID.equals(id)?BUILTIN_ID:NodeType.PROXY.viewId.equals(id)?NodeType.VPN.viewId:id;}
  private static void ensureAdded(List<Entry> entries){
-  for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.RELAY}){
+  for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.RELAY,NodeType.DNS}){
    String id=addedId(type);
    if(find(entries,id)==null)entries.add(new Entry(id,"",ADDED_TITLE,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),type));
   }
@@ -64,7 +66,7 @@ final class SubscriptionSources {
   }
  }
  static List<Entry> read(String raw)throws JSONException{
-  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES+3)throw new JSONException("Too many sources");
+  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES+4)throw new JSONException("Too many sources");
   List<Entry> result=new ArrayList<>();Set<String> ids=new HashSet<>();
   for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
   if(ordinaryCount(result)>MAX_SOURCES)throw new JSONException("Too many sources");

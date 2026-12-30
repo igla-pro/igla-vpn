@@ -89,9 +89,19 @@ public class DnsManagerTest {
         assertFalse(r.unsuitable());
         assertEquals(ScanPolicy.TUN_DNS_ERROR,ScanPolicy.displayError(r));
     }
-    @Test public void dotAndFakeNeverSilentlyDowngraded() {
+    @Test public void dotAndFakeNeverSilentlyDowngraded() throws Exception {
         DnsSettings dot=new DnsSettings(true,false,false,"tls://1.1.1.1","https://1.0.0.1",DnsSettings.Strategy.AUTO,"");
-        assertFalse(dot.supports(true)); assertTrue(dot.supports(false));
+        assertTrue(dot.supports(true)); assertTrue(dot.supports(false));
+        String base=XrayConfig.create(Profile.parse("socks://192.0.2.1:1080"));
+        JSONObject config=new JSONObject(DnsManager.compile(base,true,RoutingSettings.defaults(),dot));
+        JSONArray out=config.getJSONArray("outbounds");
+        JSONObject tls=null;
+        for(int i=0;i<out.length();i++)if(out.getJSONObject(i).optString("tag").equals("dns-dot-dns-remote"))tls=out.getJSONObject(i);
+        assertNotNull(tls);
+        JSONObject stream=tls.getJSONObject("streamSettings");
+        assertEquals("tls",stream.getString("security"));
+        assertFalse(stream.getJSONObject("tlsSettings").getBoolean("allowInsecure"));
+        assertEquals("proxy",stream.getJSONObject("sockopt").getString("dialerProxy"));
         DnsSettings fake=new DnsSettings(true,false,true,"https://1.1.1.1","https://1.0.0.1",DnsSettings.Strategy.AUTO,"");
         assertFalse(fake.supports(true)); assertTrue(fake.supports(false));
     }

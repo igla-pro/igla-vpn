@@ -2394,6 +2394,31 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Тип relay").setItems(labels,(d,i)->
             showUnifiedRelayForm(null,modes[i],null,null,null,()->{})).setNegativeButton("Отмена",null).show();
     }
+    private void choosePresetRelay(String mode,java.util.function.Consumer<RelaySettings> apply){
+        try{
+            List<String> labels=new ArrayList<>(),ids=new ArrayList<>();
+            labels.add(NodeType.RELAY.allLabel);ids.add(NodeType.RELAY.viewId);
+            for(SubscriptionSources.Entry entry:app.subscriptionSources()){
+                if(entry.type!=NodeType.RELAY)continue;
+                labels.add(entry.title);ids.add(entry.id);
+            }
+            new AlertDialog.Builder(this).setTitle("Выберите подписку Relays")
+                .setItems(labels.toArray(new String[0]),(d,i)->{
+                    try{
+                        List<Profile> candidates=new ArrayList<>();
+                        java.util.Map<Profile,RelaySettings> configs=new java.util.IdentityHashMap<>();
+                        for(Profile profile:app.subscriptionProfiles(ids.get(i))){
+                            try{
+                                RelaySettings cfg=RelayNode.chainSettings(profile);
+                                if(mode.equals(cfg.mode)){candidates.add(profile);configs.put(profile,cfg);}
+                            }catch(RuntimeException unsupported){/* Not supported by this relay form. */}
+                        }
+                        showServerSearch(labels.get(i),candidates,()->choosePresetRelay(mode,apply),
+                            profile->apply.accept(configs.get(profile)));
+                    }catch(RuntimeException invalid){importNotice("Не удалось открыть список relay");}
+                }).setNegativeButton("Отмена",null).show();
+        }catch(RuntimeException invalid){importNotice("Не удалось открыть подписки Relays");}
+    }
     private void showUnifiedRelayForm(TransportDraft draft,String mode,RelaySettings sub,RelaySettings oldVpn,RelaySettings oldLocal,Runnable redraw){
         RelaySettings shared=oldVpn!=null?oldVpn:oldLocal,base=shared!=null?shared:sub;
         if(RelaySettings.DNSTT.equals(mode)){showDnsttForm(draft,base,redraw);return;}
@@ -2401,6 +2426,8 @@ public final class MainActivity extends Activity {
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         EditText nodeName=draft==null?relayPasteField(panel,"Название сервера","Необязательно",""):null;
         LinearLayout commonFields=box(true);
+        Button fromList=draft==null?null:button("Выбрать из списка Relays",BLUE,PANEL);
+        if(fromList!=null)formAdd(panel,fromList,0,8);
         final boolean cloud=CloudRelay.mode(mode);
         final CloudRelay saved=cloud&&base!=null?CloudRelay.parse(mode,base.endpoint):null;
         Spinner provider=null;
@@ -2463,6 +2490,18 @@ public final class MainActivity extends Activity {
             });
             visibility.run();
         }
+        if(fromList!=null)fromList.setOnClickListener(v->choosePresetRelay(mode,selected->{
+            if(cloud){
+                CloudRelay cfg=CloudRelay.parse(mode,selected.endpoint);
+                endpoint.setText(cfg.host);region.setText(cfg.region);bucket.setText(cfg.bucket);
+                prefix.setText(cfg.prefix);access.setText(cfg.access);secretKey.setText(cfg.secret);
+            }else if(turn){
+                TurnRelayEndpoint cfg=TurnRelayEndpoint.parse(selected.endpoint);
+                turnMode.setSelection(TurnRelayEndpoint.AUTO.equals(cfg.mode)?0:TurnRelayEndpoint.TCP.equals(cfg.mode)?1:2);
+                endpoint.setText(cfg.server);peer.setText(cfg.peer);login.setText(cfg.username);password.setText(cfg.password);
+            }else endpoint.setText(selected.endpoint);
+            key.setText(selected.keyHex);udpLocal.setChecked(selected.udp);
+        }));
         styleForm(panel);
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(RelaySettings.label(mode)).setView(scroll)
@@ -2504,6 +2543,8 @@ public final class MainActivity extends Activity {
         DnsttEndpoint saved=base==null?null:DnsttEndpoint.parse(base.endpoint);
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(12),dp(16),dp(16));
         EditText nodeName=draft==null?relayPasteField(panel,"Название сервера","Необязательно",""):null;
+        Button fromList=draft==null?null:button("Выбрать из списка Relays",BLUE,PANEL);
+        if(fromList!=null)formAdd(panel,fromList,0,8);
         EditText zone=relayPasteField(panel,"DNS-зона","t.example.org",saved==null?"":saved.zone);
         EditText resolver=relayPasteField(panel,"DNS resolver (IP)","Авто — DNS сети",saved==null?"":saved.resolver);
         EditText pubkey=relayPasteField(panel,"Публичный ключ DNSTT","64 hex-символа",base==null?"":base.keyHex);
@@ -2511,6 +2552,11 @@ public final class MainActivity extends Activity {
         EditText pass=relayPasteField(panel,"SSH пароль","Пароль SSH",saved==null?"":saved.password);
         pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         EditText pin=relayPasteField(panel,"Отпечаток SSH сервера","SHA256:…",saved==null?"":saved.fingerprint);
+        if(fromList!=null)fromList.setOnClickListener(v->choosePresetRelay(RelaySettings.DNSTT,selected->{
+            DnsttEndpoint cfg=DnsttEndpoint.parse(selected.endpoint);
+            zone.setText(cfg.zone);resolver.setText(cfg.resolver);pubkey.setText(selected.keyHex);
+            user.setText(cfg.user);pass.setText(cfg.password);pin.setText(cfg.fingerprint);
+        }));
         if(!DnsttCarrier.available(this))formAdd(panel,text("DNSTT отсутствует в этой сборке",14,INK,false),8,8);
         styleForm(panel);
         ScrollView scroll=new ScrollView(this);scroll.addView(panel);
@@ -4305,6 +4351,18 @@ public final class MainActivity extends Activity {
         }catch(RuntimeException invalid){importNotice("Не удалось открыть подписки");}
     }
     private void showChainServerSearch(String title,List<Profile> candidates,List<String> ids,java.util.Map<String,Profile> pool,Runnable redraw){
+        showServerSearch(title,candidates,()->chooseChainSubscription(ids,pool,redraw),profile->{
+            String id=ProfileList.identity(profile);
+            if(!ids.contains(id)){
+                if(NodeType.of(profile)==NodeType.RELAY){
+                    if(ids.stream().anyMatch(existing->pool.get(existing)!=null&&NodeType.of(pool.get(existing))==NodeType.RELAY))return;
+                    ids.add(0,id);
+                }else ids.add(id);
+                pool.put(id,profile);redraw.run();
+            }
+        });
+    }
+    private void showServerSearch(String title,List<Profile> candidates,Runnable chooseSubscription,java.util.function.Consumer<Profile> select){
         LinearLayout panel=box(true);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск серверов");
         search.setInputType(InputType.TYPE_CLASS_TEXT);search.setTextColor(INK);search.setHintTextColor(MUTED);
@@ -4337,19 +4395,13 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(Editable s){}
         });
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(panel)
-            .setNeutralButton("Подписки",(d,w)->chooseChainSubscription(ids,pool,redraw))
+            .setNeutralButton("Подписки",(d,w)->chooseSubscription.run())
             .setNegativeButton("Отмена",null).create();
         list.setOnItemClickListener((parent,v,position,itemId)->{
             if(position<0||position>=visible.size())return;
-            Profile profile=visible.get(position);String id=ProfileList.identity(profile);
-            if(!ids.contains(id)){
-                if(NodeType.of(profile)==NodeType.RELAY){
-                    if(ids.stream().anyMatch(existing->pool.get(existing)!=null&&NodeType.of(pool.get(existing))==NodeType.RELAY))return;
-                    ids.add(0,id);
-                }else ids.add(id);
-                pool.put(id,profile);redraw.run();
-            }
+            Profile profile=visible.get(position);
             dialog.dismiss();
+            try{select.accept(profile);}catch(RuntimeException invalid){importNotice("Не удалось выбрать сервер");}
         });
         update.run();panel.setFocusableInTouchMode(true);panel.requestFocus();dialog.show();
         if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);

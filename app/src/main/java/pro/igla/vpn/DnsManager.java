@@ -32,7 +32,9 @@ final class DnsManager {
         return j;
     }
     private static JSONObject xserver(DnsSettings.Endpoint e,String tag) throws JSONException {
-        String address=e.type.equals("udp")?e.host:e.address();
+        // The native TCP DNS client supplies length-prefixed messages.
+        // The corresponding internal DNS route adds verified TLS for DoT.
+        String address=e.type.equals("udp")?e.host:e.type.equals("tls")?"tcp"+e.address().substring(3):e.address();
         JSONObject j=new JSONObject().put("address",address).put("tag",tag).put("finalQuery",true);
         if(e.type.equals("udp"))j.put("port",e.port);
         return j;
@@ -130,7 +132,7 @@ final class DnsManager {
         JSONArray rules=new JSONArray();
         for(int i=0;i<previous.length();i++){
             rules.put(previous.get(i));
-            if(i==1)rules.put(xroute("dns-remote-backup","proxy"));
+            if(i==1)rules.put(xroute("dns-remote-backup",xDnsTarget(root,new Choice(settings.domestic,"proxy"),"dns-remote-backup")));
         }
         root.getJSONObject("routing").put("rules",rules);
         return root.toString();
@@ -172,7 +174,7 @@ final class DnsManager {
         if(!settings.enabled)return base;
         settings.requireResolvedNetwork();
         if(settings.split)return compileSelected(base,xray,routing,settings,geo,null,true);
-        if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает DoT или FakeDNS");
+        if(!settings.supports(xray)) throw new IllegalArgumentException("DNS: выбранное ядро не поддерживает FakeDNS");
         JSONObject root=new JSONObject(base);
         String fallback=settings.split&&routing.mode==RoutingSettings.Mode.SELECTED?"domestic":"remote";
         List<RoutingSettings.Rule> domainRules=new ArrayList<>();
@@ -217,7 +219,7 @@ final class DnsManager {
             if(route==null){route=new JSONObject();root.put("routing",route);}
             JSONArray previous=route.optJSONArray("rules");
             JSONArray rules=new JSONArray().put(xroute("dns-remote",primaryXTarget(root,settings)));
-            if(settings.split)rules.put(xroute("dns-domestic","direct"));
+            if(settings.split)rules.put(xroute("dns-domestic",xDnsTarget(root,new Choice(settings.domestic,"direct"),"dns-domestic")));
             rules.put(xroute("tun","vpn-dns").put("port","53"));
             if(previous!=null)for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
             route.put("rules",rules);
@@ -262,8 +264,6 @@ final class DnsManager {
             if(bye&&(target==null||"udp".equals(endpoint.type)))
                 throw new java.io.IOException("DNS через ByeDPI требует TCP/HTTPS и активный TCP-переход");
         }
-        if(xray&&"tls".equals(endpoint.type))
-            throw new java.io.IOException("DoT выбранного DNS требует sing-box");
         return new Choice(endpoint,target);
     }
     private static Choice primaryChoice(DnsSettings settings){
@@ -274,7 +274,7 @@ final class DnsManager {
         return choice.target.equals(primary.target)&&choice.endpoint.address().equals(primary.endpoint.address());
     }
     private static String primaryXTarget(JSONObject root,DnsSettings settings)throws JSONException{
-        return addXTarget(root,primaryChoice(settings));
+        return xDnsTarget(root,primaryChoice(settings),"dns-remote");
     }
     private static boolean hasOutbound(JSONObject root,String tag)throws JSONException{
         JSONArray out=root.getJSONArray("outbounds");
@@ -291,6 +291,37 @@ final class DnsManager {
         if(!hasOutbound(root,"dns-source-direct"))
             root.getJSONArray("outbounds").put(new JSONObject().put("protocol","freedom").put("tag","dns-source-direct"));
         return "dns-source-direct";
+    }
+    // TLS wraps the TCP stream before it enters the selected outbound.
+    // The literal resolver IP is the certificate identity; no bootstrap or
+    // insecure mode is introduced. Only internal DNS rules use these tags.
+    private static String xDnsTarget(JSONObject root,Choice choice,String dnsTag)throws JSONException{
+        String target=addXTarget(root,choice);
+        if(!"tls".equals(choice.endpoint.type))return target;
+        if(!hasOutbound(root,target))throw new JSONException("DoT: DNS outbound unavailable: "+target);
+        String dotTag="dns-dot-"+dnsTag;
+        JSONObject outbound=new JSONObject().put("protocol","freedom").put("tag",dotTag)
+            .put("settings",new JSONObject())
+            .put("streamSettings",new JSONObject().put("network","tcp").put("security","tls")
+                .put("tlsSettings",new JSONObject().put("serverName",choice.endpoint.host)
+                    .put("allowInsecure",false).put("minVersion","1.2"))
+                .put("sockopt",new JSONObject().put("dialerProxy",target)));
+        JSONArray out=root.getJSONArray("outbounds");
+        for(int i=0;i<out.length();i++){
+            if(dotTag.equals(out.getJSONObject(i).optString("tag"))){
+                out.put(i,outbound);return dotTag;
+            }
+        }
+        out.put(outbound);
+        return dotTag;
+    }
+    private static void removeDotOutbounds(JSONObject root)throws JSONException{
+        JSONArray old=root.getJSONArray("outbounds"),kept=new JSONArray();
+        for(int i=0;i<old.length();i++){
+            JSONObject outbound=old.getJSONObject(i);
+            if(!outbound.optString("tag").startsWith("dns-dot-"))kept.put(outbound);
+        }
+        root.put("outbounds",kept);
     }
     private static DnsSettings unsplit(DnsSettings settings){
         return settings.withSplit(false);
@@ -339,8 +370,9 @@ final class DnsManager {
                         .put("domains",arr(xdomain(rule,geo))).put("skipFallback",true));
                 servers.put(xserver(choices.get(routing.fallback()).endpoint,finalTag));
             }
+            removeDotOutbounds(root);
             for(Map.Entry<String,Choice> entry:unique.entrySet())
-                routes.put(xroute(entry.getKey(),addXTarget(root,entry.getValue())));
+                routes.put(xroute(entry.getKey(),xDnsTarget(root,entry.getValue(),entry.getKey())));
             JSONObject routingConfig=root.getJSONObject("routing");
             JSONArray previous=routingConfig.getJSONArray("rules");
             for(int i=0;i<previous.length();i++){
@@ -428,7 +460,7 @@ final class DnsManager {
                         .put("settings",new JSONObject().put("rewriteAddress",endpoint.host)
                             .put("rewritePort",endpoint.port).put("rewriteNetwork",endpoint.type).put("rules",rules))
                         .put("streamSettings",new JSONObject().put("sockopt",new JSONObject().put("dialerProxy",detour))));
-                }else if("https".equals(endpoint.type)){
+                }else if("https".equals(endpoint.type)||"tls".equals(endpoint.type)){
                     target=action==RoutingSettings.Action.DIRECT?"dns-owner-direct":"dns-owner-byedpi";
                     String upstream=target+"-upstream";
                     JSONObject dedicated=new JSONObject(root.getJSONObject("dns").toString());
@@ -444,7 +476,7 @@ final class DnsManager {
                     root.getJSONArray("outbounds").put(new JSONObject().put("protocol","dns").put("tag",target)
                         .put("settings",new JSONObject().put("dnsConfig",dedicated).put("rules",policy)));
                     JSONArray prior=root.getJSONObject("routing").getJSONArray("rules");
-                    JSONArray updated=new JSONArray().put(xroute(upstream,addXTarget(root,selected)));
+                    JSONArray updated=new JSONArray().put(xroute(upstream,xDnsTarget(root,selected,upstream)));
                     for(int i=0;i<prior.length();i++)updated.put(prior.getJSONObject(i));
                     root.getJSONObject("routing").put("rules",updated);
                 }
@@ -611,8 +643,14 @@ final class DnsManager {
         if(xray){
             dns.put("servers",new JSONArray().put(xserver(c.endpoint,"dns-remote")));
             JSONArray previous=root.getJSONObject("routing").getJSONArray("rules");
-            JSONArray rules=new JSONArray().put(xroute("dns-remote",addXTarget(root,c)));
-            for(int i=0;i<previous.length();i++)rules.put(previous.get(i));
+            removeDotOutbounds(root);
+            JSONArray rules=new JSONArray().put(xroute("dns-remote",xDnsTarget(root,c,"dns-remote")));
+            for(int i=0;i<previous.length();i++){
+                JSONObject rule=previous.getJSONObject(i);
+                JSONArray inbound=rule.optJSONArray("inboundTag");
+                if(inbound!=null&&inbound.length()==1&&"dns-remote".equals(inbound.optString(0)))continue;
+                rules.put(rule);
+            }
             root.getJSONObject("routing").put("rules",rules);
         }else{
             JSONArray previous=dns.getJSONArray("servers"),servers=new JSONArray();

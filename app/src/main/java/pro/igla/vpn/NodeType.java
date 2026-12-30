@@ -31,7 +31,7 @@ enum NodeType {
         for(Profile p:pool){String id=ProfileList.identity(p);if(ids.contains(id)&&of(p)==type)result.add(id);}
         return result;
     }
-    static boolean reserved(String name){for(NodeType t:values())if(ProfileList.groupKey(t.allLabel).equals(ProfileList.groupKey(name)))return true;return false;}
+    static boolean reserved(String name){if(ProfileList.groupKey(SubscriptionSources.ADDED_TITLE).equals(ProfileList.groupKey(name)))return true;for(NodeType t:values())if(ProfileList.groupKey(t.allLabel).equals(ProfileList.groupKey(name)))return true;return false;}
     static boolean isDoh(String raw){
         try{URI u=URI.create(raw);return "https".equalsIgnoreCase(u.getScheme())&&"/dns-query".equals(u.getPath())&&u.getHost()!=null;}catch(Exception invalid){return false;}
     }

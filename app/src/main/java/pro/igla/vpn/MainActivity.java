@@ -3402,6 +3402,23 @@ public final class MainActivity extends Activity {
         info.addView(text("Серверов: "+app.subscriptionCount(entry),14,INK,false));
         java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT);
         info.addView(routeNote("Последнее обновление: "+(entry.updatedAt>0?date.format(new java.util.Date(entry.updatedAt)):"не было")));
+        if(entry.type==NodeType.VPN){
+            List<Profile> members=app.subscriptionProfiles(entry.id);
+            int tested=0,httpsOk=0,httpsFailed=0,speedCount=0;long last=0;double speedSum=0;
+            for(Profile profile:members){
+                SavedServerTests saved=app.savedTests(profile);
+                Long ms=saved.httpsMs();Double mbps=saved.mbps();
+                if(saved.latestAt()>0||app.tcpLatency(profile)>=0)tested++;
+                if(ms!=null){if(ms>=0)httpsOk++;else httpsFailed++;}
+                if(mbps!=null&&mbps>0){speedCount++;speedSum+=mbps;}
+                last=Math.max(last,saved.latestAt());
+            }
+            info.addView(routeNote("Результаты тестов: "+tested+" из "+members.size()));
+            info.addView(routeNote("HTTPS: успешно "+httpsOk+" · без ответа "+httpsFailed));
+            if(speedCount>0)info.addView(routeNote("Средняя скорость: "+TunTraffic.speedLabel(speedSum/speedCount)+" · измерено "+speedCount));
+            if(last>0)info.addView(routeNote("Последний тест: "+date.format(new java.util.Date(last))));
+        }
+
         if(!entry.hasSource())info.addView(routeNote("Локальная подписка · без источника"));
         else try{
             String url=SubscriptionVault.open(entry.id,entry.cipher);
@@ -5670,8 +5687,14 @@ public final class MainActivity extends Activity {
         homeProtocol.setText(validIndex?XrayConfig.connectionLabel(displayed.get(current))+(connected?" · "+app.activeEngine:"")+(homeInsecure?" · TLS без проверки":""):"—");
         homeProtocol.setTextColor(homeInsecure?PEACH:INK);
         Long ms=validIndex?app.latency.get(current):null;Double speed=validIndex?app.connectedSpeeds.get(current):null;
+        boolean savedHome=false;
+        if(validIndex){
+            SavedServerTests saved=app.savedTests(displayed.get(current));
+            if(ms==null&&saved.httpsMs()!=null){ms=saved.httpsMs();savedHome=true;}
+            if(speed==null&&saved.mbps()!=null){speed=saved.mbps();savedHome=true;}
+        }
         long tcp=validIndex?app.tcpLatency(displayed.get(current)):-1;
-        homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+" · HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+" · "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —"));
+        homeMeasured.setText("TCP: "+(tcp>=0?tcp+" мс":"—")+" · HTTPS: "+(ms!=null&&ms>=0?ms+" мс":"—")+" · "+(speed!=null&&speed>0?TunTraffic.speedLabel(speed):"Скорость —")+(savedHome?" · сохранено":""));
         if(app.byeDpiMode){
             heroName.setText(app.specialVpnLabel());
             homeServer.setText(wanted.localRouted()?"VPN отключён":udp==ByeDpiUdpPolicy.VPN&&validIndex?name(current)+" · только UDP  ›":"Локальный прокси");
@@ -6092,7 +6115,7 @@ public final class MainActivity extends Activity {
             collapsed.retainAll(existing);
             allOrdered.clear();
             long[] values=latencySort==0?null:new long[displayed.size()];
-            if(values!=null)for(int i:visible){Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);values[i]=value==null||value<0?Long.MAX_VALUE:value;}
+            if(values!=null)for(int i:visible){Long value=latencySort==1?Long.valueOf(app.tcpLatency(displayed.get(i))):app.latency.get(i);if(value==null&&latencySort!=1)value=app.savedTests(displayed.get(i)).httpsMs();values[i]=value==null||value<0?Long.MAX_VALUE:value;}
             for(ProfileList.NameGroup group:groups){
                 if(values!=null)group.indices.sort(java.util.Comparator.comparingLong(i->values[i]));
                 allOrdered.addAll(group.indices);
@@ -6498,12 +6521,16 @@ public final class MainActivity extends Activity {
             restingAlpha=scanning&&!scanCurrent&&measured==null&&app.scanOwner()!=null&&app.scanOwner().includes(ProfileList.identity(item))?.55f:1f;
             applyProfileDrag(sameRow&&dragMoved);
             if(app.checkpointScan()&&measured==null&&!active)ms=null; // stale batch latency is not a fresh measurement
+            SavedServerTests saved=app.savedTests(item);
+            boolean historical=ms==null&&saved.httpsMs()!=null;
+            if(historical)ms=saved.httpsMs();
             String delay="";
             String speed="";
             String problem=app.connectionError(item);
             if(problem==null&&measured!=null){
                 problem=ScanPolicy.displayError(measured);
             }
+            if(problem==null&&measured==null&&saved.latestAt()>0&&!saved.problem().isEmpty()){problem=saved.problem();historical=true;}
             if(problem==null)problem=ms!=null&&ms<0?"Нет соединения":"";
             if(problem.isEmpty()&&measured!=null&&measured.ms>=0){
                 if(measured.byeDpiUsed())delay+=" · + ByeDPI";
@@ -6516,8 +6543,10 @@ public final class MainActivity extends Activity {
             else if(measured!=null&&measured.mbps>0)
                 speed=(active&&ConnectionMode.COMBINED.label.equals(app.actualConnectionMode)?"Тест: ↓ ":"↓ ")+TunTraffic.speedLabel(measured.mbps);
             else if(measured!=null&&(measured.speedUnmeasured()||(measured.verdict==ScanPolicy.Verdict.TIMEOUT&&measured.ms>=0)))speed="↓ —";
+            else if(saved.mbps()!=null){historical=true;speed=saved.mbps()>0?"↓ "+TunTraffic.speedLabel(saved.mbps()):"↓ —";}
             long tcp=app.tcpLatency(item);
             String metricText=(tcp<0?"":"TCP "+tcp+" мс  ")+(ms==null||ms<0?"":"HTTPS "+ms+" мс")+(speed.isEmpty()?"":"  "+speed);
+            if(historical&&saved.latestAt()>0)metricText+=(metricText.trim().isEmpty()?"":" · ")+"сохранено "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new java.util.Date(saved.latestAt()));
             metrics.setText(metricText.trim());metrics.setVisibility(metricText.trim().isEmpty()?View.GONE:View.VISIBLE);
             if(app.isVerified(displayed.get(index))) delay+=" · ✓ проверен";
             boolean insecure=NodeType.vpn(item)&&Hy2TlsPolicy.INSECURE.equals(app.engines.hy2Trust(item).mode);

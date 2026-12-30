@@ -59,15 +59,47 @@ public final class IglaApp extends Application {
     private List<Profile> pendingDelete;
     private boolean pendingClear;
     final Map<Integer, Long> latency = new HashMap<>();
+    private final Map<String,SavedServerTests> savedTests=new HashMap<>();
+    private void loadSavedTests(){
+        try{
+            for(Map.Entry<String,String> row:prefs.readPrefix(SavedServerTests.PREFIX).entrySet()){
+                try{savedTests.put(row.getKey().substring(SavedServerTests.PREFIX.length()),SavedServerTests.parse(row.getValue()));}
+                catch(Exception invalid){/* A damaged measurement must not invalidate the profile. */}
+            }
+        }catch(RuntimeException invalid){error("Не удалось прочитать результаты тестов");}
+    }
+    SavedServerTests savedTests(Profile profile){return savedTests.getOrDefault(ProfileList.identity(profile),SavedServerTests.EMPTY);}
+    private void saveTests(Profile profile,SavedServerTests updated){
+        if(!NodeType.vpn(profile))return;
+        String id=ProfileList.identity(profile);
+        if(prefs.edit().putString(SavedServerTests.PREFIX+id,updated.encode()).commit())savedTests.put(id,updated);
+        else error("Не удалось сохранить результат теста");
+    }
+    void recordHttps(int index,long ms){
+        if(index<0||index>=profiles.size())return;
+        latency.put(index,ms);
+        Profile profile=profiles.get(index);
+        saveTests(profile,savedTests(profile).https(ms,System.currentTimeMillis()));
+    }
+    void recordSpeed(int index,double mbps){
+        if(index<0||index>=profiles.size())return;
+        if(Double.isFinite(mbps)&&mbps>0)connectedSpeeds.put(index,mbps);else connectedSpeeds.remove(index);
+        Profile profile=profiles.get(index);
+        saveTests(profile,savedTests(profile).speed(mbps,System.currentTimeMillis()));
+    }
+
     private final Map<String,String> connectionErrors=new HashMap<>();
     void recordTcp(Profile p,long ms){
         getSharedPreferences("endpoint_tcp",MODE_PRIVATE).edit().putLong(ProfileList.identity(p),ms).apply();
+        saveTests(p,savedTests(p).tcp(ms,System.currentTimeMillis()));
     }
     long tcpLatency(Profile p){
-        return getSharedPreferences("endpoint_tcp",MODE_PRIVATE).getLong(ProfileList.identity(p),-1);
+        Long saved=savedTests(p).tcpMs();
+        return saved!=null?saved:getSharedPreferences("endpoint_tcp",MODE_PRIVATE).getLong(ProfileList.identity(p),-1);
     }
     void recordConnectionError(Profile p,String error){
         connectionErrors.put(ProfileList.identity(p),error);
+        saveTests(p,savedTests(p).error(error,System.currentTimeMillis()));
     }
     String connectionError(Profile p){return connectionErrors.get(ProfileList.identity(p));}
 
@@ -156,7 +188,20 @@ public final class IglaApp extends Application {
     void restoreScanCheckpoint(){
         String raw=prefs.getString(ScanCheckpoint.KEY,null);
         if(raw==null){checkpoint=null;return;}
-        try{checkpoint=ScanCheckpoint.parse(raw);checkpoint.retain(profiles,System.currentTimeMillis());hydrateCheckpoint();}
+        try{checkpoint=ScanCheckpoint.parse(raw);
+            ServerDatabase.Editor migration=prefs.edit();
+            Map<String,SavedServerTests> migrated=new HashMap<>();
+            for(Profile profile:profiles){
+                String id=ProfileList.identity(profile);
+                ScanCheckpoint.Entry entry=checkpoint.entry(id);
+                SavedServerTests current=savedTests(profile);
+                if(entry!=null&&entry.time>current.scanAt){
+                    SavedServerTests updated=current.scan(entry.result,entry.time);
+                    migration.putString(SavedServerTests.PREFIX+id,updated.encode());migrated.put(id,updated);
+                }
+            }
+            if(!migrated.isEmpty()){if(migration.commit())savedTests.putAll(migrated);else error("Не удалось перенести результаты тестов");}
+            checkpoint.retain(profiles,System.currentTimeMillis());hydrateCheckpoint();}
         catch(Exception bad){checkpoint=null;scanResults.clear();latency.clear();verifiedIds.clear();
             prefs.edit().remove(ScanCheckpoint.KEY).remove("verified_ids").commit();error("Сохранённая проверка повреждена");}
     }
@@ -259,8 +304,8 @@ public final class IglaApp extends Application {
         scanMeasured(original,sourceIndex,result,deleteBad,progress,false);
     }
     void scanMeasured(List<Profile> original,int sourceIndex,ScanPolicy.Result result,boolean deleteBad,String progress,boolean saveInsecure) {
-        connectionErrors.remove(ProfileList.identity(original.get(sourceIndex)));
         if(state!=State.SCANNING || sourceIndex<0 || sourceIndex>=original.size()) return;
+        connectionErrors.remove(ProfileList.identity(original.get(sourceIndex)));
         Profile profile=original.get(sourceIndex);
         int index=profiles.indexOf(profile);
         if(index<0) return;
@@ -294,7 +339,10 @@ public final class IglaApp extends Application {
         }
         int previousCount=checkpoint.removed();
         long previousBytes=checkpoint.payloadBytes();
-        ScanCheckpoint.Entry previous=checkpoint.record(id,result,System.currentTimeMillis());
+        long measuredAt=System.currentTimeMillis();
+        SavedServerTests updated=savedTests(profile).scan(result,measuredAt);
+        edit.putString(SavedServerTests.PREFIX+id,updated.encode());
+        ScanCheckpoint.Entry previous=checkpoint.record(id,result,measuredAt);
         try{
             checkpoint.accountBytes(result.downloadedBytes);
             if(prune)checkpoint.markRemoved(id);
@@ -304,6 +352,7 @@ public final class IglaApp extends Application {
             checkpoint.rollbackRemoval(id,previous,previousCount);checkpoint.restoreBytes(previousBytes);
             throw new IllegalStateException("Не удалось записать проверку",failure);
         }
+        savedTests.put(id,updated);
         verifiedIds.clear();verifiedIds.addAll(verifiedNext);
         scanRemoved=checkpoint.removed();
         if(prune){
@@ -401,7 +450,7 @@ public final class IglaApp extends Application {
     private void checked(int token, int index, Checks.Result result) {
         if (token != generation) return;
         finished++;
-        latency.put(index, result.ms);
+        recordHttps(index,result.ms);
         if (!result.errors.isEmpty()) {
             android.util.Log.i("IglaConnect",tag(index)+" · проверка Xray · "+result.errors);
             if(result.ms<0) error(tag(index)+(result.valid && Checks.isNetworkFailure(result.errors)
@@ -432,6 +481,7 @@ public final class IglaApp extends Application {
         if(android.os.Build.VERSION.SDK_INT>=28&&(getProcessName().endsWith(":gateway_phone")||getProcessName().endsWith(":xray_parameter_audit")))return;
         engines = new EngineManager(this);
         prefs = ServerDatabase.get(this);
+        loadSavedTests();
         try {
             org.json.JSONArray stored=new org.json.JSONArray(prefs.getString("group_order","[]"));
             List<String> order=new java.util.ArrayList<>();

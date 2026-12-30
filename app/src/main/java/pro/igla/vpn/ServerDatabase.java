@@ -145,6 +145,13 @@ final class ServerDatabase extends SQLiteOpenHelper {
         }
         return result;
     }
+    synchronized Map<String,String> readPrefix(String prefix){
+        Map<String,String> result=new HashMap<>();
+        try(Cursor c=getReadableDatabase().query("state",new String[]{"key","value"},"substr(key,1,?)=?",new String[]{Integer.toString(prefix.length()),prefix},null,null,null)){
+            while(c.moveToNext())result.put(c.getString(0),c.getString(1));
+        }
+        return result;
+    }
     Editor edit(){return new Editor();}
     final class Editor {
         private final Map<String,String> changes=new LinkedHashMap<>();

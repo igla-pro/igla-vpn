@@ -695,8 +695,7 @@ public final class TunnelService extends VpnService {
             measuringSpeed=false;
             app.speedChecking=false;
             app.report=result+" · #"+(measuredIndex+1);
-            if(mbps>0) app.connectedSpeeds.put(measuredIndex,mbps);
-            else app.connectedSpeeds.remove(measuredIndex);
+            app.recordSpeed(measuredIndex,mbps);
             app.refresh();
         });
     }
@@ -1327,13 +1326,13 @@ public final class TunnelService extends VpnService {
             Checks.Result result=routedRequest(()->new TunTraffic(this,()->stopping||Thread.currentThread().isInterrupted()).verify(),SCAN_PING_BUDGET_MS);
             if(stopping)return;
             if(result.ms<0){
-                app.main.post(()->stopTunnel("AmneziaWG · HTTPS не подтверждён · "+result.errors));return;
+                app.main.post(()->{if(obsoleteConnectionResult())return;if(index>=0){app.recordHttps(index,result.ms);app.recordConnectionError(profile,"Связь не подтверждена");}stopTunnel("AmneziaWG · HTTPS не подтверждён · "+result.errors);});return;
             }
             phase="рукопожатие";
             if(!awgSession.handshake())throw new IOException("AWG handshake not verified");
             app.main.post(()->{
                 if(obsoleteConnectionResult())return;
-                if(index>=0)app.latency.put(index,result.ms);
+                if(index>=0){app.recordHttps(index,result.ms);app.recordConnectionError(profile,"");}
                 if(checkOnly){stopTunnel(null,"AmneziaWG · сервер доступен · "+result.ms+" мс");return;}
                 app.awgMode=true;app.active=index;app.activeEngine="AmneziaWG";app.activeHostTun=true;app.awgLatency=result.ms;
                 app.actualConnectionMode=ConnectionMode.VPN.label;
@@ -3328,7 +3327,7 @@ public final class TunnelService extends VpnService {
             if(checkOnly) {
                 app.main.post(()->{
                     if(obsoleteConnectionResult()) return;
-                    app.latency.put(index,confirmed.result.ms);
+                    app.recordHttps(index,confirmed.result.ms);
                     app.recordConnectionError(profile,"");
                     stopTunnel(null,"Сервер доступен · "+confirmed.candidate.engine.name()+" · "+confirmed.result.ms+" мс");
                 });
@@ -3374,7 +3373,7 @@ public final class TunnelService extends VpnService {
                         reason.contains(ByeDpiPresets.MISSING_SNI)?ByeDpiPresets.MISSING_SNI:
                         unavailable?"Нет соединения":"Ошибка подключения");
                     if(unavailable) {
-                        app.latency.put(index,-1L);
+                        app.recordHttps(index,-1L);
                         stopTunnel("Нет подключения","Нет подключения");
                     } else stopTunnel(reason);
                 });
@@ -3413,7 +3412,7 @@ public final class TunnelService extends VpnService {
                 if(obsoleteConnectionResult())return;
                 if(requestedMode!=null)app.engines.mode(requestedMode);
                 app.recordConnectionError(target,unavailable?"Нет соединения":"Ошибка подключения");
-                if(unavailable)app.latency.put(next,-1L);
+                if(unavailable)app.recordHttps(next,-1L);
                 stopTunnel("Переключение · "+reason,"Нет подключения · "+reason);
             });
         } finally { restarting=false; }
@@ -3461,7 +3460,7 @@ public final class TunnelService extends VpnService {
         setStickySystemSession(app.systemAlwaysOn);
         updateApi35UnbindGuard();
         if(app.systemAlwaysOn)android.util.Log.i("IglaConnect","ALWAYS_ON_VERIFIED engine="+engine.name()+" lockdown="+app.systemLockdown);
-        app.latency.put(index,verified.result.ms);
+        app.recordHttps(index,verified.result.ms);
         app.recordConnectionError(profile,"");
         if(!verified.result.errors.isEmpty()) android.util.Log.i("IglaConnect","successful fallback "+engine.name()+" · "+verified.result.errors);
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notification("VPN включён · "+engine.name()));

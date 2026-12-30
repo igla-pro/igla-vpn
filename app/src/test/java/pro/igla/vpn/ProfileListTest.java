@@ -84,7 +84,7 @@ public class ProfileListTest {
         assertEquals(Arrays.asList(2),groups.get(1).indices);
     }
     @Test public void groupedScanPlanMatchesDisplayAndPreservesSnapshot() {
-        List<Profile> original=Subscription.decode("socks://192.0.2.1:1080#Germany\nsocks://192.0.2.2:1080#Japan\nsocks://192.0.2.3:1080#germany\nsocks://192.0.2.4:1080#USA\nsocks://192.0.2.5:1080#Japan");
+        List<Profile> original=Subscription.decode("trojan://test@192.0.2.1:1080#Germany\ntrojan://test@192.0.2.2:1080#Japan\ntrojan://test@192.0.2.3:1080#germany\ntrojan://test@192.0.2.4:1080#USA\ntrojan://test@192.0.2.5:1080#Japan");
         List<String> order=ProfileList.reconcileGroupOrder(java.util.Collections.emptyList(),ProfileList.names(original));
         List<ProfileList.ScanItem> plan=ProfileList.scanPlan(original,order);
         List<Integer> visited=new java.util.ArrayList<>();
@@ -104,7 +104,7 @@ public class ProfileListTest {
         assertSame(original.get(2),remaining.get(1));
     }
     @Test public void scopedPlanNeverVisitsOtherSubscriptions(){
-        List<Profile> all=Subscription.decode("socks://192.0.2.1:1080#Group\nsocks://192.0.2.2:1080#Other\nsocks://192.0.2.3:1080#Group");
+        List<Profile> all=Subscription.decode("trojan://test@192.0.2.1:1080#Group\ntrojan://test@192.0.2.2:1080#Other\ntrojan://test@192.0.2.3:1080#Group");
         java.util.Set<String> scope=new java.util.HashSet<>(Arrays.asList(ProfileList.identity(all.get(0)),ProfileList.identity(all.get(2))));
         List<ProfileList.ScanItem> plan=ProfileList.scanPlan(all,java.util.Collections.emptyList(),scope);
         assertEquals(2,plan.size());assertEquals(0,plan.get(0).sourceIndex);assertEquals(2,plan.get(1).sourceIndex);assertEquals(2,plan.get(1).totalSize);

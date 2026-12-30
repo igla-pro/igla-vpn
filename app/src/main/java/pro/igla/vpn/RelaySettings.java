@@ -109,6 +109,7 @@ final class RelaySettings {
     static java.util.List<String> autoModes(Context c,boolean local,boolean whitelist,String id){
         String scope=autoScope(local,whitelist);
         String profile=ProfileCatalog.relayProfileId(c,scope,id);
+        if(!enabled(c,profile))return new java.util.ArrayList<>();
         if(shared(c,profile)){
             java.util.List<String> result=new java.util.ArrayList<>();
             if(!AUTO.equals(roleMode(c,scope,id)))return result;
@@ -161,11 +162,15 @@ final class RelaySettings {
     }
     private static android.content.SharedPreferences prefs(Context c){return c.getSharedPreferences("igla_settings",Context.MODE_PRIVATE);}
     private static String sharedKey(String id,String field){return ProfileCatalog.key(ProfileCatalog.Kind.TRANSPORT,id,"shared_relay_"+field);}
+    static boolean enabled(Context c,String id){return prefs(c).getBoolean(sharedKey(id,"enabled_v2"),true);}
+    static boolean hasEnabledSetting(Context c,String id){return prefs(c).contains(sharedKey(id,"enabled_v2"));}
+    static void writeEnabled(android.content.SharedPreferences.Editor e,String id,boolean enabled){e.putBoolean(sharedKey(id,"enabled_v2"),enabled);}
     static boolean shared(Context c,String id){return prefs(c).contains(sharedKey(id,"mode"));}
     static String sharedMode(Context c,String id){return prefs(c).getString(sharedKey(id,"mode"),"off");}
     static String legacyMode(Context c,String id,String scope){return prefs(c).getString(storage(c,scope,"transport_v1",id),"off");}
     private static String roleMode(Context c,String scope,String id){
         String profile=ProfileCatalog.relayProfileId(c,scope,id);
+        if(!enabled(c,profile))return "off";
         return shared(c,profile)?prefs(c).getString(sharedKey(profile,"whitelist_local".equals(scope)?"local_mode":"vpn_mode"),"off"):legacyMode(c,profile,scope);
     }
     static SharedRelay readShared(Context c,String id,String mode){

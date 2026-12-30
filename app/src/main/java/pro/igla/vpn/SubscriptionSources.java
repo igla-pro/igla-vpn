@@ -8,7 +8,23 @@ final class SubscriptionSources {
  static final int MAX_SOURCES=64,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
  static final String BUILTIN_ID=SubscriptionMetadata.hash("builtin:igla-vpn:v1"),BUILTIN_TITLE="Встроенные серверы";
  static boolean isBuiltin(String id){return BUILTIN_ID.equals(id);}
- static long ordinaryCount(List<Entry> entries){return entries.stream().filter(e->!isBuiltin(e.id)).count();}
+ static final String ADDED_TITLE="Добавленные";
+ static final String ADDED_PROXY_ID=SubscriptionMetadata.hash("builtin:added:proxy:v1"),ADDED_RELAY_ID=SubscriptionMetadata.hash("builtin:added:relay:v1");
+ static boolean isAdded(String id){return ADDED_PROXY_ID.equals(id)||ADDED_RELAY_ID.equals(id);}
+ static boolean isSystem(String id){return isBuiltin(id)||isAdded(id);}
+ static String addedId(NodeType type){
+  if(type==NodeType.PROXY)return ADDED_PROXY_ID;
+  if(type==NodeType.RELAY)return ADDED_RELAY_ID;
+  throw new IllegalArgumentException("Нет системного списка для этого типа");
+ }
+ private static void ensureAdded(List<Entry> entries){
+  for(NodeType type:new NodeType[]{NodeType.PROXY,NodeType.RELAY}){
+   String id=addedId(type);
+   if(find(entries,id)==null)entries.add(new Entry(id,"",ADDED_TITLE,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),type));
+  }
+  entries.sort(Comparator.comparingInt(e->isAdded(e.id)?0:isBuiltin(e.id)?1:2));
+ }
+ static long ordinaryCount(List<Entry> entries){return entries.stream().filter(e->!isSystem(e.id)).count();}
  static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
  static final class Entry {
   final String id,cipher,title;
@@ -47,12 +63,12 @@ final class SubscriptionSources {
   }
  }
  static List<Entry> read(String raw)throws JSONException{
-  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES+1)throw new JSONException("Too many sources");
+  JSONArray a=new JSONArray(raw);if(a.length()>MAX_SOURCES+3)throw new JSONException("Too many sources");
   List<Entry> result=new ArrayList<>();Set<String> ids=new HashSet<>();
   for(int i=0;i<a.length();i++){Entry e=Entry.parse(a.getJSONObject(i));if(!ids.add(e.id))throw new JSONException("Duplicate source");result.add(e);}
   if(ordinaryCount(result)>MAX_SOURCES)throw new JSONException("Too many sources");
   validateTotal(result);
-  result.sort((a1,b1)->Boolean.compare(isBuiltin(b1.id),isBuiltin(a1.id)));
+  ensureAdded(result);
   return result;
  }
  private static void validateTotal(List<Entry> entries){
@@ -85,12 +101,12 @@ final class SubscriptionSources {
  }
  static Entry find(List<Entry> entries,String id){for(Entry e:entries)if(e.id.equals(id))return e;return null;}
  static String write(List<Entry> entries,Entry update,String remove)throws JSONException{
-  if(isBuiltin(remove))throw new IllegalArgumentException("Встроенную подписку нельзя удалить");
+  if(isSystem(remove))throw new IllegalArgumentException("Системную подписку нельзя удалить");
   List<Entry> next=new ArrayList<>();boolean replaced=false;
   for(Entry e:entries)if(!e.id.equals(remove)){if(update!=null&&e.id.equals(update.id)){next.add(update);replaced=true;}else next.add(e);}
   if(update!=null&&!replaced)next.add(update);
   if(ordinaryCount(next)>MAX_SOURCES)throw new IllegalArgumentException("Too many subscription sources");
-  validateTotal(next);
+  ensureAdded(next);validateTotal(next);
   JSONArray a=new JSONArray();for(Entry e:next)a.put(e.serialize());return a.toString();
  }
  static final class Plan{
@@ -115,6 +131,7 @@ final class SubscriptionSources {
  }
  /** An explicit import or manual refresh restores missing members; automatic refresh preserves deletions. */
  static Plan plan(Entry previous,String cipher,Subscription.Result result,long now,boolean explicitImport){
+  if(previous!=null&&isAdded(previous.id))throw new IllegalArgumentException("У системной подписки нет внешнего источника");
   if(previous!=null&&!previous.id.equals(result.sourceId))throw new IllegalArgumentException("Subscription identity changed");
   NodeType type=previous==null?NodeType.homogeneous(result.profiles):previous.type;
   if(type==null)type=NodeType.homogeneous(result.profiles);

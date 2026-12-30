@@ -6,23 +6,24 @@ import java.util.*;
 final class SubscriptionSources {
  static final String KEY="subscription_sources_v1";
  static final int MAX_SOURCES=64,MAX_IDS=40000,MAX_TOTAL_IDS=100000;
- static final String BUILTIN_ID=SubscriptionMetadata.hash("builtin:igla-vpn:v1"),BUILTIN_TITLE="Встроенные серверы";
+ static final String BUILTIN_ID=SubscriptionMetadata.hash("builtin:igla-vpn:v1"),BUILTIN_TITLE="Добавленные";
  static boolean isBuiltin(String id){return BUILTIN_ID.equals(id);}
  static final String ADDED_TITLE="Добавленные";
  static final String ADDED_PROXY_ID=SubscriptionMetadata.hash("builtin:added:proxy:v1"),ADDED_RELAY_ID=SubscriptionMetadata.hash("builtin:added:relay:v1");
  static boolean isAdded(String id){return ADDED_PROXY_ID.equals(id)||ADDED_RELAY_ID.equals(id);}
  static boolean isSystem(String id){return isBuiltin(id)||isAdded(id);}
  static String addedId(NodeType type){
-  if(type==NodeType.PROXY)return ADDED_PROXY_ID;
+  if(NodeType.category(type)==NodeType.VPN)return BUILTIN_ID;
   if(type==NodeType.RELAY)return ADDED_RELAY_ID;
   throw new IllegalArgumentException("Нет системного списка для этого типа");
  }
+ static String canonicalSource(String id){return ADDED_PROXY_ID.equals(id)?BUILTIN_ID:NodeType.PROXY.viewId.equals(id)?NodeType.VPN.viewId:id;}
  private static void ensureAdded(List<Entry> entries){
-  for(NodeType type:new NodeType[]{NodeType.PROXY,NodeType.RELAY}){
+  for(NodeType type:new NodeType[]{NodeType.VPN,NodeType.RELAY}){
    String id=addedId(type);
    if(find(entries,id)==null)entries.add(new Entry(id,"",ADDED_TITLE,Collections.emptySet(),Collections.emptySet(),0,SubscriptionSchedule.defaults(),type));
   }
-  entries.sort(Comparator.comparingInt(e->isAdded(e.id)?0:isBuiltin(e.id)?1:2));
+  entries.sort(Comparator.comparingInt(e->isSystem(e.id)?0:1));
  }
  static long ordinaryCount(List<Entry> entries){return entries.stream().filter(e->!isSystem(e.id)).count();}
  static String id(String url){return SubscriptionMetadata.hash("url:"+url);}
@@ -116,7 +117,7 @@ final class SubscriptionSources {
  /** Unnamed imports extend the chosen list without changing its source or schedule. */
  static Plan appendTo(Entry previous,Subscription.Result result,long now){
   if(previous.type!=NodeType.homogeneous(result.profiles))throw new IllegalArgumentException("Тип подписки не совпадает");
-  if(isBuiltin(previous.id))throw new IllegalArgumentException("Встроенную подписку нельзя изменять вручную");
+  // The system VPN list accepts manually added members without changing its remote source.
   Set<String> members=new LinkedHashSet<>(previous.members),seen=new LinkedHashSet<>(previous.seen);
   Set<String> imported=new LinkedHashSet<>();List<Profile> candidates=new ArrayList<>();
   for(Profile p:result.profiles){

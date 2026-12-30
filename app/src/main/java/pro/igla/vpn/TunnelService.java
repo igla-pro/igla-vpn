@@ -1520,7 +1520,7 @@ public final class TunnelService extends VpnService {
         if(!BuildConfig.SINGLE_APK_TUN&&(scanUseVpnDns||scanUseVpnTransport))
             throw new XrayConfig.InvalidProfile("Настройки поиска требуют встроенного TUN");
         if(!dns.supports(candidate.engine.usesHostTun()))
-            throw new XrayConfig.InvalidProfile("DNS: ядро не поддерживает выбранный DoT/FakeDNS");
+            throw new XrayConfig.InvalidProfile("DNS: ядро не поддерживает FakeDNS");
         try{connection.validateDns(dns);}
         catch(IllegalArgumentException invalid){throw new XrayConfig.InvalidProfile(invalid.getMessage());}
         if(chain.enabled&&chainEntries.isEmpty())throw new XrayConfig.InvalidProfile("Сервер цепочки отсутствует");
@@ -3084,7 +3084,7 @@ public final class TunnelService extends VpnService {
             }
             if(!dns.supports(c.engine.usesHostTun())) {
                 if(failures.length()>0)failures.append("\n");
-                failures.append(c.engine.name()+" · DNS: DoT/FakeDNS не поддерживается");
+                failures.append(c.engine.name()+" · DNS: FakeDNS не поддерживается");
                 networkOnly=false;continue;
             }
             if(stopping) throw new IOException("cancelled");

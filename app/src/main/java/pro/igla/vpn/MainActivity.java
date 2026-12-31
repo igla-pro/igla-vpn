@@ -2599,7 +2599,13 @@ public final class MainActivity extends Activity {
         Button fromList=newNode?null:button("Выбрать из списка Relays",BLUE,PANEL);
         if(fromList!=null)formAdd(panel,fromList,0,8);
         EditText zone=relayPasteField(panel,"DNS-зона","t.example.org",saved==null?"":saved.zone);
-        EditText resolver=relayPasteField(panel,"DNS resolver (IP)","Авто — DNS сети",saved==null?"":saved.resolver);
+        panel.addView(routeNote("DNS-транспорт"));
+        Spinner dnsTransport=new Spinner(this);
+        dnsTransport.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Авто (UDP → DoH → DoT)","UDP · 53","DoH · 443","DoT · 853"}));
+        dnsTransport.setSelection(saved==null?0:saved.transport.ordinal());formAdd(panel,dnsTransport,0,8);
+        EditText resolver=relayPasteField(panel,"DNS resolver (IP)","Необязательно",saved==null?"":saved.resolver);
+        formAdd(panel,routeNote("Без IP: UDP использует DNS сети, DoH/DoT — Cloudflare (1.1.1.1). С IP все выбранные транспорты используют этот адрес."),0,8);
         EditText pubkey=relayPasteField(panel,"Публичный ключ DNSTT","64 hex-символа",base==null?"":base.keyHex);
         EditText user=relayPasteField(panel,"SSH логин","Пользователь SSH",saved==null?"":saved.user);
         EditText pass=relayPasteField(panel,"SSH пароль","Пароль SSH",saved==null?"":saved.password);
@@ -2607,7 +2613,7 @@ public final class MainActivity extends Activity {
         EditText pin=relayPasteField(panel,"Отпечаток SSH сервера","SHA256:…",saved==null?"":saved.fingerprint);
         if(fromList!=null)fromList.setOnClickListener(v->choosePresetRelay(RelaySettings.DNSTT,selected->{
             DnsttEndpoint cfg=DnsttEndpoint.parse(selected.endpoint);
-            zone.setText(cfg.zone);resolver.setText(cfg.resolver);pubkey.setText(selected.keyHex);
+            zone.setText(cfg.zone);resolver.setText(cfg.resolver);dnsTransport.setSelection(cfg.transport.ordinal());pubkey.setText(selected.keyHex);
             user.setText(cfg.user);pass.setText(cfg.password);pin.setText(cfg.fingerprint);
         }));
         if(!DnsttCarrier.available(this))formAdd(panel,text("DNSTT отсутствует в этой сборке",14,INK,false),8,8);
@@ -2619,7 +2625,7 @@ public final class MainActivity extends Activity {
             if(draft==null?!importReady():!profileEditAllowed()||app.importing)return;
             try{
                 String mode=RelaySettings.DNSTT;
-                String address=new DnsttEndpoint(zone.getText().toString(),resolver.getText().toString(),user.getText().toString(),pass.getText().toString(),pin.getText().toString()).encode();
+                String address=new DnsttEndpoint(zone.getText().toString(),resolver.getText().toString(),user.getText().toString(),pass.getText().toString(),pin.getText().toString(),DnsttEndpoint.Transport.values()[dnsTransport.getSelectedItemPosition()]).encode();
                 String key=pubkey.getText().toString();
                 RelaySettings sub=RelaySettings.subscription(mode,address,key);
                 RelaySettings local=RelaySettings.local(mode,address,key,false);
@@ -4897,7 +4903,14 @@ public final class MainActivity extends Activity {
     private void bindCustomDnsField(android.widget.Spinner picker,EditText address){
         LinearLayout parent=(LinearLayout)address.getParent();
         Button choose=button("…",MINT,PANEL);choose.setContentDescription("Выбрать DNS из подписки");
-        parent.addView(choose, parent.indexOfChild(picker)+1, new LinearLayout.LayoutParams(dp(48),dp(48)));
+        int position=parent.indexOfChild(picker);
+        LinearLayout.LayoutParams rowParams=(LinearLayout.LayoutParams)picker.getLayoutParams();
+        parent.removeView(picker);
+        LinearLayout row=box(false);row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(picker,new LinearLayout.LayoutParams(0,-2,1f));
+        LinearLayout.LayoutParams chooseParams=new LinearLayout.LayoutParams(dp(48),dp(48));chooseParams.leftMargin=dp(8);
+        row.addView(choose,chooseParams);
+        parent.addView(row,position,rowParams);
         choose.setOnClickListener(v->chooseDnsSubscription(picker,address));
         address.setVisibility(selectedDnsSource(picker)==DnsSettings.Source.CUSTOM?View.VISIBLE:View.GONE);
         picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){

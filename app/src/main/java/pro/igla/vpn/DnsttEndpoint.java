@@ -6,8 +6,14 @@ import java.util.Locale;
 
 /** Stored inside the existing encrypted relay configuration, never logged. */
 final class DnsttEndpoint {
+    enum Transport { AUTO, UDP, DOH, DOT }
     final String zone,resolver,user,password,fingerprint;
+    final Transport transport;
     DnsttEndpoint(String zone,String resolver,String user,String password,String fingerprint){
+        this(zone,resolver,user,password,fingerprint,Transport.AUTO);
+    }
+    DnsttEndpoint(String zone,String resolver,String user,String password,String fingerprint,Transport transport){
+        this.transport=java.util.Objects.requireNonNull(transport);
         this.zone=zone.trim().toLowerCase(Locale.ROOT).replaceFirst("\\.$","");
         this.resolver=resolver.trim();
         this.user=user.trim();
@@ -22,11 +28,11 @@ final class DnsttEndpoint {
         }
     }
     String encode(){
-        try{return new JSONObject().put("zone",zone).put("resolver",resolver).put("user",user).put("password",password).put("fingerprint",fingerprint).toString();}
+        try{return new JSONObject().put("zone",zone).put("resolver",resolver).put("user",user).put("password",password).put("fingerprint",fingerprint).put("transport",transport.name()).toString();}
         catch(Exception e){throw new IllegalArgumentException("DNSTT: неверные параметры");}
     }
     static DnsttEndpoint parse(String value){
-        try{JSONObject j=new JSONObject(value);return new DnsttEndpoint(j.getString("zone"),j.optString("resolver"),j.getString("user"),j.getString("password"),j.getString("fingerprint"));}
+        try{JSONObject j=new JSONObject(value);return new DnsttEndpoint(j.getString("zone"),j.optString("resolver"),j.getString("user"),j.getString("password"),j.getString("fingerprint"),Transport.valueOf(j.optString("transport",Transport.AUTO.name())));}
         catch(Exception e){throw new IllegalArgumentException("DNSTT: неверные параметры SSH");}
     }
 }

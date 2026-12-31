@@ -10,20 +10,42 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
-/** Native upstream DNSTT (UDP DNS) + pinned SSH TCP forwarding.
- * The native processes only connect to loopback; Java owns the protected DNS socket.
+/** Native upstream DNSTT + pinned SSH TCP forwarding.
+ * The native processes only connect to loopback; Java owns all protected DNS transports.
  */
 final class DnsttCarrier implements AutoCloseable {
     interface Guard {void check() throws IOException;}
     private static final InetAddress LOOP=InetAddress.getLoopbackAddress();
     private static final SecureRandom RANDOM=new SecureRandom();
     private final byte[] token=new byte[32];
-    private DatagramSocket bridge,remote;
+    private DatagramSocket bridge;
+    private final Object dnsSelectionLock=new Object();
+    private final List<DnsPath> dnsPaths=new ArrayList<>();
+    private final Set<DatagramSocket> pendingUdp=new HashSet<>();
+    private volatile DnsPath selectedDns;
+    private volatile String dnsTransport="—";
+    private ThreadPoolExecutor dnsWorkers;
+    private Network dnsNetwork;
+    private TunnelService dnsService;
+    private static final class DnsPath {
+        final String label;
+        final InetAddress udp;
+        final DnsSettings.Endpoint endpoint;
+        final SubscriptionDns client;
+        DnsPath(InetAddress udp){this.label="UDP";this.udp=udp;endpoint=null;client=null;}
+        DnsPath(String label,String address,TunnelService service,Network network){
+            this.label=label;udp=null;endpoint=new DnsSettings.Endpoint(address);
+            client=new SubscriptionDns(null,network,service,0,true);
+        }
+    }
     private Process dnstt,ssh;
     private volatile SocketAddress peer;
     private volatile boolean closed;
@@ -35,7 +57,7 @@ final class DnsttCarrier implements AutoCloseable {
         Diagnostic(String detail){super("DNSTT: "+detail);}
     }
     private Diagnostic failure(String detail){
-        return new Diagnostic(detail+" · этап: "+stage+" · DNS TXT отправлено="+queries.get()+", получено="+answers.get());
+        return new Diagnostic(detail+" · этап: "+stage+" · DNS: "+dnsTransport+" · DNS TXT попыток="+queries.get()+", получено="+answers.get());
     }
     private static String sshIssue(String code){
         switch(code){
@@ -73,20 +95,14 @@ final class DnsttCarrier implements AutoCloseable {
         if(!available(context))throw failure("нативный клиент отсутствует в сборке");
         try{
             guard.check();
-            InetAddress resolver;
-            if(endpoint.resolver.isEmpty()){
-                LinkProperties lp=context.getSystemService(ConnectivityManager.class).getLinkProperties(network);
-                List<InetAddress> servers=lp==null?java.util.Collections.emptyList():lp.getDnsServers();
-                if(servers.isEmpty())throw failure("DNS сети недоступен");
-                resolver=servers.get(0);
-            }else resolver=InetAddresses.parseNumericAddress(endpoint.resolver);
+            if(network==null)throw failure("физическая сеть недоступна");
+            dnsNetwork=network;dnsService=service;
+            prepareDns(context,endpoint);
             bridge=new DatagramSocket(new InetSocketAddress("127.0.0.1",0));
-            remote=new DatagramSocket(null);
-            if(service!=null&&!service.protect(remote))throw failure("защита сокета VPN отклонена");
-            network.bindSocket(remote);
-            remote.connect(new InetSocketAddress(resolver,53));
+            dnsWorkers=new ThreadPoolExecutor(6,6,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(32),task->{
+                Thread worker=new Thread(task,"dnstt-dns-exchange");worker.setDaemon(true);return worker;
+            },new ThreadPoolExecutor.AbortPolicy());
             thread("dnstt-dns-up",()->forwardQueries(endpoint.zone));
-            thread("dnstt-dns-down",this::forwardAnswers);
             int port;
             try(ServerSocket reservation=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){port=reservation.getLocalPort();}
             File dir=new File(context.getApplicationInfo().nativeLibraryDir);
@@ -175,6 +191,107 @@ final class DnsttCarrier implements AutoCloseable {
         String q=name.toString().toLowerCase(Locale.ROOT);
         return q.endsWith("."+zone);
     }
+    private void prepareDns(Context context,DnsttEndpoint cfg)throws IOException{
+        DnsttEndpoint.Transport mode=cfg.transport;
+        InetAddress custom=cfg.resolver.isEmpty()?null:InetAddresses.parseNumericAddress(cfg.resolver);
+        if(mode==DnsttEndpoint.Transport.AUTO||mode==DnsttEndpoint.Transport.UDP){
+            InetAddress udp=custom;
+            if(udp==null){
+                ConnectivityManager cm=context.getSystemService(ConnectivityManager.class);
+                LinkProperties lp=cm==null?null:cm.getLinkProperties(dnsNetwork);
+                List<InetAddress> servers=lp==null?java.util.Collections.emptyList():lp.getDnsServers();
+                if(!servers.isEmpty())udp=servers.get(0);
+            }
+            if(udp!=null)dnsPaths.add(new DnsPath(udp));
+        }
+        String ip=custom==null?"1.1.1.1":custom.getHostAddress();
+        String host=ip.contains(":")?"["+ip+"]":ip;
+        if(mode==DnsttEndpoint.Transport.AUTO||mode==DnsttEndpoint.Transport.DOH)
+            dnsPaths.add(new DnsPath("DoH","https://"+host+"/dns-query",dnsService,dnsNetwork));
+        if(mode==DnsttEndpoint.Transport.AUTO||mode==DnsttEndpoint.Transport.DOT)
+            dnsPaths.add(new DnsPath("DoT","tls://"+host,dnsService,dnsNetwork));
+        if(dnsPaths.isEmpty())throw failure("DNS сети недоступен");
+        dnsTransport=mode==DnsttEndpoint.Transport.AUTO?"Авто":dnsPaths.get(0).label;
+        if(mode!=DnsttEndpoint.Transport.AUTO)selectedDns=dnsPaths.get(0);
+    }
+    private byte[] exchange(DnsPath path,byte[] request)throws IOException{
+        if(closed)throw new IOException("DNSTT DNS stopped");
+        queries.incrementAndGet();
+        if(path.client!=null)return path.client.exchangeWire(path.endpoint,request);
+        try(DatagramSocket socket=new DatagramSocket(null)){
+            synchronized(this){
+                if(closed)throw new IOException("DNSTT DNS stopped");
+                pendingUdp.add(socket);
+            }
+            try{
+                if(dnsService!=null)LocalPhysicalSockets.prepare(dnsService,dnsNetwork,socket);
+                else dnsNetwork.bindSocket(socket);
+                socket.connect(new InetSocketAddress(path.udp,53));socket.setSoTimeout(3000);
+                socket.send(new DatagramPacket(request,request.length));
+                DatagramPacket answer=new DatagramPacket(new byte[65535],65535);
+                socket.receive(answer);
+                byte[] reply=java.util.Arrays.copyOf(answer.getData(),answer.getLength());
+                if(reply.length<12||reply[0]!=request[0]||reply[1]!=request[1]||(reply[2]&128)==0)
+                    throw new IOException("DNS response mismatch");
+                return reply;
+            }finally{synchronized(this){pendingUdp.remove(socket);}}
+        }
+    }
+    private static int dnsNameEnd(byte[] data,int start){
+        int offset=start;
+        while(offset<data.length){
+            int length=data[offset++]&255;
+            if(length==0)return offset;
+            if((length&192)==192)return offset<data.length?offset+1:-1;
+            if(length>63||offset+length>data.length)return -1;
+            offset+=length;
+        }
+        return -1;
+    }
+    private static boolean usableDnsAnswer(byte[] reply){
+        if(reply.length<12||(reply[2]&2)!=0||(reply[3]&15)!=0||reply[4]!=0||reply[5]!=1)return false;
+        int pos=dnsNameEnd(reply,12);
+        if(pos<0||pos+4>reply.length)return false;
+        pos+=4;
+        int count=(reply[6]&255)*256+(reply[7]&255);
+        for(int i=0;i<count;i++){
+            pos=dnsNameEnd(reply,pos);
+            if(pos<0||pos+10>reply.length)return false;
+            int type=(reply[pos]&255)*256+(reply[pos+1]&255),clazz=(reply[pos+2]&255)*256+(reply[pos+3]&255);
+            int length=(reply[pos+8]&255)*256+(reply[pos+9]&255);
+            pos+=10;
+            if(pos+length>reply.length)return false;
+            if(type==16&&clazz==1&&length>0)return true;
+            pos+=length;
+        }
+        return false;
+    }
+    /** Auto probes the real DNSTT TXT query, once per session. A successful
+     * transport is pinned for the rest of the session; explicit modes never fall back. */
+    private byte[] exchangeDns(byte[] request)throws IOException{
+        DnsPath path=selectedDns;
+        if(path==null){
+            synchronized(dnsSelectionLock){
+                path=selectedDns;
+                if(path==null){
+                    for(DnsPath candidate:dnsPaths){
+                        if(closed)throw new IOException("DNSTT DNS stopped");
+                        dnsTransport="Авто → "+candidate.label;
+                        try{
+                            byte[] reply=exchange(candidate,request);
+                            if(!usableDnsAnswer(reply))throw new IOException("DNS TXT answer unavailable");
+                            dnsTransport=candidate.label;selectedDns=candidate;
+                            return reply;
+                        }catch(IOException|RuntimeException unavailable){
+                            bridgeProblem="нет пригодного DNS TXT через "+candidate.label;
+                        }
+                    }
+                    throw new IOException("DNS transports unavailable");
+                }
+            }
+        }
+        return exchange(path,request);
+    }
     private void forwardQueries(String zone){
         try{while(!closed){
             byte[] buf=new byte[65535];
@@ -182,14 +299,22 @@ final class DnsttCarrier implements AutoCloseable {
             if(!packet.getAddress().isLoopbackAddress()||!queryForZone(buf,packet.getLength(),zone))continue;
             if(peer==null)peer=packet.getSocketAddress();
             if(!peer.equals(packet.getSocketAddress()))continue;
-            remote.send(new DatagramPacket(buf,packet.getLength()));queries.incrementAndGet();
-        }}catch(IOException stopped){if(!closed){bridgeProblem="сбой отправки DNS TXT";close();}}
-    }
-    private void forwardAnswers(){
-        try{while(!closed){
-            byte[] buf=new byte[65535];DatagramPacket packet=new DatagramPacket(buf,buf.length);remote.receive(packet);
-            SocketAddress current=peer;if(current!=null){bridge.send(new DatagramPacket(buf,packet.getLength(),current));answers.incrementAndGet();}
-        }}catch(IOException stopped){if(!closed){bridgeProblem="сбой получения DNS-ответа";close();}}
+            byte[] request=java.util.Arrays.copyOf(buf,packet.getLength());
+            SocketAddress target=packet.getSocketAddress();
+            try{dnsWorkers.execute(()->{
+                try{
+                    byte[] reply=exchangeDns(request);
+                    if(!closed){
+                        bridge.send(new DatagramPacket(reply,reply.length,target));answers.incrementAndGet();
+                        bridgeProblem=usableDnsAnswer(reply)?"":"DNS не вернул пригодный TXT";
+                    }
+                }catch(IOException|RuntimeException unavailable){
+                    if(!closed)bridgeProblem="сбой DNS TXT · "+dnsTransport;
+                }
+            });}catch(RejectedExecutionException ignored){
+                // Bounded queue: DNSTT retries dropped DNS queries; never create unbounded workers.
+            }
+        }}catch(IOException stopped){if(!closed){bridgeProblem="локальный DNS-мост остановлен";close();}}
     }
     void verify()throws IOException{
         if(closed||sshPort==0||ssh==null||!ssh.isAlive()||dnstt==null||!dnstt.isAlive())throw failure(processProblem("SSH-туннель остановлен"));
@@ -211,7 +336,11 @@ final class DnsttCarrier implements AutoCloseable {
     }
     @Override public synchronized void close(){
         closed=true;
-        if(bridge!=null)bridge.close();if(remote!=null)remote.close();
+        if(bridge!=null)bridge.close();
+        if(dnsWorkers!=null)dnsWorkers.shutdownNow();
+        for(DatagramSocket socket:pendingUdp)socket.close();
+        pendingUdp.clear();
+        for(DnsPath path:dnsPaths)if(path.client!=null)path.client.close();
         if(ssh!=null)ssh.destroyForcibly();if(dnstt!=null)dnstt.destroyForcibly();
     }
 }
